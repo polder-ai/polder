@@ -819,6 +819,8 @@ def synthesize(
             "model": cfg.qa_model_path,
             "elapsed_seconds": time.time() - t0,
             "cancelled": False,
+            # The answer holds the exception text; callers that must not show it check this.
+            "error": True,
         }
 
     cancelled = cancel_criteria.is_cancelled if cancel_criteria else False

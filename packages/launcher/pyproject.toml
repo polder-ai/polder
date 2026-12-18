@@ -19,6 +19,8 @@ classifiers = [
 ]
 dependencies = [
   "polder-sdk",
+  # `polder doctor` reads the agent manifests (agent.yaml) itself.
+  "pyyaml>=6.0",
 ]
 
 [project.scripts]

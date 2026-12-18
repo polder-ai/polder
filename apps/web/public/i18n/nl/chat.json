@@ -121,6 +121,9 @@
       "conversationFetching": "De bestanden van dit gesprek doorzoeken...",
       "conversationDone": "Bestanden van dit gesprek gelezen",
       "conversationSkipped": "Bestanden van dit gesprek overgeslagen",
+      "agentFetching": "{{ source }} doorzoeken...",
+      "agentDone": "{{ source }} gelezen",
+      "agentSkipped": "{{ source }} overgeslagen",
       "fusionStart": "Antwoorden combineren...",
       "fusionStreaming": "Antwoord opstellen...",
       "calculationStart": "Berekening begrijpen...",
@@ -143,6 +146,10 @@
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
     "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt."
   },
+  "diagram": {
+    "label": "Diagram",
+    "showCode": "Code tonen"
+  },
   "image": {
     "open": "Open afbeelding {{ name }}",
     "alt": "Afbeelding",
@@ -164,7 +171,8 @@
     "type": {
       "filesystem": "Bestand",
       "project": "Project",
-      "conversation": "Dit gesprek"
+      "conversation": "Dit gesprek",
+      "incognito": "Incognitobestand"
     }
   },
   "citationPanel": {

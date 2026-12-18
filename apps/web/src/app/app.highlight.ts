@@ -24,6 +24,11 @@
  * (SecurityContext.HTML); `<span class="hljs-…">` survives its whitelist.
  * Token colours live in `styles/global.css`.
  *
+ * A closed ```` ```mermaid ```` fence renders as a code block with the class
+ * `MERMAID_SOURCE_CLASS` (`mermaidFenceExtension`); MarkdownComponent then
+ * draws it as a diagram (components/mermaid-diagrams.service.ts). An open
+ * fence, still streaming, stays a plain code block.
+ *
  * The answer is untrusted model output: `answerMarkupExtension`
  * (components/answer-markup.util.ts) renders its raw HTML as text, keeps the
  * app's own citation chips, and renders links with a scheme other than
@@ -36,7 +41,7 @@ import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
 import typescript from 'highlight.js/lib/languages/typescript';
 import yaml from 'highlight.js/lib/languages/yaml';
-import { Marked, type MarkedExtension, type Token } from 'marked';
+import { Marked, type MarkedExtension, type Token, type Tokens } from 'marked';
 import { markedHighlight } from 'marked-highlight';
 
 import { answerMarkupExtension } from './components/answer-markup.util';
@@ -112,7 +117,9 @@ export function isClosedFence(raw: string): boolean {
   if (!open || newline < 0) {
     return false;
   }
-  const last = body.slice(newline + 1).trim();
+  // CommonMark: a closing fence has at most three spaces of indent (a tab or four spaces make
+  // the line content), as in the indexer's diagram_chunks.py; only trailing blanks may follow.
+  const last = /^ {0,3}(\S+)[ \t]*$/.exec(body.slice(newline + 1))?.[1] ?? '';
   return last.length >= open.length && last === open[0].repeat(last.length);
 }
 
@@ -132,15 +139,58 @@ export const codeHighlightExtension: MarkedExtension = {
   },
 };
 
+/** Class of the `<pre>` that holds a closed Mermaid block, the hook for MarkdownComponent. */
+export const MERMAID_SOURCE_CLASS = 'pl-mermaid-source';
+
+/**
+ * Mermaid blocks above this size stay code: parsing and laying out a diagram
+ * that large would hold the page for too long.
+ */
+export const MAX_DIAGRAM_CHARS = 20_000;
+
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/**
+ * A closed ```` ```mermaid ```` fence (any case, `~~~` too) renders as
+ * `<pre class="pl-mermaid-source"><code class="hljs language-mermaid">`, its
+ * source escaped as text. Every other code block falls through to
+ * marked-highlight's renderer. The class survives Angular's sanitizer.
+ */
+export const mermaidFenceExtension: MarkedExtension = {
+  renderer: {
+    code(token: Tokens.Code): string | false {
+      const lang = /\S*/.exec(token.lang ?? '')?.[0].toLowerCase();
+      if (
+        lang !== 'mermaid' ||
+        token.escaped === true ||
+        token.text.length > MAX_DIAGRAM_CHARS ||
+        !isClosedFence(token.raw)
+      ) {
+        return false;
+      }
+      const source = token.text.replace(/\n$/, '').replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+      return `<pre class="${MERMAID_SOURCE_CLASS}"><code class="hljs language-mermaid">${source}\n</code></pre>`;
+    },
+  },
+};
+
 /**
  * The chat page's marked: GFM, single newlines as `<br>`, code highlighting,
- * and no markup or foreign links from the answer itself. Its own instance, so
- * nothing else that uses marked can change how answers render.
+ * Mermaid blocks marked for drawing, and no markup or foreign links from the
+ * answer itself. Its own instance, so nothing else that uses marked can change
+ * how answers render.
  */
 const chatMarked = new Marked(
   { gfm: true, breaks: true },
   codeHighlightExtension,
   answerMarkupExtension,
+  mermaidFenceExtension,
 );
 
 /**

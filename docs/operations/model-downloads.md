@@ -137,6 +137,7 @@ per line on standard output, and every other message goes to standard error:
 | `bytes`, `total` | Bytes on disk so far, and the file size; `total` is `null` when unknown |
 | `rate`, `eta` | Bytes per second and seconds left during `download`, else `null` |
 | `message` | With `retry`, `restart`, and `failed`: what happened |
+| `code`, `params` | With `failed`, when the cause has a code: why it failed (such as `download_http_error`) and the values it names (#261). The setup wizard says it in the page language; `message` is the English text |
 | `sha256`, `pinned` | With `done` and `present`: the file's hash, and whether a pin confirmed it |
 
 | Phase | When |
@@ -150,6 +151,10 @@ per line on standard output, and every other message goes to standard error:
 | `done` | The file is verified and in place |
 | `present` | The file was already in place and verified; nothing was downloaded |
 | `failed` | The file could not be downloaded or did not match its pin |
+
+A failure that belongs to no file (an unaccepted license, too little disk space, an unusable
+`tools/models.yaml`) is one `{"error": "...", "code": "...", "params": {...}}` line instead.
+`model-pack.py import --progress json` reports a refused pack the same way.
 
 The command exits with 0 when every selected model is in place, 1 when a file failed, and 2
 when a license was not accepted.

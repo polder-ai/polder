@@ -4,8 +4,9 @@
  * and its guards, and NoStoreMiddleware on every route of the controller.
  *
  * From ProjectsModule: ProjectsAgentClient (the agent's /ephemeral routes, behind the projects
- * token), PROJECTS_CONFIG and the upload size cap (PROJECT_MAX_FILE_SIZE_MB). It never imports
- * ThreadsModule. IncognitoService is exported for the capabilities route.
+ * token), PROJECTS_CONFIG, the upload size cap (PROJECT_MAX_FILE_SIZE_MB) and the shared memory
+ * budget of uploads in flight (UploadMemoryInterceptor, #386). It never imports ThreadsModule.
+ * IncognitoService is exported for the capabilities route.
  */
 
 import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';

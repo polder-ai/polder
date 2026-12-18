@@ -6,6 +6,9 @@ Git, or a compiler. On Windows you need no terminal. On macOS you run one comman
 once, before the first start (see [macOS: Gatekeeper and
 quarantine](#macos-gatekeeper-and-quarantine)).
 
+If you have never opened a terminal, follow [Polder without a terminal](no-terminal.md): it
+shows each task by clicking, and says where one pasted line is still needed.
+
 If you want to work on Polder itself, follow the [first-answer tutorial](first-answer.md)
 instead. It uses a Git checkout.
 
@@ -94,12 +97,27 @@ characters.
 
 === "Windows"
 
-    1. Right-click the ZIP and choose **Extract All...**.
-    2. Explorer proposes a new folder named after the ZIP, next to the ZIP. That default path can
-       be too long, especially in `Downloads` or `Documents` under OneDrive. Replace it with a
-       short path, such as a folder named `Polder` directly on your system drive, followed by
-       `\polder-<release>`. Explorer creates the folder.
-    3. Click **Extract**.
+    Extract to `%LOCALAPPDATA%\Programs\Polder\polder-<release>`, a folder of your own: only you
+    (and the administrators) may change what is in it.
+
+    1. In File Explorer, click the address bar, type `%LOCALAPPDATA%\Programs`, and press Enter.
+       If Windows cannot find it, type `%LOCALAPPDATA%` instead, press Enter, and create a folder
+       named `Programs` there. Open it.
+    2. Create a folder named `Polder` and open it. In it, create a folder named
+       `polder-<release>` and open that.
+    3. Click the address bar and copy the path that it shows (Ctrl+C). It ends in
+       `AppData\Local\Programs\Polder\polder-<release>`.
+    4. Right-click the ZIP and choose **Extract All...**. Explorer proposes a new folder named
+       after the ZIP, next to the ZIP. That default path can be too long, especially in
+       `Downloads` or `Documents` under OneDrive. Replace it with the path you copied (Ctrl+V).
+    5. Click **Extract**.
+
+    A folder directly on your system drive, such as `Polder\polder-<release>` there, gives a
+    shorter path, but on most computers every account on the computer may change what is in it.
+    Polder trusts the agent files in its install folder like program code, so another account
+    could change what Polder runs. Use such a folder only when nobody else has an account on the
+    computer; `polder doctor` warns when other accounts can change the install folder or the
+    folders above it.
 
     If you get a security warning later, you can avoid part of it now: before you extract,
     right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
@@ -109,12 +127,12 @@ characters.
     time to extract them. On one Windows 11 machine with real-time endpoint protection, about
     38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
     with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
-    download, run these commands. They use the same short path, on your system drive. Replace
-    `<release>` with the release in the name of your ZIP first:
+    download, run these commands. They use the same folder of your own. Replace `<release>` with
+    the release in the name of your ZIP first:
 
     ```powershell
-    mkdir $env:SystemDrive\Polder\polder-<release>
-    tar -xf .\polder-<release>-windows-x86_64.zip -C $env:SystemDrive\Polder\polder-<release>
+    mkdir "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
+    tar -xf .\polder-<release>-windows-x86_64.zip -C "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
     ```
 
     `tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the
@@ -256,7 +274,8 @@ above, then start Polder again.
     Polder: the window explains the mark, prints the command, and waits for Return.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
-wizard guides you through the rest of the setup, including the models; see
+wizard guides you through the rest of the setup, including the models and the language Polder
+answers in (it proposes the language of your browser); see
 [Setup wizard](operations/setup-wizard.md) for each step.
 
 Polder keeps running in the background after you close the window or the browser tab. It listens
@@ -371,12 +390,31 @@ folder is left in place, and the command names that folder: run the command ther
 first run `.\Polder.cmd shortcut` here to point the shortcut at this folder.
 
 The shortcut points at the install folder it was made from. After you move the folder or update to
-a new one, `Polder.cmd doctor` warns that the shortcut starts Polder from another folder; run
-`.\Polder.cmd shortcut` in the new folder to point it there.
+a new one, start Polder once from the new folder. When the shortcut still starts `Polder.cmd` of a
+folder that is gone or that holds an older Polder release (on a local drive, never a network path),
+the start names that folder in a note. It does not change the shortcut: rewriting a shortcut
+without being asked looks like malware to security software. Choose **Use this folder for the
+shortcut and autostart** in the icon's menu, or run `.\Polder.cmd shortcut` in the new folder, to
+point it there. That menu item can be chosen only in the case above: a newer release takes over,
+an older one does not take back, so two install folders that both still exist do not pull the
+shortcut back and forth. It never adds a shortcut you did not ask for. When
+`.\Polder.cmd doctor` warns that the shortcut starts Polder from another folder, run
+`.\Polder.cmd shortcut` in the folder you want it to start.
 
 ## Windows: the status icon
 
-To see at a glance whether Polder runs, start its icon in the notification area of the taskbar:
+When Polder starts, its icon appears in the notification area of the taskbar, so you see at a
+glance whether Polder runs. It appears every time you start Polder: from `Polder.cmd`, from the
+Start menu, and from `.\Polder.cmd start`, also after a start that takes longer than usual or
+where a service could not start; only a start that ends without Polder running shows no icon.
+Starting Polder again while it runs brings back an icon you quit. To start Polder without the
+icon, run this in the install folder:
+
+```powershell
+.\Polder.cmd start --no-tray
+```
+
+To show the icon without starting Polder, or to bring it back after you quit it:
 
 ```powershell
 .\Polder.cmd tray
@@ -385,13 +423,23 @@ To see at a glance whether Polder runs, start its icon in the notification area 
 The icon is the Polder mark, or the logo an administrator uploaded, with a colored dot: green when
 Polder runs, amber while it starts or stops, red when a service is down or setup is not finished.
 When Polder is stopped, the mark is grey. A newly uploaded logo shows within a minute. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
-the documents, Show the log, Run doctor, and Quit; double-click opens Polder in the browser. Quit
+the documents, Show the log, Run doctor, Collect diagnostics, Start the tray with Windows, Use
+this folder for the shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
 asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
 Polder stops, so you can start it again from there.
 
 The icon starts with Windows only when you choose "Start the tray with Windows" in its menu, or
 run `.\Polder.cmd tray --autostart on`. That adds one value for your user account only;
-`.\Polder.cmd tray --autostart off`, or the same menu item, removes it again.
+`.\Polder.cmd tray --autostart off`, or the same menu item, removes it again. After an update,
+the value still starts the icon of the old folder. The first start from the new folder says so,
+and changes nothing. Choose **Use this folder for the shortcut and autostart** in the icon's menu
+to point the value at the new folder, by the same rule as the shortcut: a newer release takes
+over, an older one does not take back. Neither a start nor that item adds the value when you have
+not chosen it.
+
+One icon runs per user and data folder; a second one ends at once. An icon of an old install folder
+that still runs keeps that place, so quit it before you start a new version (see
+[Update](#update)).
 
 ## macOS: start Polder from Spotlight
 
@@ -446,8 +494,8 @@ it to fit a light or dark menu bar. The shape tells you the state, so you never 
 
 Hold the pointer over the icon, or ask VoiceOver, for the state in words. Click the icon for the
 menu. Its first line, greyed out, also names the state. The items are Open Polder, Start, Stop,
-Index the documents, Show the log, Run doctor, Open at Login, and Quit. Items that do not apply
-are greyed out: you cannot choose Start while Polder runs, or Stop while it is stopped. The
+Index the documents, Show the log, Run doctor, Collect diagnostics, Open at Login, and Quit. Items
+that do not apply are greyed out: you cannot choose Start while Polder runs, or Stop while it is stopped. The
 icon stays when Polder stops,
 so you can start Polder again from the menu.
 
@@ -475,13 +523,17 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 
 ## Update
 
-1. Stop the running Polder: `Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
-   **old** install folder.
+1. Stop the running Polder: `.\Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
+   **old** install folder. Quit the status icon too (its menu's **Quit**), so the new version can
+   show its own.
 2. Optional but wise for a beta: copy your data folder somewhere safe.
 3. Download, verify, and extract the new version into a **new** folder, as above.
 4. On macOS, remove the quarantine mark from the new folder too, after you verified the checksum
    of the new ZIP: see [macOS: Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine).
-5. Start Polder from the new folder.
+5. Start Polder from the new folder. On Windows, when you use the Start menu shortcut or "Start
+   the tray with Windows", this start says that they still start the old folder. Choose "Use this
+   folder for the shortcut and autostart" in the new icon's menu to point them at the new folder.
+   The item can be chosen when the old folder is gone or holds an older release.
 6. When it works, delete the old install folder.
 
 The new version uses the same data folder, so your configuration, models, and indices stay
@@ -490,19 +542,19 @@ Watch the releases page for new versions.
 
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
 `apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not
-download. Without it, Polder starts without its answer model: the start notes that the model is
-missing, and the chat says the local answer model is not available. The setup wizard does not
-offer the download by itself yet ([#422](https://github.com/polder-ai/polder/issues/422)), so:
+download. Until it is there, Polder runs without its answer model, and the setup wizard offers it
+([#422](https://github.com/polder-ai/polder/issues/422)):
 
-1. Stop Polder.
-2. In your data folder (see the table above), delete `state.json`. Polder records the hardware
-   profile there. Your settings, documents folder, index, and chats are kept elsewhere and stay.
-3. Start Polder from the new folder. The setup wizard opens at **Hardware**.
-4. Choose `apple-silicon-32gb`, or the profile the wizard recommends, and install its models in
-   the **Models** step: a download, or an offline model pack
-   ([Model downloads](operations/model-downloads.md)).
+1. Start Polder from the new folder. The start says that the model is missing and which page
+   installs it, such as `http://127.0.0.1:3000/setup`, and opens that page in your browser.
+2. In the **Models** step, install the model of `apple-silicon-32gb`: a download, or an offline
+   model pack ([Model downloads](operations/model-downloads.md)). Files you already have are not
+   downloaded again.
+3. Polder then restarts its services with the new model by itself. Your settings, documents
+   folder, index, and chats stay.
 
-Other profiles keep their models.
+Other profiles keep their models. A question asked before the model is installed gets an answer
+that names the missing model and links to the setup page.
 
 ## Uninstall
 
@@ -556,8 +608,15 @@ quarantine](#macos-gatekeeper-and-quarantine). Then start Polder again. The same
 the command apply. While the install folder still carries the mark, `./Polder.command` and
 `./Polder.command doctor` explain it instead of starting the Python.
 
+**On Windows, answers never cite your documents, and `doctor` says an agent folder "is managed by
+OneDrive or another cloud-sync program".** The install folder is in a folder that OneDrive syncs,
+such as `Desktop` or `Documents`. Windows marks such folders as reparse points, as it marks links,
+and Polder runs agents only from plain folders, so it skips every agent. Stop Polder, move the
+install folder out of the synced folder, for example to a `Polder` folder directly in your user
+folder (`%USERPROFILE%\Polder`), and start it from there.
+
 **The window says "Port ... is taken by ..."** Another program, or an earlier Polder, uses a
-port that Polder needs. If it is an earlier Polder, run `Polder.cmd stop` (Windows) or
+port that Polder needs. If it is an earlier Polder, run `.\Polder.cmd stop` (Windows) or
 `./Polder.command stop` (macOS) and start again. Otherwise close the program the message names.
 
 **Polder says it is still starting.** The first start can take a few minutes. Run `status` to see

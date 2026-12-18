@@ -75,17 +75,34 @@ the internet, allow it once with `Unblock-File .\polder.ps1`, or for one PowerSh
 
 ### Windows status icon
 
-`polder tray` (`Polder.cmd tray` in a bundle) starts `polder_launcher.tray_win32` with the
+`polder start` of a Windows bundle starts the icon too (`--no-tray` skips it), and so does
+`polder tray` (`.\Polder.cmd tray` in a bundle). Either starts `polder_launcher.tray_win32` with the
 windowless `pythonw.exe` when there is one, in its own process outside the caller's console and
 job, so closing the terminal or stopping run-all does not end it. A named mutex per user and
 installation keeps it to one icon. Every few seconds it reads the run file and `GET /status` over
 the control channel, as `polder status` does, and maps the answer to running, starting, stopping,
 stopped, or problem (a service that restarts or stays down, setup mode, or no answer). Its menu runs
-`polder start`, `stop`, `index`, and `doctor` without a window (the doctor's report is written to
-`doctor-report.txt` next to the logs and opened), opens the newest log, and opens the gateway
-address only when it is a loopback address. It opens no port of its own.
+`polder start`, `stop`, `index`, `doctor`, and `diagnostics` without a window (the doctor's
+report is redacted and written to `doctor-report.txt` next to the logs, the diagnostics report to
+`diagnostics-report.txt`, and each is opened; nothing is uploaded), opens the newest log, and
+opens the gateway address only when it is a loopback address. It opens no port of its own.
 `polder tray --autostart on|off` writes or removes the value `Polder tray` under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; nothing writes it without that request.
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. When an existing value starts the tray
+of another Polder install folder, or an existing Start menu shortcut starts its `Polder.cmd`, and
+that folder is gone or its `bundle.json` names an older release than this bundle's (SemVer or PEP
+440; a release that cannot be compared, or a network path, is left alone), `polder start` of a
+bundle prints a note that names the folder. It only reads the shortcut (a pure-Python `.lnk`
+reader) and the value; it rewrites neither, as unrequested rewrites of a shortcut or a Run value
+look like persistence to security software (#453). A Start menu folder redirected to a network
+share (a UNC path in `APPDATA`) is not looked at; a mapped drive letter counts as local, as only
+the text of the path is checked. The tray's menu item "Use this folder for the
+shortcut and autostart" is enabled in exactly that case and re-points both: a newer release takes
+over, an older one does not take back. The tray looks on its polling thread, so opening the menu
+reads nothing. For a bundle on a mapped drive or a share, Windows saves the shortcut's target only
+in network form; `polder shortcut`, its `--remove`, and doctor compare that text with the bundle
+folder and never look it up. The shortcut is written in process through the Shell's
+`IShellLinkW` COM object, without starting another program. Nothing creates either without that
+request.
 
 ### macOS status icon
 
@@ -98,9 +115,9 @@ do, and shows the same five states. The glyph is a monochrome template image tha
 light or dark menu bar; the state shows in its shape (plain: running, hollow ring: starting or
 stopping, disc with an exclamation mark: problem, faded: stopped) and in the tooltip. The menu has
 a greyed state line, then Open Polder, Start, Stop, Index the documents, Show the log, Run doctor,
-Open at Login, and Quit. Start, Stop, and Index run the `polder` commands without a window; Start
+Collect diagnostics, Open at Login, and Quit. Start, Stop, and Index run the `polder` commands without a window; Start
 passes `--no-tray`, because the icon already runs. The log and the doctor's report open in the
-default text editor (`open -t`), never through a symbolic link; the report is owner-only (0600).
+default text editor (`open -t`), never through a symbolic link; the reports are owner-only (0600).
 Service names from the status lose control and format characters before they are shown. It opens no port of its own and posts no notifications. The uploaded
 logo is not used on macOS.
 
@@ -149,7 +166,8 @@ the command to use (Windows). Missing prerequisites (uv, pnpm, the venv, `node_m
 llama.cpp binary, models) are listed once at startup; `--bootstrap` runs `tools/setup.py` first.
 
 An agent starts only when it has a configuration of its own: `agents/<id>/config.yaml`, or the
-environment variable named by `config_env` in `tools/run-all.yaml`. Setup creates
+environment variable named by `config_env` in `tools/run-all.yaml` (see
+[Agents and their manifests](#agents-and-their-manifests)). Setup creates
 `agents/filesystem/config.yaml` from the example. The `confluence` and `jira` agents need
 credentials, so run-all skips them with one notice each until you copy their
 `config.example.yaml` to `config.yaml` and edit it.
@@ -246,7 +264,7 @@ service with an API key:
 - Without the key llama-server answers only `/health` and `/v1/health`; every other route,
   `/v1/models` and `/props` included, answers 401.
 - run-all also passes `--no-slots` (no `/slots` endpoint, which shows the prompts in progress),
-  `--no-webui`, and `--no-cors-credentials` (llama-server then no longer reflects a page's
+  `--no-ui`, and `--no-cors-credentials` (llama-server then no longer reflects a page's
   `Origin`), before `extra_args`, so the opposite flag in `extra_args` turns each back on.
 - A key of your own: `--api-key-file <path>` in `extra_args` adds the keys in that file, and
   llama-server accepts them as well as run-all's key. `--api-key <key>` does the same, but puts
@@ -288,7 +306,8 @@ the environment as `POLDER_FILESYSTEM_PROJECTS_TOKEN` to the services with `proj
 (in the shipped inventory `filesystem-agent` and the gateway, `api`), never logged, and not in the
 run file or in `--list`. run-all drops an inherited value and does not take it from `.env`.
 Without a valid token the agent still starts, logs one warning, and answers every `/projects`
-route 503. The gateway sends the token only to a loopback `agents.filesystem.endpoint`. Without
+route 503. The gateway sends the token only to a loopback endpoint of the agent that declares projects
+(`agents.<id>.endpoint`; `agents.<id>.enabled: false` turns an agent off). Without
 a token the web app hides projects and the gateway answers 503 where it would call the agent.
 A token the agent refuses (the two did not start from the same run) also hides them in the web
 app; the gateway logs one warning and answers other calls 502. To run the agent and the
@@ -304,7 +323,7 @@ Each entry under `services:` has a `type`, which selects one handler in `SERVICE
 |---|---|---|
 | `uv` | `uv run --no-sync <command> <args>` | `command`, `args` |
 | `pnpm` | `pnpm --filter <filter> run <script>` | `filter` (empty = root script), `script` |
-| `llama-server` | `llama-server --model … --host 127.0.0.1 --port … --no-slots --no-webui --no-cors-credentials` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
+| `llama-server` | `llama-server --model … --host 127.0.0.1 --port … --no-slots --no-ui --no-cors-credentials` | `model`, `port`, `ctx_size`, `from_profile`, `extra_args` |
 | `ollama` | `ollama <args>` | `args` (default `serve`) |
 | `caddy` | `caddy run --config <caddyfile>` | `caddyfile` |
 | `command` | an explicit argv | `argv` |
@@ -396,8 +415,58 @@ places and the name the `find-packs` job looks for (see
 [Setup jobs configuration](#setup-jobs-configuration)).
 
 An invalid value stops run-all before anything starts. Adding a type means adding one
-`ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`. Discovering agents from
-their manifests instead of this static list is planned for a later release.
+`ServiceType` (resolve, describe, prerequisites) to `SERVICE_TYPES`.
+
+### Agents and their manifests
+
+Each agent has a manifest, `agents/<id>/agent.yaml` (see
+[ADR 0025](../adr/0025-agent-contract-v1-and-registry.md)). run-all reads the manifests too:
+
+- `agent: <id>` ties a service to its agent. The manifest fills in `type` (`uv`), `command` (the
+  console script whose target is the manifest's `entrypoints.server`; see below), `port`,
+  `requires_config` (`agents/<id>/config.yaml`), and `config_env` (only `POLDER_<ID>_CONFIG`)
+  where the entry does not set them. The shipped `filesystem-agent`, `confluence-agent`, and
+  `jira-agent` entries have `agent:` and still set those keys themselves, because other tools read
+  them from the file; a test keeps them equal to the manifests.
+- When the gateway would skip the agent's folder or manifest, run-all does not start the service
+  and logs the reason. For an agent that is not built in these are all of the gateway's rules: a
+  supported `contract` major, `capabilities` with `search`, a valid `port`, a boolean
+  `default_enabled`, an `auth.token_env` in the agent's own namespace, and a `display_name` that
+  is not a built-in source's and that no agent before it in registry order has (ignoring case).
+  A folder whose reparse point cannot be read is skipped too. The log line reads, for example `jira-agent skipped: agents/jira: id must equal the directory
+  name "jira"`. `polder status` and `polder doctor` show the same reason. On Windows that includes
+  an installation in a folder that OneDrive or another cloud-sync program manages: such a folder
+  is a reparse point, like a link, and the gateway reads agents only from plain folders. The
+  message says to move the Polder folder out of the synced folder.
+- An agent that is not one of the built-in three and has no entry of its own gets one from its
+  manifest, named `<id>-agent`, with `restart: on-failure` and `HF_HUB_OFFLINE=1`. It starts only
+  when `polder.yaml` sets `agents.<id>.enabled: true` (or `POLDER_AGENTS_<ID>_ENABLED=true`, with
+  the hyphens of the id as underscores), the rule the gateway applies: the manifest's
+  `default_enabled` does not count for it. Until then `--list` shows it as not enabled and run-all
+  logs one line that says how to enable it. When `polder.yaml` cannot be read, every such agent
+  stays off, whatever `POLDER_AGENTS_<ID>_ENABLED` says, and a value of only spaces counts as
+  off. Like a built-in agent, it starts only once it has a configuration of its own. It is placed
+  before the gateway in the stop order. It does not start when its port is the port of another
+  service, or when the installation's `agents/` folder lies inside the data directory.
+- Its command is looked up only in the Python that will run it: the workspace venv (`.venv`) in a
+  checkout, the bundled Python in a bundle. Exactly one installed console script may run the
+  manifest's `entrypoints.server`, no other package may provide a script of the same name, and
+  the name must be a plain file name. In a checkout run-all starts that script by its absolute
+  path (`.venv/bin/<name>`, `.venv\Scripts\<name>.exe` on Windows), not with `uv run`; in a
+  bundle the runner checks that the script still runs that target
+  (`python -m polder_sdk.bundle run --target <module:function> <name>`). The built-in agents
+  start as before.
+- Such an agent gets a reduced environment: the operating system's basics (`PATH`, `SYSTEMROOT`,
+  `HOME` or `USERPROFILE`, `TEMP`, `TMP`, `TMPDIR`, the locale variables, and a few more Windows
+  needs), `POLDER_DATA_DIR`, `POLDER_PROFILE`, `POLDER_ROOT`, `HF_HUB_OFFLINE`, `NO_PROXY`, the
+  variables of its own namespace `POLDER_<ID>_*` (its configuration and the token its manifest
+  names), and the service's `env:`. A variable of a built-in agent's namespace or of the platform
+  (its tokens and settings) is never passed, even when the agent's id would put it in its
+  namespace. It gets no llama-server API key: ADR 0025 does not let third-party agents use
+  inference. It may not set `document_tools_token` or `projects_token`.
+- run-all sets `POLDER_ROOT` to its own installation when it is unset, so the gateway discovers
+  the agents whose manifests run-all applied, and refuses to start when `POLDER_ROOT` names
+  another installation.
 
 ### Command-line options
 
@@ -536,8 +605,8 @@ mentions an error does not count, and neither does a line that starts with white
 frame, an echoed input), except Node's `[cause]: Error:`. The line is cut to 1000 characters and
 redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths become
 `<repo>`, `<data>`, and `~`, and secrets, including this run's llama-server key, control
-token, and document-tools token, become `<redacted>`. A line that may carry a question, an answer, input, or document text
-is withheld, and the stored line is at most 500 characters. A restart keeps it, with
+token, and document-tools token, become `<redacted>`. A line that may carry a question, an answer, input, or document text,
+or that names a document file (`.pdf`, `.docx`, and the like), is withheld, and the stored line is at most 500 characters. A restart keeps it, with
 `last_error_from_previous_start: true`, until the new process prints an error line of its own or
 the service answers. A line that an earlier process of the service prints later never counts.
 `up_s` is the number of seconds since the service last started (`null` before its first start).
@@ -622,7 +691,19 @@ A job answers `{"id", "kind", "state", "progress", "result", "error", "started_a
 "ended_at"}`, with `state` one of `running`, `succeeded`, `failed`, or `cancelled`. `progress`
 holds the step (`step`, `step_index`, `steps`) and the fields of the last
 `--progress json` event of `download-models.py` or `model-pack.py` (`model`, `file`, `phase`,
-`bytes`, `total`, `rate`, `eta`). `POST /jobs/<id>/cancel` ends the job's step and waits up to 5
+`bytes`, `total`, `rate`, `eta`). A failed job whose cause has a code also carries `error_code`
+and `error_params` (#261): the code names the reason, such as `folder_missing` or
+`libreoffice_unconfined`, and the values are the ones it names (the path that was typed, a number
+of seconds), so the setup wizard can say it in the page language. `error` stays the English text,
+which the wizard shows for a code it does not know. A step reports such a cause as `{"error",
+"code", "params"}`; the codes are listed in `apps/web/src/app/pages/setup/setup-texts.ts`, and
+`tools/tests/test_setup_text_codes.py` keeps them, the sources, and the translations in step. A
+folder job's warnings come with codes the same way, in `warning_details`. The codes cover the
+tools a job runs too: a `failed` progress event of `download-models.py` or `model-pack.py` carries
+`code` and `params`, and so do the `{"error"}` lines of the computer test and the Start menu
+shortcut. A request run-all refuses with 400 names its reason the same way (`code` and `params`
+next to `error`), which the gateway passes on as `reasonCode` and `reasonParams`.
+`POST /jobs/<id>/cancel` ends the job's step and waits up to 5
 seconds: 200 with the final job, 202 when it is still ending, 409 when the job had already
 finished. A stop cancels a running job and waits up to 15 seconds.
 
@@ -742,9 +823,12 @@ How a service is asked, per OS and mode:
 | Linux, macOS | `SIGTERM` to the service's own process group (uv and its Python, pnpm and its node) | `SIGTERM` to the service, which uv and pnpm pass on |
 | Windows | `CTRL_BREAK` to the service's own process group, in run-all's hidden console | Ctrl+C to the whole console, exactly like pressing it, then the Ctrl+C path above |
 
-A process that a service moves into a process group of its own can survive a normal `polder stop`
-while run-all is alive; that is a known limitation. After a crash, the session lets
-[the cleanup](#leftover-processes) reach it.
+A process that a service moves into a process group of its own is not reached by the signal to the
+service's group, so it has to end itself. The file-share agent's project and incognito ingest
+jobs do: each checks about ten times a second whether the agent that started it is still its
+parent, and once it is not, it ends its parse processes and their LibreOffice conversions, then
+itself. `polder stop` can therefore return while such a job still runs for up to about a second.
+After a crash, the session lets [the cleanup](#leftover-processes) reach these processes too.
 
 uvicorn treats `SIGTERM` and `CTRL_BREAK` like Ctrl+C. `SIGTERM` sent to run-all itself (for
 example by `kill` or launchd) runs the same protocol, and so does the exit of the process named by

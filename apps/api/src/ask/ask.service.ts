@@ -17,6 +17,8 @@
  *      web app can show its own text)
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
+ *   5a. append the cut-off note when fusion reports the answer as cut off
+ *      (`finishReason: 'length'`, #447), then the coverage note, to the text
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
@@ -31,6 +33,7 @@ import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/sh
 
 import {
   answerText,
+  cutOffText,
   DEFAULT_LANGUAGE,
   isAnswerText,
   GATEWAY_LANGUAGE,
@@ -39,13 +42,20 @@ import {
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
+import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FusionService } from '../fusion/fusion.service';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
 
-import { projectCoverageNote, projectSearch, rerankTopK } from './project-retrieval';
+import {
+  projectCoverageNote,
+  projectSearch,
+  rerankTopK,
+  snippetsRead,
+  sourcesCoverageNote,
+} from './project-retrieval';
 
 export const NO_RESULTS_ANSWER_CODE: AnswerCode = 'no_results';
 export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
@@ -84,7 +94,7 @@ export class AskService {
       if (req.threadId) {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
-        threadSummary = await this.threads.buildThreadSummary(threadId);
+        threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
       } else {
         const thread = await this.threads.create(
           ctx.userId,
@@ -159,21 +169,34 @@ export class AskService {
     });
     const fusionInputSnippets = rerankOutcome.snippets;
 
+    // A project question about its documents as a whole skips fusion's relevance gate (#455);
+    // never All sources. FusionService sends the field only when true.
+    const inventory = req.projectId !== undefined && isInventoryQuestion(req.question);
     const { response: fusionRes, fusionLatencyMs } = await this.fusion.synthesize(
       req.question,
       fusionInputSnippets,
       requestId,
       threadSummary,
+      inventory,
     );
 
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
-    // A project answer that used fewer documents than the project holds says so (#318).
+    // What the model read: fusion leaves the lowest-ranked snippets out when its context budget
+    // cannot give each a useful excerpt (#381). The note, the sources and the thread use those.
+    const read = snippetsRead(fusionInputSnippets, fusionRes.droppedSnippetIds);
+    // A project answer that used fewer documents than the project holds says so (#318), and an
+    // answer from All sources that rerank or fusion left documents out of (#418).
+    // An answer the model stopped at fusion's maxTokens says so first, next to its broken last
+    // line (#447).
     const language = readSetting(this.language);
-    const note = isAnswerText(fusionRes.answer, language)
-      ? await projectCoverageNote(this.projects, req.projectId, fusionInputSnippets, language)
-      : undefined;
-    if (note !== undefined) fusionRes.answer += note;
+    if (isAnswerText(fusionRes.answer, language)) {
+      const note =
+        (await projectCoverageNote(this.projects, req.projectId, read, language)) ??
+        sourcesCoverageNote(req.projectId, fan.snippets, read, language);
+      if (fusionRes.finishReason === 'length') fusionRes.answer += cutOffText(language);
+      if (note !== undefined) fusionRes.answer += note;
+    }
 
     if (threadId) {
       const assistantThreadId = threadId;
@@ -187,14 +210,14 @@ export class AskService {
           uncited,
         });
       await (this.projects && ctx.userId
-        ? this.projects.persistLiveSnippets(ctx.userId, fusionInputSnippets, persist)
-        : persist(fusionInputSnippets));
+        ? this.projects.persistLiveSnippets(ctx.userId, read, persist)
+        : persist(read));
     }
 
     const res = this.assemble(
       fusionRes.answer,
       fusionRes.citations ?? [],
-      fusionInputSnippets,
+      read,
       fan.latencies,
       fan.errors,
       fusionLatencyMs,

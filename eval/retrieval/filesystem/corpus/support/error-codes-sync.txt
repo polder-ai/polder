@@ -1,0 +1,9 @@
+Rotawick error codes: calendar sync
+
+These codes appear in the sync log of a workspace and in the e-mail that Rotawick sends when a sync
+fails.
+
+RW-5203  The calendar sync token expired. The user reconnects the calendar under Profile, Calendar.
+RW-5230  The external calendar refused the event because it is larger than its size limit. Remove
+         attachments from the shift notes.
+RW-5288  Too many sync requests in one minute. Rotawick retries on its own after five minutes.

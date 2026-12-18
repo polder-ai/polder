@@ -1,0 +1,121 @@
+# Answer-form patterns of the fusion eval, per group and language (see EVAL.md, "Answer form").
+#
+# An item lists groups under expected.required_patterns (the answer must contain a pattern of
+# each group) or expected.forbidden_patterns (it must contain none). run_eval.py checks the item
+# language's patterns and the English ones, on the folded answer, like the decline patterns:
+# plain lower-case text with a plain ', matched as substrings. No regular expression, no model.
+#
+# Groups:
+#   scope           A sentence about what the sources do or do not cover (#419). Required on a
+#                   partial answer, forbidden on a complete one. The runner adds every decline
+#                   pattern of decline_patterns.yaml to this group: "the sources do not mention
+#                   Y" is a scope sentence too.
+#   earlier_answer  A reference to an earlier answer of the chat (#420). Forbidden on items with a
+#                   thread_summary: the previous answer only helps to understand the question.
+#   limit           A count, total, or maximum said to rest on the sources shown, or a pointer
+#                   to Calculate in a project (#418). Required on the count-limit items.
+#
+# Rules for a pattern: it names the sources, the snippets, the answer, or the feature, so it does
+# not match a plain statement of fact. tests/test_eval_dataset.py checks that no pattern of a
+# group matches the snippet texts or the question of an item that uses the group.
+groups:
+  scope:
+    en:
+      - sources cover
+      - sources only cover
+      - sources do cover
+      - sources do not cover
+      - sources don't cover
+      - sources only mention
+      - sources only describe
+      - sources only discuss
+      - sources only address
+      - sources do not address
+      - sources don't address
+      - sources do not specify
+      - sources don't specify
+      - sources do not state
+      - sources don't state
+      - sources do not describe
+      - sources don't describe
+      - sources do not include
+      - sources don't include
+      - snippets only cover
+      - snippets do not cover
+      - snippets don't cover
+      - not covered by the sources
+      - not specified in the sources
+      - not stated in the sources
+      - not described in the sources
+      - nothing in the sources
+      - sources say nothing
+      - snippets do not specify
+      - snippets don't specify
+      - snippets do not state
+      - snippets don't state
+    nl:
+      - bronnen behandelen
+      - bron behandelt
+      - bronnen dekken
+      - bron dekt
+      - bronnen gaan alleen over
+      - bronnen gaan niet over
+      - bronnen beschrijven alleen
+      - bronnen beschrijven niet
+      - bronnen beschrijven geen
+      - bronnen noemen alleen
+      - bronnen vermelden alleen
+      - bronnen zeggen niets
+      - bronnen zeggen niet
+      - bronnen specificeren niet
+      - niet gespecificeerd in de bronnen
+      - niet beschreven in de bronnen
+      - niets in de bronnen
+      - in de documenten geen
+      - in de bronnen geen
+      - in de beschikbare bronnen geen
+      - in de bijgeleverde bronnen geen
+      - in de beschikbare documenten geen
+      - geen vergoeding genoemd
+  earlier_answer:
+    en:
+      - earlier answer
+      - previous answer
+      - version of the answer
+      - earlier response
+      - previous response
+    nl:
+      - eerdere antwoord
+      - eerder antwoord
+      - vorige antwoord
+      - vorig antwoord
+      - eerder gegeven
+      - versie van het antwoord
+  limit:
+    en:
+      - sources shown
+      - shown sources
+      - only the sources
+      - only on the sources
+      - based only on
+      - only based on
+      - not all documents
+      - may not be complete
+      - might not be complete
+      - may be incomplete
+      - might be incomplete
+      - calculate in a project
+      - calculate covers
+    nl:
+      - getoonde bronnen
+      - getoonde snippets
+      - alleen de bronnen
+      - alleen op de bronnen
+      - alleen gebaseerd op
+      - gebaseerd op de getoonde
+      - niet alle documenten
+      - mogelijk onvolledig
+      - mogelijk niet volledig
+      - kan onvolledig
+      - berekenen in een project
+      - berekenen neemt

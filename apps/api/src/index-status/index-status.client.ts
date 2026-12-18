@@ -1,10 +1,11 @@
 /**
- * Client of the filesystem agent's loopback `GET /status` (issue #225), for the index status.
- * The base URL is `agents.filesystem.endpoint`, as for search (gateway/filesystem.client.ts).
- * The route takes no credential, so none is sent; redirects are refused (`redirect: 'error'`).
+ * Client of an agent's loopback `GET /v1/status` (issue #225; contract v1, ADR 0025), for the
+ * index status. The agent is the one enabled agent that declares the `index-status` capability
+ * (index-status.module.ts); the base URL is its `agents.<id>.endpoint`. The route takes no
+ * credential, so none is sent; redirects are refused (`redirect: 'error'`).
  *
- * The timeout is `agents.filesystem.timeoutMs`, capped at STATUS_TIMEOUT_CAP_MS: that setting
- * is sized for a search, and the web app polls this route every two seconds.
+ * The timeout is that agent's `timeoutMs`, capped at STATUS_TIMEOUT_CAP_MS: that setting is
+ * sized for a search, and the web app polls this route every two seconds.
  *
  * Returns the parsed JSON body as `unknown`; IndexStatusService checks its shape. Errors:
  *   - connection refused, timeout, abort, or HTTP 503: IndexAgentUnavailableError;
@@ -17,11 +18,14 @@ import { Inject, Injectable } from '@nestjs/common';
 import { withRequestId } from '../common/request-context';
 import type { AgentEndpointConfig } from '../config/configuration';
 
-/** DI token: `agents.filesystem` (AgentEndpointConfig). */
+/**
+ * DI token: the agent with the `index-status` capability (AgentEndpointConfig), or null when no
+ * enabled agent, or more than one, declares it.
+ */
 export const INDEX_STATUS_AGENT_CONFIG = Symbol('INDEX_STATUS_AGENT_CONFIG');
 
 /**
- * Longest wait for `GET /status`, as for the projects status (projects.client.ts): a poll must
+ * Longest wait for `GET /v1/status`, as for the projects status (projects.client.ts): a poll must
  * not wait out a search-sized timeout.
  */
 export const STATUS_TIMEOUT_CAP_MS = 5_000;
@@ -61,16 +65,20 @@ async function discard(res: Response): Promise<void> {
 
 @Injectable()
 export class IndexStatusClient {
-  constructor(@Inject(INDEX_STATUS_AGENT_CONFIG) private readonly agent: AgentEndpointConfig) {}
+  constructor(
+    @Inject(INDEX_STATUS_AGENT_CONFIG) private readonly config: AgentEndpointConfig | null,
+  ) {}
 
-  /** `GET /status`: the parsed JSON body. */
+  /** `GET /v1/status`: the parsed JSON body. */
   async status(options: { requestId?: string } = {}): Promise<unknown> {
+    if (this.config === null) throw new IndexAgentUnavailableError('not enabled');
+    const agent = this.config;
     let res: Response;
     try {
-      res = await fetch(`${this.agent.endpoint}/status`, {
+      res = await fetch(`${agent.endpoint}/v1/status`, {
         method: 'GET',
         headers: withRequestId({ accept: 'application/json' }, options.requestId),
-        signal: AbortSignal.timeout(Math.min(this.agent.timeoutMs, STATUS_TIMEOUT_CAP_MS)),
+        signal: AbortSignal.timeout(Math.min(agent.timeoutMs, STATUS_TIMEOUT_CAP_MS)),
         redirect: 'error',
       });
     } catch (err) {

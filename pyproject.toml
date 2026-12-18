@@ -25,8 +25,17 @@ dev = [
 package = false
 
 [tool.uv.workspace]
-# New agents and services are added here as workspace members.
-members = ["packages/sdk", "packages/launcher", "agents/*", "services/*"]
+# Agents are listed one by one: a folder in agents/ with only an agent.yaml (a third-party agent
+# installed elsewhere) is not a Python package, and a glob would make every uv command fail on it.
+# tools/tests/test_workspace_members.py checks this list against the agents/ folders.
+members = [
+  "packages/sdk",
+  "packages/launcher",
+  "agents/confluence",
+  "agents/filesystem",
+  "agents/jira",
+  "services/*",
+]
 
 [tool.uv.sources]
 polder-sdk = { workspace = true }
@@ -61,6 +70,9 @@ files = [
   "tools/control_channel.py",
   "tools/setup_jobs.py",
   "tools/diagnostics.py",
+  "tools/eval_build_exports.py",
+  "tools/eval_metrics.py",
+  "tools/eval_retrieval.py",
   "tools/llama_install.py",
   "tools/model_pin.py",
   "tools/sync-labels.py",

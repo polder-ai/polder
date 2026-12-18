@@ -61,6 +61,25 @@ def test_healthz_reports_model_loaded(client_with_model: TestClient) -> None:
     assert body["modelLoaded"] is True
 
 
+def test_healthz_reports_sampling_settings(
+    client_with_model: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/healthz carries the service's own seed and temperature (#448)."""
+    settings = fusion_app.state.settings
+    assert settings is not None
+    monkeypatch.setattr(settings, "seed", 42)
+    monkeypatch.setattr(settings, "temperature", 0.3)
+    body = client_with_model.get("/healthz").json()
+    assert body["seed"] == 42
+    assert body["temperature"] == 0.3
+
+
+def test_healthz_reports_no_seed_when_unset(client_with_model: TestClient) -> None:
+    body = client_with_model.get("/healthz").json()
+    assert body["seed"] is None
+    assert isinstance(body["temperature"], float)
+
+
 def test_healthz_reports_degraded_without_model(client_without_model: TestClient) -> None:
     resp = client_without_model.get("/healthz")
     assert resp.status_code == 200
@@ -298,7 +317,10 @@ def test_many_snippets_share_the_context_budget_in_the_rendered_prompt(
     make_client: Callable[..., TestClient],
     stub_cls: type[Any],
 ) -> None:
-    """#318: 13 snippets of 3000 words each reach the model within contextBudgetTokens."""
+    """#318: 13 snippets of 3000 words each reach the model within contextBudgetTokens.
+
+    Without an excerpt floor (#381 turned off with 1), so all 13 share the budget.
+    """
     seen: list[list[dict[str, str]]] = []
 
     async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
@@ -310,7 +332,12 @@ def test_many_snippets_share_the_context_budget_in_the_rendered_prompt(
         snippet["text"] = " ".join(["word"] * 3000)
     payload["threadSummary"] = "Q: earlier\nA: " + "x" * 3000
     monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
-    with make_client(stub_cls(), inference_mode="chat", context_budget_tokens="5000") as client:
+    with make_client(
+        stub_cls(),
+        inference_mode="chat",
+        context_budget_tokens="5000",
+        min_token_budget_per_source="1",
+    ) as client:
         assert client.post("/synthesize", json=payload).status_code == 200
     user = seen[0][1]["content"]
     assert user.count("<snippet id=") == 13
@@ -339,3 +366,28 @@ def test_a_long_previous_answer_cannot_starve_the_snippets(
     user = seen[0][1]["content"]
     # Half of 5000 tokens shared by 5 snippets: about 500 tokens (1500 characters) each, not 3.
     assert user.count("word") >= 5 * 250
+
+
+@pytest.mark.parametrize("thread_summary", [None, "Previous question: Q?\nPrevious answer: A."])
+def test_the_previous_answer_rule_follows_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    thread_summary: str | None,
+) -> None:
+    """#446: the system prompt has the rule on <previous_answer> only when the request sends one."""
+    seen: list[list[dict[str, str]]] = []
+
+    async def _capture(_client: Any, messages: list[dict[str, str]], **_k: Any) -> str:
+        seen.append(messages)
+        return "According to [wiki-1] this holds."
+
+    payload = _payload(["wiki-1"])
+    if thread_summary is not None:
+        payload["threadSummary"] = thread_summary
+    monkeypatch.setattr(fusion_app.llm_mod, "generate_chat", _capture)
+    with make_client(stub_cls(), inference_mode="chat") as client:
+        assert client.post("/synthesize", json=payload).status_code == 200
+    system, user = seen[0]
+    assert ("<previous_answer>" in system["content"]) is (thread_summary is not None)
+    assert ("<previous_answer>" in user["content"]) is (thread_summary is not None)

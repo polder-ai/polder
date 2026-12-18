@@ -57,8 +57,8 @@
 ### Question flow (today)
 
 1. The web app posts to `/api/chat/stream`. The gateway checks the session and the caller's role.
-2. The gateway calls `POST /search` on every agent the role allows, in parallel, with a timeout
-   per agent (`agents.<id>.timeoutMs`, `topK` per agent).
+2. The gateway calls `POST /v1/search` on every enabled agent the role allows, in parallel, with a
+   timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent).
 3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
 4. The top hits go to fusion `POST /synthesize/stream`. Fusion escapes every snippet, the
    question, and the previous answer before they reach the prompt, streams tokens from the
@@ -90,9 +90,13 @@ a project in the composer, the answer draws only on that project's documents, wi
 ## Agents and the agent contract
 
 **Today.** Each agent ships an `agent.yaml` manifest (id, port, entry points, config file and
-environment variable). The maintenance tools in `tools/` discover agents from these manifests.
-The gateway, however, still has one hand-written client per agent and a fixed list of sources
-(`AGENT_SOURCES` in `packages/shared-types`), and the agents' HTTP APIs differ:
+environment variable, contract version, capabilities). The maintenance tools in `tools/` and the
+gateway discover agents from these manifests, and the gateway queries every agent through one
+client over the `/v1` routes (`POST /v1/search`, `GET /v1/media/{id}`, `GET /v1/status`). The
+sources are the enabled agents of that registry, not a fixed list: an agent with a valid manifest
+and `agents.<id>.enabled: true` in `polder.yaml` is queried, granted by roles, and named by its
+manifest's display name (ADR 0025 step 4b). The agents' older routes, which they keep for one more
+release, differ:
 
 | Endpoint | filesystem | confluence | jira |
 |---|---|---|---|
@@ -105,20 +109,26 @@ The gateway, however, still has one hand-written client per agent and a fixed li
 | `/projects/...` (private documents) | ✓ (bearer token; gateway only) | — | — |
 | `GET /` (status page) | ✓ | ✓ | ✓ |
 
-Adding an agent today therefore touches the gateway, shared types, web app, and tooling. The
-[contributing guide](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)
+Adding an agent that is not built in needs only its folder under `agents/` (plus its line in the
+uv workspace) and `agents.<id>.enabled: true` in `polder.yaml`; the gateway, shared types, and web
+app stay as they are. The [contributing guide](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)
 lists every place.
 
-**Target (draft).** An agent is only a directory under `agents/`:
+**Target (proposed in [ADR 0025](../adr/0025-agent-contract-v1-and-registry.md)).** An agent is
+only a directory under `agents/`:
 
 - The manifest is the single source of truth. The gateway, the supervisor, and setup discover
-  agents from it, so no list needs editing.
-- Every agent serves the same versioned API: `POST /v1/search`, `POST /v1/ask`, `GET /healthz`,
-  `GET /v1/media/{sha256}`, and `POST /v1/admin/{run,rebuild-index}`, described in OpenAPI and
-  checked by a shared contract test suite.
+  agents from it, so no list needs editing apart from the agent's line in the uv workspace.
+- Every agent serves the same versioned API: `GET /healthz` and `POST /v1/search`, and per
+  declared capability `POST /v1/ask`, `GET /v1/media/{sha256}`, `GET /v1/status`, and
+  `POST /v1/admin/{run,rebuild-index}`. The contract is
+  [`docs/contracts/agent-api.openapi.yaml`](../contracts/agent-api.openapi.yaml), checked by a
+  shared contract test suite. Every hit carries a common `Document` (id, title, source URL, path,
+  author, timestamps, access list); the SDK (`polder_sdk.document`) and the shared types
+  (`AgentDocument`) mirror it.
 - The SDK provides the ingestion pipeline, chunking, embedding, shard storage, routing, synthesis,
-  and the HTTP server. An agent supplies `Source.scan()`, `Parser.extract()` returning a
-  `Document(doc_key, shard_key, title, text, metadata, images, updated)`, and `Linker.url(hit)`.
+  and the HTTP server. An agent supplies `Source.scan()`, `Parser.extract()` returning the text,
+  images, and shard of a document with its `Document` metadata, and `Linker.url(hit)`.
   Today this code is largely duplicated across the three agents.
 
 ## System profiles (today)

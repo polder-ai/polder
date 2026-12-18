@@ -4,8 +4,13 @@
  * documents feature, then ownership, all before multer buffers an upload), the status codes,
  * the multipart limits, UTF-8 file names, multer's 413 carrying a code, and multer's size cap
  * following the runtime setting `projects.maxFileSizeMb` (#307), and the routes of a chat's
- * project (#413): found or created, hidden from the list, matched before the `:pid` routes.
+ * project (#413): found or created, hidden from the list, matched before the `:pid` routes,
+ * and the memory budget of uploads in flight (#386): 503 `upload_busy`, 411, 413 before the
+ * body, and the reservation released after every outcome, an abort included.
  */
+
+import { type ClientRequest, request as httpRequest, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 import {
   type ArgumentsHost,
@@ -46,6 +51,7 @@ import {
 } from './projects.guards';
 import { ProjectsService } from './projects.service';
 import { syntheticFile } from './projects.test-utils';
+import { UploadMemoryBudget, UploadMemoryInterceptor } from './upload-budget';
 
 const FINANCE = 'Team_Finance';
 
@@ -78,6 +84,8 @@ describe('/api/projects over HTTP', () => {
   };
   let svc: ProjectsService;
   let threads: ThreadsService;
+  /** The memory budget of uploads in flight (#386), shared by every upload of the app. */
+  let budget: UploadMemoryBudget;
   /** The runtime setting `projects.maxFileSizeMb` as the service reads it, per upload. */
   let maxFileSizeMb: number;
 
@@ -135,6 +143,10 @@ describe('/api/projects over HTTP', () => {
       threads,
       () => maxFileSizeMb,
     );
+    budget = new UploadMemoryBudget({
+      maxUploadMemoryMb: over.maxUploadMemoryMb,
+      uploadTimeoutMs: over.uploadTimeoutMs,
+    });
     const moduleRef = await Test.createTestingModule({
       controllers: [ProjectsController],
       providers: [
@@ -142,6 +154,8 @@ describe('/api/projects over HTTP', () => {
         ProjectsEnabledGuard,
         ProjectOwnerGuard,
         ProjectUploadLimitInterceptor,
+        { provide: UploadMemoryBudget, useValue: budget },
+        UploadMemoryInterceptor,
         { provide: AccessPolicyService, useValue: h.policy },
       ],
     }).compile();
@@ -503,6 +517,236 @@ describe('/api/projects over HTTP', () => {
         .attach('file', syntheticFile('pdf'), 'a.pdf');
       expect(res.status).toBe(503);
       expect(res.body.code).toBe('project_agent_unavailable');
+    });
+  });
+
+  describe('the memory budget of uploads in flight (#386)', () => {
+    /** About 10 KiB: room for small synthetic files, not for a 20 KiB one next to them. */
+    beforeEach(() => boot({ maxUploadMemoryMb: 0.01 }));
+
+    /** Waits until `check` holds, polling the event loop. */
+    async function until(check: () => boolean): Promise<void> {
+      for (let i = 0; i < 500 && !check(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      }
+      expect(check()).toBe(true);
+    }
+
+    /** The app's server, listening on an ephemeral loopback port for raw requests. */
+    async function listening(): Promise<AddressInfo> {
+      const server = app.getHttpServer() as Server;
+      if (!server.listening) {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      }
+      return server.address() as AddressInfo;
+    }
+
+    /** A raw POST to `path` with `headers`; the caller writes the body (or not). */
+    async function raw(
+      path: string,
+      headers: Record<string, string | number>,
+    ): Promise<{ req: ClientRequest; response: Promise<{ status: number; body: string }> }> {
+      const { port } = await listening();
+      const req = httpRequest({ host: '127.0.0.1', port, method: 'POST', path, headers });
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        req.on('response', (res) => {
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => (body += chunk));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+        });
+        req.on('error', reject);
+      });
+      return { req, response };
+    }
+
+    it('an upload that does not fit waits for none: 503 upload_busy before multer reads it', async () => {
+      const pid = await createProject();
+      const url = `/api/projects/${pid}/documents`;
+      const upload = jest.spyOn(svc, 'upload');
+      let unblock: () => void = () => undefined;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      const store = agent.putDocument.getMockImplementation();
+      agent.putDocument.mockImplementationOnce(async (...args: unknown[]) => {
+        await blocked;
+        return store?.(...args);
+      });
+
+      const first = http().post(url).attach('file', syntheticFile('pdf', 1), 'a.pdf');
+      const firstDone = first.then((res) => res);
+      await until(() => agent.putDocument.mock.calls.length === 1);
+      expect(budget.uploadsInFlight).toBe(1);
+
+      const big = Buffer.alloc(20 * 1024, 0x41);
+      try {
+        const busy = await http().post(url).attach('file', big, 'b.txt');
+        expect(busy.status).toBe(503);
+        expect(busy.body).toMatchObject({ statusCode: 503, code: 'upload_busy' });
+        expect(upload).toHaveBeenCalledTimes(1);
+      } finally {
+        unblock();
+      }
+      expect((await firstDone).status).toBe(202);
+      expect(budget.bytesInFlight).toBe(0);
+      expect(budget.uploadsInFlight).toBe(0);
+      // On its own, an upload larger than the whole budget is admitted.
+      expect((await http().post(url).attach('file', big, 'b.txt')).status).toBe(202);
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+
+    it('every refusal releases its reservation: multer 413, 415, a failing agent', async () => {
+      const pid = await createProject();
+      const url = `/api/projects/${pid}/documents`;
+      const reserve = jest.spyOn(budget, 'tryReserve');
+      const tooBig = await http()
+        .post(url)
+        .attach('file', Buffer.alloc(1024 * 1024 + 1, 0x41), 'a.txt');
+      expect(tooBig.status).toBe(413);
+      expect(budget.uploadsInFlight).toBe(0);
+      const type = await http().post(url).attach('file', syntheticFile('pdf'), 'a.exe');
+      expect(type.status).toBe(415);
+      expect(budget.uploadsInFlight).toBe(0);
+      agent.putDocument.mockRejectedValueOnce(new Error('synthetic agent failure'));
+      const failed = await http().post(url).attach('file', syntheticFile('pdf'), 'a.pdf');
+      expect(failed.status).toBe(500);
+      expect(reserve).toHaveBeenCalledTimes(3);
+      expect(budget.bytesInFlight).toBe(0);
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+
+    it('a client that aborts mid-body releases its reservation', async () => {
+      const pid = await createProject();
+      const { req, response } = await raw(`/api/projects/${pid}/documents`, {
+        'content-type': 'multipart/form-data; boundary=synthetic',
+        'content-length': 8000,
+      });
+      response.catch(() => undefined);
+      try {
+        req.write(
+          '--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n' +
+            'Content-Type: text/plain\r\n\r\npartial',
+        );
+        await until(() => budget.uploadsInFlight === 1);
+        expect(budget.bytesInFlight).toBe(8000);
+      } finally {
+        req.destroy();
+      }
+      await until(() => budget.uploadsInFlight === 0);
+      expect(budget.bytesInFlight).toBe(0);
+    });
+
+    /** A complete multipart body with one file part, as a browser sends it. */
+    function multipartBody(name: string, bytes: Buffer): Buffer {
+      return Buffer.concat([
+        Buffer.from(
+          `--synthetic\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\n` +
+            'Content-Type: application/octet-stream\r\n\r\n',
+        ),
+        bytes,
+        Buffer.from('\r\n--synthetic--\r\n'),
+      ]);
+    }
+
+    it('a client gone after its whole body keeps the reservation until the handler ends', async () => {
+      const pid = await createProject();
+      let unblock: () => void = () => undefined;
+      const blocked = new Promise<void>((resolve) => (unblock = resolve));
+      const store = agent.putDocument.getMockImplementation();
+      agent.putDocument.mockImplementationOnce(async (...args: unknown[]) => {
+        await blocked;
+        return store?.(...args);
+      });
+      const server = app.getHttpServer() as Server;
+      await listening();
+      const socketClosed = new Promise<void>((resolve) =>
+        server.once('connection', (socket) => socket.once('close', () => resolve())),
+      );
+      const body = multipartBody('a.pdf', syntheticFile('pdf', 'gone'));
+      const { req, response } = await raw(`/api/projects/${pid}/documents`, {
+        'content-type': 'multipart/form-data; boundary=synthetic',
+        'content-length': body.length,
+      });
+      response.catch(() => undefined);
+      try {
+        req.end(body);
+        // The body is in and the handler holds it, waiting for the agent.
+        await until(() => agent.putDocument.mock.calls.length === 1);
+        req.destroy();
+        await socketClosed;
+        expect(budget.uploadsInFlight).toBe(1);
+        expect(budget.bytesInFlight).toBe(body.length);
+      } finally {
+        unblock();
+      }
+      await until(() => budget.uploadsInFlight === 0);
+      expect(budget.bytesInFlight).toBe(0);
+    });
+
+    it('411 without a Content-Length, 413 for one far above the cap, before the body', async () => {
+      const pid = await createProject();
+      const upload = jest.spyOn(svc, 'upload');
+      const chunked = await raw(`/api/projects/${pid}/documents`, {
+        'content-type': 'multipart/form-data; boundary=synthetic',
+        'transfer-encoding': 'chunked',
+      });
+      chunked.req.end('--synthetic--\r\n');
+      const missing = await chunked.response;
+      expect(missing.status).toBe(411);
+      expect(JSON.parse(missing.body)).toMatchObject({ code: 'invalid_request' });
+
+      const huge = await raw(`/api/projects/${pid}/documents`, {
+        'content-type': 'multipart/form-data; boundary=synthetic',
+        'content-length': 50 * 1024 * 1024,
+      });
+      huge.req.flushHeaders();
+      let claimed: { status: number; body: string };
+      try {
+        claimed = await huge.response;
+      } finally {
+        huge.req.destroy();
+      }
+      expect(claimed.status).toBe(413);
+      expect(JSON.parse(claimed.body)).toMatchObject({ code: 'project_file_too_large' });
+      expect(upload).not.toHaveBeenCalled();
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+  });
+
+  describe('the body timeout of uploads (#386, projects.uploadTimeoutMs)', () => {
+    beforeEach(() => boot({ uploadTimeoutMs: 100 }));
+
+    it('cuts off a client whose body does not arrive in time and releases its reservation', async () => {
+      const pid = await createProject();
+      const upload = jest.spyOn(svc, 'upload');
+      const server = app.getHttpServer() as Server;
+      if (!server.listening) {
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      }
+      const { port } = server.address() as AddressInfo;
+      const req = httpRequest({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: `/api/projects/${pid}/documents`,
+        headers: {
+          'content-type': 'multipart/form-data; boundary=synthetic',
+          'content-length': 8000,
+        },
+      });
+      const outcome = new Promise<string>((resolve) => {
+        req.on('response', (res) => resolve(`HTTP ${res.statusCode}`));
+        req.on('error', (err: NodeJS.ErrnoException) => resolve(err.code ?? err.message));
+      });
+      req.write(
+        '--synthetic\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\n' +
+          'Content-Type: text/plain\r\n\r\nslow',
+      );
+      // The rest of the body never comes: the gateway closes the connection.
+      expect(await outcome).toBe('ECONNRESET');
+      expect(budget.uploadsInFlight).toBe(0);
+      expect(budget.bytesInFlight).toBe(0);
+      expect(upload).not.toHaveBeenCalled();
+      req.destroy();
     });
   });
 

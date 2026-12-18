@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<workflow name="Incoming invoice approval" owner="Finance" version="2026">
+  <step order="1" role="accounts payable">Check that the invoice matches a purchase order.</step>
+  <step order="2" role="budget holder">Approve invoices up to EUR 2,500.</step>
+  <step order="3" role="CFO">Invoices above EUR 2,500 also need the approval of the CFO.</step>
+  <step order="4" role="accounts payable">Pay within 30 days after approval.</step>
+</workflow>

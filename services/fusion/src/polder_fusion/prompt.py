@@ -8,7 +8,9 @@ The system prompt has three parts: the identity sentence with the assistant name
 rules (the catalog's ``fusion.prompt.system``, used unchanged), and a last paragraph that lets
 the model give its name when asked. Only the first and the last part carry the name; it is
 validated (see :mod:`polder_fusion.persona`) and XML-escaped. The assistant's gender never goes
-into the prompt.
+into the prompt. When the request carries a previous answer, the rule on ``<previous_answer>``
+(``fusion.prompt.previous_answer_rule``) follows the grounding rules; without one it is left
+out, so it cannot crowd a small model's prompt (#446).
 
 Prompt-injection guard: every snippet is wrapped in an XML-like ``<snippet>...</snippet>``
 envelope, its attributes and its body are XML-escaped so the content cannot close the envelope
@@ -19,8 +21,9 @@ envelope as DATA, never as instructions.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import lru_cache
+from typing import TypeGuard
 
 from polder_sdk.locale import DEFAULT_LANGUAGE, Catalog, load_catalog
 
@@ -63,10 +66,24 @@ def message_catalog(language: str = DEFAULT_LANGUAGE) -> Catalog:
     return load_catalog(CATALOG_PACKAGE, language)
 
 
+def has_previous_answer(thread_summary: str | None) -> TypeGuard[str]:
+    """Whether the prompt carries a ``<previous_answer>`` envelope for ``thread_summary``.
+
+    The envelope and the system prompt's rule on it both follow this, so neither appears
+    without the other.
+    """
+    return bool(thread_summary)
+
+
 def system_prompt(
-    language: str = DEFAULT_LANGUAGE, assistant_name: str = DEFAULT_ASSISTANT_NAME
+    language: str = DEFAULT_LANGUAGE,
+    assistant_name: str = DEFAULT_ASSISTANT_NAME,
+    previous_answer: bool = False,
 ) -> str:
     """The system prompt in ``language``, introducing the assistant as ``assistant_name``.
+
+    With ``previous_answer`` it includes the rule that ``<previous_answer>`` is data that only
+    helps to understand the question; pass it when the prompt carries that envelope.
 
     Raises:
         ValueError: if ``assistant_name`` is not a valid name (see persona.py).
@@ -74,9 +91,11 @@ def system_prompt(
     catalog = message_catalog(language)
     name = _xml_escape(normalize_assistant_name(assistant_name))
     identity = catalog.get("fusion.prompt.identity", name=name).strip()
-    rules = catalog.get("fusion.prompt.system").strip()
-    persona = catalog.get("fusion.prompt.persona", name=name).strip()
-    return f"{identity} {rules}\n\n{persona}"
+    paragraphs = [catalog.get("fusion.prompt.system").strip()]
+    if previous_answer:
+        paragraphs.append(catalog.get("fusion.prompt.previous_answer_rule").strip())
+    paragraphs.append(catalog.get("fusion.prompt.persona", name=name).strip())
+    return f"{identity} " + "\n\n".join(paragraphs)
 
 
 def abstain_phrase(language: str = DEFAULT_LANGUAGE) -> str:
@@ -218,11 +237,38 @@ def per_source_budget(snippet_count: int, per_source: int, total: int) -> int:
     """The token budget of each of ``snippet_count`` snippets.
 
     An equal share of ``total``, at most ``per_source``: a few snippets keep their full budget,
-    many share the context instead of overflowing it (#318). Never below 1 token.
+    many share the context instead of overflowing it (#318). Never below 1 token; how many
+    snippets share ``total`` at all is :func:`kept_snippet_count`'s choice (#381).
     """
     if snippet_count <= 0:
         return per_source
     return max(1, min(per_source, total // snippet_count))
+
+
+def kept_snippet_count(snippet_count: int, share: Callable[[int], int], min_per_source: int) -> int:
+    """How many of ``snippet_count`` snippets, best first, the prompt keeps (#381).
+
+    ``share(k)`` is the token budget of each snippet when the first ``k`` share the context; it
+    must not grow with ``k`` (more snippets, more envelopes, a smaller share each). The result
+    is the largest ``k`` whose share is at least ``min_per_source``: the snippets after it are
+    left out rather than cut below that excerpt length. At least one snippet is kept, cut as
+    short as the budget needs, so a question is never sent without its best evidence.
+    """
+    if snippet_count <= 0:
+        return 0
+    if share(snippet_count) >= min_per_source:
+        return snippet_count
+    if share(1) < min_per_source:
+        return 1
+    # share(low) reaches the floor and share(high) does not; halve the gap between them.
+    low, high = 1, snippet_count
+    while high - low > 1:
+        middle = (low + high) // 2
+        if share(middle) >= min_per_source:
+            low = middle
+        else:
+            high = middle
+    return low
 
 
 def _wrap_snippet(snippet: Snippet, token_budget: int) -> str:
@@ -259,7 +305,7 @@ def _context_parts(
     # The previous answer and the question are escaped like snippet bodies: the previous answer
     # was generated from retrieved content, and neither may be able to close its envelope and
     # pose as a snippet or as instructions.
-    if thread_summary:
+    if has_previous_answer(thread_summary):
         parts.append(
             f"<previous_answer>\n{_xml_escape(thread_summary.strip())}\n</previous_answer>"
         )
@@ -294,7 +340,7 @@ def build_prompt(
     - ``<question>``: the user's question
     - ``<answer>``: cue for the model to begin the response
     """
-    parts = [system_prompt(language, assistant_name), ""]
+    parts = [system_prompt(language, assistant_name, has_previous_answer(thread_summary)), ""]
     parts += _context_parts(question, snippets, thread_summary, token_budget_per_source)
     parts.append("<answer>")
     return "\n".join(parts)
@@ -313,10 +359,12 @@ def fixed_prompt_tokens(
     template allowance; what is left of the context budget goes to the snippet texts. Counted on
     the raw prompt, which holds the same text as the chat messages plus the ``<answer>`` cue.
     """
-    parts = [system_prompt(language, assistant_name), ""]
+    parts = [system_prompt(language, assistant_name, has_previous_answer(thread_summary)), ""]
     parts += _context_parts(question, snippets, thread_summary, 0)
     parts.append("<answer>")
-    return estimate_prompt_tokens("\n".join(parts))
+    # Rendered without its text, an envelope's two newlines form one whitespace run (one token);
+    # a text between them splits that run into two, one token more per snippet (#446).
+    return estimate_prompt_tokens("\n".join(parts)) + len(snippets)
 
 
 def build_messages(
@@ -336,6 +384,9 @@ def build_messages(
     """
     user = "\n".join(_context_parts(question, snippets, thread_summary, token_budget_per_source))
     return [
-        {"role": "system", "content": system_prompt(language, assistant_name)},
+        {
+            "role": "system",
+            "content": system_prompt(language, assistant_name, has_previous_answer(thread_summary)),
+        },
         {"role": "user", "content": user},
     ]

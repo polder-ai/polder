@@ -43,6 +43,8 @@ An ``M`` right next to a currency (``€m``, ``M€``, ``EUR m``, ``€ 12m``) m
 
 A number other than 1 after ``per`` or ``/`` ("per 100 kg", "€/1.000") is a price basis
 (:func:`price_bases`): the figure is not the price of one unit. A date ("per 15 March") is not.
+A unit after ``per`` or ``/`` alone ("per kg", "€/ton") is what a value is given per
+(:func:`per_units`), not a quantity.
 """
 
 from __future__ import annotations
@@ -95,6 +97,8 @@ _PERCENT_AFTER = re.compile(r"^\s*%")
 _WHOLE_AMOUNT = re.compile(r",(?:-{1,2}|[\u2013\u2014])(?!\w)")
 #: A number right after a currency: the currency is that number's ("1.5 € 20").
 _AMOUNT_NEXT = re.compile(r"\.?\s*[(\-\u2212]?\s*\d")
+#: The end of a number right before a currency ("15,00 EUR", "12,- EUR", "(5) EUR").
+_AMOUNT_ENDS = re.compile(r"\d(?:,(?:-{1,2}|[\u2013\u2014]))?[\s)]*$")
 #: "M" (or "MM") for millions: right after a currency, with or without an amount between
 #: ("€m", "EUR 12 M"), or right before one ("M€", "12m EUR"). Not after "per" or "/".
 MILLIONS_MARK: Final = re.compile(
@@ -105,6 +109,8 @@ MILLIONS_MARK: Final = re.compile(
     re.IGNORECASE,
 )
 _UNIT_MARKED = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+|\(\s*)({_UNITS})(?![^\W_])", re.IGNORECASE)
+#: A unit after "per" or "/": what a price is given per ("per kg", "/ton", "€/kg").
+_UNIT_PER = re.compile(rf"(?:/\s*|(?<![^\W_])per\s+)({_UNITS})(?![^\W_])", re.IGNORECASE)
 _UNIT_WORD = re.compile(rf"(?<![^\W_])({_UNITS})(?![^\W_])", re.IGNORECASE)
 _LABEL_BEFORE = re.compile(r"([^\W\d_]+)\.?\s*[:#]?\s*$")
 #: A number after "per" or "/": "per 100", "/ 1.000", "per € 100".
@@ -123,6 +129,13 @@ _QUANTITY = re.compile(
     re.IGNORECASE,
 )
 _QUANTITY_PREFIX = re.compile(r"(?:per(?![^\W\d_])|/)?\s*", re.IGNORECASE)
+#: A count with at most one word after it, known as a unit or not: "100", "100 zakken".
+_COUNT = re.compile(
+    r"(?:per(?![^\W\d_])|/)?\s*"
+    r"(?P<number>\d{1,3}(?:[.,\u00a0\u202f ]\d{3}(?!\d))+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    r"(?:\s*[^\W\d_]+\.?)?",
+    re.IGNORECASE,
+)
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _DATE_REST = re.compile(r"[.\-/]\d")
 _MONTH_REST = re.compile(rf"\s*(?:{'|'.join(MONTH_WORDS)})(?![^\W\d_])", re.IGNORECASE)
@@ -308,11 +321,25 @@ def _has_own_currency(text: str, match: re.Match[str]) -> bool:
     return found is not None and _AMOUNT_NEXT.match(after, found.end()) is None
 
 
+def _currency_between_numbers(text: str, match: re.Match[str]) -> bool:
+    """True when the currency right before the number comes right after another number.
+
+    In "15,00 EUR 8.30" the currency may end the first amount as well as start the second:
+    neither number is then known to be an amount.
+    """
+    start = match.start()
+    offset = max(0, start - _WINDOW)
+    before = re.sub(r"[\s(\-\u2212]+$", "", text[offset:start])
+    found = _CURRENCY_BEFORE.search(before)
+    return found is not None and _AMOUNT_ENDS.search(text, 0, offset + found.start()) is not None
+
+
 def amount_marks(texts: Iterable[str]) -> frozenset[str]:
     """The decimal marks the amounts in ``texts`` show: ``€ 12,50``, ``1.250,-``.
 
     Each text is one cell or line. A number without a currency (a time, a version, a size)
-    is no amount and shows nothing.
+    is no amount and shows nothing; nor does a number whose currency has another number
+    right before it ("15,00 EUR 8.30 uur"), for that currency may be the other number's.
     """
     seen: set[str] = set()
     for text in texts:
@@ -321,7 +348,11 @@ def amount_marks(texts: Iterable[str]) -> frozenset[str]:
                 seen.add(COMMA)
                 continue
             mark = notation_of(match.group(2))
-            if mark is not None and _has_own_currency(text, match):
+            if (
+                mark is not None
+                and _has_own_currency(text, match)
+                and not _currency_between_numbers(text, match)
+            ):
                 seen.add(mark)
     return frozenset(seen)
 
@@ -393,6 +424,15 @@ def _without_millions(text: str) -> str:
 def marked_units(text: str) -> set[str]:
     """The units ``text`` gives something in: after ``/`` or ``per``, or in parentheses."""
     matches = _UNIT_MARKED.finditer(_without_millions(text))
+    return {code for m in matches if (code := _unit_code(m.group(1)))}
+
+
+def per_units(text: str) -> set[str]:
+    """The units ``text`` gives something per: after ``/`` or ``per`` ("Prijs per kg", "€/ton").
+
+    A unit in parentheses ("Gewicht (kg)") or right after a number ("12,5 kg") is not one.
+    """
+    matches = _UNIT_PER.finditer(_without_millions(text))
     return {code for m in matches if (code := _unit_code(m.group(1)))}
 
 
@@ -560,6 +600,16 @@ def is_quantity(text: str) -> bool:
     text = text.strip().rstrip(".")
     prefix = _QUANTITY_PREFIX.match(text)
     found = _QUANTITY.fullmatch(text, prefix.end() if prefix else 0)
+    return found is not None and not _ONE.fullmatch(found.group("number"))
+
+
+def is_count(text: str) -> bool:
+    """True when ``text`` is a number other than 1, alone or with one word after it.
+
+    "100", "1.000 st", "100 zakken", "per 100": in a unit column, a price basis whether or
+    not its word is a known unit. "1", "1 kg" and "kg" are not.
+    """
+    found = _COUNT.fullmatch(text.strip().rstrip("."))
     return found is not None and not _ONE.fullmatch(found.group("number"))
 
 

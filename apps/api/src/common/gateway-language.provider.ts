@@ -7,6 +7,7 @@
  * Provides `SAVED_LANGUAGE`: a reader of the runtime setting alone, undefined while polder.yaml
  * applies, for FusionService. Fusion resolves polder.yaml itself (`fusion.language` wins over
  * the top-level key there), so the gateway sends a language only while an admin has saved one.
+ * CalculationStreamService reads it too: a saved language wins over the page's (#319).
  */
 
 import type { Provider } from '@nestjs/common';

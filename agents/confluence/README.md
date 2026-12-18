@@ -131,6 +131,7 @@ Media summary run 42 | harvested=137 ocr=54 ocr_cached=83 dropped=61 (...)
 | `POST /ask` | Queue a question: `{"question": "..."}` returns a `job_id` |
 | `GET /job/{job_id}` | Job status, the answer with `[n]` citations, and the sources |
 | `GET /status` | Whether the answer queue is busy |
+| `GET /healthz` | Liveness: `status`, `agent`, `version`, `contract`, and the spaces with a shard |
 | `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 
 `POST /search` returns exactly the source shape of a finished `/ask` job (same links,
@@ -138,8 +139,13 @@ boilerplate filter, and image floor) and bypasses the LLM queue; the API gateway
 Without `space_keys` the keyword routing picks the spaces; `[]` searches all of them.
 `media_id` must be a SHA-256 hex digest; anything else is a 404.
 
-The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
-agent contract in `docs/architecture/overview.md` is finalized.
+The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
+`POST /v1/ask` (a `shards` filter instead of `space_keys`, and a `Document` on every hit), and
+`GET /v1/media/{media_id}`. `POST /v1/ask` answers in the request, `{answer, sources}`, without a
+job; it waits while the queue's answer runs, so the LLM still answers one question at a time. The
+unversioned endpoints above stay until the API gateway calls only `/v1`.
 
 ## Limitations
 
@@ -154,7 +160,6 @@ agent contract in `docs/architecture/overview.md` is finalized.
   image markers.
 - Answers report `research.qa_model_path` as the model, also when the inference server
   answered.
-- There is no `/healthz` endpoint yet; use `/status`.
 
 ## Tests
 

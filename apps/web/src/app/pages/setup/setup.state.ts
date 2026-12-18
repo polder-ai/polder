@@ -19,6 +19,9 @@
  *     configs missing        models (the model step creates the configs)
  *     ready                  branding, folder, finish (a folder set already skips both)
  *   running mode:
+ *     a model job runs       models
+ *     a reload runs/failed   finish (run-all reloads by itself after the missing models)
+ *     models missing         models: the recorded profile's (an update changed its model, #422)
  *     finished in this run   finish until the services answer, then index, then done
  *     never indexed          the same: run-all says no index run ever started (indexStarted)
  *     otherwise              finished: setup was done before
@@ -33,8 +36,12 @@
 
 import { InjectionToken } from '@angular/core';
 import {
+  APP_LANGUAGES,
   SETUP_JOB_ID_PATTERN,
   SETUP_MAX_PATH_LENGTH,
+  type AppLanguage,
+  type AppSettingsResponse,
+  type AppSettingsUpdate,
   type FoundPack,
   type SetupFindPacksResult,
   type SetupHardwareResult,
@@ -45,6 +52,7 @@ import {
 } from '@polder-ai/shared-types';
 
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { folderWarningTexts } from './setup-texts';
 
 /** How often the wizard asks for the status, in ms (2–3 s). */
 export const STATUS_POLL_MS = 2_500;
@@ -164,6 +172,13 @@ export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
   const reload = status.reload?.state ?? null;
   if (status.channel.mode === 'running') {
     if (memory.runningJob === 'filesystem-root') return 'finished';
+    // #422: an update gave the recorded profile another model, which is not on disk. The model
+    // step installs it; run-all then restarts the services by itself (a reload in running mode).
+    if (memory.runningJob === 'download-models' || memory.runningJob === 'import-pack') {
+      return 'models';
+    }
+    if (reload === 'running' || reload === 'failed') return 'finish';
+    if (status.state === 'models-missing' && status.profile.recorded) return 'models';
     // Finished by this page, or by this run of Polder (a page opened during the reload).
     const justFinished = memory.finishRequested || reload === 'succeeded';
     // run-all says no index run ever started (an older run-all does not say: undefined), so
@@ -195,9 +210,21 @@ export function deriveStep(view: StatusView, memory: WizardMemory): SetupStep {
   return memory.profileId ? 'models' : 'hardware';
 }
 
-/** The profile the model step installs: the confirmed one, else the one recorded already. */
+/**
+ * The profile the model step installs: the confirmed one, else the one recorded already. In
+ * running mode always the recorded one: run-all installs no other there (#422).
+ */
 export function modelProfile(status: SetupStatus | null, memory: WizardMemory): string | null {
+  if (status?.channel.mode === 'running') return status.profile.id;
   return memory.profileId ?? status?.profile.id ?? null;
+}
+
+/**
+ * Whether the model step only installs what the recorded profile misses in a running Polder
+ * (#422): an update gave the profile another model.
+ */
+export function repairingModels(status: SetupStatus | null): boolean {
+  return status?.channel.mode === 'running' && status.profile.recorded;
 }
 
 /** The required services as the status lists them; a missing one is null. */
@@ -283,11 +310,13 @@ export function hardwareResult(job: SetupJob | null): SetupHardwareResult | null
   return Array.isArray(result.candidates) ? (result as SetupHardwareResult) : null;
 }
 
-/** The folder job's warnings (a network share), as run-all wrote them. */
-export function folderWarnings(job: SetupJob | null): string[] {
+/**
+ * The folder job's warnings (a network share): in the page language where run-all sent a code
+ * this page knows (#261), else as run-all wrote them.
+ */
+export function folderWarnings(job: SetupJob | null, lang = 'en'): I18nText[] {
   if (job?.kind !== 'filesystem-root' || job.result === null) return [];
-  const warnings = (job.result as { warnings?: unknown }).warnings;
-  return Array.isArray(warnings) ? warnings.filter((w): w is string => typeof w === 'string') : [];
+  return folderWarningTexts(job.result, lang);
 }
 
 /**
@@ -365,6 +394,49 @@ const PATH_REASONS: readonly (readonly [RegExp, string])[] = [
 export function pathReason(reason: string): I18nText {
   const known = PATH_REASONS.find(([pattern]) => pattern.test(reason));
   return i18nText(known ? known[1] : 'setup.path.refused');
+}
+
+/* ---- the answer language (#431) ------------------------------------------------------- */
+
+/** The answer language polder.example.yaml ships, and the gateway's default without one. */
+export const DEFAULT_ANSWER_LANGUAGE: AppLanguage = 'en';
+
+export function isAnswerLanguage(value: unknown): value is AppLanguage {
+  return typeof value === 'string' && (APP_LANGUAGES as readonly string[]).includes(value);
+}
+
+/**
+ * The answer language the finish step proposes, from GET /api/settings and the page language:
+ *
+ *   - a saved one (`overridden`: an admin, or this wizard before, saved it): that one, so running
+ *     the wizard again after an update keeps it;
+ *   - settings locked: the one that applies, since the wizard cannot change it;
+ *   - another language than DEFAULT_ANSWER_LANGUAGE from polder.yaml or POLDER_LANGUAGE: that one,
+ *     because someone chose it;
+ *   - otherwise (`en`, as polder.example.yaml ships, cannot be told from "not chosen"): the page
+ *     language, which follows the browser.
+ */
+export function proposedAnswerLanguage(
+  settings: AppSettingsResponse,
+  pageLang: string,
+): AppLanguage {
+  const current = settings.settings.language;
+  if (settings.locked || settings.overridden.includes('language')) return current;
+  if (current !== DEFAULT_ANSWER_LANGUAGE) return current;
+  return isAnswerLanguage(pageLang) ? pageLang : current;
+}
+
+/**
+ * The body of PUT /api/settings that saves `choice` as the platform language (the write of
+ * Administration → Settings), or null when it would change nothing: locked settings, or the
+ * language that applies already. polder.yaml then stays in charge of an unchanged language.
+ */
+export function answerLanguageUpdate(
+  settings: AppSettingsResponse,
+  choice: AppLanguage,
+): AppSettingsUpdate | null {
+  if (settings.locked || choice === settings.settings.language) return null;
+  return { language: choice };
 }
 
 /* ---- model packs on this computer ----------------------------------------------------- */

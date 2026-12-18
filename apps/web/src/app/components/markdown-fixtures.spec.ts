@@ -208,6 +208,9 @@ describe('Markdown rendering — code highlighting', () => {
     expect(isClosedFence('```ts')).toBe(false);
     expect(isClosedFence('````ts\nx\n```')).toBe(false);
     expect(isClosedFence('    indented code')).toBe(false);
+    expect(isClosedFence('```ts\nx\n   ```')).toBe(true);
+    expect(isClosedFence('```ts\nx\n    ```')).toBe(false);
+    expect(isClosedFence('```ts\nx\n\t```')).toBe(false);
   });
 
   it('keeps citation chips clickable next to a highlighted block', async () => {

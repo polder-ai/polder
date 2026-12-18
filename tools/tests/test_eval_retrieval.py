@@ -1,0 +1,541 @@
+"""Tests for tools/eval_retrieval.py with an injected transport: no agent, no model, no network."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+import eval_retrieval as er
+
+REPO = Path(__file__).resolve().parents[2]
+SETS = REPO / "eval" / "retrieval"
+SECRET = "Hidden chunk text 4711"
+
+
+def _fs_hit(relpath: str, text: str = SECRET) -> dict[str, Any]:
+    return {
+        "relpath": relpath,
+        "abspath": f"/srv/eval/corpus/{relpath}",
+        "path": f"/srv/eval/corpus/{relpath}",
+        "url": f"file:///srv/eval/corpus/{relpath.replace(' ', '%20')}",
+        "chunk": text,
+        "score": 0.5,
+    }
+
+
+def _q(**kw: Any) -> er.Question:
+    base: dict[str, Any] = {"id": "q", "agent": "filesystem", "question": "?", "relevant": {}}
+    return er.Question(**{**base, **kw})
+
+
+# --- The shipped sets --------------------------------------------------------------------------
+
+
+def test_the_shipped_sets_are_valid_and_judge_only_corpus_documents():
+    for agent in er.AGENTS:
+        questions = er.load_set(SETS / agent / er.SET_FILE)
+        assert questions, agent
+        assert er.check_set(SETS, agent, questions) == []
+
+
+def test_the_shipped_sets_cover_every_question_kind():
+    kinds = {
+        k for agent in er.AGENTS for q in er.load_set(SETS / agent / er.SET_FILE) for k in q.kinds
+    }
+    assert kinds == set(er.KINDS)
+    filesystem = {k for q in er.load_set(SETS / "filesystem" / er.SET_FILE) for k in q.kinds}
+    assert filesystem == set(er.KINDS)
+
+
+def test_every_shipped_span_anchor_is_in_its_document():
+    """An anchor that is not in the corpus text could never be found; catch typos offline."""
+    texts = {
+        "filesystem": {
+            p.relative_to(SETS / "filesystem" / "corpus").as_posix(): p.read_text(encoding="utf-8")
+            for p in (SETS / "filesystem" / "corpus").rglob("*")
+            if p.is_file()
+        },
+        "jira": {
+            i["key"]: i["description"]
+            for i in yaml.safe_load((SETS / "jira" / "issues.yaml").read_text(encoding="utf-8"))[
+                "issues"
+            ]
+        },
+        "confluence": {
+            p["id"]: p["body"]
+            for p in yaml.safe_load(
+                (SETS / "confluence" / "pages.yaml").read_text(encoding="utf-8")
+            )["pages"]
+        },
+    }
+    spans = 0
+    for agent in er.AGENTS:
+        for q in er.load_set(SETS / agent / er.SET_FILE):
+            for anchor in q.span:
+                spans += 1
+                doc = max(q.relevant, key=lambda d: q.relevant[d])
+                assert er._fold(anchor) in er._fold(texts[agent][doc]), (q.id, anchor)
+    assert spans >= 6
+
+
+def test_every_profile_has_a_baseline_file_with_a_known_status():
+    for profile in sorted((REPO / "profiles").glob("*.yaml")):
+        data = er.load_baseline(SETS / er.BASELINES_DIR / f"{profile.stem}.json")
+        assert data is not None, profile.stem
+        assert data["profile"] == profile.stem
+        assert data["status"] in {er.STATUS_MEASURED, er.STATUS_NOT_MEASURED}
+
+
+def test_check_only_validates_without_asking_an_agent(capsys):
+    def transport(url, payload, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("no request expected")
+
+    assert er.main(["--check-only"], transport=transport) == 0
+    assert "valid" in capsys.readouterr().out
+
+
+# --- Set validation ----------------------------------------------------------------------------
+
+
+def _set(*questions: dict[str, Any]) -> dict[str, Any]:
+    return {"agent": "filesystem", "questions": list(questions)}
+
+
+GOOD = {"id": "a", "question": "?", "relevant": {"x.md": 3}}
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({"agent": "mail", "questions": [GOOD]}, "agent must be"),
+        (_set(), "non-empty"),
+        (_set({"id": "a", "relevant": {"x.md": 1}}), "needs an 'id' and a 'question'"),
+        (_set(GOOD, GOOD), "duplicate"),
+        (_set({**GOOD, "relevant": {}}), "'relevant' must map"),
+        (_set({**GOOD, "relevant": {"x.md": 4}}), "must be 1, 2 or 3"),
+        (_set({**GOOD, "relevant": {"x.md": True}}), "must be 1, 2 or 3"),
+        (_set({**GOOD, "kinds": ["fuzzy"]}), "unknown kind"),
+        (_set({**GOOD, "kinds": ["general", "period"]}), "cannot be combined"),
+        (_set({**GOOD, "kinds": ["follow-up"]}), "needs 'history'"),
+        (_set({**GOOD, "history": ["earlier?"]}), "needs 'history'"),
+        (_set({**GOOD, "kinds": ["follow-up"], "history": ["e?"]}), "'standalone' form"),
+        (_set({**GOOD, "standalone": "s?"}), "only a follow-up"),
+        (_set({**GOOD, "kinds": ["multi-chunk"]}), "needs 'span'"),
+        (_set({**GOOD, "kinds": ["multi-chunk"], "span": ["one"]}), "at least two"),
+        (_set({**GOOD, "span": ["one", "two"]}), "needs 'span'"),
+    ],
+)
+def test_an_unusable_set_is_refused(data, message):
+    with pytest.raises(er.SetupError, match=message):
+        er.parse_set(data, "set")
+
+
+def test_a_valid_question_defaults_to_general():
+    (q,) = er.parse_set(_set(GOOD), "set")
+    assert (q.kinds, q.relevant, q.history, q.span) == (["general"], {"x.md": 3}, [], [])
+
+
+def test_a_judged_document_outside_the_corpus_is_reported(tmp_path):
+    (tmp_path / "filesystem" / "corpus").mkdir(parents=True)
+    (tmp_path / "filesystem" / "corpus" / "x.md").write_text("x", encoding="utf-8")
+    questions = er.parse_set(_set({**GOOD, "relevant": {"x.md": 3, "gone.md": 1}}), "set")
+    assert er.check_set(tmp_path, "filesystem", questions) == [
+        "filesystem/a: 'gone.md' is not in the filesystem corpus"
+    ]
+
+
+# --- Hits to documents -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("agent", "hit", "doc", "match"),
+    [
+        ("filesystem", _fs_hit("it/vpn-setup.md"), "it/vpn-setup.md", True),
+        ("filesystem", _fs_hit("it/vpn-setup.md"), "vpn-setup.md", True),
+        ("filesystem", _fs_hit("it/vpn-setup.md"), "setup.md", False),
+        ("filesystem", _fs_hit("it/vpn-setup.md"), "IT\\VPN-Setup.md", True),
+        ("filesystem", {"url": "file:///srv/a%20b/plan%20q3.md"}, "a b/plan q3.md", True),
+        ("filesystem", _fs_hit("a.md"), "", False),
+        ("jira", {"issue_key": "ROTA-104"}, "rota-104", True),
+        ("jira", {"issue_key": "ROTA-1040"}, "ROTA-104", False),
+        ("confluence", {"page_id": "920001", "title": "Release process"}, "920001", True),
+        ("confluence", {"page_id": "9200010", "title": "x"}, "920001", False),
+        ("confluence", {"page_id": "", "title": "Release process"}, "release process", True),
+    ],
+)
+def test_hit_matches(agent, hit, doc, match):
+    assert er.hit_matches(agent, hit, doc) is match
+
+
+def test_hits_become_a_deduplicated_document_ranking():
+    hits = [_fs_hit("x/other.md"), _fs_hit("a/b.md"), _fs_hit("x/other.md"), {}, _fs_hit("c.md")]
+    # An unjudged document is named by its rank only, never by its path.
+    assert er.rank_documents("filesystem", hits, ["a/b.md", "c.md"]) == [
+        "other:1",
+        "a/b.md",
+        "other:3",
+        "c.md",
+    ]
+
+
+def test_hits_outside_the_corpus_are_counted():
+    hits = [_fs_hit("a.md"), _fs_hit("private/plan.md"), {}]
+    assert er.outside_corpus("filesystem", hits, {"a.md", "b.md"}) == 2
+    assert er.outside_corpus("filesystem", hits[:1], {"a.md"}) == 0
+
+
+def test_span_needs_every_anchor_within_the_first_k_hits():
+    hits = [
+        _fs_hit("a.md", "First part: longer than\n3 hours."),
+        {"relpath": "b.md", "snippet": "nothing"},
+        _fs_hit("a.md", "Second part: EUR 0.23 per kilometre."),
+    ]
+    anchors = ["longer than 3 hours", "eur 0.23 PER kilometre"]
+    assert er.span_complete(hits, anchors, 3) is True
+    assert er.span_complete(hits, anchors, 2) is False
+
+
+def test_follow_up_modes():
+    q = _q(question="And then?", history=["First?", "Second?"], standalone="Full question?")
+    assert q.query("as-asked") == "And then?"
+    assert q.query("concat") == "First? Second? And then?"
+    assert q.query("standalone") == "Full question?"
+    assert _q(question="Plain?").query("standalone") == "Plain?"
+
+
+# --- Scoring -----------------------------------------------------------------------------------
+
+
+def test_score_question_by_hand():
+    # Documents in rank order: other, a (grade 2), other, b (grade 1); c (grade 3) is missing.
+    hits = [_fs_hit(p) for p in ("z1.md", "a.md", "z2.md", "a.md", "b.md")]
+    q = _q(relevant={"a.md": 2, "b.md": 1, "c.md": 3})
+    r = er.score_question(q, hits)
+    assert r.status == "scored"
+    assert r.scores["recall@5"] == pytest.approx(2 / 3)
+    assert r.scores["recall@10"] == pytest.approx(2 / 3)
+    assert r.scores["mrr"] == 0.5
+    assert r.scores["ndcg@10"] == pytest.approx(0.2474, abs=1e-4)
+    assert r.relevant_ranks == {"a.md": 2, "b.md": 4, "c.md": None}
+    assert r.span_complete is None
+    assert r.hits == 5
+
+
+def test_aggregate_per_agent_and_kind():
+    results = [
+        er.QuestionResult(
+            "1", "jira", ["general"], "scored", scores=dict.fromkeys(er.MEASURES, 1.0)
+        ),
+        er.QuestionResult(
+            "2", "jira", ["period", "exact-term"], "scored", scores=dict.fromkeys(er.MEASURES, 0.0)
+        ),
+        er.QuestionResult(
+            "3",
+            "jira",
+            ["multi-chunk"],
+            "scored",
+            scores=dict.fromkeys(er.MEASURES, 0.5),
+            span_complete=True,
+        ),
+        er.QuestionResult("4", "jira", ["period"], "error", "HTTP 500"),
+    ]
+    summary = er.summarize(results)
+    assert list(summary) == ["jira"]
+    assert summary["jira"]["all"]["recall@5"] == pytest.approx(0.5)
+    assert (summary["jira"]["all"]["scored"], summary["jira"]["all"]["not_scored"]) == (3, 1)
+    assert summary["jira"]["all"]["span@5"] == 1.0
+    period = summary["jira"]["kinds"]["period"]
+    assert (period["questions"], period["scored"], period["mrr"]) == (2, 1, 0.0)
+    assert summary["jira"]["kinds"]["general"]["span@5"] is None
+    assert set(summary["jira"]["kinds"]) == {"general", "period", "exact-term", "multi-chunk"}
+
+
+# --- Runs against a fake agent -----------------------------------------------------------------
+
+
+class FakeAgents:
+    """Answers /search from a dict of query -> hits; records every request."""
+
+    def __init__(self, answers: dict[str, list[dict[str, Any]]], *, status: int = 200):
+        self.answers = answers
+        self.status = status
+        self.requests: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
+        self.requests.append((url, payload))
+        if "127.0.0.2" in url:
+            return er.HttpResult(None, error="ConnectionRefusedError: refused")
+        key = "sources" if ":9003" in url else "hits"
+        return er.HttpResult(self.status, {key: self.answers.get(payload["query"], [])})
+
+
+def _write_set(tmp_path: Path) -> Path:
+    sets = tmp_path / "sets"
+    (sets / "filesystem" / "corpus").mkdir(parents=True, exist_ok=True)
+    for name in ("a.md", "b.md"):
+        (sets / "filesystem" / "corpus" / name).write_text("x" * 200, encoding="utf-8")
+    data = {
+        "agent": "filesystem",
+        "questions": [
+            {"id": "plain", "question": "Where is A? 4711", "relevant": {"a.md": 3}},
+            {
+                "id": "follow",
+                "kinds": ["follow-up"],
+                "history": ["Tell me about B."],
+                "question": "And its size?",
+                "standalone": "What is the size of B?",
+                "relevant": {"b.md": 3},
+            },
+        ],
+    }
+    (sets / "filesystem" / er.SET_FILE).write_text(yaml.safe_dump(data), encoding="utf-8")
+    return sets
+
+
+ANSWERS = {
+    "Where is A? 4711": [_fs_hit("a.md")],
+    "And its size?": [_fs_hit("a.md"), _fs_hit("b.md")],
+    "What is the size of B?": [_fs_hit("b.md")],
+}
+
+
+def _run(tmp_path: Path, transport: Any, *extra: str) -> tuple[int, dict[str, Any]]:
+    out = tmp_path / "report.json"
+    code = er.main(
+        [
+            "--sets", str(_write_set(tmp_path)), "--profile", "test-profile",
+            "--endpoint", "filesystem=http://127.0.0.1:9001", "--json", str(out), *extra,
+        ],
+        transport=transport,
+    )  # fmt: skip
+    return code, json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+
+
+def test_a_run_scores_per_kind_and_keeps_texts_out(tmp_path, capsys):
+    agents = FakeAgents(ANSWERS)
+    code, report = _run(tmp_path, agents, "--fetch-k", "12")
+
+    assert code == 0
+    assert agents.requests == [
+        ("http://127.0.0.1:9001/search", {"query": "Where is A? 4711", "top_k": 12}),
+        ("http://127.0.0.1:9001/search", {"query": "And its size?", "top_k": 12}),
+    ]
+    fs = report["agents"]["filesystem"]
+    assert fs["all"]["mrr"] == pytest.approx(0.75)  # 1 and 1/2
+    assert fs["kinds"]["follow-up"]["mrr"] == 0.5
+    assert fs["kinds"]["general"]["recall@5"] == 1.0
+    assert (report["profile"], report["status"]) == ("test-profile", er.STATUS_MEASURED)
+    assert report["settings"]["fetch_k"] == 12
+    assert "endpoints" not in report
+    assert "127.0.0.1" not in json.dumps(report)
+    out = capsys.readouterr()
+    assert "| follow-up | 1 | 1.000 | 1.000 | 0.500 |" in out.out
+    for text in (out.out, out.err, json.dumps(report)):
+        assert "Where is A" not in text
+        assert SECRET not in text
+
+
+def test_the_standalone_mode_sends_the_rewritten_question(tmp_path):
+    agents = FakeAgents(ANSWERS)
+    code, report = _run(tmp_path, agents, "--follow-up-mode", "standalone")
+    assert code == 0
+    assert agents.requests[1][1]["query"] == "What is the size of B?"
+    assert report["agents"]["filesystem"]["kinds"]["follow-up"]["mrr"] == 1.0
+
+
+def test_an_agent_that_is_down_is_asked_once(tmp_path, capsys):
+    agents = FakeAgents(ANSWERS)
+    out = tmp_path / "r.json"
+    code = er.main(
+        [
+            "--sets", str(_write_set(tmp_path)), "--profile", "p", "--json", str(out),
+            "--endpoint", "filesystem=http://127.0.0.2:9001",
+        ],
+        transport=agents,
+    )  # fmt: skip
+    assert code == 1
+    assert len(agents.requests) == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert [q["status"] for q in report["questions"]] == ["unreachable", "unreachable"]
+    assert report["agents"]["filesystem"]["all"]["recall@5"] is None
+    assert "## Not scored" in capsys.readouterr().out
+
+
+def test_an_http_error_is_not_scored(tmp_path):
+    code, report = _run(tmp_path, FakeAgents(ANSWERS, status=500))
+    assert code == 1
+    assert {q["reason"] for q in report["questions"]} == {"HTTP 500"}
+
+
+def test_confluence_hits_come_from_sources():
+    agents = FakeAgents({"q": [{"page_id": "1", "title": "t"}]})
+    hits = er.fetch_hits(
+        "confluence", "http://127.0.0.1:9003", "q", fetch_k=20, timeout=1, transport=agents
+    )
+    assert hits == [{"page_id": "1", "title": "t"}]
+
+
+# --- Baselines ---------------------------------------------------------------------------------
+
+
+def test_a_placeholder_baseline_is_named_but_not_compared(tmp_path, capsys):
+    baseline = tmp_path / "base.json"
+    baseline.write_text(json.dumps(er.placeholder_baseline("p")), encoding="utf-8")
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", str(baseline), "--max-drop", "0")
+    assert code == 0
+    assert "Baseline: not measured yet" in capsys.readouterr().out
+
+
+def test_write_then_compare_a_baseline(tmp_path, capsys):
+    baseline = tmp_path / "baselines" / "p.json"
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", str(baseline), "--write-baseline")
+    assert code == 0
+    assert json.loads(baseline.read_text(encoding="utf-8"))["status"] == er.STATUS_MEASURED
+    capsys.readouterr()
+
+    worse = {**ANSWERS, "Where is A? 4711": [_fs_hit("b.md"), _fs_hit("a.md")]}
+    code, _ = _run(tmp_path, FakeAgents(worse), "--baseline", str(baseline), "--max-drop", "0.1")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "DROP: filesystem mrr 0.750 -> 0.500" in captured.err
+    assert "| general | 1 | 1.000 (+0.000) | 1.000 (+0.000) | 0.500 (-0.500) |" in captured.out
+
+
+def test_a_report_never_names_a_document_outside_the_judgments(tmp_path, capsys):
+    real = {**ANSWERS, "Where is A? 4711": [_fs_hit("Private/Salary review.md"), _fs_hit("a.md")]}
+    code, report = _run(tmp_path, FakeAgents(real))
+    assert code == 0
+    assert report["questions"][0]["top_documents"] == ["other:1", "a.md"]
+    assert report["questions"][0]["outside_corpus"] == 1
+    out = capsys.readouterr()
+    for text in (out.out, out.err, json.dumps(report)):
+        assert "Salary" not in text
+        assert "/srv/" not in text
+
+
+def test_a_baseline_is_not_written_when_a_hit_lies_outside_the_corpus(tmp_path, capsys):
+    baseline = tmp_path / "p.json"
+    real = {**ANSWERS, "What is the size of B?": [_fs_hit("b.md"), _fs_hit("Private/x.md")]}
+    code, _ = _run(
+        tmp_path,
+        FakeAgents(real),
+        "--follow-up-mode", "standalone", "--baseline", str(baseline), "--write-baseline",
+    )  # fmt: skip
+    assert code == 1
+    assert not baseline.exists()
+    err = capsys.readouterr().err
+    assert "outside the synthetic corpus (filesystem)" in err
+    assert "Private" not in err
+
+
+def test_a_baseline_holds_no_endpoint(tmp_path):
+    baseline = tmp_path / "p.json"
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", str(baseline), "--write-baseline")
+    assert code == 0
+    written = baseline.read_text(encoding="utf-8")
+    assert "endpoints" not in json.loads(written)
+    assert "127.0.0.1" not in written
+
+
+def test_every_agent_needs_an_explicit_endpoint(tmp_path, capsys, monkeypatch):
+    # The agent's own configuration may point at the instance with real data: never used.
+    def config_read(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the agent configuration was read")
+
+    import agent_discovery
+
+    monkeypatch.setattr(agent_discovery, "load_agent_config", config_read)
+    agents = FakeAgents(ANSWERS)
+    code = er.main(["--sets", str(_write_set(tmp_path)), "--profile", "p"], transport=agents)
+    assert code == 2
+    assert "no endpoint for filesystem: pass --endpoint filesystem=URL" in capsys.readouterr().err
+    assert agents.requests == []
+
+
+def test_a_baseline_is_not_written_from_an_incomplete_run(tmp_path):
+    baseline = tmp_path / "p.json"
+    code, _ = _run(
+        tmp_path, FakeAgents(ANSWERS, status=503), "--baseline", str(baseline), "--write-baseline"
+    )
+    assert code == 1
+    assert not baseline.exists()
+
+
+# --- Settings ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--endpoint", "filesystem=http://192.0.2.10:7777"], "not a loopback host"),
+        (["--endpoint", "filesystem=ftp://127.0.0.1"], "http(s) URL"),
+        (["--endpoint", "mail=http://127.0.0.1:1"], "AGENT=URL"),
+        (["--fetch-k", "51"], "between 1 and 50"),
+        (["--fetch-k", "5"], "at least 10"),
+        (["--profile", ""], "name the profile"),
+    ],
+)
+def test_bad_settings_exit_2(tmp_path, capsys, monkeypatch, args, message):
+    monkeypatch.delenv(er.PROFILE_ENV, raising=False)
+    base = ["--sets", str(_write_set(tmp_path)), "--endpoint", "filesystem=http://127.0.0.1:1"]
+    if "--profile" not in args:
+        base += ["--profile", "p"]
+    agents = FakeAgents(ANSWERS)
+    assert er.main([*base, *args], transport=agents) == 2
+    assert message in capsys.readouterr().err
+    assert agents.requests == []
+
+
+def test_a_remote_agent_is_allowed_on_request(tmp_path):
+    agents = FakeAgents(ANSWERS)
+    code, _ = _run(
+        tmp_path, agents, "--endpoint", "filesystem=http://192.0.2.10:7777", "--allow-remote"
+    )
+    assert code == 0
+    assert agents.requests[0][0] == "http://192.0.2.10:7777/search"
+
+
+def test_the_urllib_transport_posts_json_to_a_loopback_agent(monkeypatch):
+    """The real transport against a stdlib server on 127.0.0.1; a proxy setting is ignored."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen: list[dict[str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            seen.append({"path": self.path, "body": json.loads(self.rfile.read(length))})
+            raw = json.dumps({"hits": [_fs_hit("a.md")]}).encode("utf-8")
+            self.send_response(200 if self.path == "/search" else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    monkeypatch.setenv("HTTP_PROXY", "http://192.0.2.1:9")  # would fail if it were used
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        hits = er.fetch_hits(
+            "filesystem", url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport
+        )
+        assert [h["relpath"] for h in hits] == ["a.md"]
+        assert seen == [{"path": "/search", "body": {"query": "q", "top_k": 20}}]
+        with pytest.raises(er.AgentError, match="HTTP 404"):
+            er.fetch_hits(
+                "filesystem", url + "/x", "q", fetch_k=20, timeout=5, transport=er.urllib_transport
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+    with pytest.raises(er.AgentDown):
+        er.fetch_hits("jira", url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport)

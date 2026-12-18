@@ -1,0 +1,68 @@
+# Retrieval evaluation set for the Confluence agent (tools/eval_retrieval.py).
+#
+# The corpus is pages.yaml; tools/eval_build_exports.py writes the space export ZIPs that the
+# agent indexes. Document ids are page ids. Format: docs/operations/evaluation.md.
+agent: confluence
+questions:
+  - id: conf-vacation-days
+    question: How many vacation days does a full-time employee get?
+    relevant:
+      "910001": 3
+
+  - id: conf-expense-deadline
+    question: Within how many days must I submit an expense claim?
+    relevant:
+      "910002": 3
+
+  - id: conf-code-rw6001
+    kinds: [exact-term]
+    question: When does the API return RW-6001?
+    relevant:
+      "920002": 3
+
+  - id: conf-adr-014
+    kinds: [exact-term]
+    question: What did ADR-014 decide?
+    relevant:
+      "920003": 3
+
+  - id: conf-period-q2-retro
+    kinds: [period]
+    question: Which action came out of the Q2 2026 retrospective?
+    relevant:
+      "910004": 3
+      "910010": 1
+
+  - id: conf-period-q1-retro
+    kinds: [period]
+    question: What did the team agree on in the retrospective of the first quarter of 2026?
+    relevant:
+      "910003": 3
+      "910010": 1
+
+  - id: conf-followup-escalation
+    kinds: [follow-up]
+    history:
+      - How does paging work for the on-call engineer?
+    question: And who takes over when they do not respond?
+    standalone: Who takes over when the on-call engineer does not acknowledge a page?
+    relevant:
+      "920004": 3
+
+  - id: conf-followup-failed-migration
+    kinds: [follow-up]
+    history:
+      - How do we run database migrations?
+    question: What if one fails halfway?
+    standalone: What should we do when a database migration fails halfway?
+    relevant:
+      "920005": 3
+
+  - id: conf-span-release
+    kinds: [multi-chunk]
+    question: When is the release branch cut, and how many approvals does a hotfix need?
+    relevant:
+      "920001": 3
+    span:
+      - The release branch is cut on Tuesday morning
+      - A hotfix needs two approvals

@@ -27,6 +27,7 @@ import {
 } from '@polder-ai/shared-types';
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
+import { AGENT_REGISTRY } from '../../services/access.util';
 import { AdminAccessService } from '../../services/admin-access.service';
 import { BrandingService } from '../../services/branding.service';
 import { featureLabel, roleName, sourceLabel } from './access-admin.util';
@@ -393,6 +394,7 @@ function toModel(preset: AccessPreviewRequest | null): PreviewModel {
 })
 export class AccessPreviewComponent {
   private readonly svc = inject(AdminAccessService);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly tr = injectTranslate();
   private readonly branding = inject(BrandingService);
 
@@ -464,7 +466,7 @@ export class AccessPreviewComponent {
       const grantedBy = r.provenance.sources.find((p) => p.source === source)?.grantedBy ?? [];
       return {
         key: source,
-        label: sourceLabel(this.tr, source),
+        label: sourceLabel(this.tr, source, this.agents()),
         state: '',
         via: this.via(grantedBy),
         off: false,
@@ -501,7 +503,7 @@ export class AccessPreviewComponent {
     if (!r) return [];
     return r.provenance.ignored.map((g) => ({
       key: `s:${g.source}`,
-      label: sourceLabel(this.tr, g.source),
+      label: sourceLabel(this.tr, g.source, this.agents()),
       state: this.tr('admin.preview.state.notConfigured'),
       via: this.via(g.grantedBy),
       off: true,

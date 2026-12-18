@@ -18,7 +18,8 @@ its row from the committed file, which this tool reads as input: only the rows o
 tables, and only for an identical name and version. Without such a row it keeps the version from
 ``uv.lock`` and shows its license as UNKNOWN, as does a package whose metadata declares none. An
 installed package whose version differs from the lock counts as not installed. Nothing here is
-guessed.
+guessed: the one exception to "the metadata declares it" is :data:`LICENSE_FILE_OVERRIDES`, Node
+packages whose metadata declares no license but whose license file, read by a maintainer, does.
 
 ``--check`` exits 1 when the committed file differs from what would be written, and prints a
 unified diff to stderr.
@@ -61,6 +62,15 @@ BUNDLE_PYTHON = Path("runtime") / "python"
 
 # A license field longer than this is license text, not an identifier.
 _MAX_LICENSE_FIELD = 80
+
+# Node packages whose package.json declares no license but whose license file does, keyed by name
+# and exact version, so a new version is checked again (it shows as UNKNOWN until it is). Each
+# entry cites the file it was read from. Applied only where the metadata gives no license.
+LICENSE_FILE_OVERRIDES: dict[tuple[str, str], str] = {
+    # khroma 2.1.0 (a mermaid dependency): its `license` file opens "The MIT License (MIT)".
+    ("khroma", "2.1.0"): "MIT",
+}
+
 _LGPL = re.compile(r"\bLGPL|Lesser General Public", re.IGNORECASE)
 _STRONG_COPYLEFT = re.compile(r"\bAGPL|Affero|(?<![A-Za-z])GPL|(?<!Lesser )General Public", re.I)
 
@@ -297,7 +307,7 @@ def parse_pnpm_licenses(data: Mapping[str, Sequence[Mapping[str, Any]]]) -> list
     """Flatten the JSON of ``pnpm licenses list --json`` (grouped by license) into a list.
 
     First-party workspace packages are left out. Sorted by name; a package without a license
-    is marked UNKNOWN.
+    is marked UNKNOWN, unless :data:`LICENSE_FILE_OVERRIDES` names it with every version listed.
     """
     packages = []
     for group, entries in data.items():
@@ -307,7 +317,10 @@ def parse_pnpm_licenses(data: Mapping[str, Sequence[Mapping[str, Any]]]) -> list
                 continue
             license_name = _clean(str(entry.get("license") or group or ""))
             if not license_name or license_name.lower() in {"unknown", "unlicensed"}:
-                license_name = UNKNOWN
+                versions = [str(v) for v in entry.get("versions", [])]
+                overrides = {LICENSE_FILE_OVERRIDES.get((name, v)) for v in versions}
+                known = overrides.pop() if len(overrides) == 1 else None
+                license_name = known or UNKNOWN
             packages.append(
                 NodePackage(
                     name=name,
@@ -383,9 +396,11 @@ def render(
         "",
         "This file lists the third-party software that a Polder installation depends on and the",
         "license each package declares. It is generated, not legal advice: a package is listed",
-        "with the license its own metadata declares, and **UNKNOWN** means the package declares",
-        "none or was not installed where this file was generated (for example the NVIDIA CUDA",
-        "wheels that only install on Linux, or a package that no installed extra needed).",
+        "with the license its own metadata declares (for a few Node packages whose metadata",
+        "declares none, the license their license file states; the tool names them), and",
+        "**UNKNOWN** means the package declares none or was not installed where this file was",
+        "generated (for example the NVIDIA CUDA wheels that only install on Linux, or a package",
+        "that no installed extra needed).",
         "Polder itself is licensed under Apache-2.0 (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).",
         "",
         "To regenerate it after a dependency change, from the repository root:",

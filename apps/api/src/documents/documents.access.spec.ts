@@ -20,6 +20,7 @@ import {
   testSettings,
 } from '../access/access.test-utils';
 import type { AccessHarness } from '../access/access.test-utils';
+import { UploadMemoryBudget } from '../projects/upload-budget';
 
 import { DocumentsController } from './documents.controller';
 import { DocumentsService } from './documents.service';
@@ -65,6 +66,7 @@ describe('/api/documents — roles and permissions', () => {
         { provide: DocumentsService, useValue: service },
         { provide: DOCUMENT_TOOLS_CONFIG, useValue: {} },
         { provide: AccessPolicyService, useValue: h.policy },
+        { provide: UploadMemoryBudget, useValue: new UploadMemoryBudget({}) },
       ],
     }).compile();
     app = moduleRef.createNestApplication({ logger: false });

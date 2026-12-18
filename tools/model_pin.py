@@ -37,6 +37,10 @@ class ModelPinError(ValueError):
     """The model cannot be verified against its pin; llama-server must not start with it."""
 
 
+class ModelPinMismatch(ModelPinError):
+    """The model was read and is not the pinned file: damaged or replaced, so permanent."""
+
+
 def stamp_path(model: Path) -> Path:
     """The stamp beside ``model``: a hidden file, so a listing of the models stays clean."""
     return model.with_name(f".{model.name}.verified.json")
@@ -115,8 +119,9 @@ def verify_model(model: Path, pin: str) -> str:
     ``"hashed-unstamped"`` (hashed, but the stamp could not be written).
 
     Raises:
-        ModelPinError: the file's SHA-256 is not the pin, or it cannot be read or changed while
-            it was hashed. A stale stamp is removed first, so a corrected file is hashed again.
+        ModelPinMismatch: the file's SHA-256 is not the pin. A stale stamp is removed first, so a
+            corrected file is hashed again.
+        ModelPinError: it cannot be read, or changed while it was hashed.
     """
     pin = pin.lower()
     if _stamp_matches(model, pin):
@@ -128,7 +133,7 @@ def verify_model(model: Path, pin: str) -> str:
     if actual != pin:
         with contextlib.suppress(OSError):
             stamp_path(model).unlink(missing_ok=True)
-        raise ModelPinError(
+        raise ModelPinMismatch(
             f"{model.name} does not match its pinned SHA-256 in tools/models.yaml "
             f"(expected {pin}, got {actual}). The file is damaged or was replaced; "
             "download it again."

@@ -11,6 +11,11 @@
  * MessageComponent calls `render()` with an unchanged string to restore links its link gate
  * turned into text, which a binding would not write again. `ready` fires after every render,
  * once the new DOM is in place, and carries the element that holds it.
+ *
+ * Closed Mermaid blocks become diagrams after the sanitizer (MermaidDiagramsService, #362):
+ * a diagram drawn before is in place when `ready` fires, a new one replaces its code block once
+ * the lazily loaded library has drawn it. Its SVG passes DOMPurify, not Angular's sanitizer,
+ * which does not keep SVG.
  */
 
 import {
@@ -27,6 +32,7 @@ import {
 import { DomSanitizer } from '@angular/platform-browser';
 
 import { renderChatMarkdown } from '../app.highlight';
+import { MermaidDiagramsService } from './mermaid-diagrams.service';
 
 /**
  * Markdown to (unsanitized) HTML. The default is the chat page's marked setup; tests override it
@@ -45,6 +51,7 @@ export class MarkdownComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly sanitizer = inject(DomSanitizer);
   private readonly renderer = inject(MARKDOWN_RENDERER);
+  private readonly diagrams = inject(MermaidDiagramsService);
 
   /** The Markdown to render. */
   readonly data = input<string>('');
@@ -70,6 +77,7 @@ export class MarkdownComponent {
     // The only raw HTML sink for answers, fed by the sanitizer right above. Should the CSP ever
     // require Trusted Types, create the policy for it here.
     this.host.nativeElement.innerHTML = html ?? '';
+    this.diagrams.enhance(this.host.nativeElement);
     this.ready.emit(this.host.nativeElement);
   }
 }

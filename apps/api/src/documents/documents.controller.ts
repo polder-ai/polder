@@ -17,6 +17,13 @@
  * needs the `documents` feature (`@RequireFeature` on the class). Its
  * FeatureGuard runs before the FileInterceptor, so a refused upload is never
  * buffered; the refusal is a JSON 403 AccessDeniedBody.
+ *
+ * The upload shares the gateway's memory budget of uploads in flight with the project routes
+ * (#386, `projects.maxUploadMemoryMb`): DocumentUploadMemoryInterceptor reserves the body before
+ * multer reads it, with this route's own cap (`documentTools.maxFileSizeMb`, the cap multer
+ * enforces) and its two text fields in the framing allowance. It answers 411 `invalid_request`
+ * without a Content-Length, 413 `document_too_large` for one above the cap plus the framing, and
+ * 503 `upload_busy` when the upload does not fit.
  */
 
 import {
@@ -27,6 +34,7 @@ import {
   HttpException,
   HttpStatus,
   Inject,
+  Injectable,
   InternalServerErrorException,
   Logger,
   Param,
@@ -49,6 +57,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { RequireFeature } from '../access/require-feature.decorator';
+import { MULTIPART_FRAMING_ALLOWANCE, UploadMemoryInterceptor } from '../projects/upload-budget';
 import { CurrentUser } from '../identity/current-user.decorator';
 import { requestIdFromHeaders } from '../common/request-context';
 import { errorSummary } from '../media/error-summary';
@@ -91,6 +100,35 @@ export const EXTRACT_MULTIPART_LIMITS = {
 
 const logger = new Logger('DocumentsController');
 
+/** The file-size cap of POST /api/documents/extract in bytes, read once (resolveFileSizeCap). */
+export const EXTRACT_FILE_SIZE_CAP = resolveFileSizeCap();
+
+/**
+ * UploadMemoryInterceptor (#386) for POST /api/documents/extract: the route's cap (the one multer
+ * enforces), the framing of its three parts including the two text fields, and the route's own
+ * 413 code. Bound before the FileInterceptor, so a refused upload is never read.
+ */
+@Injectable()
+export class DocumentUploadMemoryInterceptor extends UploadMemoryInterceptor {
+  protected override capBytes(): number {
+    return EXTRACT_FILE_SIZE_CAP;
+  }
+
+  protected override framingBytes(): number {
+    return (
+      MULTIPART_FRAMING_ALLOWANCE +
+      EXTRACT_MULTIPART_LIMITS.fields * EXTRACT_MULTIPART_LIMITS.fieldSize
+    );
+  }
+
+  protected override tooLarge(capBytes: number): HttpException {
+    const mb = Math.round((capBytes / (1024 * 1024)) * 100) / 100;
+    return new PayloadTooLargeException(
+      errorBody(413, 'document_too_large', `The file is larger than the allowed ${mb} MB.`),
+    );
+  }
+}
+
 @RequireFeature('documents')
 @Controller('api/documents')
 export class DocumentsController {
@@ -109,15 +147,17 @@ export class DocumentsController {
   }
 
   @Post('extract')
+  // In this order: the memory budget (#386) reserves the body before multer reads it.
   @UseInterceptors(
+    DocumentUploadMemoryInterceptor,
     FileInterceptor('file', {
       limits: {
         ...EXTRACT_MULTIPART_LIMITS,
         // Multer enforces this and surfaces a "File too large" error when
         // exceeded. The DocumentsService re-checks the buffer length so
         // unit-tests can exercise the cap without spinning multer up.
-        // Resolved at module-instance time by the helper below.
-        fileSize: resolveFileSizeCap(),
+        // Resolved once at module load (resolveFileSizeCap).
+        fileSize: EXTRACT_FILE_SIZE_CAP,
       },
     }),
   )

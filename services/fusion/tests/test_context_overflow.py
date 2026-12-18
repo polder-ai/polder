@@ -171,6 +171,25 @@ def test_sixteen_digit_tables_fit_an_8192_token_context(
     assert _pessimistic_tokens(_text(sent)) + MAX_TOKENS <= CTX_SIZE
 
 
+@pytest.mark.parametrize(
+    "profile", ["apple-silicon-32gb", "apple-silicon-48gb", "apple-silicon-64gb"]
+)
+def test_a_16384_token_profile_uses_its_context_and_still_fits(
+    make_client: Callable[..., TestClient], monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    """#381: the profiles with ctx_size 16384 set a budget that fills it, digit tables included."""
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(Path(__file__).resolve().parents[3] / "profiles"))
+    monkeypatch.setenv("POLDER_PROFILE", profile)
+    server = _Server()
+    with make_client(server) as client:
+        resp = client.post("/synthesize", json=_payload([_digit_table(i) for i in range(50)]))
+    assert resp.status_code == 200
+    (sent,) = server.sent
+    # More than the 8192-token default lets through, and still within 16384 with the answer.
+    assert prompt_mod.estimate_prompt_tokens(sent) > 6000
+    assert _pessimistic_tokens(_text(sent)) + MAX_TOKENS <= 16384
+
+
 def test_prose_keeps_about_as_much_context_as_before(
     make_client: Callable[..., TestClient],
 ) -> None:
@@ -183,6 +202,111 @@ def test_prose_keeps_about_as_much_context_as_before(
     assert _snippet_chars(server.sent[0]) >= 12_000
 
 
+# --- the excerpt floor (#381) ----------------------------------------------------------------
+
+ALL_IDS = [f"wiki-{i}" for i in range(1, 51)]
+FLOOR = 200  # the fusion.minTokenBudgetPerSource default
+
+
+def _snippet_ids(content: str | list[dict[str, str]]) -> list[str]:
+    return re.findall(r'<snippet id="([^"]+)"', _text(content))
+
+
+def _body_tokens(content: str | list[dict[str, str]]) -> list[int]:
+    """The estimate of each snippet text in the prompt, without the cut marker."""
+    bodies = re.findall(r"<snippet [^>]*>\n(.*?)\n</snippet>", _text(content), re.DOTALL)
+    return [prompt_mod.estimate_tokens(body.removesuffix(" [...]")) for body in bodies]
+
+
+def _dropped(endpoint: str, resp: Any) -> list[str] | None:
+    """``droppedSnippetIds`` of the response, or of the stream's ``done`` event."""
+    if endpoint == "/synthesize":
+        return resp.json()["droppedSnippetIds"]
+    done = _events(resp.text)[-1]
+    assert done["type"] == "done"
+    return done.get("droppedSnippetIds")
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_many_sources_keep_the_floor_and_leave_out_the_lowest_ranked(
+    make_client: Callable[..., TestClient], endpoint: str
+) -> None:
+    """50 snippets at the default budget would get about 60 tokens each; at least 200 instead."""
+    server = _Server()
+    with make_client(server) as client:
+        resp = client.post(endpoint, json=_payload([_prose(i) for i in range(50)]))
+    assert resp.status_code == 200
+    (sent,) = server.sent
+    kept = _snippet_ids(sent)
+    assert 1 < len(kept) < 50
+    # The best first: the kept snippets are the head of the request's list, in order.
+    assert kept == ALL_IDS[: len(kept)]
+    assert min(_body_tokens(sent)) >= FLOOR - 1
+    assert prompt_mod.estimate_prompt_tokens(sent) <= 6000
+    assert _dropped(endpoint, resp) == ALL_IDS[len(kept) :]
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_a_floor_of_one_keeps_every_snippet(
+    make_client: Callable[..., TestClient], endpoint: str
+) -> None:
+    server = _Server()
+    with make_client(server, min_token_budget_per_source="1") as client:
+        resp = client.post(endpoint, json=_payload([_prose(i) for i in range(50)]))
+    assert _snippet_ids(server.sent[0]) == ALL_IDS
+    assert _dropped(endpoint, resp) is None
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_a_few_sources_drop_nothing(make_client: Callable[..., TestClient], endpoint: str) -> None:
+    server = _Server()
+    with make_client(server) as client:
+        resp = client.post(endpoint, json=_payload([_prose(i) for i in range(5)]))
+    assert _snippet_ids(server.sent[0]) == ALL_IDS[:5]
+    assert _dropped(endpoint, resp) is None
+
+
+def test_the_floor_is_at_most_the_budget_per_source(
+    make_client: Callable[..., TestClient],
+) -> None:
+    """A floor above tokenBudgetPerSource could never be met: it counts as that budget."""
+    server = _Server()
+    with make_client(server, token_budget_per_source="150") as client:
+        resp = client.post("/synthesize", json=_payload([_prose(i) for i in range(10)]))
+    assert _snippet_ids(server.sent[0]) == ALL_IDS[:10]
+    assert resp.json()["droppedSnippetIds"] is None
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_a_dropped_snippet_cannot_be_cited(
+    make_client: Callable[..., TestClient], endpoint: str
+) -> None:
+    """The model never read a dropped snippet: a citation of it is invalid, like a made-up id."""
+    server = _Server(answer="It is so [wiki-1] and so [wiki-50].")
+    with make_client(server) as client:
+        resp = client.post(endpoint, json=_payload([_prose(i) for i in range(50)]))
+    body = resp.json() if endpoint == "/synthesize" else _events(resp.text)[-1]
+    assert [c["snippetId"] for c in body["citations"]] == ["wiki-1"]
+    assert body["invalidCitations"] == ["wiki-50"]
+
+
+def test_a_retry_leaves_out_more_snippets_and_reports_them(
+    make_client: Callable[..., TestClient],
+) -> None:
+    """After an overflow the floor still holds: fewer snippets, none below it."""
+    server = _Server(_llama_overflow(prompt_tokens=13201))
+    with make_client(server) as client:
+        resp = client.post("/synthesize", json=_payload([_prose(i) for i in range(16)]))
+    assert resp.status_code == 200
+    first, second = server.sent
+    assert _snippet_ids(first) == ALL_IDS[:16]
+    kept = _snippet_ids(second)
+    assert 1 <= len(kept) < 16
+    assert kept == ALL_IDS[: len(kept)]
+    assert min(_body_tokens(second)) >= FLOOR - 1
+    assert resp.json()["droppedSnippetIds"] == ALL_IDS[len(kept) : 16]
+
+
 # --- the retry after an overflow -------------------------------------------------------------
 
 
@@ -191,7 +315,8 @@ def test_an_overflow_is_retried_with_shorter_snippets(
     make_client: Callable[..., TestClient], mode: str
 ) -> None:
     server = _Server(_llama_overflow(prompt_tokens=13201))
-    with make_client(server, inference_mode=mode) as client:
+    # Without the excerpt floor (#381), which would leave snippets out instead.
+    with make_client(server, inference_mode=mode, min_token_budget_per_source="1") as client:
         resp = client.post("/synthesize", json=_payload([_prose(i) for i in range(16)]))
     assert resp.status_code == 200
     assert resp.json()["answer"] == "According to [wiki-1] it is so."
@@ -339,7 +464,9 @@ def test_the_error_codes_match_the_typescript_contract() -> None:
 
 
 def _rendered(fixed: int, snippets: int) -> Any:
-    return fusion_app._Rendered(content="", fixed_tokens=fixed, snippet_tokens=snippets)
+    return fusion_app._Rendered(
+        content="", fixed_tokens=fixed, snippet_tokens=snippets, kept=[], dropped=[]
+    )
 
 
 @pytest.mark.parametrize(

@@ -320,12 +320,31 @@ describe('AskController — fusion cannot answer yet', () => {
 });
 
 describe('parseAskRequest — sources', () => {
-  it('accepts every agent source, filesystem included', () => {
-    expect(parseAskRequest({ question: 'q', sources: ALL_SOURCES }).sources).toEqual(ALL_SOURCES);
+  it('accepts every enabled agent, filesystem included', () => {
+    const knownSources = ALL_SOURCES;
+    expect(
+      parseAskRequest({ question: 'q', sources: ALL_SOURCES }, { knownSources }).sources,
+    ).toEqual(ALL_SOURCES);
   });
 
-  it('rejects an unknown source name', () => {
-    expect(() => parseAskRequest({ question: 'q', sources: ['sharepoint'] })).toThrow(
+  it('accepts an agent of the registry that is not built in (ADR 0025 step 4b)', () => {
+    const knownSources = [...ALL_SOURCES, 'wiki'];
+    expect(parseAskRequest({ question: 'q', sources: ['wiki'] }, { knownSources }).sources).toEqual(
+      ['wiki'],
+    );
+  });
+
+  it('rejects an unknown source name, and a built-in agent that is not enabled', () => {
+    const knownSources = ['confluence', 'filesystem'];
+    for (const source of ['sharepoint', 'jira']) {
+      expect(() => parseAskRequest({ question: 'q', sources: [source] }, { knownSources })).toThrow(
+        AskRequestValidationError,
+      );
+    }
+  });
+
+  it('knows no source when the route passes none (fail closed)', () => {
+    expect(() => parseAskRequest({ question: 'q', sources: ['confluence'] })).toThrow(
       AskRequestValidationError,
     );
   });
@@ -335,7 +354,7 @@ describe('parseAskRequest — projectId', () => {
   function failure(body: unknown): AskRequestValidationError {
     let caught: unknown;
     try {
-      parseAskRequest(body);
+      parseAskRequest(body, { knownSources: ALL_SOURCES });
     } catch (err) {
       caught = err;
     }

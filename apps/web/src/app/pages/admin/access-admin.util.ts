@@ -22,7 +22,7 @@ import {
   ACCESS_GROUP_NAME_PATTERN,
   ACCESS_IMPORT_MAX_BYTES,
   ACCESS_LABEL_MAX_LENGTH,
-  AGENT_SOURCES,
+  BUILTIN_AGENT_IDS,
   type AccessAuditAction,
   type AccessAuditEntry,
   type AccessExport,
@@ -37,7 +37,7 @@ import {
 } from '@polder-ai/shared-types';
 
 import { type I18nParam, type I18nText, i18nText, isI18nText } from '../../i18n/i18n-text';
-import type { TranslateFn } from '../../services/access.util';
+import type { AgentRegistry, TranslateFn } from '../../services/access.util';
 
 // ------------------------------------------------------------------ labels
 
@@ -55,16 +55,40 @@ export function rawText(value: string | number): I18nText {
   return i18nText('admin.common.raw', { value });
 }
 
-const KNOWN_SOURCES: readonly string[] = AGENT_SOURCES;
+/** The agents this app has its own name for (`common.sources.*`). */
+const KNOWN_SOURCES: readonly string[] = BUILTIN_AGENT_IDS;
 
-/** A source's name; an agent that is no longer known keeps its raw name. */
-export function sourceText(source: string): I18nText {
-  return KNOWN_SOURCES.includes(source) ? i18nText(`common.sources.${source}`) : rawText(source);
+/** A registry agent's display name, or the id when the registry does not list it (any more). */
+function displayName(source: string, agents?: AgentRegistry): string {
+  return agents?.find((a) => a.id === source)?.displayName ?? source;
+}
+
+/**
+ * A source's name: this app's text for a built-in agent, else the display
+ * name from `agents` (the registry, ADR 0025); an agent that is no longer
+ * known keeps its raw name.
+ */
+export function sourceText(source: string, agents?: AgentRegistry): I18nText {
+  return KNOWN_SOURCES.includes(source)
+    ? i18nText(`common.sources.${source}`)
+    : rawText(displayName(source, agents));
 }
 
 /** A source's name as a string. */
-export function sourceLabel(tr: TranslateFn, source: string): string {
-  return KNOWN_SOURCES.includes(source) ? tr(`common.sources.${source}`) : source;
+export function sourceLabel(tr: TranslateFn, source: string, agents?: AgentRegistry): string {
+  return KNOWN_SOURCES.includes(source)
+    ? tr(`common.sources.${source}`)
+    : displayName(source, agents);
+}
+
+/**
+ * A source's name on a role form checkbox: sourceLabel(), and for an agent
+ * that is not built in its id as well ("Team wiki (team-wiki)"), so a
+ * manifest's display name alone never decides what an admin grants.
+ */
+export function sourceOptionLabel(tr: TranslateFn, source: string, agents?: AgentRegistry): string {
+  const label = sourceLabel(tr, source, agents);
+  return KNOWN_SOURCES.includes(source) || label === source ? label : `${label} (${source})`;
 }
 
 /** Feature names in the form, the diff and the preview. */
@@ -156,15 +180,26 @@ export function descriptionError(value: string): I18nText | null {
     : null;
 }
 
-/** Only configured agents, and at least one while local chat is on. */
+/**
+ * Only configured agents, and at least one of them while local chat is on.
+ * As the API (access-role.rules.ts): a source the stored role already holds
+ * may stay while its agent is not configured, but it cannot be added, and it
+ * does not count for local chat. `stored` is the stored role's sources (none
+ * for a new role).
+ */
 export function sourcesError(
   sources: readonly string[],
   localChat: boolean,
   agents: readonly AgentSource[],
+  registry?: AgentRegistry,
+  stored: readonly string[] = [],
 ): I18nText | null {
-  const unknown = sources.find((s) => !(agents as readonly string[]).includes(s));
-  if (unknown) return i18nText('admin.rules.sourceUnknown', { source: sourceText(unknown) });
-  if (localChat && sources.length === 0) return i18nText('admin.rules.sourcesRequired');
+  const configured = (s: string): boolean => (agents as readonly string[]).includes(s);
+  const unknown = sources.find((s) => !configured(s) && !stored.includes(s));
+  if (unknown) {
+    return i18nText('admin.rules.sourceUnknown', { source: sourceText(unknown, registry) });
+  }
+  if (localChat && !sources.some(configured)) return i18nText('admin.rules.sourcesRequired');
   return null;
 }
 
@@ -216,29 +251,37 @@ function quoted(tr: TranslateFn, text: string): string {
   return text ? `"${clip(text)}"` : tr('admin.diff.empty');
 }
 
-/** Sources in AGENT_SOURCES order, agents that no longer exist after them. */
-function orderedSources(sources: readonly string[]): string[] {
-  const known = AGENT_SOURCES.filter((s) => sources.includes(s));
-  return [...known, ...sources.filter((s) => !KNOWN_SOURCES.includes(s))];
+/**
+ * Sources in registry order (`agents`; without it, the built-in agents in
+ * BUILTIN_AGENT_IDS order), agents the registry does not list after them.
+ */
+function orderedSources(sources: readonly string[], agents?: AgentRegistry): string[] {
+  const order: readonly string[] = agents ? agents.map((a) => a.id) : KNOWN_SOURCES;
+  const known = order.filter((s) => sources.includes(s));
+  return [...known, ...sources.filter((s) => !order.includes(s))];
 }
 
-function sourcesText(tr: TranslateFn, sources: readonly string[] | 'all'): string {
+function sourcesText(
+  tr: TranslateFn,
+  sources: readonly string[] | 'all',
+  agents?: AgentRegistry,
+): string {
   if (sources === 'all') return tr('admin.diff.all');
   return sources.length > 0
-    ? orderedSources(sources)
-        .map((s) => sourceLabel(tr, s))
+    ? orderedSources(sources, agents)
+        .map((s) => sourceLabel(tr, s, agents))
         .join(', ')
     : tr('admin.diff.none');
 }
 
 /** A role in a few lines: what a created, seeded or deleted role held. */
-export function describeRole(role: RoleShape, tr: TranslateFn): string[] {
+export function describeRole(role: RoleShape, tr: TranslateFn, agents?: AgentRegistry): string[] {
   const lines: string[] = [];
   if (role.groupName) lines.push(field(tr, 'group', role.groupName));
   lines.push(field(tr, 'label', role.label));
   if (role.description) lines.push(field(tr, 'description', quoted(tr, role.description)));
   if (!role.enabled) lines.push(field(tr, 'active', tr('common.no')));
-  lines.push(field(tr, 'sources', sourcesText(tr, role.sources)));
+  lines.push(field(tr, 'sources', sourcesText(tr, role.sources, agents)));
   const features = ACCESS_FEATURES.filter((f) => role.features[f]).map((f) => featureLabel(tr, f));
   lines.push(
     field(tr, 'features', features.length > 0 ? features.join(', ') : tr('admin.diff.none')),
@@ -247,7 +290,12 @@ export function describeRole(role: RoleShape, tr: TranslateFn): string[] {
 }
 
 /** Per field what changed between two versions of a role; [] when nothing did. */
-export function diffRoles(before: RoleShape, after: RoleShape, tr: TranslateFn): string[] {
+export function diffRoles(
+  before: RoleShape,
+  after: RoleShape,
+  tr: TranslateFn,
+  agents?: AgentRegistry,
+): string[] {
   const lines: string[] = [];
   if ((before.groupName ?? '') !== (after.groupName ?? '')) {
     lines.push(field(tr, 'group', change(tr, before.groupName || '—', after.groupName || '—')));
@@ -275,19 +323,25 @@ export function diffRoles(before: RoleShape, after: RoleShape, tr: TranslateFn):
         field(
           tr,
           'sources',
-          change(tr, sourcesText(tr, before.sources), sourcesText(tr, after.sources)),
+          change(
+            tr,
+            sourcesText(tr, before.sources, agents),
+            sourcesText(tr, after.sources, agents),
+          ),
         ),
       );
     }
   } else {
     const was = before.sources;
     const now = after.sources;
-    const added = orderedSources(now.filter((s) => !was.includes(s))).map(
-      (s) => `+ ${sourceLabel(tr, s)}`,
-    );
-    const removed = orderedSources(was.filter((s) => !now.includes(s))).map(
-      (s) => `− ${sourceLabel(tr, s)}`,
-    );
+    const added = orderedSources(
+      now.filter((s) => !was.includes(s)),
+      agents,
+    ).map((s) => `+ ${sourceLabel(tr, s, agents)}`);
+    const removed = orderedSources(
+      was.filter((s) => !now.includes(s)),
+      agents,
+    ).map((s) => `− ${sourceLabel(tr, s, agents)}`);
     if (added.length + removed.length > 0)
       lines.push(field(tr, 'sources', [...added, ...removed].join(', ')));
   }
@@ -303,19 +357,23 @@ export function diffRoles(before: RoleShape, after: RoleShape, tr: TranslateFn):
 }
 
 /** The lines under one audit row. */
-export function auditLines(entry: AccessAuditEntry, tr: TranslateFn): string[] {
+export function auditLines(
+  entry: AccessAuditEntry,
+  tr: TranslateFn,
+  agents?: AgentRegistry,
+): string[] {
   switch (entry.targetType) {
     case 'role': {
       const { before, after } = entry;
       if (before && after) {
-        const lines = diffRoles(before, after, tr);
+        const lines = diffRoles(before, after, tr, agents);
         return lines.length > 0 ? lines : [tr('admin.common.noChange')];
       }
       const role = after ?? before;
-      return role ? describeRole(role, tr) : [];
+      return role ? describeRole(role, tr, agents) : [];
     }
     case 'import':
-      return policyDiff(entry.before, entry.after, tr);
+      return policyDiff(entry.before, entry.after, tr, agents);
   }
 }
 
@@ -331,6 +389,7 @@ export function policyDiff(
   before: AccessPolicyData,
   after: AccessPolicyData,
   tr: TranslateFn,
+  agents?: AgentRegistry,
 ): string[] {
   const lines: string[] = [];
   const old = new Map(before.roles.map((r) => [policyRoleKey(r), r]));
@@ -342,7 +401,7 @@ export function policyDiff(
       lines.push(tr('admin.diff.roleAdded', { label }));
       continue;
     }
-    for (const line of diffRoles(prev, role, tr))
+    for (const line of diffRoles(prev, role, tr, agents))
       lines.push(tr('admin.diff.roleLine', { label, line }));
   }
   for (const role of before.roles) {
@@ -353,10 +412,14 @@ export function policyDiff(
 }
 
 /** The lines under one role of an import dry run. */
-export function importChangeLines(change: AccessImportRoleChange, tr: TranslateFn): string[] {
-  if (change.before && change.after) return diffRoles(change.before, change.after, tr);
+export function importChangeLines(
+  change: AccessImportRoleChange,
+  tr: TranslateFn,
+  agents?: AgentRegistry,
+): string[] {
+  if (change.before && change.after) return diffRoles(change.before, change.after, tr, agents);
   const role = change.after ?? change.before;
-  return role ? describeRole(role, tr) : [];
+  return role ? describeRole(role, tr, agents) : [];
 }
 
 // ------------------------------------------------------------------- audit

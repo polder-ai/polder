@@ -1,0 +1,5 @@
+Support notes on known issues, kept by the support team for internal use.
+
+Android app: the old problem with the shift list not refreshing was solved in release 5.0. Some
+customers still ask about it; tell them to update the app. iOS app: no open issues at the moment.
+Desktop sync tool: retired at the end of 2025, no longer supported.

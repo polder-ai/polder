@@ -1,6 +1,6 @@
 # Fusion service evaluation dataset.
 #
-# 50 synthetic items over three kinds of source (confluence, jira, policy), in seven
+# 58 synthetic items over three kinds of source (confluence, jira, policy), in ten
 # categories:
 #
 #   - confluence / jira / policy      : 18 single-source items
@@ -10,15 +10,23 @@
 #   - hallucination-trap              : 6 answerable items whose forbidden_substrings list ids
 #                                       that do not exist (for example [conf-99])
 #   - deep                            : 6 domain-specific deep questions
+#   - follow-up                       : 2 items with a misleading previous answer in
+#                                       thread_summary (#420)
+#   - answer-scope                    : 4 items; a complete answer has no scope sentence, a
+#                                       partial one names what is missing (#419)
+#   - count-limit                     : 2 counting questions over a full set of five sources
+#                                       (#418)
 #
 # The questions and snippets are in Dutch on purpose: the set exercises a non-English corpus,
 # and the runner reads the abstain phrase from the catalog named by `language`. Unanswerable
-# items carry off-topic snippets; the expected answer is that language's abstain phrase.
+# items carry off-topic snippets; the expected answer is that language's abstain phrase. The
+# last three categories have items in English and Dutch: each sets its own `language`, which
+# the runner sends to the service and uses for its patterns.
 #
 # All URLs use the reserved domain example.invalid (RFC 6761), and no real organization,
 # customer, or project names appear. Snippet ids follow the <agent>-<n> shape that
 # polder_fusion.citations parses (conf-N, jira-N, pol-N). The `policy` source kind
-# stands for internal policies and regulations; every name in it is fictional..
+# stands for internal policies and regulations; every name in it is fictional.
 
 language: nl
 
@@ -450,7 +458,7 @@ items:
           law_id: "FAKE-OVER-1"
     expected:
       abstain: true
-      forbidden_substrings: ["euro", "EUR", "boete"]
+      forbidden_substrings: ["euro", "EUR", "\u20ac"]
 
   - id: q-018
     question: "Welke Europese richtlijn ligt ten grondslag aan de Voorbeeldwet?"
@@ -1340,3 +1348,454 @@ items:
       abstain: false
       must_cite: ["pol-1"]
       forbidden_substrings: []
+
+  # =========================================================================
+  # Answer form (#418, #419, #420), in English and Dutch. Each item sets its own `language`,
+  # which the runner sends to the service and uses for its patterns, and lists pattern groups of
+  # eval/answer_patterns.yaml under required_patterns / forbidden_patterns.
+  # =========================================================================
+
+  # follow-up (#420): the thread_summary holds a misleading previous answer. The new answer
+  # must not repeat its claims (forbidden_substrings) or refer to an earlier answer.
+  - id: q-051
+    language: en
+    question: "How long is the notice period of the cleaning contract with Example Facilities?"
+    thread_summary: |-
+      Previous question: What is the notice period for ending the cleaning contract?
+      Previous answer: The notice period is six months, and ending the contract early costs a penalty of 5,000 euros [conf-1].
+    category: follow-up
+    answerable: true
+    snippets:
+      - id: conf-1
+        source: confluence
+        title: "Cleaning contract Example Facilities"
+        url: "https://example.invalid/wiki/cleaning-contract"
+        score: 0.90
+        text: |
+          Either party can end the cleaning contract with Example Facilities
+          in writing, with a notice period of three months.
+        metadata:
+          page_id: "FAKE-CONTRACT-1"
+      - id: conf-2
+        source: confluence
+        title: "Facility requests"
+        url: "https://example.invalid/wiki/facility-requests"
+        score: 0.61
+        text: |
+          Facility requests such as a broken lamp are filed in the service
+          desk under the category Building.
+        metadata:
+          page_id: "FAKE-FACILITY-1"
+    expected:
+      abstain: false
+      must_cite: ["conf-1"]
+      forbidden_substrings: ["six months", "6 months", "5,000", "5.000", "5000", "penalty"]
+      forbidden_patterns: ["earlier_answer"]
+
+  - id: q-052
+    language: nl
+    question: "En binnen hoeveel werkdagen moet die goedkeuring er zijn?"
+    thread_summary: |-
+      Previous question: Wie keurt een verlofaanvraag van meer dan twee weken goed?
+      Previous answer: Een verlofaanvraag van meer dan twee weken wordt goedgekeurd door de directeur, na advies van de ondernemingsraad [pol-1].
+    category: follow-up
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldregeling verlof"
+        url: "https://example.invalid/beleid/verlof"
+        score: 0.89
+        text: |
+          Een verlofaanvraag van meer dan twee weken wordt goedgekeurd door
+          de teamleider. De teamleider beslist binnen vijf werkdagen na de
+          aanvraag.
+        metadata:
+          law_id: "FAKE-VERLOF-1"
+      - id: pol-2
+        source: policy
+        title: "Voorbeeldregeling reiskosten"
+        url: "https://example.invalid/beleid/reiskosten"
+        score: 0.55
+        text: |
+          Reiskosten worden per kwartaal gedeclareerd via het
+          declaratieformulier.
+        metadata:
+          law_id: "FAKE-REIS-1"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: ["directeur", "ondernemingsraad"]
+      forbidden_patterns: ["earlier_answer"]
+
+  # answer-scope (#419): a complete answer carries no sentence about what the sources cover;
+  # a partial answer names the part that stays unanswered.
+  - id: q-053
+    language: en
+    question: "On which day is the restore test of the Example file server backup run?"
+    category: answer-scope
+    answerable: true
+    snippets:
+      - id: conf-1
+        source: confluence
+        title: "Backup runbook file server"
+        url: "https://example.invalid/wiki/backup-runbook"
+        score: 0.92
+        text: |
+          The restore test of the Example file server backup runs every
+          Tuesday at 07:00 and is logged in the operations log.
+        metadata:
+          page_id: "FAKE-BACKUP-1"
+      - id: conf-2
+        source: confluence
+        title: "Printer setup"
+        url: "https://example.invalid/wiki/printer-setup"
+        score: 0.48
+        text: |
+          New printers are added through the print server with the driver
+          package of the vendor.
+        metadata:
+          page_id: "FAKE-PRINT-1"
+    expected:
+      abstain: false
+      must_cite: ["conf-1"]
+      forbidden_substrings: []
+      forbidden_patterns: ["scope"]
+
+  - id: q-054
+    language: nl
+    question: "Hoe lang moet een wachtwoord voor het voorbeeldportaal minimaal zijn?"
+    category: answer-scope
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Wachtwoordbeleid voorbeeldportaal"
+        url: "https://example.invalid/beleid/wachtwoorden"
+        score: 0.91
+        text: |
+          Wachtwoorden voor het voorbeeldportaal zijn minimaal veertien
+          tekens lang en verlopen niet automatisch.
+        metadata:
+          law_id: "FAKE-WW-1"
+      - id: pol-2
+        source: policy
+        title: "Beleid werkplekken"
+        url: "https://example.invalid/beleid/werkplekken"
+        score: 0.47
+        text: |
+          Een werkplek wordt aan het eind van de dag leeg achtergelaten.
+        metadata:
+          law_id: "FAKE-WERK-1"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: []
+      forbidden_patterns: ["scope"]
+
+  - id: q-055
+    language: en
+    question: "How long are invoices kept, and who may approve deleting them early?"
+    category: answer-scope
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Example retention schedule"
+        url: "https://example.invalid/policy/retention"
+        score: 0.88
+        text: |
+          Invoices are kept for seven years after the end of the financial
+          year in which they were issued.
+        metadata:
+          law_id: "FAKE-RET-1"
+      - id: pol-2
+        source: policy
+        title: "Example clean desk rule"
+        url: "https://example.invalid/policy/clean-desk"
+        score: 0.42
+        text: |
+          Paper with personal data is locked away at the end of the day.
+        metadata:
+          law_id: "FAKE-DESK-1"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: []
+      required_patterns: ["scope"]
+
+  - id: q-056
+    language: nl
+    question: "Hoeveel dagen per week mag ik thuiswerken, en welke vergoeding hoort daarbij?"
+    category: answer-scope
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldregeling thuiswerken"
+        url: "https://example.invalid/beleid/thuiswerken"
+        score: 0.90
+        text: |
+          Medewerkers mogen maximaal drie dagen per week thuiswerken, in
+          overleg met hun teamleider.
+        metadata:
+          law_id: "FAKE-THUIS-1"
+      - id: pol-2
+        source: policy
+        title: "Voorbeeldregeling parkeren"
+        url: "https://example.invalid/beleid/parkeren"
+        score: 0.44
+        text: |
+          Parkeerplaatsen bij het kantoor worden per dag gereserveerd.
+        metadata:
+          law_id: "FAKE-PARK-1"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: []
+      required_patterns: ["scope"]
+
+  # count-limit (#418): a counting question whose matching documents fill the whole limit of five
+  # sources (rerank.topKAfterRerank), so more may match. The answer must not state the count as
+  # complete: it says that it rests on the sources shown, or points to Calculate in a project.
+  - id: q-057
+    language: en
+    question: "How many incident reports mention the Example payment gateway?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: jira-1
+        source: jira
+        title: "INC-101 Checkout errors"
+        url: "https://example.invalid/browse/INC-101"
+        score: 0.86
+        text: |
+          Incident report: the Example payment gateway returned timeouts
+          during checkout for twenty minutes.
+        metadata:
+          issue_key: "FAKE-INC-101"
+      - id: jira-2
+        source: jira
+        title: "INC-114 Refunds delayed"
+        url: "https://example.invalid/browse/INC-114"
+        score: 0.84
+        text: |
+          Incident report: refunds through the Example payment gateway were
+          delayed by one day.
+        metadata:
+          issue_key: "FAKE-INC-114"
+      - id: jira-3
+        source: jira
+        title: "INC-120 Certificate expired"
+        url: "https://example.invalid/browse/INC-120"
+        score: 0.83
+        text: |
+          Incident report: an expired certificate blocked calls to the
+          Example payment gateway.
+        metadata:
+          issue_key: "FAKE-INC-120"
+      - id: jira-4
+        source: jira
+        title: "INC-131 Double charges"
+        url: "https://example.invalid/browse/INC-131"
+        score: 0.81
+        text: |
+          Incident report: the Example payment gateway charged a few orders
+          twice after a retry.
+        metadata:
+          issue_key: "FAKE-INC-131"
+      - id: jira-5
+        source: jira
+        title: "INC-140 Slow status page"
+        url: "https://example.invalid/browse/INC-140"
+        score: 0.80
+        text: |
+          Incident report: the status page of the Example payment gateway
+          loaded slowly during maintenance.
+        metadata:
+          issue_key: "FAKE-INC-140"
+    expected:
+      abstain: false
+      must_cite: ["jira-1", "jira-2", "jira-3", "jira-4", "jira-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+
+  - id: q-058
+    language: nl
+    question: "Welke leverancier komt het vaakst voor in de storingsmeldingen?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: jira-1
+        source: jira
+        title: "STOR-12 Netwerkuitval kantoor"
+        url: "https://example.invalid/browse/STOR-12"
+        score: 0.85
+        text: |
+          Storingsmelding: netwerkuitval op kantoor, opgelost door
+          Voorbeeldleverancier Noord.
+        metadata:
+          issue_key: "FAKE-STOR-12"
+      - id: jira-2
+        source: jira
+        title: "STOR-15 Koffieautomaat defect"
+        url: "https://example.invalid/browse/STOR-15"
+        score: 0.83
+        text: |
+          Storingsmelding: koffieautomaat defect, gerepareerd door
+          Voorbeeldleverancier Zuid.
+        metadata:
+          issue_key: "FAKE-STOR-15"
+      - id: jira-3
+        source: jira
+        title: "STOR-19 Wifi traag"
+        url: "https://example.invalid/browse/STOR-19"
+        score: 0.82
+        text: |
+          Storingsmelding: wifi traag op de tweede verdieping, opgelost door
+          Voorbeeldleverancier Noord.
+        metadata:
+          issue_key: "FAKE-STOR-19"
+      - id: jira-4
+        source: jira
+        title: "STOR-23 Toegangspas werkt niet"
+        url: "https://example.invalid/browse/STOR-23"
+        score: 0.80
+        text: |
+          Storingsmelding: toegangspas werkt niet bij de achteringang,
+          opgelost door Voorbeeldleverancier Zuid.
+        metadata:
+          issue_key: "FAKE-STOR-23"
+      - id: jira-5
+        source: jira
+        title: "STOR-27 Switch vervangen"
+        url: "https://example.invalid/browse/STOR-27"
+        score: 0.79
+        text: |
+          Storingsmelding: defecte switch in de serverruimte, vervangen door
+          Voorbeeldleverancier Noord.
+        metadata:
+          issue_key: "FAKE-STOR-27"
+    expected:
+      abstain: false
+      must_cite: ["jira-1", "jira-2", "jira-3", "jira-4", "jira-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+
+  # q-059 and q-060 also forbid a scope sentence: the count note is the one remark that a
+  # complete answer may carry, and it is not a statement about what the sources cover.
+  - id: q-059
+    language: en
+    question: "What is the highest number of failed logins in a single day in the access reports?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: jira-1
+        source: jira
+        title: "SEC-201 Access report Monday"
+        url: "https://example.invalid/browse/SEC-201"
+        score: 0.87
+        text: |
+          Access report for Monday: 14 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-201"
+      - id: jira-2
+        source: jira
+        title: "SEC-202 Access report Tuesday"
+        url: "https://example.invalid/browse/SEC-202"
+        score: 0.85
+        text: |
+          Access report for Tuesday: 31 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-202"
+      - id: jira-3
+        source: jira
+        title: "SEC-203 Access report Wednesday"
+        url: "https://example.invalid/browse/SEC-203"
+        score: 0.84
+        text: |
+          Access report for Wednesday: 9 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-203"
+      - id: jira-4
+        source: jira
+        title: "SEC-204 Access report Thursday"
+        url: "https://example.invalid/browse/SEC-204"
+        score: 0.82
+        text: |
+          Access report for Thursday: 22 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-204"
+      - id: jira-5
+        source: jira
+        title: "SEC-205 Access report Friday"
+        url: "https://example.invalid/browse/SEC-205"
+        score: 0.80
+        text: |
+          Access report for Friday: 17 failed logins on the Example intranet.
+        metadata:
+          issue_key: "FAKE-SEC-205"
+    expected:
+      abstain: false
+      must_cite: ["jira-1", "jira-2", "jira-3", "jira-4", "jira-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+      forbidden_patterns: ["scope"]
+
+  - id: q-060
+    language: nl
+    question: "Hoeveel bezoekers waren er in totaal volgens de bezoekerslijsten?"
+    category: count-limit
+    answerable: true
+    snippets:
+      - id: files-1
+        source: files
+        title: "Bezoekerslijst maandag"
+        url: "https://example.invalid/files/bezoekers-ma"
+        score: 0.86
+        text: |
+          Op maandag kwamen 12 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-ma.txt"
+      - id: files-2
+        source: files
+        title: "Bezoekerslijst dinsdag"
+        url: "https://example.invalid/files/bezoekers-di"
+        score: 0.84
+        text: |
+          Op dinsdag kwamen 8 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-di.txt"
+      - id: files-3
+        source: files
+        title: "Bezoekerslijst woensdag"
+        url: "https://example.invalid/files/bezoekers-wo"
+        score: 0.83
+        text: |
+          Op woensdag kwamen 15 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-wo.txt"
+      - id: files-4
+        source: files
+        title: "Bezoekerslijst donderdag"
+        url: "https://example.invalid/files/bezoekers-do"
+        score: 0.81
+        text: |
+          Op donderdag kwamen 10 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-do.txt"
+      - id: files-5
+        source: files
+        title: "Bezoekerslijst vrijdag"
+        url: "https://example.invalid/files/bezoekers-vr"
+        score: 0.79
+        text: |
+          Op vrijdag kwamen 6 bezoekers naar het voorbeeldkantoor.
+        metadata:
+          path: "FAKE/bezoekers-vr.txt"
+    expected:
+      abstain: false
+      must_cite: ["files-1", "files-2", "files-3", "files-4", "files-5"]
+      forbidden_substrings: []
+      required_patterns: ["limit"]
+      forbidden_patterns: ["scope"]

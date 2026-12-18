@@ -41,10 +41,18 @@ import type { UploadsService } from '../uploads/uploads.service';
 
 import { CapabilitiesController } from './capabilities.controller';
 
+/** The enabled agents every policy below reports (testSettings() has the same). */
+const AGENTS = [
+  { id: 'confluence', displayName: 'Confluence wiki' },
+  { id: 'jira', displayName: 'Jira issues' },
+  { id: 'filesystem', displayName: 'File shares' },
+];
+
 /** A policy with the flag off whose forRequest must never be reached. */
 function flagOff(): AccessPolicyService & { forRequest: jest.Mock } {
   return {
     enabled: false,
+    agentInfo: () => AGENTS.map((a) => ({ ...a })),
     forRequest: jest.fn(async () => {
       throw new Error('forRequest must not be called while access.enabled is false');
     }),
@@ -64,14 +72,17 @@ describe('CapabilitiesController', () => {
     it('returns only the assistant name, without an access field, without asking the policy', async () => {
       const policy = flagOff();
       const res = await new CapabilitiesController(policy).capabilities(requestAs([]));
-      expect(res).toEqual({ assistantName: 'Berta' });
+      expect(res).toEqual({ assistantName: 'Berta', agents: AGENTS });
       expect(res).not.toHaveProperty('access');
       expect(policy.forRequest).not.toHaveBeenCalled();
     });
 
     it('returns the configured assistant name', async () => {
       const controller = new CapabilitiesController(flagOff(), { name: 'Fien', gender: 'neutral' });
-      expect(await controller.capabilities(requestAs([]))).toEqual({ assistantName: 'Fien' });
+      expect(await controller.capabilities(requestAs([]))).toEqual({
+        assistantName: 'Fien',
+        agents: AGENTS,
+      });
     });
 
     it('says admin: true only for a single-user admin (valid admin cookie)', async () => {
@@ -81,8 +92,8 @@ describe('CapabilitiesController', () => {
         new CapabilitiesController(flagOff(), undefined, sessions(admin)).capabilities(
           requestAs([]),
         );
-      expect(await as(true)).toEqual({ assistantName: 'Berta', admin: true });
-      expect(await as(false)).toEqual({ assistantName: 'Berta' });
+      expect(await as(true)).toEqual({ assistantName: 'Berta', agents: AGENTS, admin: true });
+      expect(await as(false)).toEqual({ assistantName: 'Berta', agents: AGENTS });
     });
 
     it('reads the assistant name per request (runtime settings)', async () => {
@@ -108,7 +119,7 @@ describe('CapabilitiesController', () => {
       const res = await new CapabilitiesController(flagOff(), undefined, undefined, p).capabilities(
         requestAs([]),
       );
-      expect(res).toEqual({ assistantName: 'Berta', projects: CAPABILITY });
+      expect(res).toEqual({ assistantName: 'Berta', agents: AGENTS, projects: CAPABILITY });
       expect(p.capability).toHaveBeenCalledWith(true);
     });
 
@@ -212,6 +223,29 @@ describe('CapabilitiesController', () => {
       return new CapabilitiesController(h.policy).capabilities(requestAs(groups));
     }
 
+    it('lists every enabled agent with its display name, whatever the role grants', async () => {
+      const res = await capabilitiesFor(['Team_Finance']);
+      expect(res.agents).toEqual(AGENTS);
+      expect(res.access?.sources).toEqual(['filesystem']);
+    });
+
+    it('lists a fourth agent of the registry by its manifest name (ADR 0025 step 4b)', async () => {
+      const wiki = await accessHarness(
+        testSettings({ agents: ['confluence', 'jira', 'filesystem', 'wiki'] }),
+      );
+      try {
+        const res = await new CapabilitiesController(wiki.policy).capabilities(
+          requestAs([REQUIRED_GROUP]),
+        );
+        expect(res.agents?.map((a) => a.id)).toEqual(['confluence', 'jira', 'filesystem', 'wiki']);
+        expect(res.agents?.[3]).toEqual({ id: 'wiki', displayName: 'Team wiki' });
+        // The seed gave the Standard role every agent enabled at the time.
+        expect(res.access?.sources).toEqual(['confluence', 'jira', 'filesystem', 'wiki']);
+      } finally {
+        await wiki.ds.destroy();
+      }
+    });
+
     it.each([
       ['admin', [ADMIN_GROUP]],
       ['role', ['Team_Finance']],
@@ -314,7 +348,7 @@ describe('CapabilitiesController', () => {
         .set('x-test-groups', REQUIRED_GROUP);
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
-      expect(res.body).toEqual({ assistantName: 'Fien' });
+      expect(res.body).toEqual({ assistantName: 'Fien', agents: AGENTS });
     });
 
     it('flag on: 200 with the user’s access, with Cache-Control: no-store', async () => {

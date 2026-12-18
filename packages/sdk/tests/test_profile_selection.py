@@ -27,6 +27,7 @@ from polder_sdk.hardware import (
 )
 from polder_sdk.profile import (
     FALLBACK_PROFILE_ID,
+    SELECTION_WARNING_CODES,
     Profile,
     ProfileError,
     ProfileState,
@@ -631,6 +632,37 @@ def test_an_invalid_inference_block_stops_the_profile_from_loading(
         load_profile("example-v2")
 
 
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ({"context_budget_tokens": 0}, "fusion.context_budget_tokens"),
+        ({"context_budget_tokens": "12800"}, "fusion.context_budget_tokens"),
+        ({"context_budget_tokens": True}, "fusion.context_budget_tokens"),
+        ({"max_tokens": 0}, "fusion.max_tokens"),
+        ({"max_tokens": "1536"}, "fusion.max_tokens"),
+        ({"max_tokens": 1.5}, "fusion.max_tokens"),
+        ({"temperature": 0.3}, "unknown key fusion.temperature"),
+        ({}, "fusion"),
+        ([12800], "fusion"),
+    ],
+)
+def test_an_invalid_fusion_block_stops_the_profile_from_loading(
+    tmp_path, monkeypatch, block, message
+):
+    document = {"profile": {"id": "example-v2", "role": "serving", "fusion": block}}
+    (tmp_path / "example-v2.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+
+    with pytest.raises(ProfileError, match=message):
+        load_profile("example-v2")
+
+
+def test_the_fusion_block_is_a_runtime_block():
+    loaded = load_profile("apple-silicon-32gb")
+
+    assert loaded.runtime["fusion"] == {"context_budget_tokens": 12800, "max_tokens": 1536}
+
+
 def test_a_v1_profile_still_loads_and_keeps_its_runtime_blocks(tmp_path, monkeypatch):
     document = {
         "profile": {
@@ -762,6 +794,13 @@ def test_a_hardware_change_that_keeps_the_same_profile_needs_no_confirmation(tmp
     assert "amd-unified-64gb still fits and stays" in notice
     assert not any("Polder keeps" in warning for warning in selection.warnings)
     assert not any("hardware changed" in warning for warning in selection.warnings)
+    # The same notice as a code with its values, for a page in another language (#261).
+    [detail] = selection.notice_details
+    assert detail["code"] == "hardware_changed_kept"
+    assert detail["text"] == notice
+    assert detail["params"]["profile"] == "amd-unified-64gb"
+    assert {"field": "memory_gb", "before": 32, "after": 96} in detail["params"]["changes"]
+    assert selection.to_dict()["notice_details"] == [detail]
 
 
 def test_a_hardware_change_the_recorded_profile_no_longer_fits_needs_confirmation(tmp_path):
@@ -812,6 +851,9 @@ def test_a_kept_fallback_is_not_said_to_fit(tmp_path, monkeypatch):
         f"This computer's hardware changed since {FALLBACK_PROFILE_ID} was chosen "
         f"(memory 12 GB -> 31 GB); {FALLBACK_PROFILE_ID} is still the fallback and stays."
     ]
+    [detail] = selection.notice_details
+    assert detail["code"] == "hardware_changed_fallback_kept"
+    assert detail["params"]["profile"] == FALLBACK_PROFILE_ID
 
 
 def test_the_same_hardware_reports_no_hardware_change(tmp_path):
@@ -822,6 +864,7 @@ def test_the_same_hardware_reports_no_hardware_change(tmp_path):
 
     assert not selection.hardware_changed
     assert selection.notices == []
+    assert selection.notice_details == []
 
 
 def test_the_same_hardware_keeps_the_recorded_choice(tmp_path):
@@ -910,7 +953,8 @@ def test_cli_select_json_and_with_llama(capsys, tmp_path):
     assert calls == [tmp_path / "llama-server"]
 
 
-def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path):
+def test_cli_record_then_select_after_a_hardware_change_exits_2(capsys, tmp_path, monkeypatch):
+    monkeypatch.setattr(profile_mod, "_is_windows", lambda: False)
     detect_old, _ = _fake_detect(mac("Apple M2", 16))
     detect_new, _ = _fake_detect(mac("Apple M2", 36))
 
@@ -1248,3 +1292,80 @@ def test_the_role_decides_which_profiles_are_alternatives():
     assert "small-ingest" in alternatives("ingest")
     assert "apple-silicon-16gb" not in alternatives("ingest")
     assert {"apple-silicon-16gb", "small-ingest"} <= set(alternatives(None))
+
+
+# ---------------------------------------------------------------------------
+# The sentence and the warnings as codes, for a page in another language (#391)
+# ---------------------------------------------------------------------------
+
+
+def test_the_reason_comes_with_its_code_and_values():
+    selection = select_profile(FIXTURES["ryzen-ai-max-windows"], shipped())
+
+    assert selection.reason_code == "recommended"
+    params = selection.reason_params
+    assert params["profile"] == "amd-unified-64gb"
+    assert params["memory_gb"] == 96
+    assert params["gpu"] == "unified"
+    assert params["gpu_name"] == "AMD Radeon(TM) 8060S Graphics"
+    assert params["gpu_memory_gb"] is None
+    # The English ending of the sentence, as the profile words it.
+    assert selection.reason.endswith(params["because"])
+
+
+def test_the_reason_values_name_a_discrete_gpu_and_a_missing_one():
+    discrete = select_profile(FIXTURES["nvidia-8gb"], shipped()).reason_params
+    assert (discrete["gpu"], discrete["gpu_memory_gb"]) == ("dedicated", 8)
+    assert discrete["gpu_name"] == "NVIDIA GeForce RTX 4060"
+
+    none = select_profile(FIXTURES["vm-no-gpu"], shipped()).reason_params
+    assert (none["gpu"], none["gpu_name"], none["gpu_memory_gb"]) == ("none", None, None)
+
+
+def test_no_match_has_its_own_code():
+    selection = select_profile(FIXTURES["vm-no-gpu"], [], role="serving")
+
+    assert selection.profile_id is None
+    assert selection.reason_code == "no_match"
+    assert selection.reason_params["role"] == "serving"
+    assert "profile" not in selection.reason_params
+
+
+def test_every_warning_has_a_detail_with_a_known_code_in_the_same_order():
+    selection = select_profile(FIXTURES["cpu-only-12gb"], shipped())
+
+    assert selection.warnings
+    assert [d["text"] for d in selection.warning_details] == selection.warnings
+    assert {d["code"] for d in selection.warning_details} <= set(SELECTION_WARNING_CODES)
+    floor = next(d for d in selection.warning_details if d["code"] == "below_floor")
+    assert floor["params"] == {"profile": "cpu-16gb", "floor_gb": 16.0, "memory_gb": 12}
+
+
+def test_the_llama_cpp_warnings_have_codes():
+    inferred = select_profile(FIXTURES["ryzen-ai-max-windows"], shipped())
+    assert "backends_inferred" in [d["code"] for d in inferred.warning_details]
+
+    report = nvidia_8gb_box()
+    report.llama = LlamaProbe(server_path="llama-server", returncode=0, devices=[])
+    probed = select_profile(report, shipped())
+    assert "llama_lists_no_gpu" in [d["code"] for d in probed.warning_details]
+
+
+def test_a_hardware_change_names_the_changed_fields_as_data(tmp_path):
+    state = _state_for(mac("Apple M2", 16), "cpu-16gb", tmp_path)
+
+    selection = select_profile(mac("Apple M2", 36), shipped(), state=state)
+
+    detail = next(d for d in selection.warning_details if d["code"] == "hardware_changed")
+    assert detail["params"] == {
+        "profile": "cpu-16gb",
+        "changes": [{"field": "memory_gb", "before": 16, "after": 36}],
+    }
+
+
+def test_the_codes_reach_the_json_of_select():
+    selection = select_profile(FIXTURES["ryzen-ai-max-windows"], shipped()).to_dict()
+
+    assert selection["reason_code"] == "recommended"
+    assert selection["reason_params"]["memory_gb"] == 96
+    assert len(selection["warning_details"]) == len(selection["warnings"])

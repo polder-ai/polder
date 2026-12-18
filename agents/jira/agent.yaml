@@ -1,5 +1,4 @@
-# Agent manifest (draft). The schema follows the agent contract draft in
-# docs/architecture/overview.md and may change before v0.1.
+# Agent manifest. The fields follow ADR 0025 (docs/adr/0025-agent-contract-v1-and-registry.md).
 id: jira
 version: 0.1.0b4
 display_name: Jira issues
@@ -7,12 +6,18 @@ description: >-
   Indexes Jira Server system XML backups (issues, comments, attachments with OCR, links,
   and status transitions) into one vector shard per project and answers search and ask
   requests over HTTP.
+# The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
+# and /v1/search, /v1/ask, and /v1/media/{media_id}, per capability. No index-status or admin:
+# the server has no status or operator routes.
+contract: "1.0"
 capabilities: [search, ask, ingest, media]
+default_enabled: true
 shard_unit: project
 # Default of server.port in config.example.yaml; the server binds to loopback only.
 port: 9999
-# Served by server/app.py. The other endpoints are still unversioned (/search, /ask,
-# /media/{media_id}) until the v1 HTTP contract lands.
+# Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
+# for readers that predate it. The unversioned routes (/search, /ask, /media/{media_id}) stay
+# next to /v1 until the gateway calls only /v1.
 health: /healthz
 entrypoints:
   server: polder_agent_jira.cli.run_server:main

@@ -19,6 +19,7 @@ import {
   projectRoot,
   readPlatformFile,
   resolveEnvRefs,
+  resolveProjectRoot,
 } from './platform-config';
 
 describe('platform config lookup', () => {
@@ -75,6 +76,29 @@ describe('platform config lookup', () => {
 
     it('falls back to the working directory without any marker', () => {
       expect(projectRoot({ env: {}, cwd })).toBe(cwd);
+    });
+  });
+
+  describe('resolveProjectRoot()', () => {
+    it('says the root came from POLDER_ROOT', () => {
+      const elsewhere = join(base, 'elsewhere');
+      expect(resolveProjectRoot({ env: { POLDER_ROOT: elsewhere }, cwd })).toEqual({
+        root: elsewhere,
+        origin: 'env',
+      });
+    });
+
+    it('says the root came from a marker', () => {
+      mkdirSync(join(repo, 'profiles'));
+      expect(resolveProjectRoot({ env: {}, cwd })).toEqual({ root: repo, origin: 'marker' });
+    });
+
+    it('says the root is only the working directory without any marker', () => {
+      expect(resolveProjectRoot({ env: {}, cwd })).toEqual({ root: cwd, origin: 'cwd' });
+    });
+
+    it('treats a blank POLDER_ROOT as unset', () => {
+      expect(resolveProjectRoot({ env: { POLDER_ROOT: '  ' }, cwd }).origin).toBe('cwd');
     });
   });
 

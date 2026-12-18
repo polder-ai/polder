@@ -6,6 +6,7 @@
 import { ConfigService } from '@nestjs/config';
 import type { DataSource } from 'typeorm';
 
+import { shippedDiscovery } from '../config/agent-manifests.test-utils';
 import { type PolderConfig, validate } from '../config/configuration';
 import { AppSettingEntity } from '../persistence/entities/app-setting.entity';
 import { createInMemoryDataSource } from '../persistence/test-utils';
@@ -19,9 +20,19 @@ export interface SettingsHarness {
   service: SettingsService;
 }
 
-/** The validated config of `raw` on top of anonymous single-user mode. */
+/**
+ * The validated config of `raw` on top of anonymous single-user mode, with the three built-in
+ * agents discovered from the repository's manifests.
+ */
 export function testConfig(raw: Record<string, unknown> = {}): PolderConfig {
-  return validate({ identity: { allowAnonymousIdentity: true }, ...raw }, 'dev', process.cwd());
+  return validate(
+    { identity: { allowAnonymousIdentity: true }, ...raw },
+    'dev',
+    process.cwd(),
+    null,
+    null,
+    shippedDiscovery(),
+  );
 }
 
 export async function settingsHarness(raw: Record<string, unknown> = {}): Promise<SettingsHarness> {

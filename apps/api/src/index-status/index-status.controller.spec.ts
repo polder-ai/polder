@@ -1,5 +1,5 @@
 /**
- * GET /api/index/status over HTTP (issue #225), with the filesystem agent's fetch mocked: the
+ * GET /api/index/status over HTTP (issue #225), with the index-status agent's fetch mocked: the
  * single-user admin cookie, OIDC where only the admin group counts (an OIDC admin gets the
  * status too), the Host/Origin check, `Cache-Control: no-store`, a 200 with `unavailable` or
  * `error` when the agent fails, and the polling rate limit.
@@ -18,6 +18,7 @@ import type { DataSource } from 'typeorm';
 import { ADMIN_COOKIE, ADMIN_TOKEN, AdminSessionService } from '../admin/admin-session.service';
 import type { AdminToken } from '../admin/admin-token';
 import { UserThrottlerGuard } from '../common/user-throttler.guard';
+import type { PolderConfig } from '../config/configuration';
 import { PersistenceModule } from '../persistence/persistence.module';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { SettingsModule } from '../settings/settings.module';
@@ -119,9 +120,10 @@ describe('index status HTTP API', () => {
 
   async function start(
     raw: Record<string, unknown> = {},
-    opts: { throttle?: boolean } = {},
+    opts: { throttle?: boolean; adjust?: (config: PolderConfig) => void } = {},
   ): Promise<void> {
     const config = testConfig({ api: { corsOrigins: [WEB] }, ...raw });
+    opts.adjust?.(config);
     ds = await createInMemoryDataSource();
     const moduleRef = await Test.createTestingModule({
       imports: [
@@ -164,7 +166,7 @@ describe('index status HTTP API', () => {
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body).toStrictEqual({ agent: 'ok', status: STATUS });
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7777/status');
+      expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:7777/v1/status');
     });
 
     it('refuses a browser without the admin cookie (403 admin_required)', async () => {
@@ -269,6 +271,51 @@ describe('index status HTTP API', () => {
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(res.body).toStrictEqual({ agent: 'error', status: null });
+    });
+  });
+
+  describe('the agent, by the index-status capability (ADR 0025)', () => {
+    /** Moves the index-status capability from the filesystem agent to `to`, or drops it. */
+    const moveCapability =
+      (to: 'jira' | null) =>
+      (config: PolderConfig): void => {
+        const { filesystem, jira } = config.agents;
+        if (!filesystem || !jira) throw new Error('the shipped manifests enable both agents');
+        filesystem.capabilities = filesystem.capabilities.filter((c) => c !== 'index-status');
+        if (to === 'jira') jira.capabilities = [...jira.capabilities, 'index-status'];
+      };
+
+    it('asks the agent that declares the capability, whatever its id', async () => {
+      await start({}, { adjust: moveCapability('jira') });
+      const res = await asAdmin();
+      expect(res.status).toBe(200);
+      expect(res.body).toStrictEqual({ agent: 'ok', status: STATUS });
+      expect(fetchMock.mock.calls[0]![0]).toBe('http://127.0.0.1:9999/v1/status');
+    });
+
+    it('answers unavailable without a call when no enabled agent declares it', async () => {
+      await start({}, { adjust: moveCapability(null) });
+      const res = await asAdmin();
+      expect(res.status).toBe(200);
+      expect(res.body).toStrictEqual({ agent: 'unavailable', status: null });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('answers unavailable without a call when several agents declare it', async () => {
+      await start(
+        {},
+        {
+          adjust: (config) => {
+            const { jira } = config.agents;
+            if (!jira) throw new Error('the shipped manifests enable jira');
+            jira.capabilities = [...jira.capabilities, 'index-status'];
+          },
+        },
+      );
+      const res = await asAdmin();
+      expect(res.status).toBe(200);
+      expect(res.body).toStrictEqual({ agent: 'unavailable', status: null });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

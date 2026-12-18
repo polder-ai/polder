@@ -23,10 +23,12 @@ never gets that default (ADR 0007).
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from typing import Any
 
 from polder_sdk import paths
 from polder_sdk.bundle import Detection, detect_bundle
@@ -44,7 +46,10 @@ CONSOLE_LOG_NAME = "run-all.console.log"
 #: How a checkout runs the `polder` command, as the messages name it.
 CHECKOUT_COMMAND = "uv run polder"
 #: How a bundle runs it: its double-click entries (deploy/bundle/) take the command as argument.
+#: ``BUNDLE_COMMAND_WINDOWS`` is the file; messages name it as ``BUNDLE_ENTRY_WINDOWS``, with
+#: the ``.\`` PowerShell needs to run a script in the current folder (cmd.exe accepts it too).
 BUNDLE_COMMAND_WINDOWS = "Polder.cmd"
+BUNDLE_ENTRY_WINDOWS = ".\\" + BUNDLE_COMMAND_WINDOWS
 BUNDLE_COMMAND_POSIX = "./Polder.command"
 #: In a bundle, the interpreter ignores PYTHON* variables (-E: PYTHONPATH, PYTHONHOME) and the
 #: user's site-packages (-s), so another installation cannot shadow the bundle's packages. Not
@@ -53,7 +58,18 @@ BUNDLE_PYTHON_FLAGS = ("-E", "-s")
 
 
 class LauncherError(RuntimeError):
-    """The installation cannot be found or used; the message says what to do."""
+    """The installation cannot be found or used; the message says what to do.
+
+    ``code`` names the reason for a page in another language (the setup wizard's
+    ``setup.job.errors.<code>``), ``params`` the values it names; the message stays the English
+    text, the fallback. Only the errors the wizard can show have a code; without one,
+    ``code`` is None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
 
 
 def _candidates(env: Mapping[str, str], cwd: Path, module_file: Path) -> Iterable[Path]:
@@ -170,13 +186,67 @@ class Installation:
         """How a user runs ``polder <command>`` here, for messages.
 
         ``uv run polder <command>`` in a checkout; in a bundle its entry script,
-        ``Polder.cmd <command>`` on Windows and ``./Polder.command <command>`` elsewhere.
+        ``.\\Polder.cmd <command>`` on Windows and ``./Polder.command <command>`` elsewhere.
         """
         if not self.bundle.is_bundle:
             return f"{CHECKOUT_COMMAND} {command}"
         is_windows = os.name == "nt" if windows is None else windows
-        entry = BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+        entry = BUNDLE_ENTRY_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
         return f"{entry} {command}"
+
+
+#: A release name as ``bundle.json`` writes it: SemVer (``0.1.0-rc.1``) or PEP 440 (``0.1.0b4``),
+#: with an optional ``+build`` suffix that does not count.
+_RELEASE = re.compile(
+    r"v?(\d+)\.(\d+)\.(\d+)(?:[-.]?(a|alpha|b|beta|rc|c)[-.]?(\d+))?(?:\+[0-9A-Za-z.-]+)?",
+    re.IGNORECASE,
+)
+_STAGES = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "rc": 2, "c": 2}
+_FINAL = 3
+
+
+def release_key(release: str) -> tuple[int, int, int, int, int] | None:
+    """A sortable key for a release name (``0.1.0b4`` < ``0.1.0-rc.1`` < ``0.1.0``), or None
+    when it is neither SemVer nor PEP 440 in the plain forms above (then it is never "older")."""
+    found = _RELEASE.fullmatch(release.strip())
+    if found is None:
+        return None
+    major, minor, patch, stage, number = found.groups()
+    rank = _FINAL if stage is None else _STAGES[stage.lower()]
+    return int(major), int(minor), int(patch), rank, int(number or 0)
+
+
+def is_local_drive(path: str) -> bool:
+    """Whether a Windows path text is on a lettered drive, or has no drive part at all.
+
+    A UNC path (``\\\\host\\share``), ``\\\\?\\UNC\\`` and ``\\\\.\\`` are not: probing them
+    may reach the network, so the launcher never looks at them. Pure string work.
+    """
+    drive = PureWindowsPath(path).drive
+    return drive == "" or re.fullmatch(r"[A-Za-z]:", drive) is not None
+
+
+def may_take_over(installation: Installation, other: Path) -> bool:
+    """Whether this bundle may re-point the user's shortcut or autostart from ``other`` (#283).
+
+    Only when ``other`` is gone, or is a Polder bundle of an OLDER release than this one. A
+    newer or equal release, a release that cannot be compared, a folder that is not a bundle,
+    and one that cannot be looked at are left alone, so two live installs never take the
+    shortcut back and forth.
+    """
+    if not is_local_drive(str(other)):
+        return False
+    try:
+        if not other.exists():
+            return True
+    except (OSError, ValueError):
+        return False
+    mine = installation.bundle.bundle
+    theirs = detect_bundle(other, platform=mine.os if mine else None).bundle
+    if mine is None or theirs is None:
+        return False
+    older, newer = release_key(theirs.release), release_key(mine.release)
+    return older is not None and newer is not None and older < newer
 
 
 def load_installation(

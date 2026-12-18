@@ -26,7 +26,9 @@
  *     run-all: it tests the recorded profile. Its result is checked field by field
  *     (toBenchmarkResult).
  *   - job(), cancel(): poll and cancel any job by id. A cancel of a job that already finished
- *     (run-all's 409) answers the job as it is.
+ *     (run-all's 409) answers the job as it is. A job's `error_code` and `error_params` become
+ *     `errorCode` and `errorParams`, checked (codeOf, codeParams), so the page can say the
+ *     error in its language (#261).
  *   - finish(): `POST /reload`, which run-all answers at once (202); its progress is in
  *     status().reload.
  *   - index(): `POST /index`: 202 started, 200 already running, 409 `not_ready`.
@@ -46,6 +48,7 @@ import type {
   LibreOfficeConfinement,
   LibreOfficeInstallation,
   SetupBenchmarkResult,
+  SetupCodeParams,
   SetupFindLibreOfficeResult,
   SetupFindPacksResult,
   SetupFinishResponse,
@@ -77,16 +80,20 @@ import {
   printable,
 } from './control-channel.client';
 import {
+  SETUP_CODE_PARAM_PATTERN,
+  SETUP_CODE_PATTERN,
   SETUP_JOB_ID_PATTERN,
   SETUP_JOB_KINDS,
   SETUP_JOB_STATES,
+  SETUP_MAX_CODE_PARAMS,
   SETUP_MAX_FOUND_LIBREOFFICE,
   SETUP_MAX_FOUND_PACKS,
+  SETUP_MAX_MISSING_MODELS,
   SETUP_PROFILE_ID_PATTERN,
   libreOfficeProgramProblem,
   pathProblem,
 } from './setup.dto';
-import { SetupException } from './setup.errors';
+import { type RefusalReason, SetupException } from './setup.errors';
 
 /** DI token: the ControlChannelClient, or null when run-all set no channel. */
 export const CONTROL_CHANNEL_CLIENT = Symbol('POLDER_CONTROL_CHANNEL_CLIENT');
@@ -283,7 +290,7 @@ export class SetupService {
     if (answer.status === 200) return { index: 'already-running' };
     throw this.mapError(
       'index',
-      new ControlChannelHttpError(answer.status, errorText(answer.body)),
+      new ControlChannelHttpError(answer.status, errorText(answer.body), answer.body),
     );
   }
 
@@ -350,7 +357,7 @@ export class SetupService {
       this.logger.warn(`setup ${route}: run-all answered HTTP ${err.status}`);
       switch (err.status) {
         case 400:
-          return SetupException.refused(err.channelMessage);
+          return SetupException.refused(err.channelMessage, refusalReason(err.channelBody));
         case 404:
           return SetupException.jobNotFound();
         case 409:
@@ -393,6 +400,15 @@ function text(value: unknown, max = 1024): string | null {
   return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, max);
 }
 
+/** Model names as run-all lists them: printable, at most SETUP_MAX_MISSING_MODELS of them. */
+function missingModels(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((name) => capped(printable(typeof name === 'string' ? name : '').trim(), 128))
+    .filter((name) => name.length > 0)
+    .slice(0, SETUP_MAX_MISSING_MODELS);
+}
+
 function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | null {
   return (allowed as readonly unknown[]).includes(value) ? (value as T) : null;
 }
@@ -424,6 +440,9 @@ function toStatus(body: Record<string, unknown>): SetupStatus {
     status.models = {
       verified: models === 'verified' ? true : models === 'missing' ? false : null,
     };
+    // The recorded profile's models that are not on disk (#422); an older run-all does not say.
+    const missing = missingModels(setup['missing_models']);
+    if (status.models.verified === false && missing.length > 0) status.models.missing = missing;
     status.configs = { present: typeof setup['configs'] === 'boolean' ? setup['configs'] : null };
     const root = setup['filesystem_root'];
     if (isRecord(root)) {
@@ -494,6 +513,44 @@ function toRef(body: Record<string, unknown>): SetupJobRef {
   return { id, kind: kind as SetupJobKind, state: state as SetupJob['state'] };
 }
 
+/** Longest string value that goes with a code (a path the administrator typed, at most). */
+const MAX_CODE_PARAM_TEXT = 1024;
+
+/** A code that names a text for the page language (SETUP_CODE_PATTERN), else null. */
+export function codeOf(value: unknown): string | null {
+  return typeof value === 'string' && SETUP_CODE_PATTERN.test(value) ? value : null;
+}
+
+/**
+ * The values that go with a code: at most SETUP_MAX_CODE_PARAMS, named as
+ * SETUP_CODE_PARAM_PATTERN, each a printable string (capped), a finite number, a boolean or
+ * null. Anything else is dropped, never guessed.
+ */
+export function codeParams(value: unknown): SetupCodeParams {
+  const out: SetupCodeParams = {};
+  if (!isRecord(value)) return out;
+  let count = 0;
+  for (const [name, raw] of Object.entries(value)) {
+    if (count >= SETUP_MAX_CODE_PARAMS) break;
+    if (!SETUP_CODE_PARAM_PATTERN.test(name)) continue;
+    if (typeof raw === 'string') out[name] = capped(printable(raw), MAX_CODE_PARAM_TEXT);
+    else if (typeof raw === 'number' && Number.isFinite(raw)) out[name] = raw;
+    else if (typeof raw === 'boolean' || raw === null) out[name] = raw;
+    else continue;
+    count++;
+  }
+  return out;
+}
+
+/**
+ * Why run-all refused a request as a code with its values (#261), when its 400 carries one of
+ * the agreed shape; null otherwise (an older run-all, or a refusal without a code).
+ */
+function refusalReason(body: Record<string, unknown>): RefusalReason | null {
+  const code = codeOf(body['code']);
+  return code === null ? null : { code, params: codeParams(body['params']) };
+}
+
 /** A channel job (snake_case) as the gateway's SetupJob (camelCase). */
 function toJob(body: Record<string, unknown>): SetupJob {
   const ref = toRef(body);
@@ -509,7 +566,7 @@ function toJob(body: Record<string, unknown>): SetupJob {
     else if (ref.kind === 'benchmark') mapped = toBenchmarkResult(result);
     else mapped = result as unknown as SetupJobResult;
   }
-  return {
+  const job: SetupJob = {
     ...ref,
     // Passed on as run-all gives them (snake_case), typed by the contract.
     progress: isRecord(progress) ? (progress as unknown as SetupJobProgress) : null,
@@ -518,6 +575,14 @@ function toJob(body: Record<string, unknown>): SetupJob {
     startedAt: typeof body['started_at'] === 'string' ? body['started_at'] : null,
     endedAt: typeof body['ended_at'] === 'string' ? body['ended_at'] : null,
   };
+  // The error as a code for the page language (#261); only next to an error, and only a code of
+  // the agreed shape. An older run-all sends none.
+  const errorCode = codeOf(body['error_code']);
+  if (job.error !== null && errorCode !== null) {
+    job.errorCode = errorCode;
+    job.errorParams = codeParams(body['error_params']);
+  }
+  return job;
 }
 
 /** Longest `modified` text taken from run-all (an ISO 8601 date with time and zone). */
@@ -580,7 +645,14 @@ function toConfinement(value: unknown): LibreOfficeConfinement | undefined {
   const method = typeof raw === 'string' && CONFINEMENT_METHOD.test(raw) ? raw : 'unknown';
   if (value['enforced']) return { enforced: true, method };
   const problem = capped(printable(String(value['problem'] ?? '')), MAX_LIBREOFFICE_TEXT).trim();
-  return { enforced: false, method, problem: problem || 'the network block did not work' };
+  const block: LibreOfficeConfinement = {
+    enforced: false,
+    method,
+    problem: problem || 'the network block did not work',
+  };
+  const code = codeOf(value['problem_code']);
+  if (problem && code !== null) block.problem_code = code;
+  return block;
 }
 
 /** A LibreOffice choice as the job stores it, else null. */
@@ -617,12 +689,19 @@ export function toFindLibreOfficeResult(
       if (libreOfficeProgramProblem(path) !== null || printable(path as string) !== path) continue;
       const version = versionText(entry['version']);
       const error = capped(printable(String(entry['error'] ?? '')), MAX_LIBREOFFICE_TEXT).trim();
-      installations.push({
+      const installation: LibreOfficeInstallation = {
         path: path as string,
         version,
         // A program without a version that gave no reason still cannot be used.
         error: version !== null ? null : error || 'LibreOffice did not report a version',
-      });
+      };
+      // The reason as a code for the page language (#261), only next to the reason it names.
+      const code = codeOf(entry['error_code']);
+      if (version === null && error && code !== null) {
+        installation.error_code = code;
+        installation.error_params = codeParams(entry['error_params']);
+      }
+      installations.push(installation);
     }
   }
   const rawCurrent = result['current'];
@@ -637,6 +716,12 @@ export function toFindLibreOfficeResult(
   const problem = result['problem'];
   if (typeof problem === 'string' && problem.trim()) {
     found.problem = capped(printable(problem), MAX_LIBREOFFICE_TEXT).trim();
+    // The reason as a code for the page language (#261), only next to the problem it names.
+    const code = codeOf(result['problem_code']);
+    if (code !== null) {
+      found.problem_code = code;
+      found.problem_params = codeParams(result['problem_params']);
+    }
   }
   const confinement = toConfinement(result['confinement']);
   if (confinement !== undefined) found.confinement = confinement;

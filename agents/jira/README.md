@@ -178,8 +178,15 @@ slow request does not block the others. Every hit and source carries an `images`
 `source_url` deep link to Jira.
 
 `GET /media/{media_id}` accepts only a 64-character lowercase sha256; anything else, and any
-unknown id, is a `404`. Responses carry `etag`, `cache-control: public, max-age=31536000,
+unknown id, is the same `404`. Responses carry `etag`, `cache-control: public, max-age=31536000,
 immutable`, and `x-content-type-options: nosniff`.
+
+The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
+`POST /v1/ask` (a `shards` filter of project keys instead of `project_keys`, and a `Document` on
+every hit) and `GET /v1/media/{media_id}`. `GET /healthz` also reports `agent`, `version`, and
+`contract`. The unversioned endpoints above stay until the API gateway calls only `/v1`.
 
 The HTML page escapes every value the server inserts, and its script renders answers and
 hits as text nodes only, with links restricted to `http` and `https`.

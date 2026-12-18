@@ -48,7 +48,7 @@ ExecStartPre=/opt/polder/.venv/bin/python /opt/polder/tools/download-models.py v
 # --log-disable keeps prompts and answers out of the journal; --reasoning off keeps
 # thinking-mode templates (Qwen3.x) from emitting <think> blocks; --cache-ram caps the
 # host-memory prompt cache (llama.cpp's default is 8 GiB). --no-slots hides prompts in
-# progress, --no-webui serves no web UI, and --no-cors-credentials stops reflecting a web
+# progress, --no-ui serves no web UI, and --no-cors-credentials stops reflecting a web
 # page's Origin with credentials.
 ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --model ${POLDER_INFERENCE_MODEL} \
@@ -62,7 +62,7 @@ ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --jinja \
   --reasoning off \
   --no-slots \
-  --no-webui \
+  --no-ui \
   --no-cors-credentials
 
 # Recover from crashes, but give up on a crash loop (StartLimit* above).

@@ -58,6 +58,7 @@ def test_the_result_types_name_the_fields_the_steps_emit() -> None:
 def test_the_confinement_type_names_the_fields_the_step_emits() -> None:
     source = (SHARED_TYPES / "setup.ts").read_text(encoding="utf-8")
     body = source.split("export interface LibreOfficeConfinement", 1)[1].split("}", 1)[0]
-    emitted = libreoffice.Confinement(False, "none", "why").to_dict()
+    code = sorted(libreoffice.CONFINEMENT_PROBLEM_CODES)[0]
+    emitted = libreoffice.Confinement(False, "none", "why", problem_code=code).to_dict()
     assert sorted(re.findall(r"^\s*(\w+)\??:", body, re.MULTILINE)) == sorted(emitted)
     assert re.search(r"\bconfinement\?: LibreOfficeConfinement;", source)

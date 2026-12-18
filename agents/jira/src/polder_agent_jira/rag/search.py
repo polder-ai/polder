@@ -122,9 +122,9 @@ def search(
         target = [p for p in routed if p in available]
         if not target and routed:
             logger.info(
-                "search: requested projects %s not in available shards %s",
-                routed,
-                available,
+                "search: %d requested projects not in the %d available shards",
+                len(routed),
+                len(available),
             )
             return []
 

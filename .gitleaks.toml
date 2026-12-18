@@ -7,7 +7,12 @@ title = "polder gitleaks config"
 useDefault = true
 
 [allowlist]
-description = "Generated lockfiles contain integrity hashes that look like secrets."
+description = "Generated lockfiles contain integrity hashes that look like secrets; one synthetic test token."
+# The redaction tests (packages/sdk/tests/test_redact.py, packages/launcher/tests/test_tray.py)
+# need a key-like value to prove it is masked. Only this exact base64 of "foobarbazquxquux..." is allowed.
+regexes = [
+  '''^Zm9vYmFyYmF6cXV4cXV1eHF1dXhmb29iYXJiYXo$''',
+]
 paths = [
   '''(^|/)uv\.lock$''',
   '''(^|/)pnpm-lock\.yaml$''',

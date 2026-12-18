@@ -9,6 +9,14 @@ is no opt-in for a remote server here. Neither call ever carries document text:
   pattern of ``classifier.openai_backend``); without it, ``json_object``. Code checks every
   field afterwards: the item must occur in the question, the operations must be known, and a
   period filter is refused (``period_unsupported``) because v1 computes over every document.
+  Code also reads what the question says about the periods (:func:`period_scope`): a count
+  of periods, lists or documents that equals the number of documents ("over de vier periodes"
+  with four) or "all periods" is every document, whatever the model said, unless the question
+  also holds a word that may narrow it ("behalve", "first", "Q3", "summer", "periode drie"):
+  then the model's ``period_filter`` stands. A count of weeks or months never overrides the
+  model. A count of periods or lists that is not every document is a selection, refused even
+  when the model missed it. A wrong figure is worse than a refusal. A measure of only
+  calculation words ("het gemiddelde") is no measure.
 * :func:`explain` sends the request and the computed figures, with placeholders such as
   ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
   document's name, the gateway fills them in. The answer is checked
@@ -29,6 +37,7 @@ import logging
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any, Final
 from urllib.parse import urlparse
 
@@ -38,11 +47,23 @@ from polder_agent_filesystem.config import ProjectsCalculationConfig, ResearchCo
 from polder_agent_filesystem.projects.calculation.compute import OPERATIONS, Outcome
 from polder_agent_filesystem.projects.calculation.numbers import COMMA, DOT, find_numbers
 from polder_agent_filesystem.projects.calculation.rows import (
+    UNIT_PER,
     contains_phrase,
     measure_words,
+    normalize,
     words,
 )
-from polder_agent_filesystem.projects.calculation.vocabulary import SYNONYM_GROUPS
+from polder_agent_filesystem.projects.calculation.vocabulary import (
+    ALL_WORDS,
+    DOCUMENT_NOUNS,
+    MONTH_WORDS,
+    NUMBER_WORDS,
+    OPERATION_WORDS,
+    PERIOD_WORDS,
+    STOP_WORDS,
+    SYNONYM_GROUPS,
+    TIME_NOUNS,
+)
 from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import is_loopback
@@ -59,6 +80,100 @@ _TEMPERATURE: Final = 0.0
 
 REFUSAL_REQUEST_UNCLEAR: Final = "request_unclear"
 REFUSAL_PERIOD_UNSUPPORTED: Final = "period_unsupported"
+
+#: What a question says about its periods (:func:`period_scope`).
+SCOPE_ALL: Final = "all"
+SCOPE_SOME: Final = "some"
+#: The longest count of documents written in digits ("over de 13 periodes").
+_MAX_COUNT_DIGITS: Final = 3
+#: A word between a count and its noun that keeps the noun: "13 price lists".
+_NOUN_MODIFIERS: Final = frozenset({"price", "prijs"})
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+#: Words that may narrow "all periods" to some of them ("all periods except the first", "each
+#: week in Q3", "alle periodes tot periode drie"). With one in the question, "all" or a matching
+#: count does not override the model: a wrong figure is worse than a refusal. Kept here, with
+#: :data:`_NOUN_MODIFIERS`, because only :func:`period_scope` reads them.
+_RESTRICTING_WORDS: Final = frozenset(
+    {
+        # en
+        "except",
+        "excluding",
+        "exclude",
+        "without",
+        "but",
+        "only",
+        "first",
+        "last",
+        "latest",
+        "previous",
+        "past",
+        "recent",
+        "since",
+        "until",
+        "till",
+        "before",
+        "after",
+        "between",
+        "half",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "summer",
+        "winter",
+        "spring",
+        "autumn",
+        "fall",
+        # nl
+        "behalve",
+        "zonder",
+        "uitgezonderd",
+        "exclusief",
+        "excl",
+        "alleen",
+        "enkel",
+        "eerste",
+        "laatste",
+        "vorige",
+        "afgelopen",
+        "sinds",
+        "vanaf",
+        "tot",
+        "voordat",
+        "nadat",
+        "tussen",
+        "helft",
+        "halfjaar",
+        "tweede",
+        "derde",
+        "vierde",
+        "vijfde",
+        "zesde",
+        "zevende",
+        "achtste",
+        "negende",
+        "tiende",
+        "elfde",
+        "twaalfde",
+        "zomer",
+        "lente",
+        "voorjaar",
+        "herfst",
+        "najaar",
+    }
+)
+#: Quarters and halves ("q3", "h1") and ordinals in digits ("1st", "2nd", "3rd", "4th", "3e",
+#: "2de", "8ste"), as whole words.
+_RESTRICTING_TOKEN = re.compile(r"q[1-4]|h[12]|\d+(?:st|nd|rd|th|e|de|ste)")
+#: Counts that are no ordinal: "the periods both" names no period.
+_BOTH: Final = frozenset({"both", "beide"})
 
 #: Characters and strings an explanation may not contain: links, markdown, markup.
 _FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
@@ -174,8 +289,86 @@ def _measure_in_question(measure: str, question: str) -> bool:
     )
 
 
-def validate_request(data: dict[str, Any] | None, question: str) -> CalculationRequest | str:
-    """The request in ``data`` (the model's answer), or the refusal code it amounts to."""
+def _count(word: str) -> int | None:
+    if word.isdigit() and len(word) <= _MAX_COUNT_DIGITS:
+        return int(word)
+    return NUMBER_WORDS.get(word)
+
+
+def _names_a_period(found: list[str], text: str) -> bool:
+    """True when the words name a particular period: a year, a month, "period 3", "periode drie"."""
+    if _YEAR.search(text) or any(w in MONTH_WORDS for w in found):
+        return True
+    nouns = DOCUMENT_NOUNS | TIME_NOUNS | PERIOD_WORDS
+    return any(
+        w in nouns and (nxt.isdigit() or (nxt in NUMBER_WORDS and nxt not in _BOTH))
+        for w, nxt in pairwise(found)
+    )
+
+
+def _may_narrow(found: list[str]) -> bool:
+    """True when a word may narrow "all periods" to some (:data:`_RESTRICTING_WORDS`)."""
+    return any(w in _RESTRICTING_WORDS or _RESTRICTING_TOKEN.fullmatch(w) for w in found)
+
+
+def period_scope(question: str, documents: int | None, item: str = "") -> str | None:
+    """What ``question`` says about the periods it covers, given ``documents`` documents.
+
+    - :data:`SCOPE_ALL`: it counts as many periods, lists, documents or files as there are
+      documents ("over de vier periodes" with four), or speaks of all of them ("all periods",
+      "elke periode"); and it names no particular period (a year, a month, "period 3",
+      "periode drie") and holds no word that may narrow it ("except", "first", "tot", "Q3",
+      "summer": :data:`_RESTRICTING_WORDS`);
+    - :data:`SCOPE_SOME`: it counts periods, lists, documents or files, and not as many as
+      there are documents ("the first three periods" of thirteen);
+    - None: anything else, the model's ``period_filter`` stands. Weeks, months, quarters and
+      years never make it every document, counted or not: four weeks may be four documents or
+      one, and thirteen four-weekly lists make twelve months.
+
+    ``item`` is left out first, so a name such as "Batch 2024" names no period.
+    """
+    text = normalize(question)
+    needle = normalize(item)
+    if needle:  # as whole words: an item "A" leaves "average" alone
+        text = re.sub(rf"(?<![^\W_]){re.escape(needle)}(?![^\W_])", " ", text)
+    found = words(text)
+    counts: list[tuple[str, int]] = []
+    covers_all = False
+    for index, word in enumerate(found):
+        if word not in DOCUMENT_NOUNS and word not in TIME_NOUNS:
+            continue
+        at = index - 1
+        if at >= 1 and found[at] in _NOUN_MODIFIERS:  # "13 price lists"
+            at -= 1
+        before = found[at] if at >= 0 else ""
+        count = _count(before)
+        if count is not None:
+            counts.append((word, count))
+        elif word in DOCUMENT_NOUNS and (
+            before in ALL_WORDS or (before in STOP_WORDS and at >= 1 and found[at - 1] in ALL_WORDS)
+        ):
+            covers_all = True  # "all periods", "all the periods", "elke periode"
+    if counts and documents is not None:
+        if any(n != documents and noun in DOCUMENT_NOUNS for noun, n in counts):
+            return SCOPE_SOME
+        if any(n != documents for _, n in counts):
+            return None
+        # As many periods or lists as documents. A count of weeks or months alone is not
+        # enough: "de vier weken" of four documents may be one four-weekly list's weeks.
+        if any(noun in DOCUMENT_NOUNS for noun, _ in counts):
+            covers_all = True
+    if covers_all and not _names_a_period(found, text) and not _may_narrow(found):
+        return SCOPE_ALL
+    return None
+
+
+def validate_request(
+    data: dict[str, Any] | None, question: str, documents: int | None = None
+) -> CalculationRequest | str:
+    """The request in ``data`` (the model's answer), or the refusal code it amounts to.
+
+    ``documents``: how many documents the calculation reads, for :func:`period_scope`.
+    """
     if data is None:
         return REFUSAL_REQUEST_UNCLEAR
     item, measure, operations = data.get("item"), data.get("measure"), data.get("operations")
@@ -188,7 +381,8 @@ def validate_request(data: dict[str, Any] | None, question: str) -> CalculationR
         return REFUSAL_REQUEST_UNCLEAR
     if not operations or not all(isinstance(op, str) and op in OPERATIONS for op in operations):
         return REFUSAL_REQUEST_UNCLEAR
-    if data.get("period_filter") is True:
+    scope = period_scope(question, documents, item)
+    if scope == SCOPE_SOME or (data.get("period_filter") is True and scope != SCOPE_ALL):
         return REFUSAL_PERIOD_UNSUPPORTED
     # A measure the model gave must hold up: dropping it would read whatever single number a
     # row holds, which may be another measure than the one asked for.
@@ -197,6 +391,10 @@ def validate_request(data: dict[str, Any] | None, question: str) -> CalculationR
         return REFUSAL_REQUEST_UNCLEAR
     if isinstance(measure, str):
         measure = " ".join(measure.split())
+        # "het gemiddelde" is the calculation, not a figure: the question named no measure.
+        named = measure_words(measure)
+        if named and all(w in OPERATION_WORDS for w in named):
+            measure = ""
         if measure:
             if (
                 len(measure) > MAX_PHRASE_CHARS
@@ -213,11 +411,13 @@ async def parse_request(
     research: ResearchConfig,
     config: ProjectsCalculationConfig,
     *,
+    documents: int | None = None,
     client: httpx.AsyncClient | None = None,
 ) -> CalculationRequest | str:
     """Turn ``question`` into a request (one model call, the question only).
 
     Returns the request or a refusal code (``request_unclear``, ``period_unsupported``).
+    ``documents`` is the number of documents the calculation reads (see :func:`period_scope`).
 
     Raises:
         ModelUnavailable: no loopback model URL, or the server did not answer.
@@ -245,7 +445,7 @@ async def parse_request(
         extra_body={"response_format": response_format},
         client=client,
     )
-    return validate_request(_json_object(text), question)
+    return validate_request(_json_object(text), question, documents)
 
 
 # --- explanation -----------------------------------------------------------------------------
@@ -339,7 +539,10 @@ def _figures_message(
     if outcome.currency:
         lines.append(f"{english.get('calculation.explain.currency_label')}: {outcome.currency}")
     if outcome.unit:
-        lines.append(f"{english.get('calculation.explain.unit_label')}: {outcome.unit}")
+        # The labels of this message are English whatever the answer's language (the model
+        # reads them, the user does not), so "per" is English too.
+        unit = f"per {outcome.unit}" if outcome.unit_kind == UNIT_PER else outcome.unit
+        lines.append(f"{english.get('calculation.explain.unit_label')}: {unit}")
     documents = english.get("calculation.explain.documents_value", used=outcome.used, total=total)
     lines.append(f"{english.get('calculation.explain.documents_label')}: {documents}")
     for figure in outcome.results:

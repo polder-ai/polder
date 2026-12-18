@@ -24,6 +24,18 @@
  * an `error` event with a `threadId` (the stream then ends without `done`),
  * makes that thread the active one and refreshes the list.
  *
+ * Failures (#389): a failed answer is shown as the inline error block
+ * (`errorState`), never as a message, and the block belongs to the conversation
+ * it was shown for: a new chat or another thread clears it. The gateway stores
+ * the question of a failed answer and a message with role `error` whose content
+ * is the stream's error code, so a thread that is loaded and ends with that
+ * message shows the block of that code (a code it does not know, or the free
+ * text of an older gateway, shows the generic `fatal` block); an answer stored
+ * empty is not shown and shows the generic block too. A question that ends the
+ * thread without either was stopped or is still being answered (in another
+ * tab, or its answer is not stored yet): no block. Retry asks the question
+ * again in that thread.
+ *
  * Roles and permissions, inert while the capabilities carry no `access`:
  *   - `askBlocked` explains why nothing can be asked (local chat not usable);
  *   - a policy 403 on a question (AccessDeniedError) takes the question and
@@ -39,7 +51,8 @@
  *
  * Calculations (#319): `submit(question, 'calculate')` sends the question with
  * `mode: 'calculate'` (it needs the selected project; the gateway refuses it
- * without one). `progress` holds the `{done, total}` of the latest
+ * without one) and the page language, which the calculation's texts and
+ * numbers follow while no answer language is saved. `progress` holds the `{done, total}` of the latest
  * `calculation.reading` phase for the thinking indicator ("7 of 13 read"), and
  * a retry repeats the mode of the question it repeats.
  *
@@ -75,16 +88,25 @@ import type {
   AskMode,
   AskRequest,
   ErrorEvent,
+  StreamErrorCode,
   StreamEvent,
   StreamPhase,
   ThreadDetailResponse,
   ThreadMessage,
 } from '@polder-ai/shared-types';
+import { STREAM_ERROR_CODES } from '@polder-ai/shared-types';
 
 import { bodyCode, errorText, streamErrorText } from '../i18n/error-texts';
+import { DEFAULT_LANG, isAppLang } from '../i18n/i18n.config';
 import { type I18nText, i18nText } from '../i18n/i18n-text';
-import type { ChatMessage } from '../models/chat-message.model';
-import { AccessDeniedError, CURRENT_ACCESS, accessDeniedText, askBlockedText } from './access.util';
+import type { ChatMessage, ChatMessageRole } from '../models/chat-message.model';
+import {
+  AGENT_REGISTRY,
+  AccessDeniedError,
+  CURRENT_ACCESS,
+  accessDeniedText,
+  askBlockedText,
+} from './access.util';
 import { ApiService, StreamHttpError } from './api.service';
 import { CapabilitiesService } from './capabilities.service';
 import { ThreadsService } from './threads.service';
@@ -179,6 +201,7 @@ export class ChatService {
   private readonly threads = inject(ThreadsService);
   private readonly config = inject(CapabilitiesService);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly i18n = inject(TranslocoService);
 
   /** Last thread loaded into the surface — used to skip redundant reloads. */
@@ -404,8 +427,6 @@ export class ChatService {
     }
     this._composerRestore.set({ tick: nextComposerTick(), value: '' });
     this.clearForNewChat();
-    this._errorState.set(null);
-    this._nonFatalAgents.set(new Set());
     this._incognitoSid.set(null);
     this.incognitoEnded = null;
   }
@@ -456,7 +477,6 @@ export class ChatService {
     this._error.set(null);
     this._errorState.set(null);
     this._nonFatalAgents.set(new Set());
-    this._messages.update((m) => m.filter((msg) => msg.role !== 'error'));
   }
 
   /** Retry the last user message. */
@@ -502,7 +522,7 @@ export class ChatService {
     this._messages.set([]);
     this._phase.set(null);
     this._progress.set(null);
-    this._error.set(null);
+    this.resetErrors();
     this._accessNotice.set(null);
     this.currentAssistantId = null;
     this.bindThread(null);
@@ -518,18 +538,26 @@ export class ChatService {
 
   /**
    * First half of a thread switch: an in-flight answer is cancelled (its
-   * partial text stays, marked cancelled) and the last error is cleared.
+   * partial text stays, marked cancelled) and the last error is cleared: an error
+   * block belongs to the conversation it was shown for.
    */
   private startThreadSwitch(): void {
     if (this._streaming()) {
       this.abortInternal({ markCancelled: true });
       this.finalizeStream();
     }
-    this._error.set(null);
+    this.resetErrors();
     // Another conversation is coming: the files of the one on screen go now, those of the
     // next one come with its history. `loadedThreadId` stays (the resource compares with it).
     this._threadId.set(null);
     this._surface.update((n) => n + 1);
+  }
+
+  /** Forgets the last failure and the skipped sources of the conversation on screen. */
+  private resetErrors(): void {
+    this._error.set(null);
+    this._errorState.set(null);
+    this._nonFatalAgents.set(new Set());
   }
 
   /** Binds the surface to thread `id` (null: no thread yet). */
@@ -547,8 +575,14 @@ export class ChatService {
     return this.threads.loadDetail(id).pipe(
       tap({
         next: (history) => {
-          this._messages.set(history.messages.map(threadMessageToChatMessage));
+          const { messages, failure } = restoreHistory(history.messages);
+          this._messages.set(messages);
           this.bindThread(id);
+          if (failure) {
+            // The gateway recorded the failure: show the block the live failure showed, and
+            // retry in this thread.
+            this._errorState.set(failure);
+          }
         },
         error: (err: unknown) => this._error.set(this.describeError(err)),
       }),
@@ -595,6 +629,12 @@ export class ChatService {
     this.finalizeStream();
   }
 
+  /** The language the page shows now. */
+  private pageLanguage(): AskRequest['language'] {
+    const lang = this.i18n.getActiveLang();
+    return isAppLang(lang) ? lang : DEFAULT_LANG;
+  }
+
   /** Sends the turn's question and streams the answer into its placeholder. */
   private sendTurn(question: string, mode: AskMode, turn: Turn): void {
     const { userMsg, assistantMsg } = turn;
@@ -606,7 +646,7 @@ export class ChatService {
       question,
       ...(activeThread ? { threadId: activeThread } : {}),
       ...(projectId ? { projectId } : {}),
-      ...(mode === 'calculate' ? { mode } : {}),
+      ...(mode === 'calculate' ? { mode, language: this.pageLanguage() } : {}),
     };
     const ac = turn.abort;
 
@@ -868,7 +908,10 @@ export class ChatService {
    */
   private handleAccessDenied(err: AccessDeniedError, question: string, ids: string[]): void {
     this._messages.update((msgs) => msgs.filter((m) => !ids.includes(m.id)));
-    this._accessNotice.set({ code: err.body.code, text: accessDeniedText(err.body) });
+    this._accessNotice.set({
+      code: err.body.code,
+      text: accessDeniedText(err.body, this.agents()),
+    });
     this._composerRestore.set({ tick: nextComposerTick(), value: question });
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
@@ -966,8 +1009,55 @@ interface Turn {
   abort: AbortController;
 }
 
+/**
+ * A thread's persisted history as the surface shows it. A recorded failure (role `error`) and an
+ * answer that was stored empty are no answer: neither is shown as a message. When the history
+ * ends with one of them, `failure` is the error block the chat showed right after the failure
+ * (#389). A history that ends with a question alone has none: the answer was stopped before its
+ * first token, is still being made elsewhere, or is not stored yet.
+ */
+function restoreHistory(stored: ThreadMessage[]): {
+  messages: ChatMessage[];
+  failure: ChatErrorState | null;
+} {
+  const messages = stored
+    .filter((m): m is ThreadMessage & { role: ChatMessageRole } => m.role !== 'error')
+    .filter((m) => m.role === 'user' || m.content.trim().length > 0)
+    .map(threadMessageToChatMessage);
+  const last = stored.at(-1);
+  let failure: ChatErrorState | null = null;
+  if (last?.role === 'error') {
+    failure = recordedFailure(last.content);
+  } else if (last?.role === 'assistant' && !last.interrupted && last.content.trim().length === 0) {
+    failure = recordedFailure(null);
+  }
+  return { messages, failure };
+}
+
+/**
+ * The error block of a recorded failure with stream error code `code`, as the live stream shows
+ * it (handleErrorEvent): a failed fusion model has its own block, other codes the `fatal` block
+ * with their text. Anything else (no code, the free text of an older gateway) is generic.
+ */
+function recordedFailure(code: string | null): ChatErrorState {
+  if (code === 'fusion_unavailable' || code === 'fusion_error') {
+    return {
+      kind: 'fusion-unavailable',
+      text: i18nText('errors.stream.fusion_unavailable'),
+      detail: '',
+    };
+  }
+  const known =
+    code !== null &&
+    code !== 'no_sources_reached' &&
+    (STREAM_ERROR_CODES as readonly string[]).includes(code)
+      ? (code as StreamErrorCode)
+      : 'stream_failed';
+  return { kind: 'fatal', text: streamErrorText(known), detail: '' };
+}
+
 /** Maps a persisted ThreadMessage to the in-memory ChatMessage shape. */
-function threadMessageToChatMessage(m: ThreadMessage): ChatMessage {
+function threadMessageToChatMessage(m: ThreadMessage & { role: ChatMessageRole }): ChatMessage {
   return {
     id: m.id,
     role: m.role,

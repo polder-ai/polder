@@ -165,6 +165,10 @@ def test_every_profile_validates_against_the_schema(path):
         (lambda d: d["profile"]["match"].update(unified_memory="yes"), "expected boolean"),
         (lambda d: d["profile"]["inference"].update(ctx_size=0), "below the minimum"),
         (lambda d: d["profile"]["inference"].update(context=8192), "unknown key 'context'"),
+        (lambda d: d["profile"].update(fusion={"context_budget_tokens": 0}), "below the minimum"),
+        (lambda d: d["profile"].update(fusion={"max_tokens": 0}), "below the minimum"),
+        (lambda d: d["profile"].update(fusion={"max_tokens": "1536"}), "expected integer"),
+        (lambda d: d["profile"].update(fusion={"temperature": 0.3}), "unknown key 'temperature'"),
         (lambda d: d["profile"].update(role="desktop"), "is not one of"),
         (lambda d: d["profile"].update(id="Bad_Id"), "does not match"),
         (lambda d: d["profile"]["llama"].update(gpu_layers=-1), "below the minimum"),
@@ -215,6 +219,58 @@ def test_every_serving_profile_sets_its_inference_model():
         header = _load(path)["profile"]
         if header["role"] == "serving":
             assert (header.get("inference") or {}).get("model"), header["id"]
+
+
+def _fusion_example() -> dict[str, Any]:
+    raw = yaml.safe_load((REPO_ROOT / "polder.example.yaml").read_text(encoding="utf-8"))
+    return raw["fusion"]
+
+
+@pytest.mark.parametrize("path", PROFILE_FILES, ids=lambda p: p.stem)
+def test_a_larger_context_brings_a_matching_fusion_budget(path):
+    """#381: fusion's budget scales with the context the profile gives the inference server.
+
+    The default (polder.example.yaml) fits the default context (tools/models.yaml): it uses
+    6000 of the 8192 - 1024 tokens left after the answer. A profile with another ctx_size uses
+    the same share of its own room, rounded down to a hundred, and says so in its comment.
+    """
+    header = _load(path)["profile"]
+    default_ctx = yaml.safe_load(MODELS_FILE.read_text(encoding="utf-8"))["memory_fit"][
+        "default_ctx_size"
+    ]
+    ctx = (header.get("inference") or {}).get("ctx_size", default_ctx)
+    fusion = _fusion_example()
+    answer, default_budget = fusion["maxTokens"], fusion["contextBudgetTokens"]
+    budget = (header.get("fusion") or {}).get("context_budget_tokens", default_budget)
+
+    expected = (ctx - answer) * default_budget // (default_ctx - answer) // 100 * 100
+    if ctx == default_ctx:
+        assert budget == default_budget, header["id"]
+    else:
+        assert budget == expected, f"{header['id']}: fusion.context_budget_tokens {expected}"
+
+
+@pytest.mark.parametrize("path", PROFILE_FILES, ids=lambda p: p.stem)
+def test_a_profile_prompt_budget_and_answer_limit_fit_its_context(path):
+    """#447: fusion.context_budget_tokens plus fusion.max_tokens leave an eighth of ctx free.
+
+    The default leaves 1168 of 8192 tokens (14%) after a 6000-token prompt and a 1024-token
+    answer. A profile that raises the answer's limit keeps at least an eighth of its context as
+    margin for the token estimate, and a profile without the key keeps the default limit.
+    """
+    header = _load(path)["profile"]
+    default_ctx = yaml.safe_load(MODELS_FILE.read_text(encoding="utf-8"))["memory_fit"][
+        "default_ctx_size"
+    ]
+    ctx = (header.get("inference") or {}).get("ctx_size", default_ctx)
+    fusion = _fusion_example()
+    block = header.get("fusion") or {}
+    answer = block.get("max_tokens", fusion["maxTokens"])
+    budget = block.get("context_budget_tokens", fusion["contextBudgetTokens"])
+
+    assert budget + answer <= ctx - ctx // 8, f"{header['id']}: {budget} + {answer} in {ctx}"
+    if ctx == default_ctx:
+        assert "max_tokens" not in block, header["id"]
 
 
 def test_models_name_only_existing_profiles():

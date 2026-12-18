@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -498,47 +499,74 @@ def test_the_root_state_says_whether_the_job_may_rewrite():
     assert setup_jobs.root_state(b"\xff not yaml: [", example) == ("edited", None)
 
 
-# The example 0.1.0-beta.1 and beta.2 shipped (the same bytes at both tags), which setup copied
-# and updates keep (#308). The fixture is that file as released.
-EARLIER = Path(__file__).resolve().parent / "fixtures" / "filesystem-config.example.beta2.yaml"
+# The examples earlier releases shipped (beta.1 and beta.2 the same bytes at both tags), which
+# setup copied and updates keep (#308). The fixtures are those files as released.
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+EARLIER_FILES = {
+    "beta2": FIXTURES / "filesystem-config.example.beta2.yaml",
+    "beta3": FIXTURES / "filesystem-config.example.beta3.yaml",
+    "beta4": FIXTURES / "filesystem-config.example.beta4.yaml",
+}
 SAMPLE_PATH = "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"
 
 
-def _earlier() -> str:
-    return EARLIER.read_bytes().decode("utf-8")
+@pytest.fixture(params=sorted(EARLIER_FILES))
+def earlier(request) -> str:
+    """The example of one earlier release, as released."""
+    return EARLIER_FILES[request.param].read_bytes().decode("utf-8")
 
 
 def _crlf(text: str) -> str:
     return text.replace("\n", "\r\n")
 
 
-def test_the_fixture_is_the_pinned_earlier_example():
-    digest = hashlib.sha256(EARLIER.read_bytes()).hexdigest()
-    assert digest in setup_jobs._EARLIER_EXAMPLE_SHA256
-    assert setup_jobs._EARLIER_EXAMPLE_ROOT_LINE in _earlier()
+def test_every_fixture_is_a_pinned_earlier_example_and_every_pin_has_a_fixture():
+    digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in EARLIER_FILES.values()}
+    assert digests == setup_jobs._EARLIER_EXAMPLE_SHA256
+
+
+def test_an_update_from_any_release_replaces_the_shipped_example(tmp_path, earlier):
+    """The real example of this checkout takes the place of every released one (#308, #383)."""
+    shipped = REPO_ROOT / "agents" / "filesystem" / "config.example.yaml"
+    assert hashlib.sha256(shipped.read_bytes()).hexdigest() not in (
+        setup_jobs._EARLIER_EXAMPLE_SHA256
+    )
+    target = tmp_path / "config.yaml"
+    target.write_bytes(setup_jobs.set_root(earlier, "/srv/first").encode("utf-8"))
+
+    setup_jobs.write_root(target, shipped, "/srv/documents")
+
+    expected = setup_jobs.set_root(shipped.read_bytes().decode("utf-8"), "/srv/documents")
+    assert target.read_text(encoding="utf-8") == expected
+
+
+def test_an_earlier_example_has_the_sample_root_line(earlier):
+    assert setup_jobs._EARLIER_EXAMPLE_ROOT_LINE in earlier
 
 
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_untouched_earlier_example_is_the_sample(ends):
+def test_an_untouched_earlier_example_is_the_sample(earlier, ends):
     current = EXAMPLE.encode("utf-8")
 
-    state = setup_jobs.root_state(ends(_earlier()).encode("utf-8"), current)
+    state = setup_jobs.root_state(ends(earlier).encode("utf-8"), current)
 
     assert state == ("sample", SAMPLE_PATH)
 
 
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_earlier_example_with_a_set_folder_is_set(ends):
-    own = ends(setup_jobs.set_root(_earlier(), "/srv/documents")).encode("utf-8")
+def test_an_earlier_example_with_a_set_folder_is_set(earlier, ends):
+    own = ends(setup_jobs.set_root(earlier, "/srv/documents")).encode("utf-8")
 
     assert setup_jobs.root_state(own, EXAMPLE.encode("utf-8")) == ("set", "/srv/documents")
 
 
 @pytest.mark.parametrize("folder", [None, "/srv/first"], ids=["sample", "set"])
 @pytest.mark.parametrize("ends", [str, _crlf], ids=["lf", "crlf"])
-def test_an_earlier_example_is_replaced_by_the_current_one(install, tmp_path, folder, ends):
+def test_an_earlier_example_is_replaced_by_the_current_one(
+    install, tmp_path, folder, ends, earlier
+):
     target = tmp_path / "config.yaml"
-    old = _earlier() if folder is None else setup_jobs.set_root(_earlier(), folder)
+    old = earlier if folder is None else setup_jobs.set_root(earlier, folder)
     target.write_bytes(ends(old).encode("utf-8"))
     example = install / "agents" / "filesystem" / "config.example.yaml"
 
@@ -563,8 +591,8 @@ def _set(text: str) -> str:
         ),
         lambda t: t + "\n",
         lambda t: t[:-1],
-        # The by-hand fix of the project file types (PowerShell's Set-Content writes CRLF).
-        lambda t: _crlf(t.replace('"md", "html"]', '"md", "html", "doc", "xls"]')),
+        # A by-hand edit saved with CRLF line ends (PowerShell's Set-Content writes CRLF).
+        lambda t: _crlf(t.replace('language: "en"', 'language: "nl"')),
     ],
     ids=[
         "language",
@@ -572,12 +600,12 @@ def _set(text: str) -> str:
         "root-comment",
         "extra-newline",
         "no-final-newline",
-        "doc-xls-added",
+        "crlf-edit",
     ],
 )
-def test_an_earlier_example_with_any_other_change_is_edited(install, tmp_path, change):
-    changed = change(_earlier())
-    assert changed != _earlier()
+def test_an_earlier_example_with_any_other_change_is_edited(install, tmp_path, change, earlier):
+    changed = change(earlier)
+    assert changed != earlier
     raw = changed.encode("utf-8")
     target = tmp_path / "config.yaml"
     target.write_bytes(raw)
@@ -622,6 +650,72 @@ def test_a_fresh_install_has_nothing(install, tmp_path):
         "index_started": False,
         "start_menu_shortcut": False,
     }
+
+
+def test_the_status_names_the_missing_models_of_the_recorded_profile(
+    install, tmp_path, monkeypatch
+):
+    # #422: an update gave the recorded profile a model that is not on disk.
+    data = tmp_path / "data"
+    _record(data, "apple-silicon-32gb")
+    asked: list[str] = []
+
+    def missing(tools: Path, profile: str) -> list[str]:
+        asked.append(profile)
+        return [f"model-{n}.gguf" for n in range(setup_jobs.MAX_MISSING_MODELS + 2)]
+
+    monkeypatch.setattr(setup_jobs, "missing_model_files", missing)
+
+    status = setup_jobs.setup_status(install, {"POLDER_DATA_DIR": str(data)}, tools_dir=TOOLS_DIR)
+
+    assert asked == ["apple-silicon-32gb"]
+    assert (status["state"], status["profile"], status["models"]) == (
+        "models-missing",
+        "apple-silicon-32gb",
+        "missing",
+    )
+    assert status["missing_models"] == [
+        f"model-{n}.gguf" for n in range(setup_jobs.MAX_MISSING_MODELS)
+    ]
+
+
+def test_the_status_lists_no_missing_models_when_all_are_there(install, tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    _record(data)
+    monkeypatch.setattr(setup_jobs, "missing_model_files", lambda tools, profile: [])
+
+    status = setup_jobs.setup_status(install, {"POLDER_DATA_DIR": str(data)}, tools_dir=TOOLS_DIR)
+
+    assert status["models"] == "verified"
+    assert "missing_models" not in status
+
+
+def test_missing_model_files_names_gguf_files_and_snapshots(tmp_path, monkeypatch):
+    present = tmp_path / "present.gguf"
+    present.write_bytes(b"x")
+    entries = [
+        types.SimpleNamespace(kind="gguf", target_path=present, filename="", name="a"),
+        types.SimpleNamespace(
+            kind="gguf", target_path=tmp_path / "Model-9B.gguf", filename="", name="b"
+        ),
+        types.SimpleNamespace(kind="hf", repo_id="example/tokenizer", name="c"),
+        types.SimpleNamespace(kind="hf", repo_id="example/cached", name="d"),
+        types.SimpleNamespace(kind="ollama", name="e"),
+    ]
+    tool = types.SimpleNamespace(
+        models_location=lambda: None,
+        use_models_location=lambda models_dir: None,
+        load_entries=lambda path, models_dir=None: entries,
+        select_entries=lambda all_entries, profile: all_entries,
+        hf_snapshot_present=lambda entry: entry.repo_id == "example/cached",
+    )
+    monkeypatch.setattr(setup_jobs, "_load_tool", lambda tools, filename, name: tool)
+
+    assert setup_jobs.missing_model_files(TOOLS_DIR, "p") == [
+        "Model-9B.gguf",
+        "example/tokenizer",
+    ]
+    assert setup_jobs.installed_models_present(TOOLS_DIR, "p") is False
 
 
 def test_index_started_follows_the_marker_run_all_writes(install, tmp_path):
@@ -1001,6 +1095,81 @@ def test_a_step_names_its_own_error(tmp_path):
     assert (job["state"], job["error"]) == ("failed", "root: edit the file yourself")
 
 
+def test_a_step_error_with_a_code_reaches_the_job_with_its_values(tmp_path):
+    """The code lets the page say the error in its language; the text stays the fallback."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': 'D:/x does not exist', 'code': 'folder_missing',\n"
+        "    'params': {'path': 'D:/x'}}))\nsys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert (job["state"], job["error"]) == ("failed", "root: D:/x does not exist")
+    assert job["error_code"] == "folder_missing"
+    assert job["error_params"] == {"path": "D:/x"}
+
+
+def test_a_code_that_breaks_the_rules_is_dropped_and_values_are_cleaned(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': 'odd', 'code': 'Not A Code'}))\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+    assert job["error"] == "root: odd"
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+    many = {f"p{n}": n for n in range(20)}
+    cleaned = setup_jobs.coded(
+        "folder_missing",
+        {"path": "x" * 5000, "Bad-Name": 1, "nested": {"a": 1}, "nan": float("nan"), **many},
+    )
+    assert cleaned["code"] == "folder_missing"
+    params = cleaned["params"]
+    assert len(params) <= setup_jobs.MAX_PARAMS
+    assert params["path"] == "x" * setup_jobs.ERROR_CAP
+    assert set(params) & {"Bad-Name", "nested", "nan"} == set()
+
+
+def test_an_empty_step_error_does_not_lend_its_code_to_another_cause(tmp_path):
+    """An empty ``error`` is no cause (_failure skips it), so its code must not label the next."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'error': '', 'code': 'folder_missing', 'params': {'path': 'D:/x'}}))\n"
+        "print('ERROR: the disk is full', flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("root", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert "folder_missing" not in job["error"]
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+
+def test_an_error_without_a_code_has_no_code_fields(tmp_path):
+    silent = _script(tmp_path, "silent.py", "import sys\nsys.exit(3)\n")
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("x", (*PY, silent)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "x failed (exit code 3)"
+    assert "error_code" not in job
+    assert "error_params" not in job
+
+
 def _failed_with(tmp_path: Path, output: str, steps: tuple[str, ...] = ()) -> str:
     """The `error` of a job whose last step prints ``output`` (Python source) and exits 1."""
     earlier = tuple(
@@ -1310,6 +1479,7 @@ def test_a_failing_restart_hook_fails_the_job_with_restart_polder(tmp_path):
     assert job["error"] == (
         "The folder is saved, but the documents agent did not restart: restart Polder."
     )
+    assert (job["error_code"], job["error_params"]) == ("restart_failed", {})
     assert job["result"] is None
     assert job["progress"]["step"] == "restart"
 
@@ -1322,6 +1492,73 @@ def test_without_a_hook_the_job_ends_after_its_steps(tmp_path):
 
     assert job["result"] == {"root": "/d"}, "no `restarted`: nothing was restarted"
     assert job["progress"]["steps"] == 1
+
+
+# ---------------------------------------------------------------------------
+# The reload hook: a model job in a running Polder (#422)
+# ---------------------------------------------------------------------------
+
+
+def _reloading(
+    tmp_path: Path, plan: JobPlan, fail: bool = False
+) -> tuple[JobRunner, list[dict[str, Any]]]:
+    """A runner whose reload hook records the job as it is when the hook runs."""
+    box: list[JobRunner] = []
+    seen: list[dict[str, Any]] = []
+
+    def hook() -> None:
+        runner = box[0]
+        seen.append(runner.get(next(iter(runner._jobs)))[1])
+        if fail:
+            raise RuntimeError("Polder is stopping")
+
+    box.append(_runner(tmp_path, {"demo": plan}, reload=hook))
+    return box[0], seen
+
+
+def test_a_model_job_that_reloads_asks_for_it_before_it_counts_as_succeeded(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    plan = JobPlan(
+        "demo", (Step("download", (*PY, ok)),), result={"profile": "p"}, reload_after=True
+    )
+    runner, seen = _reloading(tmp_path, plan)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "succeeded", job
+    assert job["result"] == {"profile": "p"}
+    assert len(seen) == 1
+    assert seen[0]["state"] == "running", "whoever sees the job end sees the reload under way"
+
+
+def test_a_failed_model_job_never_reloads(tmp_path):
+    failing = _script(tmp_path, "failing.py", "import sys\nprint('ERROR: no')\nsys.exit(1)\n")
+    plan = JobPlan("demo", (Step("download", (*PY, failing)),), reload_after=True)
+    runner, seen = _reloading(tmp_path, plan)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert seen == []
+
+
+def test_a_plan_without_reload_after_never_reloads(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    runner, seen = _reloading(tmp_path, JobPlan("demo", (Step("download", (*PY, ok)),)))
+
+    assert _wait(runner, runner.submit("demo", {})[1]["id"])["state"] == "succeeded"
+    assert seen == []
+
+
+def test_a_reload_that_cannot_start_fails_the_job_with_restart_polder(tmp_path):
+    ok = _script(tmp_path, "ok.py", "print('done')\n")
+    plan = JobPlan("demo", (Step("download", (*PY, ok)),), reload_after=True)
+    runner, seen = _reloading(tmp_path, plan, fail=True)
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert len(seen) == 1
+    assert (job["state"], job["error"]) == ("failed", setup_jobs.RELOAD_FAILED)
 
 
 def test_running_kind_names_the_job_that_runs(tmp_path):
@@ -1422,10 +1659,59 @@ def test_cancel_waits_five_seconds_then_answers_202_while_the_job_still_ends(tmp
 
 
 def test_the_folder_step_reports_a_missing_folder_as_its_error(tmp_path, capsys):
-    assert setup_jobs.main(["filesystem-root", str(tmp_path / "gone")]) == 1
+    gone = str(tmp_path / "gone")
+    assert setup_jobs.main(["filesystem-root", gone]) == 1
 
-    error = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["error"]
-    assert "does not exist" in error
+    event = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "does not exist" in event["error"]
+    # The code and the typed path, so the page can say it in its language (#261).
+    assert event["code"] == "folder_missing"
+    assert event["params"] == {"path": gone}
+
+
+def test_folder_and_pack_refusals_carry_codes(tmp_path, monkeypatch):
+    file = tmp_path / "notes.txt"
+    file.write_text("x", encoding="utf-8")
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_folder(str(file))
+    assert (caught.value.code, caught.value.params) == ("folder_not_a_folder", {"path": str(file)})
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_pack(str(tmp_path / "gone.zip"))
+    assert caught.value.code == "pack_missing"
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_pack(str(file))
+    assert caught.value.code == "pack_not_zip"
+
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: WEBDAV)
+    with pytest.raises(JobError) as caught:
+        setup_jobs.check_folder(str(tmp_path))
+    assert caught.value.code == "folder_leads_to_webdav"
+    assert caught.value.params == {"path": str(tmp_path), "target": WEBDAV}
+
+
+def test_a_share_warning_carries_its_code_in_the_plan_and_in_the_step(
+    install, tmp_path, monkeypatch
+):
+    share = "//fileserver.example.test/team/documents"  # absolute on every OS
+    plan = setup_jobs.plan_job("filesystem-root", {"path": share}, _ctx(install))
+    assert plan.warning_details == (
+        {"code": "folder_on_share", "params": {"path": share}, "text": plan.warnings[0]},
+    )
+
+    monkeypatch.setattr(setup_jobs, "_resolved", lambda path: SHARE)
+    (warning,) = setup_jobs.folder_warnings(str(tmp_path))
+    assert warning.code == "folder_leads_to_share"
+    assert dict(warning.params) == {"path": str(tmp_path), "target": SHARE}
+    assert setup_jobs.check_folder(str(tmp_path)) == [warning.text]
+
+
+def test_plan_warning_details_join_the_result(tmp_path):
+    ok = _script(tmp_path, "ok.py", "import json\nprint(json.dumps({'result': {'root': '/d'}}))\n")
+    detail = {"code": "folder_on_share", "params": {"path": "x"}, "text": "w"}
+    plan = JobPlan("demo", (Step("root", (*PY, ok)),), warnings=("w",), warning_details=(detail,))
+    runner = _runner(tmp_path, {"demo": plan})
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+    assert job["result"] == {"root": "/d", "warnings": ["w"], "warning_details": [detail]}
 
 
 def test_the_pack_check_step(tmp_path, capsys):
@@ -1576,3 +1862,163 @@ def test_profile_downloads_is_empty_without_an_estimate_block(tmp_path):
     models_yaml.write_text("models: []\n", encoding="utf-8")
 
     assert setup_jobs.profile_downloads(models_yaml, ["cpu-16gb"]) == {}
+
+
+# ---------------------------------------------------------------------------
+# Codes for the texts of a request run-all refuses and of a failed download (#261)
+# ---------------------------------------------------------------------------
+
+
+def _refusal(kind: str, args: dict[str, Any], install: Path) -> JobError:
+    with pytest.raises(JobError) as refused:
+        setup_jobs.plan_job(kind, args, _ctx(install))
+    return refused.value
+
+
+@pytest.mark.parametrize(
+    ("path", "code"),
+    [
+        ("\\\\.\\pipe\\models.zip", "path_device"),
+        ("\\\\files.example.test@SSL@443\\dav\\models.zip", "path_webdav"),
+        ("\\\\server\\share\\models.zip", "path_share"),
+    ],
+)
+def test_a_refused_pack_location_has_a_code_and_says_what_it_is_for(install, path, code):
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": path}, install)
+    assert (error.code, error.params) == (code, {"what": "pack"})
+
+
+def test_a_refused_folder_location_says_it_is_for_a_folder(install):
+    error = _refusal("filesystem-root", {"path": "\\\\.\\pipe\\x"}, install)
+    assert (error.code, error.params) == ("path_device", {"what": "folder"})
+
+
+def test_a_relative_path_has_a_code_with_the_path(install):
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": "models.zip"}, install)
+    assert error.code == "path_not_absolute"
+    assert error.params == {"what": "pack", "path": "models.zip"}
+
+
+def test_a_pack_without_the_zip_name_has_a_code(install, tmp_path):
+    other = str(tmp_path / "models.tar")
+    error = _refusal("import-pack", {"profile": "cpu-16gb", "path": other}, install)
+    assert (error.code, error.params) == ("pack_name_not_zip", {"path": other})
+
+
+def test_a_folder_with_a_variable_has_a_code(install):
+    error = _refusal("filesystem-root", {"path": "/data/${HOME}"}, install)
+    assert (error.code, error.params) == ("folder_has_variable", {"path": "/data/${HOME}"})
+
+
+def test_an_unknown_or_indexing_profile_has_a_code(install):
+    unknown = _refusal("download-models", {"profile": "nope"}, install)
+    assert (unknown.code, unknown.params) == ("profile_unknown", {"profile": "nope"})
+    ingest = _refusal("download-models", {"profile": "ingest-box"}, install)
+    assert (ingest.code, ingest.params) == ("profile_not_serving", {"profile": "ingest-box"})
+
+
+def test_the_400_of_a_submitted_job_carries_the_code_and_the_values(install):
+    runner = JobRunner(
+        lambda kind, args: setup_jobs.plan_job(kind, args, _ctx(install)),
+        cwd=install,
+        new_group=False,
+        log=lambda line: None,
+    )
+
+    status, body = runner.submit("import-pack", {"profile": "cpu-16gb", "path": "models.zip"})
+
+    assert status == 400
+    assert body["error"].startswith("`path` must be an absolute path")
+    assert body["code"] == "path_not_absolute"
+    assert body["params"] == {"what": "pack", "path": "models.zip"}
+
+
+def test_the_400_of_a_refusal_without_a_code_has_no_code_fields(install):
+    runner = JobRunner(
+        lambda kind, args: setup_jobs.plan_job(kind, args, _ctx(install)),
+        cwd=install,
+        new_group=False,
+        log=lambda line: None,
+    )
+
+    status, body = runner.submit("hardware", {"surprise": 1})
+
+    assert status == 400
+    assert set(body) == {"error"}
+
+
+def test_a_failed_download_event_with_a_code_reaches_the_job(tmp_path):
+    """download-models.py and model-pack.py name a failed file by a code (no ``error`` line)."""
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f.gguf',\n"
+        "    'message': 'HTTP 404 from example.test', 'code': 'download_http_error',\n"
+        "    'params': {'host': 'example.test', 'status': 404}}), flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert job["error"] == "download: m: f.gguf: HTTP 404 from example.test"
+    assert job["error_code"] == "download_http_error"
+    assert job["error_params"] == {"host": "example.test", "status": 404}
+
+
+def test_a_step_error_wins_over_an_earlier_failed_event_for_the_code(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f', 'message': 'a',\n"
+        "    'code': 'download_http_error', 'params': {}}), flush=True)\n"
+        "print(json.dumps({'error': 'b', 'code': 'download_no_space', 'params': {}}))\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "download: b"
+    assert job["error_code"] == "download_no_space"
+
+
+def test_a_failed_event_without_a_code_gives_the_job_none(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json, sys\n"
+        "print(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f', 'message': 'odd'}),\n"
+        "    flush=True)\n"
+        "sys.exit(1)\n",
+    )
+    runner = _runner(tmp_path, {"demo": JobPlan("demo", (Step("download", (*PY, first)),))})
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["error"] == "download: m: f: odd"
+    assert "error_code" not in job
+
+
+def test_a_failed_event_code_does_not_leak_into_the_next_step(tmp_path):
+    first = _script(
+        tmp_path,
+        "first.py",
+        "import json\nprint(json.dumps({'phase': 'failed', 'model': 'm', 'file': 'f',\n"
+        "    'message': 'a', 'code': 'download_http_error', 'params': {}}), flush=True)\n",
+    )
+    second = _script(
+        tmp_path, "second.py", "import sys\nprint('ERROR: the disk is full')\nsys.exit(1)\n"
+    )
+    runner = _runner(
+        tmp_path,
+        {"demo": JobPlan("demo", (Step("one", (*PY, first)), Step("two", (*PY, second))))},
+    )
+
+    job = _wait(runner, runner.submit("demo", {})[1]["id"])
+
+    assert job["state"] == "failed"
+    assert "error_code" not in job

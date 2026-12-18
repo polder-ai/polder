@@ -87,5 +87,9 @@ jobs:
           # is exempted by name rather than by license. caniuse-lite (CC-BY-4.0, browser support
           # data) is a build-time dependency of browserslist and is not part of what Polder runs.
           # pypdfium2 (pdfplumber's renderer) declares Apache-2.0 AND BSD-3-Clause AND CC-BY-4.0;
-          # the CC-BY-4.0 part covers bundled data, not code.
-          allow-dependencies-licenses: pkg:pypi/pymupdf, pkg:npm/caniuse-lite, pkg:pypi/pypdfium2
+          # the CC-BY-4.0 part covers bundled data, not code. robust-predicates (via mermaid's
+          # d3-delaunay, #362) is "public domain AND Unlicense": both waive all rights, and the
+          # scancode public-domain reference is not an SPDX id the allow-list can name.
+          allow-dependencies-licenses: >-
+            pkg:pypi/pymupdf, pkg:npm/caniuse-lite, pkg:pypi/pypdfium2,
+            pkg:npm/robust-predicates

@@ -347,7 +347,7 @@ def test_run_all_started_isolated_still_finds_its_siblings_and_ignores_pythonpat
     [
         (None, True, "uv run polder stop"),
         (None, False, "uv run polder stop"),
-        (_marker(), True, "Polder.cmd stop"),
+        (_marker(), True, r".\Polder.cmd stop"),
         (_marker(), False, "./Polder.command stop"),
     ],
 )
@@ -367,5 +367,5 @@ def test_a_bundle_start_never_tells_the_user_to_run_uv(tmp_path, user):
 
     text = "\n".join(lines)
     assert f"`{installation.polder_command('doctor')}` checks everything" in text
-    assert "Polder.cmd doctor" in text if os.name == "nt" else "./Polder.command doctor" in text
+    assert r".\Polder.cmd doctor" in text if os.name == "nt" else "./Polder.command doctor" in text
     assert "uv run" not in text

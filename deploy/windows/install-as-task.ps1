@@ -107,7 +107,7 @@ function Register-InferenceTier {
     # Loopback only: the host is fixed here, not a parameter. --log-disable keeps
     # prompts and answers out of any log. --reasoning off keeps thinking-mode chat
     # templates from emitting <think> blocks; --cache-ram caps the prompt cache.
-    # --no-slots hides prompts in progress, --no-webui serves no web UI, and
+    # --no-slots hides prompts in progress, --no-ui serves no web UI, and
     # --no-cors-credentials stops reflecting a web page's Origin with credentials.
     $server = @(
         "`"$LlamaServerExe`"",
@@ -122,7 +122,7 @@ function Register-InferenceTier {
         '--jinja',
         '--reasoning off',
         '--no-slots',
-        '--no-webui',
+        '--no-ui',
         '--no-cors-credentials'
     ) -join ' '
     $verify = "`"$Python`" `"$DownloadModels`" verify --only $ModelName"

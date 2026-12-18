@@ -119,7 +119,8 @@ out with a reason; when the figures cannot be certain, there is no result.**
 - **Logs** carry ids, counts and codes: never the question, an item, a value, a name or an excerpt.
 - **Contract.** Only optional additions in `packages/shared-types`: `AskMode` and
   `AskRequest.mode`; the three phases; `CalculationSummary` (`item`, `operations`, `results` with
-  `documentIds`, `fromDocumentId` and `toDocumentId`, `currency`, `unit`, `documentsUsed`,
+  `documentIds`, `fromDocumentId` and `toDocumentId`, `currency`, `unit`, `unitKind` (`per`
+  for values on a per-unit basis, shown as "2.40 per kg", or `quantity`, #452), `documentsUsed`,
   `documentsTotal`, `rows`, `notes`, `refusal`) on `DoneEvent`, not stored with the thread in v1;
   `ProjectsCapability.calculate`; API codes `calculation_requires_project` (400),
   `calculation_unavailable` (409) and `calculation_busy` (429); stream codes `calculation_busy`,

@@ -11,7 +11,8 @@ Python by itself.
 
 For the steps these messages come from, see the [first-answer tutorial](first-answer.md). If your
 message is not here, [report the problem](operations/reporting-a-problem.md) with a diagnostics
-report: `uv run python tools/diagnostics.py`.
+report: choose **Collect diagnostics** in the menu of the Polder icon, or run
+`uv run polder diagnostics` in a checkout.
 
 ## Setup
 
@@ -593,14 +594,14 @@ uv run polder-filesystem-pipeline
 Remember to set `POLDER_PROFILE` in that terminal first.
 
 Right after setup, run `uv run polder doctor` (bundle: `./Polder.command doctor` on macOS,
-`Polder.cmd doctor` on Windows). If no index run has started since the setup, it warns:
+`.\Polder.cmd doctor` on Windows). If no index run has started since the setup, it warns:
 
 ```text
 No index run has started since the setup: questions find nothing until the documents are indexed.
 ```
 
 Start Polder if it does not run, then index the documents: `uv run polder index` (bundle:
-`./Polder.command index` or `Polder.cmd index`). Once an index run has started, `doctor` prints
+`./Polder.command index` or `.\Polder.cmd index`). Once an index run has started, `doctor` prints
 `an index run started at <time>`. The warning checks only that a run started, not that it
 finished: `uv run polder logs --follow` shows the progress. The chat does not show a skipped
 "gateway" source for this case.

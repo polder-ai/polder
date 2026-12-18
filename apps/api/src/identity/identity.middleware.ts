@@ -36,6 +36,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { Repository } from 'typeorm';
 
 import type { IdentityConfig } from '../config/configuration';
+import { errorSummary } from '../media/error-summary';
 import { USER_REPOSITORY } from '../persistence/persistence.module';
 import { UserEntity } from '../persistence/entities/user.entity';
 
@@ -116,8 +117,7 @@ export class IdentityMiddleware implements NestMiddleware {
     try {
       await this.upsertUser(userId);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`identity user upsert failed: ${message}`);
+      this.logger.warn(`identity user upsert failed: ${errorSummary(err)}`);
     }
 
     next();

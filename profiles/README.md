@@ -175,6 +175,9 @@ profile:
   inference:
     model: qwen3.5-4b-q4_k_m  # a tools/models.yaml name (a GGUF)
     ctx_size: 8192            # context size in tokens
+  fusion:                     # optional, read by the fusion service
+    context_budget_tokens: 6000  # prompt budget that fits ctx_size (see below)
+    max_tokens: 1024             # answer length limit (see below)
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
@@ -204,6 +207,24 @@ whose `profiles:` must list the profile so the model download fetches it; `ctx_s
 `--ctx-size`. `tools/run-all.py` reads both for the services marked `from_profile: inference` in
 `tools/run-all.yaml`. Without the block (or one of its keys) the values there apply: Qwen3.5-4B
 Q4_K_M with 8192 tokens, the same as `cpu-16gb`.
+
+`fusion` holds the fusion settings that follow the context size, both whole numbers above 0:
+`context_budget_tokens`, the estimated token budget of one answer's prompt
+(`fusion.contextBudgetTokens` in `polder.yaml`), and `max_tokens`, the answer's length limit
+(`fusion.maxTokens`). The fusion service reads them from the active profile and applies them over
+the `fusion` section of `polder.yaml`; a `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` or
+`POLDER_FUSION_MAX_TOKENS` variable wins over both, and a profile value that replaces a different
+value in `polder.yaml` is logged once at startup.
+
+Fusion's default budget of 6000 fits 8192 tokens, with an answer limit of 1024. A profile with
+another `ctx_size` sets the same share of its own room for the prompt: (`ctx_size` - 1024) x 6000
+/ (8192 - 1024), rounded down to a hundred, which is 12800 for 16384 tokens. Recompute it when you
+change `ctx_size`. A profile with a larger context can also raise `max_tokens`, so a list answer
+runs longer before the note that it was cut off: the Macs with 32 GB or more set 1536. The budget
+and the limit together must leave at least an eighth of `ctx_size` free, for the token estimate
+(12800 + 1536 = 14336 of 16384 leaves 2048), so raise `max_tokens` only together with a lower
+budget. The profile tests check both rules for every profile. A profile without `max_tokens` keeps
+the default of 1024.
 
 `llama.gpu_layers` (a whole number, 0 or more) is the number of model layers llama.cpp offloads to
 the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llama-server` service it
@@ -393,7 +414,7 @@ uv run python tools/setup-llama.py --active-server    # prints JSON; "server" is
 uv run python tools/download-models.py verify --only <model name>
 export LLAMA_API_KEY="$(openssl rand -hex 16)"
 <path to llama-server> --model models/<model file>.gguf --ctx-size 16384 \
-  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-webui --no-slots \
+  --n-gpu-layers 99 --host 127.0.0.1 --port 8099 --no-ui --no-slots \
   --no-cors-credentials --verbose
 ```
 

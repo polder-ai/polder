@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import os
 import re
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +23,7 @@ from polder_agent_filesystem.config import (
 from polder_agent_filesystem.projects import ENV_TOKEN
 from polder_agent_filesystem.projects.jobs import (
     INGEST_MODULE,
+    PARENT_PID_ENV,
     ProjectJobQueue,
     child_environment,
     ingest_command,
@@ -295,6 +299,138 @@ async def test_the_child_output_goes_to_the_null_device(tmp_path, monkeypatch):
         assert after.calls == [(PID, False)]
     finally:
         await queue.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_job_learns_the_servers_process_id(tmp_path, monkeypatch):
+    """It ends itself once its parent is another process (cli/project_ingest.py)."""
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    script = tmp_path / "quick.py"
+    script.write_text("pass\n", encoding="utf-8")
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [sys.executable, str(script)],
+    )
+    seen: dict[str, object] = {}
+    real_exec = asyncio.create_subprocess_exec
+
+    async def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return await real_exec(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod.asyncio, "create_subprocess_exec", spy)
+    after = _AfterJob()
+    queue = ProjectJobQueue(1, after_job=after, job_env=lambda pid: {PARENT_PID_ENV: "1"})
+    queue.start()
+    try:
+        queue.request(PID)
+        await _until(lambda: after.calls, timeout=15)
+        env = seen["env"]
+        assert isinstance(env, dict)
+        assert env[PARENT_PID_ENV] == str(os.getpid())
+    finally:
+        await queue.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups and SIGTERM")
+async def test_stop_ends_the_running_jobs_at_the_same_time(tmp_path, monkeypatch):
+    """Two jobs that ignore SIGTERM: a stop takes one grace, not two (#396 review)."""
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    grace = 1.0
+    script = tmp_path / "stubborn.py"
+    script.write_text(
+        "import pathlib, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "pathlib.Path(sys.argv[1]).write_text('ready', encoding='utf-8')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [
+            sys.executable,
+            str(script),
+            str(tmp_path / f"{project_id}.ready"),
+        ],
+    )
+    monkeypatch.setattr(
+        jobs_mod, "end_process_tree", functools.partial(jobs_mod.end_process_tree, grace_s=grace)
+    )
+    queue = ProjectJobQueue(2)
+    queue.start()
+    stopped = False
+    try:
+        queue.request(PID)
+        queue.request(PID2)
+        await _until(
+            lambda: all((tmp_path / f"{pid}.ready").exists() for pid in (PID, PID2)), timeout=15
+        )
+        procs = [queue._running[PID], queue._running[PID2]]
+        started = time.monotonic()
+        await asyncio.wait_for(queue.stop(), 15)
+        stopped = True
+        elapsed = time.monotonic() - started
+        assert all(proc is not None and proc.returncode == -9 for proc in procs)
+        assert grace <= elapsed < 1.7 * grace
+    finally:
+        if not stopped:
+            await queue.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+@pytest.mark.parametrize("loop_name", ["asyncio", "uvloop"])
+def test_a_job_leads_a_process_group_of_its_own_on_every_event_loop(
+    loop_name, tmp_path, monkeypatch
+):
+    """uvicorn runs the server on uvloop when it is installed, and uvloop has no
+    ``process_group`` argument: the job must still get a group of its own in the server's
+    session, and a cancel must end it (a live check of rc.1 found every upload stuck)."""
+    from polder_agent_filesystem.projects import jobs as jobs_mod
+
+    if loop_name == "uvloop":
+        uvloop = pytest.importorskip("uvloop")
+        factory = uvloop.new_event_loop
+    else:
+        factory = asyncio.new_event_loop
+    script = tmp_path / "leader.py"
+    script.write_text(
+        "import os, pathlib, sys, time\n"
+        "ids = (os.getpid(), os.getpgrp(), os.getsid(0))\n"
+        "pathlib.Path(sys.argv[1]).write_text(' '.join(map(str, ids)), encoding='utf-8')\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    ready = tmp_path / "ids"
+    monkeypatch.setattr(
+        jobs_mod,
+        "ingest_command",
+        lambda project_id, config_path=None: [sys.executable, str(script), str(ready)],
+    )
+
+    async def scenario() -> None:
+        assert type(asyncio.get_running_loop()).__module__.startswith(loop_name)
+        queue = ProjectJobQueue(1)
+        queue.start()
+        try:
+            queue.request(PID)
+            await _until(lambda: ready.exists() and ready.read_text(encoding="utf-8"), timeout=15)
+            pid, pgid, sid = (int(part) for part in ready.read_text(encoding="utf-8").split())
+            assert pgid == pid != os.getpgrp()  # the job leads a group of its own ...
+            assert sid == os.getsid(0)  # ... inside this process's session (ADR 0016)
+            proc = queue._running[PID]
+            assert proc is not None
+            await asyncio.wait_for(queue.cancel(PID), 10)
+            assert proc.returncode is not None
+        finally:
+            await queue.stop()
+
+    with asyncio.Runner(loop_factory=factory) as runner:
+        runner.run(scenario())
 
 
 def test_a_request_before_start_is_ignored():

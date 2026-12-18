@@ -2,7 +2,7 @@
 
 The job takes no arguments, so nothing from the request reaches the command line; its step runs
 the launcher's own shortcut code for this installation. Offline: synthetic folders, the
-launcher's ``create`` replaced by a recorder, no PowerShell.
+launcher's ``create`` replaced by a recorder, no COM call and no other program.
 
     uv run pytest tools/tests/test_setup_jobs_shortcut.py -q
 """
@@ -102,7 +102,9 @@ def test_the_step_writes_the_shortcut_of_this_installation(tmp_path, monkeypatch
     root = _root(tmp_path, bundle_os="win32")
     calls: list[tuple[Installation, str]] = []
 
-    def create(installation: Installation, *, platform: str, run: Any) -> shortcut.Shortcut:
+    def create(
+        installation: Installation, *, platform: str, write: Any = None
+    ) -> shortcut.Shortcut:
         calls.append((installation, platform))
         return shortcut.Shortcut(
             path=tmp_path / "Polder.lnk",
@@ -122,7 +124,9 @@ def test_the_step_writes_the_shortcut_of_this_installation(tmp_path, monkeypatch
 def test_a_failed_shortcut_fails_the_step_with_its_reason(tmp_path, monkeypatch, capsys):
     root = _root(tmp_path, bundle_os="win32")
 
-    def create(installation: Installation, *, platform: str, run: Any) -> shortcut.Shortcut:
+    def create(
+        installation: Installation, *, platform: str, write: Any = None
+    ) -> shortcut.Shortcut:
         raise LauncherError("the Start menu folder does not exist: X")
 
     monkeypatch.setattr(shortcut, "create", create)
@@ -130,3 +134,33 @@ def test_a_failed_shortcut_fails_the_step_with_its_reason(tmp_path, monkeypatch,
     assert setup_jobs.main(["start-menu-shortcut"]) == 1
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert line == {"error": "the Start menu folder does not exist: X"}
+
+
+def test_a_coded_launcher_error_reaches_the_step_with_its_code_and_values(
+    tmp_path, monkeypatch, capsys
+):
+    root = _root(tmp_path, bundle_os="win32")
+
+    def create(
+        installation: Installation, *, platform: str, write: Any = None
+    ) -> shortcut.Shortcut:
+        raise LauncherError(
+            "the Start menu folder does not exist: X", "shortcut_folder_missing", path="X"
+        )
+
+    monkeypatch.setattr(shortcut, "create", create)
+    monkeypatch.setattr(setup_jobs, "ROOT", root)
+    assert setup_jobs.main(["start-menu-shortcut"]) == 1
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line == {
+        "error": "the Start menu folder does not exist: X",
+        "code": "shortcut_folder_missing",
+        "params": {"path": "X"},
+    }
+
+
+def test_the_refusal_of_a_checkout_has_a_code(tmp_path):
+    root = _root(tmp_path, bundle_os=None)
+    with pytest.raises(JobError) as refused:
+        setup_jobs.plan_job("start-menu-shortcut", {}, _ctx(root, "win32"))
+    assert refused.value.code == "start_menu_not_offered"

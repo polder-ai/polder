@@ -23,7 +23,9 @@ the services with `setup: true` (the gateway, which serves the setup wizard). Th
 reaches run-all through the gateway, the only service that gets the channel's address and
 token (POLDER_CONTROL_URL, POLDER_CONTROL_TOKEN): allow-listed setup jobs (/jobs, see
 tools/setup_jobs.py) record the profile, and /reload then stops every service but the
-gateway and starts the whole selection for the recorded profile.
+gateway and starts the whole selection for the recorded profile. Once set up, a model job is
+taken only for the recorded profile while its models are missing (an update gave it another
+model, #422); run-all then reloads by itself once the job succeeded.
 
 A second Ctrl+C is a hard stop. It reaches the services as well, and uvicorn then
 skips its clean shutdown: tracebacks with `CancelledError`, and SQLite may leave
@@ -117,7 +119,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -221,6 +223,7 @@ from polder_sdk.platform_config import (  # noqa: E402
 from polder_sdk.profile import (  # noqa: E402
     AUTO_PROFILE,
     ENV_PROFILE,
+    ENV_ROOT,
     VALID_ROLES,
     Profile,
     ProfileError,
@@ -228,6 +231,8 @@ from polder_sdk.profile import (  # noqa: E402
     check_recorded_profile,
     load_profile,
     read_profile_state,
+    setup_command,
+    setup_invocation,
     state_file,
     summary_lines,
 )
@@ -296,7 +301,7 @@ LLAMA_SERVER_KEY_ENV = "LLAMA_API_KEY"
 # Added to every llama-server's argv before `extra_args` (so an operator can turn them back on
 # there): no /slots monitoring endpoint (it shows the prompts being processed), no web UI, and
 # no CORS credentials (llama-server then stops reflecting the request's Origin).
-LLAMA_SERVER_HARDENING_ARGS = ("--no-slots", "--no-webui", "--no-cors-credentials")
+LLAMA_SERVER_HARDENING_ARGS = ("--no-slots", "--no-ui", "--no-cors-credentials")
 # llama-server flags whose value is a secret; run-all's "starting" line shows `<redacted>`.
 _SECRET_ARG_FLAGS = ("--api-key",)
 # The bearer token of the document-tools service (#120). Without one, any local process could
@@ -312,6 +317,11 @@ ENV_DOCUMENT_TOOLS_TOKEN = "POLDER_DOCUMENT_TOOLS_TOKEN"
 # `projects_token: true` (in the shipped inventory: the filesystem agent and the API gateway,
 # which sends it). Never logged, never on argv, not in run.json; a restart or a reload keeps it.
 ENV_FILESYSTEM_PROJECTS_TOKEN = "POLDER_FILESYSTEM_PROJECTS_TOKEN"
+# The gateway (`gateway: true`) gets the absolute path of this run's own Python here: on
+# Windows it runs `<python> -I -m polder_sdk.winacl read|write|replace <file>` to check and write
+# its admin token file in-process, instead of starting PowerShell (#453). Not a secret, but
+# run-owned: Polder.cmd sets it for the launcher, and an inherited value would reach every child.
+ENV_POLDER_PYTHON = "POLDER_PYTHON"
 # Variables run-all sets for each run itself; main() drops inherited ones and the .env file
 # cannot set them.
 RUN_OWNED_ENV = frozenset(
@@ -321,6 +331,7 @@ RUN_OWNED_ENV = frozenset(
         ENV_LLAMA_API_KEY,
         ENV_DOCUMENT_TOOLS_TOKEN,
         ENV_FILESYSTEM_PROJECTS_TOKEN,
+        ENV_POLDER_PYTHON,
     }
 )
 _llama_key_lock = threading.Lock()
@@ -466,7 +477,8 @@ def load_env_file(path: Path) -> int:
     logged).
 
     The variables run-all hands out itself for this run (RUN_OWNED_ENV: the control
-    channel's address and token, the llama-server key, the document-tools and projects tokens)
+    channel's address and token, the llama-server key, the document-tools and projects tokens,
+    and the gateway's POLDER_PYTHON)
     are never taken from the file: a stale value there would otherwise reach every child.
 
     NO_PROXY, in any spelling, is the exception to "the shell wins" (#103): run-all has
@@ -550,6 +562,16 @@ class ResolvedCommand:
     # Likewise for this run's projects token (see projects_token()), for a spec with
     # `projects_token: true`.
     projects_token_env: str = ""
+    # The variable under which the child gets this Python's absolute path (ENV_POLDER_PYTHON);
+    # "" = none. Set by resolve_command() for the gateway (`gateway: true`), added at the start.
+    python_env: str = ""
+    # The id of an agent that is not built in: the child then gets only the variables
+    # agent_env_allowed lets through, plus `env` (child_env). "" = run-all's whole environment.
+    agent_env: str = ""
+    # Run by Service.start() before every start after the first: the first follows the
+    # resolution that already did the same check. llama-server uses it to check its model against
+    # the pin again at a crash restart (#382). Raises ValueError or OSError to refuse the start.
+    before_restart: Callable[[], None] | None = field(default=None, compare=False, repr=False)
 
 
 # tools/setup-llama.py installs llama.cpp under install_dir (tools/llama.yaml) and records the
@@ -911,7 +933,7 @@ def _pnpm_missing_hint() -> str:
     return (
         "pnpm not found on PATH. If Node is managed by fnm or nvm, activate it first (for "
         f"example `{fnm_use}`); then `npm install -g {pinned_pnpm()}`, or on Node.js 22 and 24 "
-        "`corepack enable`; or run `python3 tools/setup.py --only node`"
+        f"`corepack enable`; or run `{setup_invocation(IS_WINDOWS)} --only node`"
     )
 
 
@@ -921,8 +943,8 @@ def _pnpm_missing_hint() -> str:
 #
 # Each type supplies three functions: resolve (spec -> argv, cwd, env), describe (the
 # --list column) and prereqs (a cheap pre-flight that only stats files and PATH). A new
-# type is one more entry in SERVICE_TYPES. Discovering services from the agent manifests
-# (agents/*/agent.yaml) instead of this static inventory is a later phase.
+# type is one more entry in SERVICE_TYPES. Agents: see add_agent_services, which applies their
+# manifests (agents/*/agent.yaml) to this inventory.
 
 
 def _service_cwd(spec: dict[str, Any]) -> Path:
@@ -937,13 +959,24 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     command = str(spec.get("command") or "").strip()
     if not command:
         raise ValueError(f"{name}: type 'uv' needs a `command` (a workspace entry point)")
+    target = str(spec.get(SCRIPT_TARGET) or "").strip()
     detection = detect_bundle(REPO_ROOT)
     if detection.bundle is not None:
         # A bundle (bundle.json) has no uv: its packages are installed into the bundled
-        # Python, which runs this script, and the runner calls the entry point there.
-        cmd = [sys.executable, *runner_args(command, _str_args(spec))]
+        # Python, which runs this script, and the runner calls the entry point there. For a
+        # command taken from an agent's manifest the runner also checks its target.
+        cmd = [sys.executable, *runner_args(command, _str_args(spec), target=target or None)]
         return ResolvedCommand(
             cmd=cmd,
+            cwd=_service_cwd(spec),
+            env=spec.get("env") or {},
+            llama_key_env=ENV_LLAMA_API_KEY,
+        )
+    if target:
+        # A command taken from an agent's manifest: the script add_agent_services found in the
+        # workspace venv, by its absolute path, never a name `uv run` looks up elsewhere.
+        return ResolvedCommand(
+            cmd=[str(venv_script(command)), *_str_args(spec)],
             cwd=_service_cwd(spec),
             env=spec.get("env") or {},
             llama_key_env=ENV_LLAMA_API_KEY,
@@ -960,6 +993,9 @@ def _resolve_uv(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 
 
 def _describe_uv(spec: dict[str, Any]) -> str:
+    target = str(spec.get(SCRIPT_TARGET) or "")
+    if target:
+        return " ".join([str(spec.get("command", "?")), *_str_args(spec), f"({target})"])
     return " ".join(["uv run", str(spec.get("command", "?")), *_str_args(spec)])
 
 
@@ -972,6 +1008,11 @@ def _uv_prereqs(name: str, spec: dict[str, Any]) -> list[str]:
                 f"{command} is not installed in the bundled Python ({sys.executable}); "
                 "the bundle is incomplete: install Polder again"
             ]
+        return []
+    if spec.get(SCRIPT_TARGET):
+        script = venv_script(str(spec.get("command") or "").strip())
+        if not script.is_file():
+            return [f"{script} missing: run `uv sync --all-packages` at the repository root"]
         return []
     if resolve_uv() is None:
         return [_uv_missing_hint(), *([detection.problem] if detection.problem else [])]
@@ -1198,7 +1239,11 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
     # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
     # and this one (b11803), so they cannot lock the platform's own services out.
     return ResolvedCommand(
-        cmd=cmd, cwd=REPO_ROOT, env=spec.get("env") or {}, llama_key_env=LLAMA_SERVER_KEY_ENV
+        cmd=cmd,
+        cwd=REPO_ROOT,
+        env=spec.get("env") or {},
+        llama_key_env=LLAMA_SERVER_KEY_ENV,
+        before_restart=lambda: verify_model_pin(name, settings.model, model),
     )
 
 
@@ -1231,7 +1276,8 @@ def verify_model_pin(name: str, model: str, path: Path, inventory: Path | None =
     try:
         outcome = model_pin.verify_model(path, pin)
     except model_pin.ModelPinError as exc:
-        raise model_pin.ModelPinError(f"{name}: {exc}") from exc
+        # The same class: a mismatch stays recognizable for Service.start.
+        raise type(exc)(f"{name}: {exc}") from exc
     if outcome == "hashed-unstamped":
         warn(
             f"{name}: could not write the verification stamp beside {path.name}; "
@@ -1403,7 +1449,10 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
 
     A spec with `document_tools_token: true` gets this run's document-tools token when it starts
     (ResolvedCommand.document_tools_token_env), and one with `projects_token: true` this run's
-    projects token (ResolvedCommand.projects_token_env), whatever its type.
+    projects token (ResolvedCommand.projects_token_env), whatever its type. The gateway
+    (`gateway: true`) gets this Python's absolute path as POLDER_PYTHON (#453). A service of an
+    agent that is not built in (`agent:`) gets an allowlisted environment and no llama-server
+    key, and may not ask for either token.
     """
     spec_type = spec.get("type")
     handler = SERVICE_TYPES.get(str(spec_type))
@@ -1418,11 +1467,23 @@ def resolve_command(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         raise ValueError(
             f"{name}: projects_token must be true or false, not {wants_projects_token!r}"
         )
+    agent = spec.get("agent")
+    restricted = isinstance(agent, str) and agent not in agent_discovery.BUILTIN_AGENT_IDS
+    if restricted and (wants_token or wants_projects_token):
+        raise ValueError(
+            f"{name}: document_tools_token and projects_token are for the built-in agents only, "
+            f"not the {agent} agent"
+        )
     resolved = handler.resolve(name, spec)
+    if restricted:
+        # ADR 0025 gives an agent that is not built in no inference: no llama-server key.
+        resolved = replace(resolved, agent_env=str(agent), llama_key_env="")
     if wants_token:
         resolved = replace(resolved, document_tools_token_env=ENV_DOCUMENT_TOOLS_TOKEN)
     if wants_projects_token:
         resolved = replace(resolved, projects_token_env=ENV_FILESYSTEM_PROJECTS_TOKEN)
+    if spec.get("gateway") is True:
+        resolved = replace(resolved, python_env=ENV_POLDER_PYTHON)
     return resolved
 
 
@@ -1615,9 +1676,21 @@ def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     """The environment a child starts with: run-all's own, the service's `env`, the loopback
     names in NO_PROXY, this run's llama-server API key under ``resolved.llama_key_env``, this
     run's document-tools token under ``resolved.document_tools_token_env``, and this run's
-    projects token under ``resolved.projects_token_env`` (all last, so a service's `env` cannot
-    replace them)."""
-    env = {**os.environ, **resolved.env}
+    projects token under ``resolved.projects_token_env``, and this Python's absolute path under
+    ``resolved.python_env`` (all last, so a service's `env` cannot replace them). The path is
+    absolute but not resolved: a virtual environment's python is a link whose target lacks
+    polder_sdk. For an agent that is not built in (``resolved.agent_env``) run-all's own
+    environment is first narrowed to what agent_env_allowed lets through."""
+    inherited: dict[str, str] = dict(os.environ)
+    if resolved.agent_env:
+        inherited = {
+            key: value
+            for key, value in inherited.items()
+            if agent_env_allowed(key, resolved.agent_env)
+        }
+    env = {**inherited, **resolved.env}
+    if resolved.python_env and sys.executable:
+        env[resolved.python_env] = os.path.abspath(sys.executable)
     if resolved.llama_key_env:
         env[resolved.llama_key_env] = llama_api_key()
     if resolved.document_tools_token_env:
@@ -1738,6 +1811,9 @@ class Service:
         self._error_generation = 0
         self._error_lock = threading.Lock()
         self._redactor: diagnostics.Redactor | None = None
+        # False until the first start: the resolution just before it did the checks that
+        # `resolved.before_restart` repeats at every later start.
+        self._started_before = False
         # True when a cmd.exe wrapper runs the service (pnpm on Windows).
         self.shell_wrapped = False
         self.policy = policy or RestartPolicy()
@@ -1753,6 +1829,22 @@ class Service:
 
     def start(self) -> bool:
         """Start the child; False when it could not be started at all."""
+        if self._started_before and self.resolved.before_restart is not None:
+            try:
+                self.resolved.before_restart()
+            except (OSError, ValueError) as exc:
+                # A model that does not match its pin stays wrong: no backoff, no hashing it
+                # again every time. Anything else (a file that cannot be read now) is retried.
+                permanent = isinstance(exc, model_pin.ModelPinMismatch)
+                tail = " and stays down" if permanent else ""
+                message = f"{exc} ({self.name} is not restarted{tail})"
+                err(message)
+                self._note_refusal(message)
+                if permanent:
+                    self.gave_up = True
+                self.proc = None
+                return False
+        self._started_before = True
         full_env = child_env(self.resolved)
         info(f"starting {self.name}: {loggable_cmd(self.resolved.cmd)}")
         # shell=False everywhere: argv is already a list. On Windows a `.cmd` shim
@@ -1818,16 +1910,27 @@ class Service:
         text = error_line(line)
         if not text:
             return
+        shown = self._redacted(text)
+        with self._error_lock:
+            if generation == self._generation:
+                self.last_error = shown
+                self._error_generation = generation
+
+    def _redacted(self, text: str) -> str:
         if self._redactor is None:
             self._redactor = last_error_redactor()
         # Cut first: some redaction patterns are slow on a very long line, and this runs on the
         # pump thread, which must keep draining the child's pipe.
         text = mask_run_secrets(text)[: 2 * LAST_ERROR_MAX_CHARS]
-        shown = diagnostics.withhold_or_redact(text, self._redactor, LAST_ERROR_MAX_CHARS)
+        return diagnostics.withhold_or_redact(text, self._redactor, LAST_ERROR_MAX_CHARS)
+
+    def _note_refusal(self, message: str) -> None:
+        """Keep why a restart was refused as the last error of a new generation, not a stale one."""
+        shown = self._redacted(message)
         with self._error_lock:
-            if generation == self._generation:
-                self.last_error = shown
-                self._error_generation = generation
+            self._generation += 1
+            self.last_error = shown
+            self._error_generation = self._generation
 
     def last_error_report(self) -> tuple[str, bool]:
         """``last_error``, and whether a process before the current one printed it."""
@@ -1942,6 +2045,408 @@ def load_services(config_path: Path) -> dict[str, dict[str, Any]]:
     if not isinstance(services, dict):
         raise ValueError(f"{config_path}: `services:` must be a mapping")
     return services
+
+
+# ---------------------------------------------------------------------------
+# Agents from their manifests (ADR 0025: agents/<id>/agent.yaml)
+# ---------------------------------------------------------------------------
+#
+# A service with `agent: <id>` belongs to that agent. Its manifest fills in what the entry does
+# not set (type, command, port, requires_config, config_env), and when the gateway would skip
+# the manifest (agent_discovery.admit_agents: a linked or OneDrive-managed folder, a bad id, and
+# for an agent that is not built in every other rule of the gateway) run-all skips the service
+# with the same reason instead of starting an agent nobody queries. The shipped entries of the
+# built-in agents keep their keys: other tools read them as they are (tools/diagnostics.py,
+# tools/build-bundle.py), and tests pin them to the manifests.
+#
+# An agent that is not a built-in one and has no service entry gets one from its manifest, but
+# starts only with `agents.<id>.enabled: true` in polder.yaml (or POLDER_AGENTS_<ID>_ENABLED),
+# the gateway's rule: a manifest cannot enable itself. A polder.yaml that cannot be read keeps
+# every such agent off. Its command is the one console script, installed in the Python that
+# will run it, whose target is the manifest's `entrypoints.server`: in a checkout run-all runs
+# that script by its absolute path in the workspace venv, in a bundle the runner checks the
+# target (`polder_sdk.bundle run --target`). Such an agent gets an allowlisted environment
+# (agent_env_allowed), and no llama-server key: ADR 0025 gives third-party agents no inference.
+
+#: Internal key: why an agent's service does not start (set by add_agent_services).
+MANIFEST_SKIP = "_manifest_skip"
+#: Internal key: the entry point (`module:function`) the service's console script must run. Set
+#: when the command came from the manifest; _resolve_uv then runs the script without `uv run`.
+SCRIPT_TARGET = "_script_target"
+#: The service name of an agent without an entry of its own: `<id>-agent`, as the built-ins.
+AGENT_SERVICE_SUFFIX = "-agent"
+_ENTRYPOINT_RE = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_][\w.]*", re.ASCII)
+#: A console script name run-all runs: a plain file name, never a path or an option.
+_SCRIPT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
+
+
+def _pyvenv_version(venv: Path) -> str:
+    """``MAJOR.MINOR`` of the Python a venv was made with (its ``pyvenv.cfg``), or ""."""
+    try:
+        lines = (venv / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() in ("version_info", "version"):
+            return ".".join(value.strip().split(".")[:2])
+    return ""
+
+
+def venv_site_packages(venv: Path) -> list[Path]:
+    """The ``site-packages`` folder of the venv ``venv``; empty when there is none."""
+    if IS_WINDOWS:
+        found = [venv / "Lib" / "site-packages"]
+        return [path for path in found if path.is_dir()]
+    found = sorted(path for path in venv.glob("lib/python3*/site-packages") if path.is_dir())
+    if len(found) > 1:  # left over from an older Python: the one pyvenv.cfg names
+        version = _pyvenv_version(venv)
+        found = [
+            path for path in found if path.parent.name in (f"python{version}", f"python{version}t")
+        ]
+    return found
+
+
+def venv_script(name: str, venv: Path = WORKSPACE_VENV) -> Path:
+    """Where the installer puts console script ``name`` in ``venv``."""
+    if IS_WINDOWS:
+        return venv / "Scripts" / f"{name}.exe"
+    return venv / "bin" / name
+
+
+def script_site_dirs(root: Path | None = None) -> list[Path]:
+    """The package folders of the Python that runs an agent's console script.
+
+    In a bundle that is this Python, the bundled one, which also runs the runner. In a checkout
+    it is the workspace venv (``<root>/.venv``), whatever Python runs run-all.
+    """
+    root = REPO_ROOT if root is None else root
+    if detect_bundle(root).bundle is not None:
+        import sysconfig
+
+        paths = sysconfig.get_paths()
+        found = [Path(paths["purelib"]), Path(paths["platlib"])]
+    else:
+        found = venv_site_packages(root / ".venv")
+    return list(dict.fromkeys(found))
+
+
+def agent_console_script(target: str, site_dirs: list[Path]) -> tuple[str | None, str]:
+    """The installed console script that runs ``target`` (``module:function``), or why none.
+
+    Looked up only in the distributions installed in ``site_dirs`` (script_site_dirs), the
+    environment that will run it. Exactly one console script may run ``target``, its name must
+    be a plain file name, and no other installed package may provide a script of that name.
+    """
+    from importlib.metadata import distributions
+
+    runs_target: set[str] = set()
+    providers: dict[str, set[str]] = {}
+    for dist in distributions(path=[str(folder) for folder in site_dirs]):
+        dist_name = str(dist.metadata["Name"] or "")
+        for found in dist.entry_points:
+            if found.group != "console_scripts":
+                continue
+            providers.setdefault(found.name, set()).add(f"{dist_name} ({found.value.strip()})")
+            if found.value.strip() == target:
+                runs_target.add(found.name)
+    where = ", ".join(str(folder) for folder in site_dirs) or "the environment that runs it"
+    if not runs_target:
+        return None, f"no console script installed in {where} runs {target}"
+    if len(runs_target) > 1:
+        return None, f"several console scripts run {target} ({', '.join(sorted(runs_target))})"
+    [name] = runs_target
+    if not _SCRIPT_NAME_RE.fullmatch(name):
+        return None, f"the console script that runs {target} has no plain name: {name!r}"
+    if len(providers[name]) > 1:
+        return (
+            None,
+            f"several installed packages provide {name}: {', '.join(sorted(providers[name]))}",
+        )
+    return name, ""
+
+
+def _manifest_fill(
+    agent_id: str, manifest: dict[str, Any], spec: dict[str, Any], root: Path
+) -> dict[str, Any]:
+    """``spec`` with the keys it does not set taken from ``manifest``; MANIFEST_SKIP on a gap."""
+    filled = dict(spec)
+    where = f"agents/{agent_id}/{agent_discovery.MANIFEST_NAME}"
+    filled.setdefault("type", "uv")
+    if not str(filled.get("command") or "").strip() and filled["type"] == "uv":
+        entrypoints = manifest.get("entrypoints")
+        target = entrypoints.get("server") if isinstance(entrypoints, dict) else None
+        if not isinstance(target, str) or not _ENTRYPOINT_RE.fullmatch(target.strip()):
+            filled[MANIFEST_SKIP] = f"{where} names no entrypoints.server (module:function)"
+            return filled
+        target = target.strip()
+        command, problem = agent_console_script(target, script_site_dirs(root))
+        if command is None:
+            filled[MANIFEST_SKIP] = (
+                f"{problem} (entrypoints.server in {where}); install the agent's package once "
+                "(`uv sync --all-packages` in a checkout)"
+            )
+            return filled
+        filled["command"] = command
+        filled[SCRIPT_TARGET] = target
+    if filled.get("port") is None:
+        port = agent_discovery.manifest_port(manifest)
+        if port is None:
+            filled[MANIFEST_SKIP] = f"{where} has no valid port"
+            return filled
+        filled["port"] = port
+    filled.setdefault("requires_config", f"agents/{agent_id}/{agent_discovery.LOCAL_CONFIG_NAME}")
+    # Only the agent's own variable: a manifest cannot make any variable count as its config.
+    own_env = f"POLDER_{agent_discovery.env_id(agent_id)}_CONFIG"
+    usable = agent_id in agent_discovery.BUILTIN_AGENT_IDS or agent_env_allowed(own_env, agent_id)
+    if "config_env" not in filled and manifest.get("config_env") == own_env and usable:
+        filled["config_env"] = own_env
+    return filled
+
+
+# The environment of an agent that is not built in (child_env): the operating system's basics,
+# the Polder paths, its own namespace POLDER_<ID>_*, and the service's `env:`. Nothing else of
+# run-all's environment: no llama-server key, no token or setting of the platform or a built-in
+# agent, no credential the shell or .env holds for another program.
+AGENT_OS_ENV = frozenset(
+    {
+        "PATH",
+        "PATHEXT",
+        "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "WINDIR",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LANGUAGE",
+    }
+)
+AGENT_POLDER_ENV = frozenset(
+    {"POLDER_DATA_DIR", "POLDER_PROFILE", "POLDER_ROOT", "HF_HUB_OFFLINE", "NO_PROXY", "no_proxy"}
+)
+#: Namespaces of the platform: its configuration sections (polder.yaml, POLDER_<SECTION>_*) and
+#: its other variables. A variable in one is no agent's, even when the agent's id puts it in its
+#: namespace (an agent `llama` would otherwise get POLDER_LLAMA_API_KEY).
+PLATFORM_ENV_NAMESPACES: tuple[str, ...] = (
+    "ACCESS",
+    "ADMIN",
+    "AGENTS",
+    "API",
+    "ASSISTANT",
+    "BRANDING",
+    "CADDY",
+    "CONFIG",
+    "CONTROL",
+    "DATA",
+    "DEVICE",
+    "DOCUMENT_TOOLS",
+    "EMBED",
+    "EMBEDDING",
+    "EVAL",
+    "FUSION",
+    "IDENTITY",
+    "INCOGNITO",
+    "INFERENCE",
+    "JOB",
+    "KEYCLOAK",
+    "LANGUAGE",
+    "LLAMA",
+    "MEDIA",
+    "MODE",
+    "MODELS",
+    "OBSERVABILITY",
+    "OLLAMA",
+    "PATHS",
+    "PERSISTENCE",
+    "PRIVATE",
+    "PROFILE",
+    "PROFILES",
+    "PROJECTS",
+    "PUBLIC",
+    "PYTHON",
+    "RATE_LIMIT",
+    "RERANK",
+    "ROOT",
+    "SESSION",
+    "SETTINGS",
+    "THREADS",
+    "TLS",
+    "UV",
+    "WEB",
+)
+_SECRET_NAME = re.compile(r"TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL")
+
+
+def agent_env_allowed(name: str, agent_id: str) -> bool:
+    """Whether an agent that is not built in gets run-all's variable ``name`` (see above).
+
+    Its own namespace ``POLDER_<ID>_*`` holds its configuration (POLDER_<ID>_CONFIG) and the
+    token its manifest names (``auth.token_env``). Left out of it: a built-in agent's namespace
+    (an agent `filesystem-projects` would otherwise get POLDER_FILESYSTEM_PROJECTS_TOKEN), the
+    platform's tokens, and a platform namespace that lies inside the agent's, or that holds a
+    credential.
+    """
+    key = name.upper() if IS_WINDOWS else name
+    if key in AGENT_OS_ENV or key.startswith("LC_") or key in AGENT_POLDER_ENV:
+        return True
+    own = f"POLDER_{agent_discovery.env_id(agent_id)}_"
+    if not key.startswith(own) or key in agent_discovery.PLATFORM_TOKEN_ENVS:
+        return False
+    for builtin in agent_discovery.BUILTIN_AGENT_IDS:
+        if key.startswith(f"POLDER_{agent_discovery.env_id(builtin)}_"):
+            return False
+    for namespace in PLATFORM_ENV_NAMESPACES:
+        prefix = f"POLDER_{namespace}_"
+        if key.startswith(prefix) and (prefix.startswith(own) or _SECRET_NAME.search(key)):
+            return False
+    return True
+
+
+def _agent_of(spec: dict[str, Any]) -> str:
+    """The agent a service entry runs: its `agent:`, else the folder of its `requires_config`."""
+    agent_id = spec.get("agent")
+    if agent_id is not None:
+        return str(agent_id)
+    required = Path(str(spec.get("requires_config") or ""))
+    if len(required.parts) == 3 and required.parts[0] == "agents":
+        return required.parts[1]
+    return ""
+
+
+def add_agent_services(
+    services: dict[str, dict[str, Any]],
+    root: Path | None = None,
+    environ: Any = None,
+    log: Callable[[str], None] = info,
+) -> dict[str, dict[str, Any]]:
+    """The inventory with the agents' manifests applied (see the comment above).
+
+    Raises ValueError for an `agent:` value that is not a valid agent id.
+    """
+    root = REPO_ROOT if root is None else root
+    env = os.environ if environ is None else environ
+    found, skipped = agent_discovery.admit_agents(root)
+    agents_dir = root / "agents"
+    agents_config: dict[str, Any] | None = None
+    config_problem = ""
+
+    def enabled(agent_id: str) -> tuple[bool, str]:
+        nonlocal agents_config, config_problem
+        if agents_config is None:
+            try:
+                config_path = platform_config_path()
+            except ValueError as exc:  # POLDER_CONFIG names a missing file
+                config_path, problem = None, str(exc)
+            else:
+                problem = ""
+            agents_config, read_problem = agent_discovery.read_agents_section(config_path)
+            # Fail closed: without a readable polder.yaml no override turns such an agent on.
+            config_problem = problem or read_problem
+            if config_problem:
+                warn(f"agents: {config_problem}; agents that are not built in stay off")
+        return agent_discovery.agent_enabled(agent_id, agents_config, env, config_problem)
+
+    def apply(spec: dict[str, Any], agent_id: str) -> dict[str, Any]:
+        where = f"agents/{agent_id}"
+        if agent_id in skipped:
+            return {**spec, MANIFEST_SKIP: f"{where}: {skipped[agent_id]}"}
+        manifest = agent_discovery.read_manifest(agents_dir / agent_id)
+        if agent_id not in found or manifest is None:
+            return {
+                **spec,
+                MANIFEST_SKIP: f"{where}/{agent_discovery.MANIFEST_NAME} does not exist",
+            }
+        if agent_id not in agent_discovery.BUILTIN_AGENT_IDS:
+            on, why = enabled(agent_id)
+            if not on:
+                return {**spec, MANIFEST_SKIP: f"the {agent_id} agent is off: {why}"}
+        return _manifest_fill(agent_id, manifest, spec, root)
+
+    result: dict[str, dict[str, Any]] = {}
+    covered: set[str] = set()
+    for name, spec in services.items():
+        if not isinstance(spec, dict) or spec.get("agent") is None:
+            if isinstance(spec, dict):
+                covered.add(_agent_of(spec))
+            result[name] = spec
+            continue
+        agent_id = spec["agent"]
+        if not isinstance(agent_id, str) or not re.fullmatch(
+            agent_discovery.AGENT_ID_PATTERN, agent_id
+        ):
+            raise ValueError(f"{name}: `agent` must be an agent id, not {agent_id!r}")
+        covered.add(agent_id)
+        result[name] = apply(spec, agent_id)
+
+    extra: dict[str, dict[str, Any]] = {}
+    # The admitted agents, and the skipped folders with a valid id: enabling one of those says
+    # why it does not start (its MANIFEST_SKIP) instead of nothing.
+    others = [
+        agent_id
+        for agent_id in agent_discovery.registry_order(
+            [*found, *(name for name in skipped if agent_discovery.is_agent_id(name))]
+        )
+        if agent_id not in covered and agent_id not in agent_discovery.BUILTIN_AGENT_IDS
+    ]
+    data = data_dir()
+    if others and data is not None and agents_dir.resolve().is_relative_to(data.resolve()):
+        # The gateway never reads manifests from the data directory, so nothing starts from it.
+        warn(f"{agents_dir} is inside the data directory; agents that are not built in stay off")
+        others = []
+    for agent_id in others:
+        name = f"{agent_id}{AGENT_SERVICE_SUFFIX}"
+        if name in result or name in extra:
+            warn(f"agents/{agent_id}: the inventory has a service {name} of its own; not started")
+            continue
+        on, why = enabled(agent_id)
+        if not on:
+            if agent_id in skipped:
+                why = f"agents/{agent_id}: {skipped[agent_id]}"
+            log(f"{name} not started: {why}")
+            extra[name] = {"enabled": False, "agent": agent_id, "type": "uv"}
+            continue
+        spec: dict[str, Any] = {
+            "enabled": True,
+            "agent": agent_id,
+            "type": "uv",
+            "env": {"HF_HUB_OFFLINE": "1"},
+            "restart": "on-failure",
+        }
+        spec = apply(spec, agent_id)
+        port = None if spec.get(MANIFEST_SKIP) else service_port(spec)
+        clash = [
+            other
+            for other, other_spec in (*result.items(), *extra.items())
+            if isinstance(other_spec, dict)
+            and other_spec.get("enabled", True)
+            and port is not None
+            and service_port(other_spec) == port
+        ]
+        if clash:
+            spec[MANIFEST_SKIP] = (
+                f"port {port} of agents/{agent_id}/{agent_discovery.MANIFEST_NAME} is the port "
+                f"of {clash[0]}; give the agent a port of its own"
+            )
+        extra[name] = spec
+    if not extra:
+        return result
+    # Stop order is the reverse of the inventory: the new agents go before the gateway.
+    names = list(result)
+    gateway = next(
+        (
+            i
+            for i, n in enumerate(names)
+            if isinstance(result[n], dict) and result[n].get("gateway")
+        ),
+        len(names),
+    )
+    ordered = names[:gateway] + list(extra) + names[gateway:]
+    merged = {**result, **extra}
+    return {name: merged[name] for name in ordered}
 
 
 # ---------------------------------------------------------------------------
@@ -2569,6 +3074,8 @@ def _wait_for_exit(
 
 def _on_exit(r: Service, rc: int | None, clock: Callable[[], float]) -> None:
     """React to a child that stopped: report it and schedule a restart if due."""
+    if r.gave_up:  # a refused restart (model pin) already said so: no backoff for it
+        return
     if not r.policy.on_failure or rc == 0:
         # rc 0 is a deliberate exit; policy "no" means no supervision.
         warn(f"{r.name}: exited early with rc={rc}")
@@ -2814,6 +3321,8 @@ def preflight_report(
     profile_id: str,
     listening: Callable[[str], bool] | None = None,
     owner: Callable[[int], str | None] | None = None,
+    *,
+    agents_skipped: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """What would happen to each selected service, without starting anything.
 
@@ -2830,8 +3339,15 @@ def preflight_report(
     listens on its address; ``owner`` names it when that can be learned, as for a taken port),
     ``"optional"`` (an optional service that is not installed, or one with `needed_when:` that
     no configured service uses; ``skipped`` says what needs it, and no prerequisite hint is
-    given), or ``""``. The top-level ``launch_id`` says this run-all
+    given), ``"manifest"`` (an agent the gateway would not query: its folder or manifest is
+    skipped, or it is not enabled; ``agent`` names it and ``skipped`` says why and what to do),
+    or ``""``. The top-level ``launch_id`` says this run-all
     accepts ``--launch-id``.
+
+    The top-level ``agents_skipped`` maps each folder under ``agents/`` with an ``agent.yaml``
+    that the gateway skips to why (agent_discovery.admit_agents): for an agent that is not built
+    in also a field rule its manifest breaks, for a built-in agent only a folder or id problem.
+    `polder doctor` names them, also when no service entry does (#281).
     """
     probe = listening or is_listening
     who = owner or port_owner
@@ -2849,6 +3365,12 @@ def preflight_report(
             "owner": None,
         }
         services.append(entry)
+        manifest_skip = str(spec.get(MANIFEST_SKIP) or "")
+        if manifest_skip:
+            entry["skipped"] = manifest_skip
+            entry["skip_kind"] = "manifest"
+            entry["agent"] = str(spec.get("agent") or "")
+            continue
         env = {**os.environ, **(spec.get("env") or {})}
         needed = missing_config_file(spec, environ=env)
         if needed:
@@ -2896,6 +3418,7 @@ def preflight_report(
         "gateway_url": gateway_url(selected),
         "services": services,
         "launch_id": True,  # capability: `polder start` may pass --launch-id
+        "agents_skipped": dict(agents_skipped or {}),
     }
 
 
@@ -3080,6 +3603,7 @@ class SupervisorControl:
             new_group=options.detached,
             log=info,
             restart=self.restart_config_readers,
+            reload=self.reload_after_repair,
         )
         # A setup job's restart request (#224), until run()'s loop takes it (handle_restart).
         self._restart_request: RestartRequest | None = None
@@ -3367,9 +3891,39 @@ class SupervisorControl:
             role=lambda profile_id: load_profile(profile_id).role,
             llama_server=_installed_llama_server,
         )
-        return setup_jobs.plan_job(kind, args, context)
+        plan = setup_jobs.plan_job(kind, args, context)
+        if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
+            # Admitted by submit_job only to install the recorded profile's missing models
+            # (#422): once they are in place, the services start again with them. The profile
+            # is recorded already, with its own `chosen` and hardware: a repair keeps both.
+            steps = tuple(step for step in plan.steps if step.name != "record")
+            plan = replace(plan, steps=steps, reload_after=True)
+        return plan
+
+    @staticmethod
+    def _repair_profile() -> str | None:
+        """The recorded profile when some of its models are missing (#422), else None.
+
+        After an update gave the recorded profile another model, Polder runs without it; the
+        wizard then installs just that profile's models. A cheap look (state.json, whether the
+        files exist); anything unreadable counts as nothing to repair.
+        """
+        try:
+            recorded = read_profile_state(state_file())
+        except (ProfileError, ValueError, OSError):
+            return None
+        if recorded is None:
+            return None
+        try:
+            present = setup_jobs.installed_models_present(REPO_ROOT / "tools", recorded.profile_id)
+        except Exception:  # an unreadable inventory: the status reports it
+            return None
+        return None if present else recorded.profile_id
 
     def submit_job(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        repair: str | None = None
+        if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
+            repair = self._repair_profile()  # files only: outside the lock
         with self._lock:
             if self._stopping:
                 return 409, {"error": "Polder is stopping"}
@@ -3377,11 +3931,18 @@ class SupervisorControl:
                 return 409, {"error": "Polder is restarting its services; try again shortly"}
             if kind in setup_jobs.INSTALLING_KINDS and self.mode != "setup":
                 # Models and the recorded profile change only while setup runs: a running
-                # Polder is not re-provisioned through the browser.
-                return 409, {
-                    "error": "Polder is set up already; to change the profile or the models, see "
-                    "docs/operations/setup-wizard.md"
-                }
+                # Polder is not re-provisioned through the browser. The one exception: the
+                # recorded profile's own models are missing (#422).
+                if repair is None:
+                    return 409, {
+                        "error": "Polder is set up already; to change the profile or the models, "
+                        "see docs/operations/setup-wizard.md"
+                    }
+                if args.get("profile") != repair:
+                    return 409, {
+                        "error": "Polder is set up already; only the missing models of the "
+                        f"recorded profile ({repair}) can be installed now"
+                    }
             if kind in setup_jobs.SETUP_ONLY_KINDS and self.mode != "setup":
                 # A running Polder's own models hold the memory the test would measure with.
                 return 409, {"error": "The computer test runs only during setup"}
@@ -3423,6 +3984,37 @@ class SupervisorControl:
             }
         self._reload_requested.set()
         return 202, {"status": "reloading"}
+
+    def reload_after_repair(self) -> None:
+        """The setup jobs' reload hook (a job's thread, #422): a model job in a running Polder
+        installed the recorded profile's missing models; restart the services with them.
+
+        Asks run()'s loop for a reload, as POST /reload does, and returns at once; GET
+        /status's `reload` tells how it went. Unlike POST /reload it runs in running mode and
+        while its own job still counts as running. Raises when no reload can start: also while an
+        index run is active, because a reload stops every index run and a running Polder keeps
+        indexing through it (the job then fails and asks for a restart).
+        """
+        problem = self._reload_refusal()
+        with self._lock:
+            if problem is None and self._stopping:
+                problem = "Polder is stopping"
+            if problem is None and self._reloading:
+                problem = "a reload is already under way"
+            if problem is None and any(run.running for run in self.index_runs.values()):
+                problem = "an index run is active; a reload would stop it"
+            if problem is not None:
+                raise RuntimeError(problem)
+            self._reloading = True
+            self.reload_state = {
+                "state": "running",
+                "profile": None,
+                "error": None,
+                "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "ended_at": None,
+            }
+        info("the recorded profile's models are installed; restarting the services")
+        self._reload_requested.set()
 
     def _reload_refusal(self) -> str | None:
         """Why a reload cannot start now (a cheap look at state.json), or None."""
@@ -3884,6 +4476,12 @@ def stop_after_console(
     return report
 
 
+# How a skip reason starts when the service could not be resolved (a missing llama-server or
+# model, a model that does not match its pin). `polder start` reads it as
+# polder_launcher.cli.CONFIG_PROBLEM_PREFIX (#388); change both together.
+CONFIG_PROBLEM_PREFIX = "configuration problem: "
+
+
 @dataclass
 class Planned:
     """The services to start, and the ones skipped with the reason why."""
@@ -3904,6 +4502,14 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
     skip_reasons: dict[str, str] = {}
     for name, spec in services_to_run:
         policy = parse_restart_policy(name, spec)
+        # The gateway would not query this agent (its folder or manifest is skipped, or it is
+        # not enabled): do not start it either, and say why.
+        manifest_skip = str(spec.get(MANIFEST_SKIP) or "")
+        if manifest_skip:
+            warn(f"{name} skipped: {manifest_skip}")
+            skipped.append(name)
+            skip_reasons[name] = manifest_skip
+            continue
         # An agent without a configuration of its own would start on the example
         # placeholders. Say which file to create and move on.
         env = {**os.environ, **(spec.get("env") or {})}
@@ -3945,8 +4551,8 @@ def plan_services(services_to_run: list[tuple[str, dict[str, Any]]], detached: b
         try:
             resolved = resolve_command(name, spec)
         except (FileNotFoundError, ValueError, KeyError) as exc:
-            err(f"{name}: configuration problem: {exc}")
-            skip_reasons[name] = f"configuration problem: {exc}"
+            err(f"{name}: {CONFIG_PROBLEM_PREFIX}{exc}")
+            skip_reasons[name] = f"{CONFIG_PROBLEM_PREFIX}{exc}"
             continue
         runners.append(Service(name, resolved, policy, new_group=detached))
     return Planned(runners, skipped, skip_reasons)
@@ -4205,6 +4811,8 @@ def _missing_prereqs(
         handler = SERVICE_TYPES.get(str(spec.get("type")))
         if handler is None:
             continue  # resolve_command reports the unknown type
+        if spec.get(MANIFEST_SKIP):
+            continue  # skipped with its reason, see plan_services
         # Quiet: plan_services evaluates it again and gives the warning once.
         if unneeded_skip(name, spec, log=lambda _message: None) or optional_skip(name, spec):
             continue
@@ -4431,7 +5039,7 @@ def recorded_profile_id(detect: Callable[[], Any] | None = None) -> str:
     if state is None:
         raise NoRecordedProfile(
             f"--profile auto: no profile recorded in {path}. Run "
-            "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+            f"`{setup_command(AUTO_PROFILE, IS_WINDOWS)}` once, or pass --profile <id>."
         )
     if detect is None:
         from polder_sdk.hardware import detect_hardware
@@ -4459,6 +5067,38 @@ def _launch_id(value: str) -> str:
     if not valid_nonce(value):
         raise argparse.ArgumentTypeError("must be 32 to 128 lowercase hex digits")
     return value
+
+
+def pin_project_root(environ: Any = None) -> str:
+    """Set ``POLDER_ROOT`` to REPO_ROOT when it is unset; a problem text when it names another.
+
+    run-all applies the manifests under REPO_ROOT (add_agent_services), and the gateway it starts
+    discovers agents under ``POLDER_ROOT``: the two must be the same installation.
+    """
+    env = os.environ if environ is None else environ
+    configured = str(env.get(ENV_ROOT) or "").strip()
+    if not configured:
+        env[ENV_ROOT] = str(REPO_ROOT)
+        return ""
+    try:
+        same = os.path.normcase(str(Path(configured).expanduser().resolve())) == os.path.normcase(
+            str(REPO_ROOT.resolve())
+        )
+    except (OSError, RuntimeError):
+        same = False
+    if same:
+        return ""
+    return (
+        f"{ENV_ROOT} is {configured}, but this run-all belongs to {REPO_ROOT}: start the "
+        f"run-all of that installation, or unset {ENV_ROOT}"
+    )
+
+
+def print_preflight(selected: list[tuple[str, dict[str, Any]]], profile_id: str) -> None:
+    """Print the preflight report as one line of JSON, last on stdout: what a launcher reads."""
+    skipped_agents = agent_discovery.admit_agents(REPO_ROOT)[1]
+    report = preflight_report(selected, profile_id, agents_skipped=skipped_agents)
+    print(json.dumps(report), flush=True)
 
 
 def main() -> int:
@@ -4525,8 +5165,8 @@ def main() -> int:
         "--bootstrap",
         action="store_true",
         help=(
-            "run `python tools/setup.py` first (workspace dependencies, llama.cpp, models) "
-            "before launching services. Without this flag, missing prerequisites are only "
+            f"run `{setup_invocation(IS_WINDOWS)}` first (workspace dependencies, llama.cpp, "
+            "models) before launching services. Without this flag, missing prerequisites are only "
             "reported as a hint."
         ),
     )
@@ -4621,6 +5261,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    # Every child, the profile and polder.yaml lookups, and the gateway's agent discovery use
+    # this installation: the one that holds this run-all and whose manifests it applied.
+    root_problem = pin_project_root()
+    if root_problem:
+        err(root_problem)
+        return 1
+
     # Only the gateway gets the control channel's address and token, from this run (#48): an
     # inherited pair would otherwise reach every service and job.
     for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
@@ -4634,6 +5281,9 @@ def main() -> int:
     # And the projects token: only the flagged children get this run's.
     os.environ.pop(ENV_FILESYSTEM_PROJECTS_TOKEN, None)
     projects_token()
+    # And this run's Python: only the gateway gets it (child_env), never an inherited value
+    # (Polder.cmd sets it for the launcher, so every service would otherwise inherit it).
+    os.environ.pop(ENV_POLDER_PYTHON, None)
     # Loopback is never proxied, for every child: services, setup jobs and builds (#53).
     no_proxy = with_loopback_no_proxy(dict(os.environ))
     for name in ("NO_PROXY", "no_proxy"):
@@ -4705,7 +5355,7 @@ def main() -> int:
         warn("--skip-build has no effect together with --dev; ignored")
 
     try:
-        services = apply_mode_overrides(load_services(config_path), mode)
+        services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     except ValueError as exc:
         err(str(exc))
         return 1
@@ -4762,7 +5412,7 @@ def main() -> int:
             err(
                 f"--profile auto: no profile recorded in {state_file()} yet, and no selected "
                 f"service in {config_path.name} has `setup: true` to run the setup with. Run "
-                "`python3 tools/setup.py --profile auto` once, or pass --profile <id>."
+                f"`{setup_command(AUTO_PROFILE, IS_WINDOWS)}` once, or pass --profile <id>."
             )
             return 1
         info(
@@ -4780,12 +5430,11 @@ def main() -> int:
         if not selected:
             info("every selected service was skipped; nothing to start")
             if args.preflight:
-                print(json.dumps(preflight_report([], profile_id)), flush=True)
+                print_preflight([], profile_id)
             return 0
 
     if args.preflight:
-        # One line of JSON, last on stdout: what a launcher reads.
-        print(json.dumps(preflight_report(selected, profile_id)), flush=True)
+        print_preflight(selected, profile_id)
         return 0
 
     if args.allow_network_bootstrap:
@@ -4808,7 +5457,7 @@ def main() -> int:
             for item in missing:
                 warn(f"  - {item}")
             warn(
-                "run `python tools/setup.py` once, or re-run this command with "
+                f"run `{setup_invocation(IS_WINDOWS)}` once, or re-run this command with "
                 "--bootstrap to provision automatically."
             )
 
@@ -4868,7 +5517,7 @@ def reselect_services(
     profile = load_profile(profile_id)
     profile_gpu_layers(profile)
     config_path = _resolve_config_path(config, profile_id)
-    services = apply_mode_overrides(load_services(config_path), mode)
+    services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     selected = filter_services(services, only & set(services) if only else None, skip)
     try:
         validate_selection(selected, profile)

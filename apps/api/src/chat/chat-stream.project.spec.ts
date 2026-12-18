@@ -34,6 +34,7 @@ import {
   seedProject,
   threadsOn,
 } from '../ask/project-retrieval.test-utils';
+import type { Language } from '../common/answer-texts';
 import type { FusionService } from '../fusion/fusion.service';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -145,6 +146,7 @@ describe('POST /api/chat/stream — project questions', () => {
   async function boot(
     enabled = true,
     stream: (q: string, snippets: Snippet[]) => Observable<FusionStreamChunk> = answerStream(),
+    language?: Language,
   ): Promise<void> {
     const served = projectsOn(ds, agent, threads, { enabled });
     const g = gatewayWithoutAgents();
@@ -157,7 +159,7 @@ describe('POST /api/chat/stream — project questions', () => {
       passthroughRerank,
       threads,
       passthroughRelevance,
-      undefined,
+      language,
       undefined,
       served,
     );
@@ -280,6 +282,59 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(purged.snippets).toBe('');
   });
 
+  describe('an overview question asks fusion to skip its relevance gate (#455)', () => {
+    const OVERVIEW = 'Geef een lijst van alle documenten met één zin per document';
+    /** The `inventory` argument of the one fusion call. */
+    const inventoryArg = (): unknown => synthesizeStream.mock.calls[0][5];
+
+    it('sends inventory for a project overview question', async () => {
+      await boot();
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await post({ question: OVERVIEW, projectId });
+
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(true);
+    });
+
+    it('does not send it for a project content question', async () => {
+      await boot();
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await post({ question: 'Wat staat er in het contract over opzegtermijnen?', projectId });
+
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(false);
+    });
+
+    it('does not send it for the same question under All sources', async () => {
+      await boot();
+      agents.confluence.mockResolvedValue([
+        {
+          id: 'conf-1',
+          source: 'confluence',
+          title: 'Synthetic page',
+          url: 'https://wiki.example.test/synthetic',
+          score: 0.8,
+          text: SYNTHETIC_TEXT,
+          metadata: {},
+        },
+      ]);
+
+      await post({ question: OVERVIEW });
+
+      expect(agents.confluence).toHaveBeenCalled();
+      expect(synthesizeStream).toHaveBeenCalledTimes(1);
+      expect(inventoryArg()).toBe(false);
+    });
+  });
+
   it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {
     await boot();
     const { projectId, documentId } = await seedProject(projects, USER_A);
@@ -308,6 +363,116 @@ describe('POST /api/chat/stream — project questions', () => {
     const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
     expect(assistant.content).toBe(text);
   });
+
+  it('counts only the documents the model read when fusion left snippets out (#381)', async () => {
+    const dropping = (_q: string, snippets: Snippet[]): Observable<FusionStreamChunk> => {
+      const chunks: FusionStreamChunk[] = [
+        { type: 'token', text: `The budget is fictional [${snippets[0].id}].` },
+        {
+          type: 'done',
+          citations: [{ snippetId: snippets[0].id, positions: [24] }],
+          droppedSnippetIds: [snippets[1].id],
+        },
+      ];
+      return of(...chunks);
+    };
+    await boot(true, dropping);
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    expect(synthesizeStream.mock.calls[0][1]).toHaveLength(2);
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe(
+      'The budget is fictional [prj-0-3].\n\nThis answer uses 1 of the 2 documents in this project.',
+    );
+    // The source list and the thread hold what the model read, not the snippet it never saw.
+    expect(done(events).snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
+    expect(assistant.content).toBe(text);
+    expect((JSON.parse(assistant.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-0-3']);
+  });
+
+  it('an older fusion without droppedSnippetIds counts every document it was sent (#381)', async () => {
+    await boot();
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+
+    const res = await post({ question: 'What is the budget?', projectId });
+
+    const events = parseSse(res.text);
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe('The budget is fictional [prj-0-3].');
+    expect(done(events).snippets).toHaveLength(2);
+  });
+
+  it.each([
+    [
+      'en' as const,
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+      '\n\nThis answer uses 1 of the 2 documents in this project.',
+    ],
+    [
+      'nl' as const,
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik ' +
+        'Berekenen in een project.',
+      '\n\nDit antwoord gebruikt 1 van de 2 documenten in dit project.',
+    ],
+  ])(
+    'says under an answer fusion cut off at the length limit that it was cut off (%s, #447)',
+    async (language, cutOff, coverage) => {
+      for (const reason of ['length', 'stop', undefined] as const) {
+        const stream = (_q: string, snippets: Snippet[]): Observable<FusionStreamChunk> =>
+          of<FusionStreamChunk[]>(
+            { type: 'token', text: `The first report [${snippets[0].id}], the sec` },
+            {
+              type: 'done',
+              citations: [{ snippetId: snippets[0].id, positions: [17] }],
+              ...(reason ? { finishReason: reason } : {}),
+            },
+          );
+        await app?.close();
+        await boot(true, stream, language);
+        const { projectId, documentId } = await seedProject(projects, USER_A);
+        await projects.upload(USER_A, projectId, {
+          originalName: 'Synthetic second.txt',
+          buffer: syntheticFile('txt', 'second'),
+        });
+        agent.search.mockResolvedValue([
+          { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+        ]);
+
+        const res = await post({ question: 'List the reports.', projectId });
+
+        const events = parseSse(res.text);
+        const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+        // Only `length` adds the note: first, next to the broken line, then the coverage note.
+        const note = reason === 'length' ? cutOff : '';
+        expect(text).toBe(`The first report [prj-0-3], the sec${note}${coverage}`);
+        // Stored with the answer, as the web app shows it after a reload.
+        const assistant = await ds
+          .getRepository(MessageEntity)
+          .findOneByOrFail({ role: 'assistant', content: text });
+        expect(assistant.content).toBe(text);
+      }
+    },
+  );
 
   it('adds no coverage note to an answer that failed or found nothing (#318)', async () => {
     const abstain = 'No information found in the sources.';
@@ -430,7 +595,7 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(final.meta.agentErrors).toEqual({ project: 'project_agent_unavailable' });
     expect(synthesizeStream).not.toHaveBeenCalled();
     expectNoAgentQueried();
-    expect(warn).toHaveBeenCalledWith('agent project failed: project_agent_unavailable');
+    expect(warn).toHaveBeenCalledWith('agent project failed: Error: project_agent_unavailable');
     expect(await stored()).toEqual({ threads: 1, messages: 2 });
   });
 

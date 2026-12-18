@@ -14,6 +14,9 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { TranslocoService } from '@jsverse/transloco';
 import type {
+  AppLanguage,
+  AppSettingKey,
+  AppSettingsResponse,
   FoundPack,
   SetupHardwareResult,
   SetupJob,
@@ -166,6 +169,30 @@ function progress(over: Partial<SetupJobProgress> = {}): SetupJobProgress {
 }
 
 const ok = (body: unknown, code = 200): Reply => ({ status: code, body });
+
+/** GET /api/settings as the gateway answers it, with the language that applies. */
+function appSettings(
+  language: AppLanguage,
+  overridden: AppSettingKey[] = [],
+  locked = false,
+): AppSettingsResponse {
+  return {
+    settings: {
+      branding: {
+        productName: 'Polder AI',
+        colors: {
+          light: { accent: '#1d4ed8', secondary: '#0f766e' },
+          dark: { accent: '#93c5fd', secondary: '#5eead4' },
+        },
+      },
+      assistant: { name: 'Berta', gender: 'female' },
+      language,
+      projects: { maxFileSizeMb: 25 },
+    },
+    overridden,
+    locked,
+  };
+}
 
 /** The fake gateway: one answer per `METHOD /path`, every call recorded. */
 class Gateway {
@@ -462,6 +489,129 @@ describe('SetupPageComponent', () => {
 
     expect(q('models-profile')!.textContent).toBe('cpu-8gb');
     expect(gateway.count('POST /api/setup/hardware')).toBe(1);
+  });
+
+  /** A hardware result from a newer SDK: the sentence and the warnings with their codes (#391). */
+  const CODED: SetupHardwareResult = {
+    ...HARDWARE,
+    profile_id: 'amd-unified-64gb',
+    profile_to_use: 'amd-unified-64gb',
+    candidates: [{ profile_id: 'amd-unified-64gb', score: 4, matched: ['memory'] }],
+    reason: 'Recommended: amd-unified-64gb. This computer has 96 GB of memory and more.',
+    reason_code: 'recommended',
+    reason_params: {
+      profile: 'amd-unified-64gb',
+      memory_gb: 96,
+      gpu: 'unified',
+      gpu_name: 'AMD Radeon(TM) 8060S Graphics',
+      gpu_memory_gb: null,
+      because: 'it runs the language model on the graphics processor.',
+    },
+    warnings: ['llama.cpp was not asked which devices it can use', 'something newer'],
+    warning_details: [
+      {
+        code: 'backends_inferred',
+        params: {},
+        text: 'llama.cpp was not asked which devices it can use',
+      },
+      { code: 'from_a_newer_sdk', params: {}, text: 'something newer' },
+    ],
+  };
+
+  it('shows the recommendation and the llama.cpp warning in Dutch on a Dutch page (#391)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: CODED }), 202));
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    const reason = q('recommendation-reason')!.textContent!.replace(/\s+/g, ' ').trim();
+    expect(reason).toBe(
+      'Aanbevolen: amd-unified-64gb. Deze computer heeft 96 GB geheugen en een grafische ' +
+        'processor die dat geheugen deelt (AMD Radeon(TM) 8060S Graphics), dus draaien het ' +
+        'taalmodel en de embeddings op de grafische processor via Vulkan, wat ongeveer twee tot ' +
+        'drie keer sneller antwoordt dan de processor alleen.',
+    );
+    const warnings = [...el().querySelectorAll('[data-testid="hardware-warning"]')].map((w) =>
+      w.textContent!.trim(),
+    );
+    expect(warnings[0]).toContain('llama.cpp is niet gevraagd welke apparaten het kan gebruiken');
+    // A code this page does not know shows the English text as it came.
+    expect(warnings[1]).toBe('something newer');
+  });
+
+  it('shows the hardware notice in Dutch, and an older SDK notice as it came (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    const withNotices: SetupHardwareResult = {
+      ...CODED,
+      notices: ["This computer's hardware changed since cpu-16gb was chosen; it stays."],
+      notice_details: [
+        {
+          code: 'hardware_changed_kept',
+          params: {
+            profile: 'amd-unified-64gb',
+            changes: [{ field: 'memory_gb', before: 32, after: 96 }],
+          },
+          text: "This computer's hardware changed since amd-unified-64gb was chosen (memory 32 GB -> 96 GB); amd-unified-64gb still fits and stays.",
+        },
+        { code: 'from_a_newer_sdk', params: {}, text: 'a newer notice' },
+        {
+          code: 'hardware_changed_kept',
+          params: {},
+          text: 'The hardware changed; the profile stays.',
+        },
+      ],
+    };
+    gateway.on(
+      'POST /api/setup/hardware',
+      ok(job({ state: 'succeeded', result: withNotices }), 202),
+    );
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    const notices = [...el().querySelectorAll('[data-testid="hardware-notice"]')].map((n) =>
+      n.textContent!.replace(/\s+/g, ' ').trim(),
+    );
+    expect(notices[0]).toBe(
+      'De hardware van deze computer is veranderd sinds amd-unified-64gb werd gekozen ' +
+        '(geheugen 32 GB → 96 GB). amd-unified-64gb past nog steeds en blijft gekozen.',
+    );
+    expect(notices[1]).toBe('a newer notice');
+    // A known code without its profile has no values to fill: the English detail text shows.
+    expect(notices[2]).toBe('The hardware changed; the profile stays.');
+    expect(notices).toHaveLength(3);
+  });
+
+  it('shows no notice when the SDK sends none', async () => {
+    gateway.status(status());
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: CODED }), 202));
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+
+    expect(q('hardware-notice')).toBeNull();
+  });
+
+  it('keeps the English sentence of an older SDK, and a profile it does not know (#391)', async () => {
+    gateway.status(status());
+    const other: SetupHardwareResult = {
+      ...CODED,
+      reason_params: { ...CODED.reason_params!, profile: 'my-own-profile' },
+    };
+    gateway.on('POST /api/setup/hardware', ok(job({ state: 'succeeded', result: other }), 202));
+    render();
+    await until(() => q('recommendation') !== null, 'the recommendation');
+    // English page: the profile's own English words end the sentence.
+    expect(q('recommendation-reason')!.textContent).toContain(
+      'so it runs the language model on the graphics processor.',
+    );
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(q('recommendation-reason')!.textContent).toContain(
+      'dus past dit profiel er het best bij.',
+    );
   });
 
   it('offers a smaller profile that can run here, marked, and keeps the recommendation selected', async () => {
@@ -996,6 +1146,96 @@ describe('SetupPageComponent', () => {
     expect(q('change-later')!.textContent).toContain('Administration → Settings');
   });
 
+  it('installs the missing model of the recorded profile in a running Polder (#422)', async () => {
+    // apple-silicon-32gb recorded under beta.3; beta.4 gave it a model that is not on disk.
+    const inferenceDown = READY_SERVICES.map((s) =>
+      s.name === 'inference' ? { ...s, state: 'stays down', health: 'down' as const } : s,
+    );
+    let phase: 'missing' | 'reloading' | 'reloaded' | 'answering' = 'missing';
+    gateway.status(() => {
+      if (phase === 'missing') {
+        return running({
+          state: 'models-missing',
+          profile: { recorded: true, id: 'apple-silicon-32gb' },
+          models: { verified: false, missing: ['Qwen3.5-9B-Q4_K_M.gguf'] },
+          indexStarted: true,
+          services: inferenceDown,
+        });
+      }
+      const state = phase === 'reloading' ? 'running' : 'succeeded';
+      return running({
+        profile: { recorded: true, id: 'apple-silicon-32gb' },
+        indexStarted: true,
+        reload: { state, profile: null, error: null, startedAt: null, endedAt: null },
+        services: phase === 'answering' ? READY_SERVICES : inferenceDown,
+      });
+    });
+    gateway.on('POST /api/setup/models/find-packs', ok(job({ kind: 'find-packs' }), 202));
+    render();
+
+    await until(() => step() === 'models', 'the models step, not "set up"');
+    expect(q('models-profile')!.textContent).toBe('apple-silicon-32gb');
+    expect(q('models-repair')!.textContent).toContain('uses another model for this profile');
+    expect(q('models-missing')!.textContent).toBe('Qwen3.5-9B-Q4_K_M.gguf');
+    expect(q('models-back')).toBeNull();
+    expect(gateway.count('POST /api/setup/hardware')).toBe(0);
+
+    gateway.on(
+      'POST /api/setup/models/download',
+      ok({ id: 'dl-1', kind: 'download-models', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', progress: progress() })),
+    );
+    await click('download');
+    await click('download-confirm');
+    const [download] = gateway.calls.filter((c) => c.path === '/api/setup/models/download');
+    expect(download?.body).toEqual({
+      profileId: 'apple-silicon-32gb',
+      acceptLicenses: [],
+      confirmNetwork: true,
+    });
+    await until(() => q('job-bytes') !== null, 'the progress');
+
+    // The job ends; run-all restarts the services by itself (no POST /finish from the page).
+    phase = 'reloading';
+    gateway.on(
+      'GET /api/setup/jobs/dl-1',
+      ok(job({ id: 'dl-1', kind: 'download-models', state: 'succeeded' })),
+    );
+    await until(() => step() === 'finish', 'the services restarting');
+    expect(q('services')).not.toBeNull();
+    phase = 'reloaded';
+    await sleep(STATUS_MS * 3);
+    fixture!.detectChanges();
+    expect(step()).toBe('finish');
+    phase = 'answering';
+    await until(() => step() === 'finished', 'set up again');
+    expect(gateway.count('POST /api/setup/finish')).toBe(0);
+  });
+
+  it('says to restart Polder when the services did not restart after the models (#422)', async () => {
+    gateway.status(
+      running({
+        indexStarted: true,
+        reload: {
+          state: 'failed',
+          profile: null,
+          error: 'no profile is recorded yet',
+          startedAt: null,
+          endedAt: null,
+        },
+      }),
+    );
+    render();
+
+    await until(() => q('reload-failed') !== null, 'the reload failure');
+    expect(step()).toBe('finish');
+    expect(q('reload-failed')!.textContent).toContain('no profile is recorded yet');
+    expect(q('reload-failed')!.textContent).toContain('The models are installed. Stop Polder AI');
+  });
+
   /* ---- server texts are text ------------------------------------------------------- */
 
   it('renders every server text as plain text, never as HTML', async () => {
@@ -1040,6 +1280,54 @@ describe('SetupPageComponent', () => {
     for (const tag of ['img', 'b', 'script']) {
       expect(el().querySelector(tag), tag).toBeNull();
     }
+  });
+
+  it("says run-all's refusal of a request in Dutch from its code, without the English text (#261)", async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(status());
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: "no profile 'nope' in profiles/",
+        reasonCode: 'profile_unknown',
+        reasonParams: { profile: 'nope' },
+      },
+    });
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await click('download');
+    await click('download-confirm');
+    await until(() => q('action-error-message') !== null, 'the refusal');
+
+    expect(q('action-error-message')!.textContent!.trim()).toBe(
+      'Er is geen profiel nope in deze installatie.',
+    );
+  });
+
+  it('shows the English refusal of an older run-all, and of a code it does not know (#261)', async () => {
+    gateway.status(status());
+    await throughHardware();
+    gateway.on('POST /api/setup/models/download', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: 'something only a newer run-all says',
+        reasonCode: 'from_a_newer_server',
+        reasonParams: {},
+      },
+    });
+    await click('download');
+    await click('download-confirm');
+    await until(() => q('action-error-message') !== null, 'the refusal');
+
+    expect(q('action-error-message')!.textContent!.trim()).toBe(
+      'something only a newer run-all says',
+    );
   });
 
   /* ---- branding and folder --------------------------------------------------------- */
@@ -1090,6 +1378,109 @@ describe('SetupPageComponent', () => {
     await click('folder-continue');
     await until(() => step() === 'finish', 'the finish step');
     expect(q('summary-folder')!.textContent).toBe('\\\\nas\\docs');
+  });
+
+  it('says a refused folder in Dutch, and clears the failed job on the next attempt (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(ready());
+    gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-9', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-9',
+      ok(
+        job({
+          id: 'fs-9',
+          kind: 'filesystem-root',
+          state: 'failed',
+          progress: progress({
+            step: 'filesystem-root',
+            step_index: 1,
+            steps: 1,
+            file: null,
+            bytes: null,
+          }),
+          error: 'filesystem-root: /Users/example/gone does not exist',
+          errorCode: 'folder_missing',
+          errorParams: { path: '/Users/example/gone' },
+        }),
+      ),
+    );
+    type('folder-path', '/Users/example/gone');
+    await click('folder-set');
+    await until(() => q('job-error-text') !== null, 'the job error');
+    const shown = q('job-error-text')!.textContent!.trim();
+    expect(shown).toBe(
+      '/Users/example/gone bestaat niet. Controleer het pad en probeer het opnieuw.',
+    );
+    expect(shown).not.toContain('filesystem-root');
+
+    // The next attempt is refused by the gateway: only its reason shows, not the old job.
+    gateway.on('POST /api/setup/folder', {
+      status: 400,
+      body: {
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'invalid',
+        message: 'Invalid setup request: path',
+        fieldErrors: { path: 'must be an absolute path' },
+      },
+    });
+    type('folder-path', 'relative');
+    await click('folder-set');
+    await until(() => q('folder-error') !== null, 'the field error');
+    expect(q('job-error')).toBeNull();
+  });
+
+  it('shows a folder share warning in Dutch when run-all sends its code (#261)', async () => {
+    localStorage.setItem(LANG_STORAGE_KEY, 'nl');
+    gateway.status(ready());
+    gateway.on('GET /api/settings', { status: 503, body: { statusCode: 503 } });
+    render();
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    await until(() => step() === 'branding', 'the branding step');
+    await click('branding-skip');
+    await until(() => step() === 'folder', 'the folder step');
+    gateway.on(
+      'POST /api/setup/folder',
+      ok({ id: 'fs-8', kind: 'filesystem-root', state: 'running' }, 202),
+    );
+    gateway.on(
+      'GET /api/setup/jobs/fs-8',
+      ok(
+        job({
+          id: 'fs-8',
+          kind: 'filesystem-root',
+          state: 'succeeded',
+          result: {
+            config: 'c',
+            root: '//nas.example.test/docs',
+            warnings: ['//nas.example.test/docs is on a network share'],
+            warning_details: [
+              {
+                code: 'folder_on_share',
+                params: { path: '//nas.example.test/docs' },
+                text: '//nas.example.test/docs is on a network share',
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    type('folder-path', '//nas.example.test/docs');
+    await click('folder-set');
+    await until(() => q('folder-warning') !== null, 'the warning');
+    expect(q('folder-warning')!.textContent!.trim()).toBe(
+      '//nas.example.test/docs staat op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is.',
+    );
   });
 
   it('sends a model pack path pasted with quotes (Windows "Copy as path") without them', async () => {
@@ -1453,6 +1844,106 @@ describe('SetupPageComponent', () => {
     ]);
   });
 
+  /* ---- the answer language (#431) ---- */
+
+  /** The finish step of a ready install, with the settings the gateway answers. */
+  async function finishStep(settings: Reply, lang: 'en' | 'nl'): Promise<void> {
+    gateway.status(ready({ folder: { state: 'set', path: '/docs' } }));
+    gateway.on('GET /api/settings', settings);
+    gateway.on('POST /api/setup/finish', ok({ reload: 'started' }, 202));
+    render();
+    TestBed.inject(LanguageService).set(lang);
+    await until(() => step() === 'finish', 'the finish step');
+  }
+
+  const answerLanguage = () => q<HTMLSelectElement>('answer-language');
+  const finished = () => gateway.calls.some((c) => c.path === '/api/setup/finish');
+  const settingsWrites = () => gateway.calls.filter((c) => c.method === 'PUT');
+
+  it('saves the page language as the answer language before it finishes, in a Dutch browser (#431)', async () => {
+    gateway.on('PUT /api/settings', () => {
+      expect(finished()).toBe(false);
+      return ok(appSettings('nl', ['language']));
+    });
+    await finishStep(ok(appSettings('en')), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the proposed language');
+    expect(el().textContent).toContain('Taal van de antwoorden');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => [c.path, c.body])).toEqual([
+      ['/api/settings', { language: 'nl' }],
+    ]);
+  });
+
+  it('writes nothing for an English browser on the shipped en (#431)', async () => {
+    await finishStep(ok(appSettings('en')), 'en');
+    await until(() => answerLanguage()?.value === 'en', 'the proposed language');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('saves the language the admin picks instead of the proposal (#431)', async () => {
+    gateway.on('PUT /api/settings', ok(appSettings('en', ['language'])));
+    await finishStep(ok(appSettings('nl', ['language'])), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the saved language');
+
+    answerLanguage()!.value = 'en';
+    answerLanguage()!.dispatchEvent(new Event('change'));
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => c.body)).toEqual([{ language: 'en' }]);
+  });
+
+  it('keeps a saved language on a new run of the wizard, whatever the page language (#431)', async () => {
+    await finishStep(ok(appSettings('en', ['language'])), 'nl');
+    await until(() => answerLanguage()?.value === 'en', 'the saved language');
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('shows the language read-only and writes nothing while settings are locked (#431)', async () => {
+    await finishStep(ok(appSettings('en', [], true)), 'nl');
+    await until(() => answerLanguage()?.value === 'en', 'the language that applies');
+    expect(answerLanguage()!.disabled).toBe(true);
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
+  it('stops the finish and says why when the language is refused (#431)', async () => {
+    let refuse = true;
+    gateway.on('PUT /api/settings', () =>
+      refuse ? { status: 503, body: { statusCode: 503 } } : ok(appSettings('nl', ['language'])),
+    );
+    await finishStep(ok(appSettings('en')), 'nl');
+    await until(() => answerLanguage()?.value === 'nl', 'the proposed language');
+
+    await click('finish');
+    await until(() => q('answer-language-failed') !== null, 'the failure');
+    expect(finished()).toBe(false);
+
+    refuse = false;
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites().map((c) => c.body)).toEqual([{ language: 'nl' }, { language: 'nl' }]);
+  });
+
+  it('goes on without the language when the settings cannot be read (#431)', async () => {
+    await finishStep({ status: 503, body: { statusCode: 503 } }, 'nl');
+    await until(() => q('answer-language-unknown') !== null, 'the note');
+    expect(answerLanguage()).toBeNull();
+
+    await click('finish');
+    await until(finished, 'the finish');
+    expect(settingsWrites()).toEqual([]);
+  });
+
   it('hints to retry or untick the box when run-all refuses the shortcut job with 409 (#234)', async () => {
     gateway.status(ready({ folder: { state: 'set', path: '/docs' }, startMenuShortcut: true }));
     gateway.on('POST /api/setup/start-menu-shortcut', {
@@ -1557,6 +2048,13 @@ describe('SetupPageComponent', () => {
     await until(() => q('benchmark-advice') !== null, 'the advice');
     expect(q('benchmark-numbers')!.textContent).toContain('2.4');
     expect(q('benchmark-numbers')!.textContent).toContain('61.5');
+    expect(q('benchmark-numbers')!.textContent).toContain('3,990 tokens');
+    // A Dutch page writes the numbers the Dutch way.
+    TestBed.inject(TranslocoService).setActiveLang('nl');
+    fixture!.detectChanges();
+    expect(q('benchmark-numbers')!.textContent).toContain('na 2,4 s');
+    expect(q('benchmark-numbers')!.textContent).toContain('61,5 tokens per seconde');
+    expect(q('benchmark-numbers')!.textContent).toContain('3.990 tokens');
     expect(q('benchmark-advice')!.getAttribute('data-verdict')).toBe('larger');
     expect(q('benchmark-advice')!.textContent).toContain('apple-silicon-32gb');
     // The test only recommends: nothing else was asked of the gateway.

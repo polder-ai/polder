@@ -863,6 +863,34 @@ def test_a_parse_process_that_cannot_start_fails_the_job_but_charges_no_document
     assert "no parse process could start" in caplog.text
 
 
+def test_stopped_parse_work_fails_the_job_as_a_stop_and_charges_no_document(
+    projects_settings, bow_embedder, monkeypatch, caplog
+):
+    """rc.1 review L1: a stop is logged as a stop, not as a parse process that could not start."""
+    from polder_agent_filesystem.processor.isolation import ParseProcesses, ParseStopped
+
+    def stopped(self, task):
+        raise ParseStopped("the parse work was stopped")
+
+    monkeypatch.setattr(ParseProcesses, "run", stopped)
+    caplog.set_level(logging.INFO, logger="filesystem.projects.ingest")
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+
+    with pytest.raises(ParseStopped):
+        ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert db.list_documents() == [{"id": DID, "status": "queued", "errorCode": None}]
+        assert db.record_failed_job(projects_settings.projects.max_attempts) == (0, 0)
+    assert "its parse work was stopped" in caplog.text
+    assert "no parse process could start" not in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
 def test_a_stored_file_that_went_missing_fails_with_file_missing(projects_settings, bow_embedder):
     paths = ProjectStore(projects_settings.projects).paths(PID)
     with open_project_db(paths.db_path, create=True) as db:

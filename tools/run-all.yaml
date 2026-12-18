@@ -20,7 +20,7 @@
 #   pnpm          `pnpm --filter <filter> run <script>` from the repository root; an empty
 #                 filter runs a root script. Binary: pnpm on PATH, then corepack.
 #   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>
-#                 --no-slots --no-webui --no-cors-credentials` plus `extra_args`, and this
+#                 --no-slots --no-ui --no-cors-credentials` plus `extra_args`, and this
 #                 run's random API key in LLAMA_API_KEY (environment, never argv; the `uv`
 #                 services get it as POLDER_LLAMA_API_KEY; run.json holds it like the control
 #                 token). `model` is relative to the repository root; a
@@ -121,6 +121,18 @@
 #   config_env: POLDER_<ID>_CONFIG # an agent configured through this environment variable
 #                                  # (shell, .env, or the service's env:) also counts as
 #                                  # configured
+#   agent: <id>                    # the service runs the agent agents/<id>/agent.yaml
+#                                  # describes. Its manifest fills in `type` (uv), `command`
+#                                  # (the console script of entrypoints.server), `port`,
+#                                  # `requires_config` and `config_env` where the entry does
+#                                  # not set them. When the gateway would skip the manifest (a
+#                                  # linked folder, a folder OneDrive manages, a bad id), or
+#                                  # the agent is not a built-in one and polder.yaml does not
+#                                  # set agents.<id>.enabled: true, run-all skips the service
+#                                  # with the reason. An agent that is not built in and has no
+#                                  # entry here gets one, `<id>-agent`, from its manifest; it
+#                                  # starts only with agents.<id>.enabled: true (or
+#                                  # POLDER_AGENTS_<ID>_ENABLED=true).
 #   roles: [serving]               # the machine roles (profile.role: serving, ingest) the
 #                                  # service runs on. With an active profile whose role is
 #                                  # not listed, run-all prints one notice and skips it.
@@ -330,11 +342,15 @@ services:
   # (`requires_config`): copy its config.example.yaml and edit it. With POLDER_DATA_DIR set the
   # file is `<data>/config/agents/<id>/config.yaml` instead, and the notice names that path.
   # Until then run-all skips it with a notice, so an agent you do not use never runs on
-  # placeholder settings.
+  # placeholder settings. `agent:` ties each entry to agents/<id>/agent.yaml; the keys below
+  # match the manifest (tools/tests/test_run_all_agents.py pins that), and other tools read them
+  # here. An agent that is not built in needs no entry: run-all adds it from its manifest once
+  # polder.yaml enables it.
   # HF_HUB_OFFLINE pins the offline default against whatever the
   # operator's shell exports; `--allow-network-bootstrap` sets it to 0 for one run.
   filesystem-agent:
     enabled: true
+    agent: filesystem
     # The agent server also runs its pipeline schedule and POST /api/run.
     roles: [ingest, serving]
     type: uv
@@ -356,6 +372,7 @@ services:
 
   confluence-agent:
     enabled: true
+    agent: confluence
     roles: [ingest, serving]
     type: uv
     command: polder-confluence-server
@@ -368,6 +385,7 @@ services:
 
   jira-agent:
     enabled: true
+    agent: jira
     roles: [ingest, serving]
     type: uv
     command: polder-jira-server

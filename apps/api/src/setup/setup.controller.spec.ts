@@ -272,6 +272,46 @@ describe('setup HTTP API', () => {
       );
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ code: 'invalid', message: 'unknown profile' });
+      expect(res.body).not.toHaveProperty('reasonCode');
+      expect(res.body).not.toHaveProperty('reasonParams');
+    });
+
+    it("passes on the code and values of run-all's refusal, checked (#261)", async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: {
+          error: 'a Start menu shortcut is made only for a Polder bundle on Windows',
+          code: 'start_menu_not_offered',
+          params: { path: 'D:/x', 'x-y': 1, nested: { a: 1 }, big: 3 },
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({
+        code: 'invalid',
+        message: 'a Start menu shortcut is made only for a Polder bundle on Windows',
+        reasonCode: 'start_menu_not_offered',
+        reasonParams: { path: 'D:/x', big: 3 },
+      });
+      expect(res.body.reasonParams).not.toHaveProperty('x-y');
+      expect(res.body.reasonParams).not.toHaveProperty('nested');
+    });
+
+    it('drops a refusal code that breaks the rules, keeping the English text', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 400,
+        body: { error: 'odd', code: '<b>Not A Code</b>', params: { a: 1 } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/models/download')).send(
+        download,
+      );
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: 'invalid', message: 'odd' });
+      expect(res.body).not.toHaveProperty('reasonCode');
     });
   });
 
@@ -440,6 +480,74 @@ describe('setup HTTP API', () => {
         startedAt: '2026-11-18T10:00:00+00:00',
         endedAt: null,
       });
+    });
+
+    it('passes on the code of a job error with its values, checked (#261)', async () => {
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: {
+          id: 'j2',
+          kind: 'filesystem-root',
+          state: 'failed',
+          progress: null,
+          result: null,
+          error: 'filesystem-root: /x/gone does not exist',
+          error_code: 'folder_missing',
+          error_params: {
+            path: '/x/gone\n(typed)',
+            seconds: 2.5,
+            ok: true,
+            none: null,
+            'Bad-Name': 'dropped',
+            nested: { a: 1 },
+            list: ['a'],
+            huge: 'y'.repeat(5000),
+          },
+          started_at: '2026-11-18T10:00:00+00:00',
+          ended_at: '2026-11-18T10:00:01+00:00',
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/j2'));
+      expect(res.status).toBe(200);
+      expect(res.body.error).toBe('filesystem-root: /x/gone does not exist');
+      expect(res.body.errorCode).toBe('folder_missing');
+      expect(res.body.errorParams).toEqual({
+        path: '/x/gone (typed)',
+        seconds: 2.5,
+        ok: true,
+        none: null,
+        huge: 'y'.repeat(1024),
+      });
+      expect(res.body).not.toHaveProperty('error_code');
+      expect(res.body).not.toHaveProperty('error_params');
+    });
+
+    it('leaves out an error code of another shape, or one without an error', async () => {
+      let body: Record<string, unknown> = {
+        id: 'j3',
+        kind: 'filesystem-root',
+        state: 'failed',
+        error: 'filesystem-root: odd',
+        error_code: '<b>Folder</b>',
+        error_params: { path: '/x' },
+      };
+      channel.routes.set('GET /jobs/*', () => ({ status: 200, body }));
+      await start();
+      let res = await asAdmin(request(server()).get('/api/setup/jobs/j3'));
+      expect(res.body.error).toBe('filesystem-root: odd');
+      expect(res.body).not.toHaveProperty('errorCode');
+      expect(res.body).not.toHaveProperty('errorParams');
+
+      body = {
+        id: 'j3',
+        kind: 'filesystem-root',
+        state: 'succeeded',
+        error: null,
+        error_code: 'x',
+      };
+      res = await asAdmin(request(server()).get('/api/setup/jobs/j3'));
+      expect(res.body).not.toHaveProperty('errorCode');
     });
 
     it('maps an unknown job to 404 `job_not_found`', async () => {
@@ -846,6 +954,32 @@ describe('setup HTTP API', () => {
       );
       expect(res.body.result.current).toBeNull();
       expect(res.body.result.problem).toBe('the choice file is damaged (x)');
+      expect(res.body.result).not.toHaveProperty('problem_code');
+    });
+
+    it("passes on the code of a damaged choice file's problem, checked (#261)", async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        problem: 'libreoffice.json is not a valid LibreOffice choice',
+        problem_code: 'libreoffice_choice_damaged',
+        problem_params: { path: '/data/libreoffice.json', 'x-y': 1 },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.problem_code).toBe('libreoffice_choice_damaged');
+      expect(res.body.result.problem_params).toEqual({ path: '/data/libreoffice.json' });
+    });
+
+    it('drops the code of a problem when there is no problem text, or the code is odd', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [],
+        current: null,
+        problem_code: 'libreoffice_choice_damaged',
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result).not.toHaveProperty('problem_code');
     });
 
     it('passes on whether LibreOffice can run without network, checked field by field', async () => {
@@ -871,6 +1005,48 @@ describe('setup HTTP API', () => {
         enforced: false,
         method: 'unknown',
         problem: 'no bwrap (here)',
+      });
+    });
+
+    it('passes on the codes of an unusable program and of a missing block (#261)', async () => {
+      answerJobs('find-libreoffice', 'succeeded', {
+        installations: [
+          found({
+            version: null,
+            error: 'Polder cannot block it',
+            error_code: 'libreoffice_unconfined_not_started',
+            error_params: { problem_code: 'windows', 'x-y': 1 },
+          }),
+          // A code next to a usable program, or of another shape, is dropped.
+          found({ error_code: 'libreoffice_not_found' }),
+          found({ version: null, error: 'odd', error_code: 'Not A Code' }),
+        ],
+        current: null,
+        confinement: {
+          enforced: false,
+          method: 'none',
+          problem: 'Windows offers no way',
+          problem_code: 'windows',
+        },
+      });
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/libreoffice/find'));
+      expect(res.body.result.installations).toEqual([
+        {
+          path: SOFFICE,
+          version: null,
+          error: 'Polder cannot block it',
+          error_code: 'libreoffice_unconfined_not_started',
+          error_params: { problem_code: 'windows' },
+        },
+        { path: SOFFICE, version: VERSION, error: null },
+        { path: SOFFICE, version: null, error: 'odd' },
+      ]);
+      expect(res.body.result.confinement).toEqual({
+        enforced: false,
+        method: 'none',
+        problem: 'Windows offers no way',
+        problem_code: 'windows',
       });
     });
 
@@ -1250,6 +1426,44 @@ describe('setup HTTP API', () => {
         reload: null,
         services: [],
       });
+    });
+
+    it('names the missing models of the recorded profile in running mode (#422)', async () => {
+      const many = Array.from({ length: 12 }, (_v, n) => `model-${n}.gguf`);
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: {
+          mode: 'running',
+          setup: {
+            state: 'models-missing',
+            profile: 'apple-silicon-32gb',
+            models: 'missing',
+            missing_models: ['Qwen3.5-9B-Q4_K_M.gguf\n', 7, '', 'x'.repeat(300), ...many],
+          },
+        },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.channel).toEqual({ available: true, mode: 'running' });
+      expect(res.body.state).toBe('models-missing');
+      expect(res.body.profile).toEqual({ recorded: true, id: 'apple-silicon-32gb' });
+      expect(res.body.models).toEqual({
+        verified: false,
+        missing: ['Qwen3.5-9B-Q4_K_M.gguf', 'x'.repeat(128), ...many.slice(0, 6)],
+      });
+    });
+
+    it.each([
+      ['verified models', { models: 'verified', missing_models: ['a.gguf'] }],
+      ['no list', { models: 'missing', missing_models: 'a.gguf' }],
+    ])('leaves models.missing out with %s', async (_label, setup) => {
+      channel.routes.set('GET /status', () => ({
+        status: 200,
+        body: { mode: 'running', setup: { profile: 'cpu-16gb', ...setup } },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/status'));
+      expect(res.body.models).not.toHaveProperty('missing');
     });
 
     it.each([true, false])('passes on index_started (%s)', async (started) => {

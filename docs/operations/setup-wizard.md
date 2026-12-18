@@ -31,11 +31,30 @@ routes do not exist, and the page says that the operators set up such an install
 | Models | Installs the profile's models: download them, or import a model pack. See below. | only the download |
 | Branding | Optional: product name, assistant name, logo, and the four brand colors, through the same contrast check as **Administration > Settings** ([Settings](settings.md)), and the largest file people can add to a project (25 MB by default, at most 100). | none |
 | Documents | Points the documents agent at a folder on this computer, or keeps the sample documents for now. When `POLDER_FILESYSTEM_ROOT` is set, the step shows that folder, labeled as set by the variable. | none |
-| Start | Finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. In a Windows install folder, a box (ticked by default) first adds Polder to your Start menu, as `Polder.cmd shortcut` does ([Install](../install.md#windows-start-polder-from-the-start-menu)): the supervisor writes the shortcut for its own folder, so the browser sends no path (`POST /api/setup/start-menu-shortcut`, no body). | none |
+| Start | Asks for the **answer language** (see below), then finishes setup: the supervisor starts every service for the chosen profile. The wizard waits until the documents agent, the language model, and the embeddings answer. In a Windows install folder, a box (ticked by default) first adds Polder to your Start menu, as `.\Polder.cmd shortcut` does ([Install](../install.md#windows-start-polder-from-the-start-menu)): the supervisor writes the shortcut for its own folder, so the browser sends no path (`POST /api/setup/start-menu-shortcut`, no body). | none |
 | Indexing | Starts indexing the documents folder and shows how far it is. You can ask questions while it runs. | none |
 
 Then the wizard sends you to the chat. Answers grow as documents are indexed: a question asked
 early may find more after indexing has finished.
+
+### Answer language
+
+The web app shows its texts in the browser's language, but the answers follow the platform
+`language` setting ([Settings](settings.md)). The Start step therefore asks for the **Answer
+language** (English or Dutch) and proposes one:
+
+- a language already saved under **Administration > Settings**, for example by an earlier run of
+  the wizard: that one, so running the wizard again after an update keeps it;
+- with `settings.locked: true` in `polder.yaml`: the language that applies, read-only;
+- a language other than `en` in `polder.yaml` (or `POLDER_LANGUAGE`): that one;
+- otherwise (`en`, as `polder.example.yaml` ships it): the language of the wizard page, which
+  follows the browser.
+
+**Finish setup and start** saves the choice the way **Administration > Settings** does
+(`PUT /api/settings`), so fusion's prompt and the fixed answers of the gateway follow it. It
+saves only a language that differs from the one that applies, so an unchanged `polder.yaml` value
+stays in charge. You can change the language later under **Administration > Settings**. If the
+wizard cannot read the settings, it says so and finishes without saving a language.
 
 ### Documents folder
 
@@ -228,7 +247,8 @@ computer. After setup, the services run offline.
 
 Once setup is finished, `/setup` shows that Polder is set up and how to change things:
 
-- **Product name, colors, logo, assistant:** **Administration > Settings**, at any time.
+- **Product name, colors, logo, assistant, answer language:** **Administration > Settings**, at
+  any time.
 - **Older Office files (an installed LibreOffice):** **Administration > Settings > Older Office
   files**, in single-user mode ([Settings](settings.md#older-office-files-an-installed-libreoffice)).
   The wizard itself has no step for it.
@@ -247,8 +267,18 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
   for `.doc` and `.xls`; the new one uses the built-in readers, which read no images and skip
   files over 20 MB. A configuration edited by hand is left alone: the
   page says where to set the folder, then restart Polder. If the restart fails, the page says to
-  restart Polder and keeps indexing off: stop Polder (`Polder.cmd stop`, `./Polder.command stop`,
+  restart Polder and keeps indexing off: stop Polder (`.\Polder.cmd stop`, `./Polder.command stop`,
   or `polder stop`), start it again, then index.
+- **A model the profile misses after an update:** when an update gives the recorded profile
+  another model (0.1.0-beta.4 did so for `apple-silicon-32gb`), Polder runs without it until it is
+  installed. `start` prints the setup page's address and opens it; `/setup` then shows the
+  **Models** step for the recorded profile, with the missing files by name, instead of "set up".
+  The step works as during setup (a download only after you confirm it, or a model pack), but only
+  for the recorded profile: the supervisor refuses any other one. Once the files are verified, the
+  supervisor restarts every service but the gateway with them, as at the end of setup, and the page
+  waits until they answer. A chat question meanwhile says which model is missing and links to
+  `/setup` (for the administrator; others see the general hint). If the services do not restart,
+  the page says to restart Polder ([#422](https://github.com/polder-ai/polder/issues/422)).
 - **Hardware profile or models:** the browser does not change these after setup; the supervisor
   refuses with "Polder is set up already". In a developer checkout, run
   `python3 tools/setup.py --profile auto`. In an installed Polder, stop Polder, delete
@@ -269,8 +299,9 @@ Once setup is finished, `/setup` shows that Polder is set up and how to change t
 | No pack is listed although you have one | The search looks only in the places above, one level deep. Copy the pack into the Polder folder and choose **Search again**, or type its path. |
 | A pack is refused | The reason is shown under the path: it must be a full path to a `.zip` on this computer, not on a network share. |
 | The folder step warns about a network share | The folder works, but indexing is slower and stops while the share cannot be reached. |
-| After a folder change: "The folder is saved, but the documents agent did not restart: restart Polder." | The new folder is saved, but the documents agent may still read the previous one, so indexing stays off until Polder is restarted, also when the agent comes back by itself. Restart Polder, then index. `polder logs` shows why the restart failed, for example a port that was still in use. |
-| A service does not start after "Finish setup and start" | `polder doctor` (or `Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |
+| After a folder change: "The folder is saved, but the documents agent did not restart" | The new folder is saved, but the documents agent may still read the previous one, so indexing stays off until Polder is restarted, also when the agent comes back by itself. Restart Polder, then index. `polder logs` shows why the restart failed, for example a port that was still in use. |
+| A step's reason or warning is in English on a Dutch page | The wizard words the errors, warnings, and the hardware recommendation of the setup jobs in the page language by their codes. A reason it has no text for (a newer server, or an error from a step that gives no code, such as an unexpected failure of a tool) shows in English as the supervisor wrote it. |
+| A service does not start after "Finish setup and start" | `polder doctor` (or `.\Polder.cmd doctor`, `./Polder.command doctor`) says why; `polder logs` shows the log. **Continue anyway** goes on to indexing and the chat. |
 | Indexing is refused | The step shows run-all's reason, for example `no agent could start indexing: filesystem-agent is not running`. Wait until the services answer and try again. |
 | The wizard opens at the indexing step after a restart | No index run has started yet, so setup is not over. Start indexing, or run `polder index`. |
 | A question finds nothing right after setup | No index run has started. `polder doctor` warns about it; see [Troubleshooting](../troubleshooting.md#no-relevant-information-was-found-in-the-connected-sources-try-rephrasing-your-question). |

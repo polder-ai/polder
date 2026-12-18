@@ -113,6 +113,15 @@ describe('ProjectsAgentClient', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('makes no call when no agent serves projects: unavailable, with one warning', async () => {
+    const c = new ProjectsAgentClient(cfg, null, auth);
+    expect(c.configured).toBe(false);
+    await expect(c.listProjects()).rejects.toBeInstanceOf(ProjectsAgentUnavailableError);
+    expect(await c.status()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('never sends the token off loopback: unavailable, with one warning', async () => {
     const c = client({ ...agent, endpoint: 'http://agent.example.test:7777' });
     expect(c.configured).toBe(false);
@@ -158,6 +167,18 @@ describe('ProjectsAgentClient', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ProjectsAgentHttpError);
     expect(err).toMatchObject({ status, detail });
+  });
+
+  it('drops a detail that is free text, not a code: it goes into error messages and logs', async () => {
+    // A detail that quotes a file name, as a validation message might (#397).
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: 'cannot read Severance zebra-4711.pdf' }, 422),
+    );
+    const err = await client()
+      .putDocument(PID, DID, 'pdf', Buffer.from('abc'), 1024)
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 422, detail: '' });
+    expect((err as Error).message).not.toContain('zebra-4711');
   });
 
   it('maps connection refused, timeouts and HTTP 503 to unavailable', async () => {

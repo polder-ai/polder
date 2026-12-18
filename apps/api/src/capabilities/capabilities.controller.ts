@@ -24,6 +24,11 @@
  * is false; `available` while projects are available and the user has `localChat` (the
  * `documents` feature is already part of projects' `available`).
  *
+ * `agents`: the enabled agents with their manifest display names, in registry order (ADR 0025
+ * step 4b), so the web app can order and name sources it has no text of its own for. Every
+ * enabled agent, whatever this user's role grants; `access.sources` says what is granted. Ids
+ * and names only, never an endpoint.
+ *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
  * while access.enabled is true; without it the web app keeps its pre-RBAC
@@ -71,6 +76,7 @@ export class CapabilitiesController {
   async capabilities(@Req() req: Request): Promise<CapabilitiesResponse> {
     const response: CapabilitiesResponse = {
       assistantName: readSetting(this.assistant).name,
+      agents: this.policy.agentInfo(),
     };
     if (this.adminSessions?.isAdmin(req)) response.admin = true;
     if (!this.policy.enabled) return this.withProjects(req, response, true, true);

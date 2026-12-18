@@ -249,3 +249,48 @@ def test_the_runner_runs_an_installed_console_script_end_to_end(tmp_path):
 
     assert done.returncode == 0, done.stderr
     assert "pytest" in done.stdout + done.stderr
+
+
+def test_the_runner_calls_a_script_whose_entry_point_is_the_target(fake_script):
+    argv = ["run", "--target", "fake_console_target:main", "polder-fake", "--x"]
+    assert bundle.main(argv) == 7
+
+    import fake_console_target  # the module the fixture wrote
+
+    assert fake_console_target.seen == [["polder-fake", "--x"]]
+
+
+def test_the_runner_refuses_a_script_with_another_entry_point(fake_script, capsys):
+    """run-all passes the manifest's entrypoints.server: a script that runs other code fails."""
+    assert bundle.main(["run", "--target", "other_module:main", "polder-fake"]) == 2
+    assert "does not run other_module:main" in capsys.readouterr().err
+    assert "fake_console_target" not in sys.modules
+
+
+def test_the_runner_refuses_a_script_several_packages_provide(monkeypatch, capsys):
+    entries = [
+        EntryPoint(name="polder-twice", value="a_module:main", group="console_scripts"),
+        EntryPoint(name="polder-twice", value="a_module:main", group="console_scripts"),
+    ]
+    monkeypatch.setattr(bundle, "entry_points", lambda *, group, name: entries)
+    assert bundle.main(["run", "--target", "a_module:main", "polder-twice"]) == 2
+    assert "2 installed packages provide" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["run", "--target"], ["run", "--target", "m:f"]])
+def test_the_target_option_needs_a_target_and_a_name(argv, capsys):
+    assert bundle.main(argv) == 2
+    assert "usage" in capsys.readouterr().err
+
+
+def test_runner_args_pass_the_target_before_the_name():
+    assert bundle.runner_args("polder-wiki", ["--x"], target="wiki.cli:main") == [
+        "-I",
+        "-m",
+        "polder_sdk.bundle",
+        "run",
+        "--target",
+        "wiki.cli:main",
+        "polder-wiki",
+        "--x",
+    ]

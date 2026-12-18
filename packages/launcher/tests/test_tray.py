@@ -10,17 +10,23 @@ uv run pytest packages/launcher/tests/test_tray.py -q
 from __future__ import annotations
 
 import argparse
+import ctypes
+import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from polder_launcher import cli, tray
+from polder_launcher import cli, layout, shortcut, tray
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import Installation
+from polder_launcher.layout import Installation, LauncherError, may_take_over
 from polder_launcher.tray import Action, TrayState, view_of
+from polder_sdk.redact import PLACEHOLDER_WITHHELD, REPORT_HEADER
 from polder_sdk.runfile import RunInfo
 
 URL = "http://127.0.0.1:8080/"
@@ -218,18 +224,25 @@ def test_every_state_has_a_distinct_icon() -> None:
 
 
 class FakePopen:
+    """A ``polder`` command that prints ``text`` to its pipe and exits with ``code``."""
+
+    text = "Polder doctor: all fine\n"
+    code = 0
+
     def __init__(self) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
+        self.returncode: int | None = None
 
     def __call__(self, command: list[str], **kwargs: Any) -> FakePopen:
         self.calls.append((command, kwargs))
-        stdout = kwargs.get("stdout")
-        if hasattr(stdout, "write"):
-            stdout.write("Polder doctor: all fine\n")
         return self
 
     def wait(self, timeout: float | None = None) -> int:
-        return 0
+        return self.code
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+        self.returncode = self.code
+        return self.text.encode("utf-8"), None
 
 
 def _actions(installation: Installation) -> tuple[tray.TrayActions, FakePopen, list[Any]]:
@@ -244,15 +257,23 @@ def _actions(installation: Installation) -> tuple[tray.TrayActions, FakePopen, l
     return actions, popen, seen
 
 
-@pytest.mark.parametrize("action", [Action.START, Action.STOP, Action.INDEX])
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [
+        # The icon that asks is there already: `start` must not start a second one (#283).
+        (Action.START, ["start", "--no-tray"]),
+        (Action.STOP, ["stop"]),
+        (Action.INDEX, ["index"]),
+    ],
+)
 def test_start_stop_and_index_run_the_polder_command_without_a_window(
-    installation: Installation, action: Action
+    installation: Installation, action: Action, args: list[str]
 ) -> None:
     actions, popen, _seen = _actions(installation)
     actions.run(action, view_of(_running(), _body()))
     [(command, kwargs)] = popen.calls
     assert command[1:4] == ["-I", "-m", "polder_launcher.cli"]
-    assert command[-1] == action.name.lower()
+    assert command[4:] == args
     assert kwargs["creationflags"] == tray.CREATE_NO_WINDOW
     assert kwargs["env"] is installation.env
 
@@ -271,8 +292,6 @@ def test_show_the_log_opens_the_newest_log(installation: Installation) -> None:
     old, new = installation.log_dir / "run-all-1.log", installation.log_dir / "run-all-2.log"
     old.write_text("a\n", encoding="utf-8")
     new.write_text("b\n", encoding="utf-8")
-    import os
-
     os.utime(old, (1, 1))
     assert actions.show_log() == new
     assert seen == [new]
@@ -281,9 +300,205 @@ def test_show_the_log_opens_the_newest_log(installation: Installation) -> None:
 def test_doctor_writes_a_report_and_opens_it(installation: Installation) -> None:
     actions, popen, seen = _actions(installation)
     report = actions.doctor()
-    assert popen.calls[0][0][-1] == "doctor"
-    assert report.read_text(encoding="utf-8") == "Polder doctor: all fine\n"
+    [(command, kwargs)] = popen.calls
+    assert command[-1] == "doctor"
+    # Read from a pipe: no file holds the unredacted output, not even for a moment.
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.STDOUT
+    assert report.read_text(encoding="utf-8") == (f"{REPORT_HEADER}\n\nPolder doctor: all fine\n")
     assert seen == [report]
+
+
+# ---------------------------------------------------------------------------
+# Reports a user can attach to an issue: redacted, never uploaded (#283)
+# ---------------------------------------------------------------------------
+
+
+class WritingPopen(FakePopen):
+    """A ``polder`` command that prints ``text`` and exits with ``code``."""
+
+    def __init__(self, text: str, code: int = 0) -> None:
+        super().__init__()
+        self.text, self.code = text, code
+
+
+def test_collect_diagnostics_is_on_every_menu_and_always_enabled() -> None:
+    for platform in ("win32", "darwin"):
+        menu = tray.menu(platform)
+        assert menu.index(Action.DIAGNOSTICS) == menu.index(Action.DOCTOR) + 1
+    assert tray.label(Action.DIAGNOSTICS) == "Collect diagnostics"
+    for found in (Supervisor(SupervisorState.NONE), Supervisor(SupervisorState.UNSAFE)):
+        assert Action.DIAGNOSTICS in view_of(found, None).enabled
+    assert Action.DIAGNOSTICS in view_of(_running(), _body(_service("gateway"))).enabled
+
+
+def test_collect_diagnostics_writes_the_report_and_opens_it(installation: Installation) -> None:
+    report_json = json.dumps({"diagnostics_version": 1, "polder": {"version": "0.1.0"}})
+    popen, seen = WritingPopen(report_json + "\n"), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+
+    actions.run(Action.DIAGNOSTICS, view_of(Supervisor(SupervisorState.NONE), None))
+
+    [(command, kwargs)] = popen.calls
+    assert command[1:] == ["-I", "-m", "polder_launcher.cli", "diagnostics"]
+    assert kwargs["creationflags"] == tray.CREATE_NO_WINDOW
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.DEVNULL  # not redacted, so never in the report
+    report = installation.log_dir / tray.DIAGNOSTICS_REPORT
+    assert seen == [report]
+    assert json.loads(report.read_text(encoding="utf-8"))["polder"]["version"] == "0.1.0"
+
+
+def test_collect_diagnostics_that_fails_names_the_terminal_command(
+    installation: Installation,
+) -> None:
+    popen, seen = WritingPopen("", code=1), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+    report = actions.collect_diagnostics()
+    text = report.read_text(encoding="utf-8")
+    assert "exit code 1" in text
+    assert installation.polder_command("diagnostics", windows=True) in text
+    assert seen == [report]
+
+
+def test_collect_diagnostics_that_hangs_is_killed_and_says_so(installation: Installation) -> None:
+    class Hanging(FakePopen):
+        killed = False
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(["diagnostics"], timeout)
+            self.returncode = -9
+            return b"{", None
+
+        def kill(self) -> None:
+            self.killed = True
+
+    popen = Hanging()
+    report = tray.TrayActions(
+        installation, popen=popen, open_file=lambda _p: None, windows=True
+    ).collect_diagnostics()
+    assert popen.killed
+    assert "incomplete" in report.read_text(encoding="utf-8")
+
+
+def test_the_doctor_report_is_redacted(installation: Installation) -> None:
+    home = Path.home()
+    token = "Zm9vYmFyYmF6cXV4cXV1eHF1dXhmb29iYXJiYXo"
+    data = installation.data_dir
+    assert data is not None
+    printed = (
+        f"Polder doctor ({installation.root})\n"
+        f"OK    data directory: {data}\n"
+        f"WARN  cannot read {home / 'Documents' / 'offer-acme.docx'}\n"
+        "WARN  agents/filesystem: HTTPSConnectionPool(host='intranet.corp.example.test', "
+        "port=443): Max retries exceeded with url: /sites/legal/list?view=salaries\n"
+        f"FAIL  gateway: GET http://127.0.0.1:3000/api/ask?q=private+question\n"
+        f"      api_key={token} for support@example.com\n"
+    )
+    popen, seen = WritingPopen(printed, code=1), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+
+    report = actions.doctor()
+
+    text = report.read_text(encoding="utf-8")
+    for private in (str(installation.root), str(data), str(home), token, "private+question"):
+        assert private not in text, private
+    assert "support@example.com" not in text
+    assert "Polder doctor (<repo>)" in text
+    assert "data directory: <data>" in text
+    assert "offer-acme" not in text  # a line that names a document is withheld
+    assert PLACEHOLDER_WITHHELD in text
+    assert "intranet.corp" not in text
+    assert "salaries" not in text
+    assert "host='<host>'" in text
+    assert text.startswith(REPORT_HEADER + "\n")
+    assert "api_key=<redacted>" in text
+    assert [p for p in installation.log_dir.iterdir()] == [report]  # no raw copy is left
+    assert seen == [report]
+
+
+def test_a_doctor_report_that_cannot_be_redacted_is_withheld(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: tray.TrayActions) -> Any:
+        raise RuntimeError("no redactor")
+
+    monkeypatch.setattr(tray.TrayActions, "redactor", broken)
+    popen = WritingPopen(f"Polder doctor ({installation.root})\n")
+    report = tray.TrayActions(
+        installation, popen=popen, open_file=lambda _p: None, windows=True
+    ).doctor()
+    text = report.read_text(encoding="utf-8")
+    assert str(installation.root) not in text
+    assert tray.DOCTOR_WITHHELD in text
+
+
+def test_a_report_replaces_a_hard_link_and_never_writes_its_target(
+    installation: Installation, tmp_path: Path
+) -> None:
+    # A3: a hard link in the report's place (another file under another name) stays untouched.
+    installation.log_dir.mkdir(parents=True)
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("untouched", encoding="utf-8")
+    report = installation.log_dir / tray.DOCTOR_REPORT
+    try:
+        os.link(target, report)
+    except OSError as exc:  # pragma: no cover - a file system without hard links
+        pytest.skip(f"no hard links here: {exc}")
+    actions, _popen, _seen = _actions(installation)
+
+    assert actions.doctor() == report
+
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert "Polder doctor: all fine" in report.read_text(encoding="utf-8")
+    assert report.stat().st_nlink == 1
+    assert sorted(p.name for p in installation.log_dir.iterdir()) == [tray.DOCTOR_REPORT]
+
+
+def test_a_reparse_point_in_the_reports_place_counts_as_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A3: on Windows a junction or another reparse point is not a symbolic link to S_ISLNK.
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x", encoding="utf-8")
+    junction = tmp_path / "junction"
+    real_lstat = os.lstat
+
+    def lstat(path: Any) -> Any:
+        if Path(path) == junction:
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+        return real_lstat(path)
+
+    monkeypatch.setattr(tray.os, "lstat", lstat)
+    assert tray._is_link(junction) is True
+    assert tray._is_link(plain) is False
+    assert tray._is_link(tmp_path / "missing.txt") is False
+
+
+def test_a_report_that_is_a_reparse_point_is_refused(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tray, "_is_link", lambda _path: True)
+    actions, _popen, seen = _actions(installation)
+    with pytest.raises(OSError, match="symbolic links"):
+        actions.collect_diagnostics()
+    assert seen == []
+    assert list(installation.log_dir.iterdir()) == []
+
+
+def test_a_report_that_cannot_be_put_in_place_leaves_no_temporary_file(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_src: Any, _dst: Any) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(tray.os, "replace", refuse)
+    actions, _popen, seen = _actions(installation)
+    with pytest.raises(PermissionError):
+        actions.doctor()
+    assert seen == []
+    assert list(installation.log_dir.iterdir()) == []
 
 
 class DictRegistry:
@@ -441,10 +656,11 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
     class Hanging(FakePopen):
         killed = False
 
-        def wait(self, timeout: float | None = None) -> int:
-            if timeout is None:  # the wait after kill() reaps it
-                return -9
-            raise subprocess.TimeoutExpired(["doctor"], timeout)
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(["doctor"], timeout)
+            self.returncode = -9  # the communicate after kill() reaps it
+            return b"Polder doctor: all fine\n", None
 
         def kill(self) -> None:
             self.killed = True
@@ -455,5 +671,512 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
     assert popen.killed
     assert seen == [report]
     text = report.read_text(encoding="utf-8")
-    assert text.startswith("Polder doctor: all fine")
+    assert text.startswith(f"{REPORT_HEADER}\n\nPolder doctor: all fine")
     assert "incomplete" in text
+
+
+# ---------------------------------------------------------------------------
+# `polder start` on Windows: the icon, and an autostart of an older install folder (#283, #453)
+# ---------------------------------------------------------------------------
+
+
+def _win_icon_calls(popen: Any) -> list[tuple[list[str], dict[str, Any]]]:
+    return [call for call in popen.calls if "polder_launcher.tray_win32" in call[0]]
+
+
+def test_a_successful_start_of_a_windows_bundle_shows_the_icon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_tray_macos import _start
+
+    code, popen, said = _start(tmp_path, monkeypatch, ["start", "--no-browser"], platform="win32")
+
+    assert code == cli.EXIT_OK
+    [(command, kwargs)] = _win_icon_calls(popen)
+    assert command[-2:] == ["-m", "polder_launcher.tray_win32"]
+    assert kwargs["creationflags"] == tray.TRAY_CREATION_FLAGS
+    assert popen.calls[-1][0] == command, "the icon comes after run-all"
+    assert "The Polder icon is in the notification area of the taskbar." in said.lines
+
+
+@pytest.mark.parametrize(
+    ("argv", "options"),
+    [
+        pytest.param(["start", "--no-tray"], {}, id="no-tray"),
+        pytest.param(["start"], {"bundle": False}, id="checkout"),
+        pytest.param(["start"], {"ready": cli.EXIT_FAILED, "exited": 1}, id="run-all-ended"),
+    ],
+)
+def test_no_windows_icon_with_no_tray_from_a_checkout_or_after_a_failed_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str], options: dict[str, Any]
+) -> None:
+    from .test_tray_macos import _start
+
+    _code, popen, said = _start(
+        tmp_path, monkeypatch, [*argv, "--no-browser"], platform="win32", **options
+    )
+
+    assert _win_icon_calls(popen) == []
+    assert "notification area" not in said.text
+
+
+TRAY_ARGS = "-I -m polder_launcher.tray_win32"
+
+
+def _marker(release: str | None) -> str:
+    """A usable ``bundle.json`` of ``release`` (no ``release`` key for None)."""
+    marker: dict[str, Any] = {
+        "version": 1,
+        "os": sys.platform,
+        "arch": "x86_64",
+        "runtime": {"python": "runtime/python"},
+    }
+    if release is not None:
+        marker["release"] = release
+    return json.dumps(marker)
+
+
+def _bundle_folder(folder: Path, *, marker: bool = True, release: str | None = "0.1.0b3") -> Path:
+    """A bundle's interpreter folder: ``runtime/python`` with python.exe and pythonw.exe."""
+    python = folder / "runtime" / "python"
+    python.mkdir(parents=True)
+    (python / "python.exe").write_bytes(b"")
+    (python / "pythonw.exe").write_bytes(b"")
+    if marker:
+        (folder / "bundle.json").write_text(_marker(release), encoding="utf-8")
+    return python / "python.exe"
+
+
+@pytest.fixture
+def updated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Installation:
+    """The new install folder of an update (release 0.1.0b4), running its own interpreter."""
+    root = tmp_path / "Polder new"
+    python = _bundle_folder(root, release="0.1.0b4")
+    (root / "tools").mkdir()
+    (root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "executable", str(python))
+    return Installation(root=root, env={"POLDER_DATA_DIR": str(tmp_path / "data")})
+
+
+def _old_value(folder: Path) -> str:
+    return subprocess.list2cmdline([str(folder / "runtime" / "python" / "pythonw.exe")]) + (
+        " " + TRAY_ARGS
+    )
+
+
+def test_autostart_of_the_old_install_folder_follows_the_update(
+    updated: Installation, tmp_path: Path
+) -> None:
+    old = tmp_path / "Polder old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    autostart = tray.Autostart(registry, updated, platform="win32")
+
+    assert autostart.follow() == old
+    assert registry.value == autostart.command()
+    assert str(updated.root) in registry.value
+    assert autostart.follow() is None, "nothing more to do once it starts this folder"
+
+
+def test_autostart_of_a_deleted_install_folder_follows_too(
+    updated: Installation, tmp_path: Path
+) -> None:
+    registry = DictRegistry()
+    registry.value = _old_value(tmp_path / "deleted")
+    autostart = tray.Autostart(registry, updated, platform="win32")
+
+    assert autostart.follow() == tmp_path / "deleted"
+    assert registry.value == autostart.command()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(None, id="off"),
+        pytest.param("tray.exe", id="another-program"),
+        pytest.param("{python} -I -m polder_launcher.tray_win32 --debug", id="more-arguments"),
+        pytest.param("{python} -m polder_launcher.tray_win32", id="other-arguments"),
+        pytest.param("{elsewhere} " + TRAY_ARGS, id="not-in-a-bundle-layout"),
+        pytest.param("{not_polder} " + TRAY_ARGS, id="folder-without-bundle-json"),
+        pytest.param("relative/runtime/python/pythonw.exe " + TRAY_ARGS, id="relative"),
+    ],
+)
+def test_autostart_that_is_not_another_polder_install_is_left_alone(
+    updated: Installation, tmp_path: Path, value: str | None
+) -> None:
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    not_polder = tmp_path / "not-polder"
+    _bundle_folder(not_polder, marker=False)
+    registry = DictRegistry()
+    registry.value = (
+        None
+        if value is None
+        else value.format(
+            python=subprocess.list2cmdline([str(old / "runtime" / "python" / "pythonw.exe")]),
+            elsewhere=subprocess.list2cmdline([str(old / "pythonw.exe")]),
+            not_polder=subprocess.list2cmdline(
+                [str(not_polder / "runtime" / "python" / "pythonw.exe")]
+            ),
+        )
+    )
+    before = registry.value
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert registry.value == before
+
+
+def test_autostart_follows_only_on_windows(updated: Installation, tmp_path: Path) -> None:
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    assert tray.Autostart(registry, updated, platform="darwin").follow() is None
+    assert registry.value == _old_value(old)
+
+
+@pytest.mark.parametrize(
+    "release",
+    [
+        pytest.param("0.1.0b4", id="same-release"),
+        pytest.param("0.1.0b4+4fee473", id="same-release-local-build"),
+        pytest.param("0.1.0-rc.1", id="newer-release"),
+        pytest.param("0.2.0", id="newer-minor"),
+        pytest.param(None, id="no-release"),
+        pytest.param("nightly", id="release-that-cannot-be-compared"),
+    ],
+)
+def test_autostart_of_a_live_install_that_is_not_older_is_left_alone(
+    updated: Installation, tmp_path: Path, release: str | None
+) -> None:
+    other = tmp_path / "other"
+    _bundle_folder(other, release=release)
+    registry = DictRegistry()
+    registry.value = _old_value(other)
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert registry.value == _old_value(other), "a newer install is never taken back"
+
+
+def test_two_live_installs_do_not_take_the_autostart_back_and_forth(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    older_root = tmp_path / "older"
+    python = _bundle_folder(older_root, release="0.1.0b3")
+    (older_root / "tools").mkdir()
+    (older_root / "tools" / "run-all.py").write_text("# stub\n", encoding="utf-8")
+    older = Installation(root=older_root, env=updated.env)
+    registry = DictRegistry()
+    registry.value = _old_value(older_root)
+
+    assert tray.Autostart(registry, updated, platform="win32").follow() == older_root
+    taken = registry.value
+    assert taken == tray.Autostart(registry, updated, platform="win32").command()
+    with monkeypatch.context() as during:
+        during.setattr(sys, "executable", str(python))
+        assert tray.Autostart(registry, older, platform="win32").follow() is None
+    assert registry.value == taken
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        pytest.param("//host.example.test/share/runtime/python/pythonw.exe", id="unc-slashes"),
+        pytest.param(r"\\host.example.test\share\runtime\python\pythonw.exe", id="unc"),
+        pytest.param(r"\\?\UNC\host.example.test\share\runtime\python\pythonw.exe", id="unc-long"),
+        pytest.param(r"\\.\C:\runtime\python\pythonw.exe", id="device"),  # hygiene: allow
+    ],
+)
+def test_autostart_on_a_network_path_is_left_alone_without_a_look(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, program: str
+) -> None:
+    probed: list[str] = []
+    real_exists = Path.exists
+
+    def exists(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if not str(self).startswith(str(tmp_path)):
+            probed.append(str(self))
+        return real_exists(self, *args, **kwargs)
+
+    real_detect = layout.detect_bundle
+
+    def detect(root: Path, **kwargs: Any) -> Any:
+        if not str(root).startswith(str(tmp_path)):
+            probed.append(str(root))
+        return real_detect(root, **kwargs)
+
+    registry = DictRegistry()
+    registry.value = f'"{program}" {TRAY_ARGS}'
+    before = registry.value
+
+    with monkeypatch.context() as during:  # undone before pytest's own clean-up looks around
+        during.setattr(Path, "exists", exists)
+        during.setattr(layout, "detect_bundle", detect)
+        assert tray.Autostart(registry, updated, platform="win32").follow() is None
+    assert probed == []
+    assert registry.value == before
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("0.1.0b3", True),
+        ("0.1.0-beta.3", True),
+        ("0.1.0-rc.1", False),
+        ("0.1.0", False),
+        ("0.1.0b4", False),
+        ("0.0.9", True),
+        ("0.1.0a9", True),
+        ("garbage", False),
+    ],
+)
+def test_a_release_is_older_by_semver_and_pep_440(
+    updated: Installation, tmp_path: Path, release: str, expected: bool
+) -> None:
+    other = tmp_path / "other"
+    _bundle_folder(other, release=release)
+    assert may_take_over(updated, other) is expected
+
+
+def test_windows_program_reads_what_list2cmdline_writes() -> None:
+    spaced = subprocess.list2cmdline(["/srv/Polder 2/pythonw.exe", "-I"])
+    assert spaced.startswith('"'), "list2cmdline quotes a path with a space"
+    assert tray.windows_program(spaced, "-I") == Path("/srv/Polder 2/pythonw.exe")
+    assert tray.windows_program("/srv/P/pythonw.exe -I", "-I") == Path("/srv/P/pythonw.exe")
+    assert tray.windows_program("/srv/P 2/pythonw.exe -I", "-I") is None, "unquoted space"
+    assert tray.windows_program('"/srv/P"x" -I', "-I") is None
+    assert tray.windows_program("-I", "-I") is None
+
+
+def test_autostart_stale_folder_only_reads(updated: Installation, tmp_path: Path) -> None:
+    old = tmp_path / "Polder old"
+    _bundle_folder(old)
+
+    class ReadOnly(DictRegistry):
+        def set(self, command: str) -> None:
+            raise AssertionError("stale_folder must not write")
+
+        def delete(self) -> None:
+            raise AssertionError("stale_folder must not write")
+
+    registry = ReadOnly()
+    registry.value = _old_value(old)
+
+    assert tray.Autostart(registry, updated, platform="win32").stale_folder() == old
+    assert registry.value == _old_value(old)
+
+
+def test_a_windows_start_names_the_old_autostart_and_leaves_it(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#453: the start never rewrites the Run value; it says how to point it here."""
+    from .test_cli import FakeSupervisor, Recorder, _context
+    from .test_tray_macos import FakePopen as StartPopen
+
+    assert updated.bundle.is_bundle
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    monkeypatch.setattr(cli, "win_registry", lambda: registry)
+    supervisor = FakeSupervisor(updated.run_file)
+    try:
+        said = Recorder()
+        ctx = _context(updated, said, popen=StartPopen(), platform="win32")
+        assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    finally:
+        supervisor.close()
+
+    assert registry.value == _old_value(old), "the start did not touch the Run value"
+    note = next(line for line in said.lines if line.startswith("Note:"))
+    assert f"the icon's autostart still starts Polder from {old}." in note
+    assert '"Use this folder for the shortcut and autostart"' in note
+    assert r"`.\Polder.cmd tray --autostart on`" in note
+    assert "shortcut`" not in note, "the shortcut is not stale here"
+
+
+def test_a_registry_that_cannot_be_read_never_fails_the_start(
+    updated: Installation, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_cli import FakeSupervisor, Recorder, _context
+    from .test_tray_macos import FakePopen as StartPopen
+
+    def refused() -> tray.Registry:
+        raise OSError("access denied")
+
+    monkeypatch.setattr(cli, "win_registry", refused)
+    supervisor = FakeSupervisor(updated.run_file)
+    try:
+        said = Recorder()
+        ctx = _context(updated, said, popen=StartPopen(), platform="win32")
+        assert cli.main(["start", "--no-browser"], ctx) == cli.EXIT_OK
+    finally:
+        supervisor.close()
+
+    assert not any(line.startswith("Note:") for line in said.lines)
+    assert "The Polder icon is in the notification area of the taskbar." in said.lines
+
+
+# ---------------------------------------------------------------------------
+# "Use this folder for the shortcut and autostart" (#453)
+# ---------------------------------------------------------------------------
+
+
+def _with_start_menu(installation: Installation, tmp_path: Path) -> Installation:
+    appdata = tmp_path / "AppData" / "Roaming"
+    appdata.joinpath("Microsoft", "Windows", "Start Menu", "Programs").mkdir(parents=True)
+    return Installation(root=installation.root, env={**installation.env, "APPDATA": str(appdata)})
+
+
+def _link_of(installation: Installation) -> Path:
+    path = shortcut.shortcut_path(installation.env)
+    assert path is not None
+    return path
+
+
+def _lnk_writer(calls: list[shortcut.Shortcut]) -> shortcut.Writer:
+    from .test_lnk import build_lnk
+
+    def write(made: shortcut.Shortcut) -> None:
+        calls.append(made)
+        made.path.write_bytes(build_lnk(str(made.target)))
+
+    return write
+
+
+def test_the_item_is_on_the_windows_menu_only() -> None:
+    assert Action.USE_THIS_FOLDER in tray.menu("win32")
+    assert Action.USE_THIS_FOLDER not in tray.menu("darwin")
+    assert tray.label(Action.USE_THIS_FOLDER, "win32") == (
+        "Use this folder for the shortcut and autostart"
+    )
+    view = view_of(Supervisor(SupervisorState.NONE), None)
+    darwin = [e.action for e in tray.menu_entries(view, False, "darwin", True) if e is not None]
+    assert Action.USE_THIS_FOLDER not in darwin
+
+
+@pytest.mark.parametrize("offered", [False, True])
+def test_the_item_is_enabled_only_when_there_is_something_to_take_over(offered: bool) -> None:
+    for view in (
+        view_of(Supervisor(SupervisorState.NONE), None),
+        view_of(_running(), _body(_service("gateway"))),
+    ):
+        entries = tray.menu_entries(view, False, "win32", use_this_folder=offered)
+        (entry,) = [e for e in entries if e is not None and e.action is Action.USE_THIS_FOLDER]
+        assert entry.enabled is offered
+        assert Action.USE_THIS_FOLDER not in view.enabled, "the status never enables it"
+
+
+def test_other_folders_names_both_and_changes_nothing(
+    updated: Installation, tmp_path: Path
+) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    (old / "Polder.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    link = build_lnk(str(old / "Polder.cmd"))
+    _link_of(installation).write_bytes(link)
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    found = tray.other_folders(installation, lambda: registry, "win32")
+
+    assert found == tray.OtherFolders(shortcut=old, autostart=old)
+    assert found
+    assert _link_of(installation).read_bytes() == link
+    assert registry.value == _old_value(old)
+    assert not tray.other_folders(installation, lambda: registry, "darwin")
+
+
+def test_use_this_folder_points_both_here(updated: Installation, tmp_path: Path) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+    calls: list[shortcut.Shortcut] = []
+
+    moved = tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert moved == tray.OtherFolders(shortcut=old, autostart=old)
+    assert [made.target for made in calls] == [installation.root / "Polder.cmd"]
+    assert registry.value == tray.Autostart(registry, installation, platform="win32").command()
+    assert not tray.other_folders(installation, lambda: registry, "win32"), "nothing left"
+    assert tray.moved_text(moved, installation.root).splitlines() == [
+        f"The Start menu shortcut now starts Polder from {installation.root}.",
+        f"The Polder icon now starts with Windows from {installation.root}.",
+    ]
+
+
+def test_use_this_folder_never_makes_either(updated: Installation, tmp_path: Path) -> None:
+    installation = _with_start_menu(updated, tmp_path)
+    registry = DictRegistry()
+    calls: list[shortcut.Shortcut] = []
+
+    moved = tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert not moved
+    assert calls == []
+    assert registry.value is None
+    assert not _link_of(installation).exists()
+    assert tray.moved_text(moved, installation.root).startswith("Nothing to change")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OSError("access denied"), id="os-error"),
+        pytest.param(ctypes.ArgumentError("access denied"), id="ctypes"),
+        pytest.param(ImportError("access denied"), id="import"),
+    ],
+)
+def test_a_failed_shortcut_still_moves_the_autostart(
+    updated: Installation, tmp_path: Path, error: Exception
+) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+    registry = DictRegistry()
+    registry.value = _old_value(old)
+
+    def denied(made: shortcut.Shortcut) -> None:
+        raise error
+
+    with pytest.raises(LauncherError, match="could not be written: access denied"):
+        tray.use_this_folder(installation, registry, "win32", write=denied)
+
+    assert registry.value == tray.Autostart(registry, installation, platform="win32").command()
+
+
+def test_a_failed_autostart_still_moves_the_shortcut(updated: Installation, tmp_path: Path) -> None:
+    from .test_lnk import build_lnk
+
+    installation = _with_start_menu(updated, tmp_path)
+    old = tmp_path / "old"
+    _bundle_folder(old)
+    _link_of(installation).write_bytes(build_lnk(str(old / "Polder.cmd")))
+
+    class Denied(DictRegistry):
+        def set(self, command: str) -> None:
+            raise PermissionError("access denied")
+
+    registry = Denied()
+    registry.value = _old_value(old)
+    calls: list[shortcut.Shortcut] = []
+
+    with pytest.raises(LauncherError, match="autostart could not be changed: access denied"):
+        tray.use_this_folder(installation, registry, "win32", write=_lnk_writer(calls))
+
+    assert [made.target for made in calls] == [installation.root / "Polder.cmd"]
+    assert shortcut.read_target(_link_of(installation)) == installation.root / "Polder.cmd"
+    assert registry.value == _old_value(old), "the Run value is as it was"

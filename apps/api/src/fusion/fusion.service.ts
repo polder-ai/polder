@@ -14,6 +14,10 @@
  * in. Without a saved language the field is left out (JSON.stringify drops
  * undefined) and fusion keeps its configured language, `fusion.language`
  * included.
+ *
+ * `inventory` asks fusion to skip its relevance gate for a question about a
+ * project's documents as a whole (#455). It is sent only when true, so every
+ * other request stays as it was.
  */
 
 import { Inject, Injectable } from '@nestjs/common';
@@ -30,6 +34,11 @@ import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../c
 import { readSetting, type SettingSource } from '../common/setting-source';
 
 import { FusionClient } from './fusion.client';
+
+/** `{ inventory: true }` when set, else nothing: the field is left out of the request. */
+function inventoryFlag(inventory: boolean | undefined): { inventory?: true } {
+  return inventory === true ? { inventory: true } : {};
+}
 
 export interface FusionResult {
   response: FusionResponse;
@@ -58,6 +67,7 @@ export class FusionService {
     snippets: Snippet[],
     requestId?: string,
     threadSummary?: string,
+    inventory?: boolean,
   ): Promise<FusionResult> {
     const start = Date.now();
     const response = await this.client.synthesize(
@@ -67,6 +77,7 @@ export class FusionService {
         threadSummary,
         persona: this.persona(),
         language: this.savedLanguage(),
+        ...inventoryFlag(inventory),
       },
       requestId,
     );
@@ -80,6 +91,7 @@ export class FusionService {
     requestId?: string,
     threadSummary?: string,
     upstreamSignal?: AbortSignal,
+    inventory?: boolean,
   ): Observable<FusionStreamChunk> {
     return this.client.synthesizeStream(
       {
@@ -88,6 +100,7 @@ export class FusionService {
         threadSummary,
         persona: this.persona(),
         language: this.savedLanguage(),
+        ...inventoryFlag(inventory),
       },
       requestId,
       upstreamSignal,

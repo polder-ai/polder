@@ -1,15 +1,13 @@
 /**
- * Unit tests for GatewayService — the parallel fan-out across the three
- * agent clients. Validates partial-failure handling, error mapping and
+ * Unit tests for GatewayService — the parallel fan-out across the agent
+ * clients (one per enabled agent). Validates partial-failure handling, error mapping and
  * latency bookkeeping.
  */
 
-import type { Snippet } from '@polder-ai/shared-types';
+import type { AgentSource, Snippet } from '@polder-ai/shared-types';
 
 import { GatewayService } from './gateway.service';
-import { ConfluenceClient } from './confluence.client';
-import { JiraClient } from './jira.client';
-import { FilesystemClient } from './filesystem.client';
+import type { AgentSearchClient } from './v1-agent.client';
 
 function snippet(id: string, source: Snippet['source']): Snippet {
   return { id, source, title: id, url: `http://x/${id}`, score: 1, text: id, metadata: {} };
@@ -20,13 +18,49 @@ function makeService(
   jira: jest.Mock,
   filesystem: jest.Mock = jest.fn().mockResolvedValue([]),
 ): GatewayService {
-  const conf = { search: confluence } as unknown as ConfluenceClient;
-  const j = { search: jira } as unknown as JiraClient;
-  const fs = { search: filesystem } as unknown as FilesystemClient;
-  return new GatewayService(conf, j, fs);
+  return new GatewayService(clients({ confluence, jira, filesystem }));
+}
+
+function clients(
+  searches: Partial<Record<AgentSource, jest.Mock>>,
+): ReadonlyMap<AgentSource, AgentSearchClient> {
+  return new Map(
+    Object.entries(searches).map(([id, search]) => [
+      id as AgentSource,
+      { id: id as AgentSource, search } as AgentSearchClient,
+    ]),
+  );
 }
 
 describe('GatewayService.fanOut', () => {
+  it('queries the enabled agents only, in map order, when no sources are given', async () => {
+    const jira = jest.fn().mockResolvedValue([snippet('jira-1-0', 'jira')]);
+    const filesystem = jest.fn().mockResolvedValue([snippet('filesystem-1-0', 'filesystem')]);
+    const svc = new GatewayService(clients({ filesystem, jira }));
+
+    const sources: string[] = [];
+    await new Promise<void>((resolve, reject) => {
+      svc.fanOutObservable('q').subscribe({
+        next: (e) => {
+          if (e.phase.endsWith('.fetching')) sources.push(e.source);
+        },
+        complete: resolve,
+        error: reject,
+      });
+    });
+    expect(sources).toEqual(['filesystem', 'jira']);
+  });
+
+  it('ignores a requested source that has no client (an agent that is not enabled)', async () => {
+    const filesystem = jest.fn().mockResolvedValue([]);
+    const svc = new GatewayService(clients({ filesystem }));
+
+    const result = await svc.fanOut('q', { sources: ['confluence', 'filesystem'] });
+    expect(filesystem).toHaveBeenCalledTimes(1);
+    expect(Object.keys(result.latencies)).toEqual(['filesystem']);
+    expect(result.errors).toEqual({});
+  });
+
   it('aggregates snippets from all three agents in parallel', async () => {
     const confluence = jest.fn().mockResolvedValue([snippet('conf-1', 'confluence')]);
     const jira = jest.fn().mockResolvedValue([snippet('jira-1', 'jira')]);
@@ -36,9 +70,9 @@ describe('GatewayService.fanOut', () => {
     const result = await svc.fanOut('q', { requestId: 'r-1' });
     expect(result.snippets.map((s) => s.id).sort()).toEqual(['conf-1', 'fs-0', 'jira-1']);
     expect(result.errors).toEqual({});
-    expect(result.latencies.confluence).not.toBeNull();
-    expect(result.latencies.jira).not.toBeNull();
-    expect(result.latencies.filesystem).not.toBeNull();
+    expect(result.latencies['confluence']).not.toBeNull();
+    expect(result.latencies['jira']).not.toBeNull();
+    expect(result.latencies['filesystem']).not.toBeNull();
     // requestId propagated
     expect(confluence).toHaveBeenCalledWith('q', expect.objectContaining({ requestId: 'r-1' }));
   });
@@ -51,8 +85,8 @@ describe('GatewayService.fanOut', () => {
 
     const result = await svc.fanOut('q');
     expect(result.snippets.map((s) => s.id).sort()).toEqual(['conf-1', 'fs-0']);
-    expect(result.errors.jira).toMatch(/connection refused/);
-    expect(result.latencies.jira).toBeNull();
+    expect(result.errors['jira']).toMatch(/connection refused/);
+    expect(result.latencies['jira']).toBeNull();
   });
 
   it('honors the sources filter (only queries selected agents)', async () => {
@@ -66,8 +100,8 @@ describe('GatewayService.fanOut', () => {
     expect(jira).not.toHaveBeenCalled();
     expect(filesystem).toHaveBeenCalledTimes(1);
     expect(result.snippets).toHaveLength(1);
-    expect(result.latencies.confluence).toBeUndefined();
-    expect(result.latencies.filesystem).not.toBeNull();
+    expect(result.latencies['confluence']).toBeUndefined();
+    expect(result.latencies['filesystem']).not.toBeNull();
   });
 
   it('fanOutObservable emits per-agent fetching → done|skipped events', async () => {
@@ -133,7 +167,7 @@ describe('GatewayService.fanOut', () => {
     const svc = makeService(confluence, jira, filesystem);
 
     const result = await svc.fanOut('q');
-    expect(result.errors.confluence).toMatch(/timeout/);
+    expect(result.errors['confluence']).toMatch(/timeout/);
     expect(result.snippets).toHaveLength(0);
   });
 });
@@ -160,7 +194,7 @@ describe('GatewayService — the `project` option (a project question)', () => {
     expect(a.filesystem).not.toHaveBeenCalled();
     expect(result.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
     expect(Object.keys(result.latencies)).toEqual(['project']);
-    expect(result.latencies.project).not.toBeNull();
+    expect(result.latencies['project']).not.toBeNull();
     expect(result.errors).toEqual({});
   });
 
@@ -251,7 +285,7 @@ describe('GatewayService — the `conversation` option (the files of a chat, #41
     const result = await svc.fanOut('q', { sources: ['confluence'], conversation });
 
     expect(result.snippets.map((s) => s.id)).toEqual(['conf-1']);
-    expect(result.latencies.conversation).toBeNull();
+    expect(result.latencies['conversation']).toBeNull();
     expect(result.errors).toEqual({ conversation: 'project_agent_unavailable' });
   });
 });

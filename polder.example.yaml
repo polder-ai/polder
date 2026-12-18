@@ -85,7 +85,10 @@ fusion:
   inferenceTimeoutS: 120
   # "chat" (/v1/chat/completions, uses the model's chat template) or "completion" (raw prompt).
   inferenceMode: chat
-  # Maximum tokens generated per answer.
+  # Maximum tokens generated per answer; an answer that reaches it ends with a cut-off note.
+  # A system profile with a larger context sets its own value (profile.fusion in profiles/*.yaml),
+  # which wins over this one: 1536 for ctx_size 16384. Keep contextBudgetTokens plus maxTokens
+  # below ctx_size, with a margin of an eighth of it.
   maxTokens: 1024
   # Sampling temperature of the answer, 0.0 to 2.0. Grounded answers want a low value: the model
   # should restate and cite the snippets, not vary its wording or skip a citation. Overrides
@@ -95,14 +98,20 @@ fusion:
   seed: null
   # Approximate token budget per snippet; longer snippet texts are truncated.
   tokenBudgetPerSource: 2000
+  # Shortest excerpt per snippet, in estimated tokens (at most tokenBudgetPerSource). When
+  # contextBudgetTokens cannot give every snippet this much, the lowest-ranked snippets are left
+  # out instead of cutting all of them shorter, and the answer's note counts only the documents
+  # the model read. 1 turns this off.
+  minTokenBudgetPerSource: 200
   # Estimated token budget of the whole prompt of one answer. The system prompt, the snippet
   # envelopes, the previous answer and the question count first; the snippets share the rest
   # equally (each at most tokenBudgetPerSource), so a question over many project documents stays
   # within the model's context. Keep it below the model's ctx_size minus maxTokens, with a
   # margin: the estimate errs on the high side for prose and tables, but emoji, rare CJK or
-  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024;
-  # about 13000 fits ctx_size 16384. A prompt the inference server still refuses as too large is
-  # sent again with shorter snippets.
+  # base64 can take more tokens than estimated. 6000 fits ctx_size 8192 with maxTokens 1024.
+  # A system profile with a larger context sets its own value (profile.fusion in
+  # profiles/*.yaml), which wins over this one: 12800 for ctx_size 16384. A prompt the inference
+  # server still refuses as too large is sent again with shorter snippets.
   contextBudgetTokens: 6000
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
@@ -217,27 +226,33 @@ web:
   port: 4200
 
 # --- API gateway: data-source agents (an unreachable agent is reported and skipped) -------
+# The gateway learns which agents exist from their manifests, agents/<id>/agent.yaml under the
+# project root (ADR 0025). The built-in agents are queried without a block here; a block below
+# overrides the defaults, and enabled: false turns an agent off.
 agents:
   # File-share agent (agents/filesystem).
   filesystem:
-    # Base URL of the agent's HTTP API.
+    # Query this agent; default true when the block exists.
+    # enabled: false
+    # Base URL of the agent's HTTP API; default http://127.0.0.1:<port in its manifest>.
     endpoint: http://127.0.0.1:7777
     # Search timeout in milliseconds.
     timeoutMs: 90000
-    # Hits requested per question (1 to 50).
-    topK: 5
+    # Hits requested per question (1 to 50). Keep it above rerank.topKAfterRerank: rerank can only
+    # leave out a found document, and so show the All-sources coverage note, when it gets more.
+    topK: 10
     # Drop hits scoring below this before rerank; leave out to keep every hit.
     # scoreFloor: 0.2
   # Wiki agent: same keys as filesystem.
   confluence:
     endpoint: http://127.0.0.1:8888
     timeoutMs: 90000
-    topK: 5
+    topK: 10
   # Issue-tracker agent: same keys as filesystem.
   jira:
     endpoint: http://127.0.0.1:9999
     timeoutMs: 90000
-    topK: 5
+    topK: 10
 
 # --- API gateway: chat threads ------------------------------------------------------------
 threads:
@@ -331,10 +346,14 @@ observability:
 persistence:
   # Apply pending migrations at startup; false requires pnpm --filter @polder-ai/api migration:run.
   autoMigrate: true
+  # Windows: open the database in a new folder Polder's Python could not make private to you
+  # (POLDER_PYTHON unset, or a drive without permissions). false stops the gateway instead.
+  allowUnlimitedDataFolder: false
 
 # --- API gateway: images referenced by hits -----------------------------------------------
 media:
-  # Agents whose images the gateway proxies; each needs an agents entry.
+  # Agents whose images the gateway proxies; default: every enabled agent whose manifest
+  # declares media. A disabled agent listed here is ignored with a warning.
   allowedSources: [confluence, jira, filesystem]
   # Timeout of one image fetch, in milliseconds.
   timeoutMs: 15000
@@ -367,13 +386,23 @@ projects:
   maxProjectsPerUser: 50
   # Bytes all of one user's documents may take together (1 GiB).
   maxBytesPerUser: 1073741824
+  # Megabytes the files being uploaded right now (projects, chat files, incognito, document
+  # analysis) may hold in the gateway's memory together, across all users; one user's uploads at
+  # most half of it. An upload that does not fit is refused with HTTP 503 and can be tried
+  # again; one larger than this (or than half, for one user) is accepted only on its own.
+  maxUploadMemoryMb: 256
+  # Milliseconds a client has to send the whole of one accepted upload; a slower one is cut off
+  # and its memory freed.
+  uploadTimeoutMs: 120000
   # Timeout of one call to the agent's project routes, in milliseconds.
   timeoutMs: 30000
   # Hits requested per question asked of a project (1 to 50).
   topK: 8
   # A project with more documents than topK gets up to this many hits, so a question about all
   # of its documents can see each of them (1 to 50). Fusion's contextBudgetTokens divides the
-  # model's context among them; the answer says when it used fewer documents than the project has.
+  # model's context among them, and leaves out the lowest-ranked hits when each would get less
+  # than fusion's minTokenBudgetPerSource; the answer says when it used fewer documents than the
+  # project has.
   maxSources: 16
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2

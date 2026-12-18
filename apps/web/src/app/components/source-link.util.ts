@@ -20,12 +20,13 @@ import { environment } from '../../environments/environment';
 const DRIVE_PATH_RE = /^[A-Za-z]:\\/;
 
 /**
- * A document the user added: a project's, or one of the files of this chat
- * (`conversation`, #413, stored in the chat's own project). No link to the
- * original and no images in beta.1; its id (metadata.documentId) names it.
+ * A document the user added: a project's, one of the files of this chat
+ * (`conversation`, #413, stored in the chat's own project), or a file of an
+ * incognito chat (`incognito`, #252). No link to the original and no images in
+ * beta.1; its id (metadata.documentId) names it.
  */
 export function isOwnDocument(s: Pick<Snippet, 'source'>): boolean {
-  return s.source === 'project' || s.source === 'conversation';
+  return s.source === 'project' || s.source === 'conversation' || s.source === 'incognito';
 }
 
 export function filesystemHref(path: string, fallbackUrl: string): string {

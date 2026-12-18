@@ -269,27 +269,30 @@ In detail:
 
 The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/polder-ai/polder/milestone/5).
 
-- [ ] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
+- [x] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
       suite, and a `Document` type with required metadata (timestamps, author, source URL, access
-      list). Agents are still listed in the gateway ([#281](https://github.com/polder-ai/polder/issues/281))
-- [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check,
+      list). The gateway finds agents from their manifests ([#281](https://github.com/polder-ai/polder/issues/281))
+- [x] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check,
       with retrieval measures (recall@k, MRR, nDCG) that later retrieval changes are judged against
       ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
       [install guide](install.md) ([#283](https://github.com/polder-ai/polder/issues/283))
-- [ ] Calculations over a project's documents: the average, total, lowest, highest and change of a
-      value across every document, computed in code, with a cited value per document. A first
-      version is in beta.4; a question that does not name the figure still gets a misleading answer
+- [x] Calculations over a project's documents: the average, total, lowest, highest and change of a
+      value across every document, computed in code, with a cited value per document. A question
+      that does not name the figure is asked to name it, and the answer follows the page language
+      while no answer language is saved
       ([#319](https://github.com/polder-ai/polder/issues/319); proposed design in
       [ADR 0023](adr/0023-calculations-over-project-documents.md))
-- [ ] Errors from a setup job are shown in the page language. Job step names and the reason for a
+- [x] Errors from a setup job are shown in the page language. Job step names and the reason for a
       refused folder path are translated since beta.4
       ([#261](https://github.com/polder-ai/polder/issues/261))
-- [ ] The setup wizard asks for the answer language, prefilled with the page language. Until then a
-      new installation answers in English, also when the web app is in Dutch
+- [x] The setup wizard asks for the answer language, prefilled with the page language, so a new
+      installation answers in the language of the page it was set up in
       ([#431](https://github.com/polder-ai/polder/issues/431))
-- [ ] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks
-      ([#362](https://github.com/polder-ai/polder/issues/362))
+- [x] Questions about a Mermaid diagram get an answer, and the chat draws Mermaid blocks: a
+      Mermaid block in a Markdown source stays in one chunk. Diagrams in a PDF or an image are not
+      read ([#362](https://github.com/polder-ai/polder/issues/362),
+      [Diagrams in answers](diagrams.md))
 - [ ] Two checks of the published downloads, moved from beta.4: the macOS bundle in a clean
       standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
       Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),
@@ -299,54 +302,56 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
       on 2026-12-13), and on an iPhone, with an input
       method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
       ([#417](https://github.com/polder-ai/polder/issues/417))
-- [ ] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
+- [x] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
 - [ ] A better OpenSSF Scorecard result, moved from beta.4. The OpenSSF Best Practices badge is
       passing since 2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher,
       then its badge ([#217](https://github.com/polder-ai/polder/issues/217))
-- [ ] Answers, from a beta tester's results on beta.3:
-    - [ ] Under **All sources**, say when a count or a total is based on the five best sources only,
+- [x] Answers, from a beta tester's results on beta.3:
+    - [x] Under **All sources**, say when a count or a total is based on the five best sources only,
           and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
-    - [ ] The small model adds a "the sources only cover…" sentence to nearly every answer
+    - [x] The small model adds a "the sources only cover…" sentence to nearly every answer
           ([#419](https://github.com/polder-ai/polder/issues/419))
-    - [ ] A previous answer in the same chat is treated as a source, so repeated questions
+    - [x] A previous answer in the same chat is treated as a source, so repeated questions
           contradict each other ([#420](https://github.com/polder-ai/polder/issues/420))
-- [ ] Projects and uploads, found while testing beta.4:
-    - [ ] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
+- [x] Projects and uploads, found while testing beta.4:
+    - [x] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
           matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
-    - [ ] Replacing a document can remove the new version when deleting an old one fails
+    - [x] Replacing a document can remove the new version when deleting an old one fails
           ([#384](https://github.com/polder-ai/polder/issues/384))
-    - [ ] Limit the memory that parallel project uploads use, and pin `multer` directly
+    - [x] Limit the memory that parallel project uploads use, and pin `multer` directly
           ([#386](https://github.com/polder-ai/polder/issues/386))
-    - [ ] An I/O error while a file is staged ends as a 500 error with a traceback that names the
+    - [x] An I/O error while a file is staged ends as a 500 error with a traceback that names the
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
-    - [ ] Stopping or cancelling an ingest leaves a LibreOffice conversion running
+    - [x] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
-- [ ] Incognito chat: label incognito sources everywhere, and add the missing page tests
-      ([#385](https://github.com/polder-ai/polder/issues/385)), and check that the gateway never
-      logs questions, answers, or document text ([#397](https://github.com/polder-ai/polder/issues/397))
-- [ ] Start and setup:
-    - [ ] Verify the model pin again when run-all restarts llama-server after a crash
+- [x] Incognito chat:
+    - [x] Label incognito sources everywhere, and add the missing page tests
+          ([#385](https://github.com/polder-ai/polder/issues/385))
+    - [x] Check that the gateway never logs questions, answers, or document text
+          ([#397](https://github.com/polder-ai/polder/issues/397))
+- [x] Start and setup:
+    - [x] Verify the model pin again when run-all restarts llama-server after a crash
           ([#382](https://github.com/polder-ai/polder/issues/382))
-    - [ ] `polder start` says "Polder is ready" when the model pin was refused
+    - [x] `polder start` says "Polder is ready" when the model pin was refused
           ([#388](https://github.com/polder-ai/polder/issues/388))
-    - [ ] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
+    - [x] Add the new filesystem agent keys to `config.example.yaml`, so profiles can set them
           ([#383](https://github.com/polder-ai/polder/issues/383))
-    - [ ] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
+    - [x] The hardware recommendation and the llama.cpp warning are in English on the Dutch setup
           page ([#391](https://github.com/polder-ai/polder/issues/391))
-    - [ ] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
+    - [x] The Windows fix texts of `polder doctor` should say `.\Polder.cmd`, so they run in
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
-    - [ ] `Polder.app` follow-ups, such as build numbers that tell betas apart
+    - [x] `Polder.app` follow-ups, such as build numbers that tell betas apart
           ([#394](https://github.com/polder-ai/polder/issues/394))
-- [ ] Web app:
-    - [ ] Clean up the chat's error states after a reload and after switching threads
+- [x] Web app:
+    - [x] Clean up the chat's error states after a reload and after switching threads
           ([#389](https://github.com/polder-ai/polder/issues/389))
-    - [ ] The sign-out hint in Administration says "Polder" when the product has its own name
+    - [x] The sign-out hint in Administration says "Polder" when the product has its own name
           ([#390](https://github.com/polder-ai/polder/issues/390))
-    - [ ] Bring the `chat-routes` bundle back under its size warning
+    - [x] Bring the `chat-routes` bundle back under its size warning
           ([#398](https://github.com/polder-ai/polder/issues/398))
-- [ ] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
+- [x] Housekeeping: fix the open Dependabot alerts for `minimatch` and `css-what`
       ([#392](https://github.com/polder-ai/polder/issues/392)), and fix the flaky tests on Windows
       and the macOS timing test ([#395](https://github.com/polder-ai/polder/issues/395))
 

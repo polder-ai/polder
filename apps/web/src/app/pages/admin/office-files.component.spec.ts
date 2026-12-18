@@ -8,13 +8,14 @@
  * nothing leaves the test. Runs zoneless.
  */
 
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { SetupJob } from '@polder-ai/shared-types';
 
 import { CATALOG_FILES } from '../../../testing/i18n-testing';
 import { LANG_STORAGE_KEY } from '../../i18n/i18n.config';
 import { LanguageService } from '../../i18n/language.service';
+import { BrandingService } from '../../services/branding.service';
 import { SETUP_POLL_INTERVALS } from '../setup/setup.state';
 import { OfficeFilesComponent, hasProgramName, officePathProblem } from './office-files.component';
 
@@ -113,18 +114,20 @@ describe('OfficeFilesComponent', () => {
 
   async function setup(initial: SetupJob = found(), lang: 'en' | 'nl' = 'en') {
     jobRoute('/api/setup/libreoffice/find', 'find-libreoffice', initial);
+    const productName = signal('Polder AI');
     TestBed.configureTestingModule({
       imports: [OfficeFilesComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: SETUP_POLL_INTERVALS, useValue: { status: 5, job: 5 } },
+        { provide: BrandingService, useValue: { name: productName } },
       ],
     });
     if (lang !== 'en') TestBed.inject(LanguageService).set(lang);
     const fixture = TestBed.createComponent(OfficeFilesComponent);
     fixture.detectChanges();
     await settle(fixture);
-    return { fixture, el: fixture.nativeElement as HTMLElement };
+    return { fixture, el: fixture.nativeElement as HTMLElement, productName };
   }
 
   const posts = (): Call[] => calls.filter((c) => c.method === 'POST');
@@ -173,6 +176,36 @@ describe('OfficeFilesComponent', () => {
     expect(text(el, 'office-none')).toContain('No LibreOffice found');
     expect(text(el, 'office-problem')).toContain('the choice file <b>is</b> damaged');
     expect(el.querySelector('[data-testid="office-problem"] b')).toBeNull();
+  });
+
+  it('says a damaged setting in Dutch from its code, and keeps the English for an unknown one (#261)', async () => {
+    const dutch = await setup(
+      found({
+        installations: [],
+        problem: 'libreoffice.json is not a valid LibreOffice choice (unknown layout)',
+        problem_code: 'libreoffice_choice_damaged',
+        problem_params: { path: '/data/libreoffice.json' },
+      }),
+      'nl',
+    );
+    expect(text(dutch.el, 'office-problem')).toContain(
+      'De LibreOffice-instelling /data/libreoffice.json is beschadigd: er staat geen geldige keuze in.',
+    );
+    expect(text(dutch.el, 'office-problem')).not.toContain('unknown layout');
+  });
+
+  it('keeps the English text of a problem with a code this page does not know (#261)', async () => {
+    TestBed.resetTestingModule();
+    const { el } = await setup(
+      found({
+        installations: [],
+        problem: 'something newer',
+        problem_code: 'from_a_newer_server',
+        problem_params: {},
+      }),
+      'nl',
+    );
+    expect(text(el, 'office-problem')).toContain('something newer');
   });
 
   it('turns on with a found installation, then shows the outcome and the new state', async () => {
@@ -506,11 +539,11 @@ describe('OfficeFilesComponent', () => {
     problem: 'bubblewrap (bwrap) is not installed',
   };
 
-  it('cannot switch on where Polder cannot block LibreOffice\'s network access', async () => {
+  it("cannot switch on where Polder cannot block LibreOffice's network access", async () => {
     const { el, fixture } = await setup(found({ confinement: NO_BLOCK }));
 
     expect(text(el, 'office-no-network-block')).toContain(
-      "Polder cannot block LibreOffice's network access on this computer, so it cannot be switched on. Older Office files are read with the built-in readers.",
+      "Polder AI cannot block LibreOffice's network access on this computer, so it cannot be switched on. Older Office files are read with the built-in readers.",
     );
     expect(text(el, 'office-no-network-block')).toContain('bubblewrap (bwrap) is not installed');
     expect(q<HTMLButtonElement>(el, 'office-use').disabled).toBe(true);
@@ -533,7 +566,7 @@ describe('OfficeFilesComponent', () => {
     );
 
     expect(text(el, 'office-not-used')).toContain('currently not used');
-    expect(text(el, 'office-state')).not.toContain('On. Polder reads');
+    expect(text(el, 'office-state')).not.toContain('On. ');
     expect(q<HTMLButtonElement>(el, 'office-off').disabled).toBe(false);
   });
 
@@ -553,11 +586,86 @@ describe('OfficeFilesComponent', () => {
     expect(text(el, 'office')).toContain('levert LibreOffice nooit mee');
   });
 
+  it('names the product by its configured name, not "Polder" (#390)', async () => {
+    const enabled = { enabled: true, path: PROGRAM, version: '24.8.2.1' };
+    for (const [lang, state, intro, hint] of [
+      [
+        'en',
+        'On. Example Assist reads .doc',
+        'Example Assist reads older',
+        'Example Assist checks it',
+      ],
+      [
+        'nl',
+        'Aan. Example Assist leest .doc',
+        'Example Assist leest oudere',
+        'Example Assist controleert',
+      ],
+    ] as const) {
+      TestBed.resetTestingModule();
+      const { el, fixture, productName } = await setup(found({ current: enabled }), lang);
+      productName.set('Example Assist');
+      fixture.detectChanges();
+      await settle(fixture);
+      expect(text(el, 'office-state')).toContain(state);
+      expect(text(el, 'office')).toContain(intro);
+      expect(text(el, 'office')).toContain(hint);
+      expect(text(el, 'office')).not.toMatch(/\bPolder\b/);
+    }
+
+    TestBed.resetTestingModule();
+    const blocked = await setup(found({ confinement: NO_BLOCK, current: enabled }));
+    blocked.productName.set('Example Assist');
+    blocked.fixture.detectChanges();
+    expect(text(blocked.el, 'office-no-network-block')).toContain('Example Assist cannot block');
+    expect(text(blocked.el, 'office-not-used')).toContain('until Example Assist can block');
+    expect(text(blocked.el, 'office')).not.toMatch(/\bPolder\b/);
+  });
+
   it('says in Dutch why LibreOffice cannot be switched on', async () => {
     const { el } = await setup(found({ confinement: NO_BLOCK }), 'nl');
     expect(text(el, 'office-no-network-block')).toContain(
-      'Polder kan de netwerktoegang van LibreOffice op deze computer niet blokkeren',
+      'Polder AI kan de netwerktoegang van LibreOffice op deze computer niet blokkeren',
     );
+  });
+
+  it('says in Dutch why the block is missing and why a program cannot be used, by their codes (#261)', async () => {
+    const { el } = await setup(
+      found({
+        installations: [
+          {
+            path: OTHER,
+            version: null,
+            error:
+              "Polder cannot block LibreOffice's network access, so LibreOffice is not started",
+            error_code: 'libreoffice_unconfined_not_started',
+            error_params: { problem_code: 'windows' },
+          },
+        ],
+        confinement: {
+          ...NO_BLOCK,
+          method: 'none',
+          problem: 'Windows offers no way',
+          problem_code: 'windows',
+        },
+      }),
+      'nl',
+    );
+    expect(text(el, 'office-block-problem')).toBe(
+      '(Windows biedt geen manier om een programma zonder netwerk te starten)',
+    );
+    expect(text(el, 'office-found-error')).toBe(
+      'Polder AI kan de netwerktoegang van LibreOffice op deze computer niet blokkeren, dus wordt LibreOffice niet gestart.',
+    );
+  });
+
+  it('shows the English reason for a program or a block without a code it knows', async () => {
+    const { el } = await setup(
+      found({ confinement: { ...NO_BLOCK, problem_code: 'newer' } }),
+      'nl',
+    );
+    expect(text(el, 'office-block-problem')).toBe('(bubblewrap (bwrap) is not installed)');
+    expect(text(el, 'office-found-error')).toBe('LibreOffice 7.3 is too old');
   });
 });
 

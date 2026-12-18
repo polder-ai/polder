@@ -6,14 +6,12 @@
  */
 
 import { ConfigService } from '@nestjs/config';
-import type { Snippet } from '@polder-ai/shared-types';
+import type { AgentSource, Snippet } from '@polder-ai/shared-types';
 import { DataSource } from 'typeorm';
 
 import type { ProjectsConfig } from '../config/configuration';
-import type { ConfluenceClient } from '../gateway/confluence.client';
-import type { FilesystemClient } from '../gateway/filesystem.client';
 import { GatewayService } from '../gateway/gateway.service';
-import type { JiraClient } from '../gateway/jira.client';
+import type { AgentSearchClient } from '../gateway/v1-agent.client';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ProjectDocumentEntity } from '../persistence/entities/project-document.entity';
 import { ProjectEntity } from '../persistence/entities/project.entity';
@@ -119,15 +117,23 @@ export interface AgentSpies {
   filesystem: jest.Mock;
 }
 
+/** The AGENT_CLIENTS of a GatewayService, from one search mock per agent, in the given order. */
+export function agentClients(
+  searches: Partial<Record<AgentSource, jest.Mock>>,
+): ReadonlyMap<AgentSource, AgentSearchClient> {
+  return new Map(
+    Object.entries(searches).map(([id, search]) => [
+      id as AgentSource,
+      { id: id as AgentSource, search } as AgentSearchClient,
+    ]),
+  );
+}
+
 export function gatewayWithoutAgents(): { gateway: GatewayService; agents: AgentSpies } {
   const refuse = (): jest.Mock =>
     jest.fn().mockRejectedValue(new Error('an agent was queried for a project question'));
   const agents: AgentSpies = { confluence: refuse(), jira: refuse(), filesystem: refuse() };
-  const gateway = new GatewayService(
-    { search: agents.confluence } as unknown as ConfluenceClient,
-    { search: agents.jira } as unknown as JiraClient,
-    { search: agents.filesystem } as unknown as FilesystemClient,
-  );
+  const gateway = new GatewayService(agentClients({ ...agents }));
   return { gateway, agents };
 }
 

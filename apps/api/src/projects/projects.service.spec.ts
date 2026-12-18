@@ -1029,6 +1029,144 @@ describe('ProjectsService', () => {
         expect(logged()).toContain('a replaced document stayed and a limit is broken');
       });
 
+      it('#384: one old version deleted and one stayed above the limit: the new one stays', async () => {
+        const first = syntheticFile('pdf', 'a'.repeat(2000));
+        const second = syntheticFile('pdf', 'b'.repeat(2000));
+        const next = syntheticFile('pdf', 'n'.repeat(4000));
+        // Room for both old versions, and for the new one without them; not for the new one
+        // next to the second.
+        const svc = service({ maxBytesPerUser: first.length + second.length + 100 });
+        const p = await svc.create('user-a', 'Docs');
+        const one = await svc.upload('user-a', p.id, upload('a.pdf', first));
+        const two = await svc.upload('user-a', p.id, upload('a.pdf', second), {}, 'keep');
+        agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+          if (did === two.document.id) throw new ProjectsAgentUnavailableError('unreachable');
+          return held.delete(did);
+        });
+
+        const res = await svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'replace');
+
+        // The first old version is gone: removing the new one would leave less than before.
+        expect(res).toMatchObject({
+          outcome: 'replaced',
+          replacedDocumentIds: [one.document.id],
+          notReplacedDocumentIds: [two.document.id],
+          project: { documentCount: 2, totalBytes: second.length + next.length },
+        });
+        expect(await rowIds(p.id)).toEqual([two.document.id, res.document.id].sort());
+        expect(held.has(res.document.id)).toBe(true);
+        expect(agent.deleteDocument).not.toHaveBeenCalledWith(
+          p.id,
+          res.document.id,
+          expect.anything(),
+        );
+        expect(logged()).toContain('project upload kept above a limit');
+        // Above the limit now: the next upload that does not replace anything is refused.
+        expect(
+          await errorOf(svc.upload('user-a', p.id, upload('c.pdf', syntheticFile('pdf', 9)))),
+        ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
+      });
+
+      describe('#384: what counts as replaced', () => {
+        /** One old version, room for it or the new one, not both: a stayed old one breaks it. */
+        async function setUp(): Promise<{
+          svc: ProjectsService;
+          pid: string;
+          oldId: string;
+          next: Buffer;
+        }> {
+          const old = syntheticFile('pdf', 'x'.repeat(4000));
+          const next = syntheticFile('pdf', 'y'.repeat(4000));
+          const svc = service({ maxBytesPerUser: old.length + next.length - 1 });
+          const p = await svc.create('user-a', 'Docs');
+          const first = await svc.upload('user-a', p.id, upload('a.pdf', old));
+          agent.listDocuments.mockClear();
+          return { svc, pid: p.id, oldId: first.document.id, next };
+        }
+
+        it('a timeout after the agent deleted the old version: it counts as replaced', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          agent.deleteDocument.mockImplementationOnce(async (_pid: string, did: string) => {
+            held.delete(did);
+            throw new ProjectsAgentUnavailableError('unreachable');
+          });
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+
+          expect(agent.listDocuments).toHaveBeenCalledTimes(1);
+          expect(res).toMatchObject({
+            outcome: 'replaced',
+            replacedDocumentIds: [oldId],
+            project: { documentCount: 1, totalBytes: next.length },
+          });
+          expect(res.notReplacedDocumentIds).toBeUndefined();
+          expect(await rowIds(pid)).toEqual([res.document.id]);
+          expect(held.has(res.document.id)).toBe(true);
+        });
+
+        it('an old version the agent lists as file_missing after a timeout is gone', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          agent.deleteDocument.mockImplementationOnce(async (_pid: string, did: string) => {
+            held.set(did, { id: did, status: 'failed', errorCode: 'file_missing' });
+            throw new ProjectsAgentHttpError(500, '');
+          });
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+
+          expect(res).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [oldId] });
+          expect(await rowIds(pid)).toEqual([res.document.id]);
+        });
+
+        it('a timeout and the list cannot be read: the new version stays', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          agent.deleteDocument.mockRejectedValueOnce(
+            new ProjectsAgentUnavailableError('unreachable'),
+          );
+          agent.listDocuments.mockRejectedValueOnce(
+            new ProjectsAgentUnavailableError('unreachable'),
+          );
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+
+          expect(res).toMatchObject({ outcome: 'added', notReplacedDocumentIds: [oldId] });
+          expect(await rowIds(pid)).toEqual([oldId, res.document.id].sort());
+          expect(held.has(res.document.id)).toBe(true);
+          expect(logged()).toContain('whether a replaced document is gone is unknown');
+        });
+
+        it('a refusal of the agent: the old version stayed, no list, the new one goes', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentHttpError(409, 'busy'));
+
+          expect(
+            await errorOf(svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace')),
+          ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
+          expect(agent.listDocuments).not.toHaveBeenCalled();
+          expect(await rowIds(pid)).toEqual([oldId]);
+          expect([...held.keys()]).toEqual([oldId]);
+        });
+
+        it('a database error after the agent deleted the old version: replaced, row logged', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          const purge = jest
+            .spyOn(threads, 'purgeProjectSnippets')
+            .mockRejectedValueOnce(new Error('synthetic database failure'))
+            .mockRejectedValueOnce(new Error('synthetic database failure'));
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+
+          // Retried once, then left: the old version is gone on the agent either way.
+          expect(purge).toHaveBeenCalledTimes(2);
+          expect(res).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [oldId] });
+          expect(held.has(oldId)).toBe(false);
+          expect(held.has(res.document.id)).toBe(true);
+          expect(await rowIds(pid)).toEqual([oldId, res.document.id].sort());
+          expect(logged()).toContain(
+            'a replaced document is gone from the agent but its row stayed',
+          );
+        });
+      });
+
       it('the new document goes from the gateway even when the agent cannot delete it', async () => {
         const svc = service({ maxDocumentsPerProject: 1 });
         const p = await svc.create('user-a', 'Docs');

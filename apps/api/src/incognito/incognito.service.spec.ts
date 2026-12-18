@@ -369,6 +369,18 @@ describe('IncognitoService', () => {
       expect(service.historySummary(id)).toBeUndefined();
       expect(logged.join('\n')).not.toMatch(/two\?|A2/);
     });
+
+    it('leaves the history out for a repeated question (#420)', async () => {
+      const service = make();
+      const { id } = await service.create('user-a');
+      service.recordTurn(id, 'What is the notice period of the contract?', 'Six months.');
+      expect(
+        service.historySummary(id, 'What is the notice period of the contract'),
+      ).toBeUndefined();
+      expect(service.historySummary(id, 'And who signs the notice?')).toContain(
+        'Previous answer: Six months.',
+      );
+    });
   });
 
   it('reports the capability with the configured limits', () => {

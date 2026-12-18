@@ -80,6 +80,11 @@ class FakePopen:
         self.waited += 1
         return 0
 
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+        self.waited += 1
+        self.returncode = 0
+        return b"", None
+
     def poll(self) -> int | None:
         return self.rc
 
@@ -108,7 +113,8 @@ def test_the_menu_starts_with_the_state_in_words_and_checks_autostart() -> None:
     assert (header.title, header.action, header.enabled) == ("Polder: stopped", None, False)
     assert entries[1] is None
     items = [e for e in entries[2:] if e is not None]
-    assert [e.action for e in items] == [a for a in tray.MENU if a is not None]
+    assert [e.action for e in items] == [a for a in tray.menu("darwin") if a is not None]
+    assert Action.USE_THIS_FOLDER not in [e.action for e in items], "Windows only"
     assert [e.title for e in items if e.checked] == ["Open at Login"]
     assert {e.action for e in items if e.enabled} == set(view.enabled)
     unchecked = tray.menu_entries(view, autostart_on=False, platform="darwin")
@@ -452,7 +458,6 @@ def test_a_successful_start_of_a_macos_bundle_shows_the_icon(
         pytest.param(["start", "--no-tray"], {}, id="no-tray"),
         pytest.param(["start"], {"bundle": False}, id="checkout"),
         pytest.param(["start"], {"platform": "linux"}, id="linux"),
-        pytest.param(["start"], {"platform": "win32"}, id="windows"),
         pytest.param(["start"], {"ready": cli.EXIT_FAILED, "exited": 1}, id="run-all-ended"),
         pytest.param(["start"], {"ready": cli.EXIT_NOT_RUNNING, "exited": 3}, id="port-taken"),
         pytest.param(["start"], {"gui": False}, id="no-desktop-session"),
@@ -768,7 +773,7 @@ def test_show_the_log_never_opens_a_symbolic_link(
 def test_the_doctor_report_is_owner_only_and_never_written_through_a_link(
     installation: Installation, tmp_path: Path
 ) -> None:
-    # S1: the report is a new or emptied file of mode 0600; a link in its place is refused.
+    # S1: the report is a new file of mode 0600; a link in its place is refused.
     opened: list[Path] = []
     actions = tray.TrayActions(installation, popen=FakePopen(), open_file=opened.append)
 
@@ -786,17 +791,18 @@ def test_the_doctor_report_is_owner_only_and_never_written_through_a_link(
 
 
 def test_a_doctor_that_hangs_is_killed_and_reaped(installation: Installation) -> None:
-    # C6: after kill, wait, so no zombie stays behind.
+    # C6: after kill, collect what is left (and so wait), so no zombie stays behind.
     class Hanging(FakePopen):
         def __init__(self) -> None:
             super().__init__()
             self.events: list[str] = []
 
-        def wait(self, timeout: float | None = None) -> int:
-            self.events.append(f"wait({timeout})")
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+            self.events.append(f"communicate({timeout})")
             if timeout is not None:
                 raise subprocess.TimeoutExpired(["doctor"], timeout)
-            return -9
+            self.returncode = -9
+            return b"", None
 
         def kill(self) -> None:
             self.events.append("kill")
@@ -804,7 +810,11 @@ def test_a_doctor_that_hangs_is_killed_and_reaped(installation: Installation) ->
     popen = Hanging()
     tray.TrayActions(installation, popen=popen, open_file=lambda _p: None).doctor()
 
-    assert popen.events == [f"wait({tray.DOCTOR_TIMEOUT_S})", "kill", "wait(None)"]
+    assert popen.events == [
+        f"communicate({tray.DOCTOR_TIMEOUT_S})",
+        "kill",
+        "communicate(None)",
+    ]
 
 
 def test_without_macos_there_is_nothing_to_check_for_a_desktop_session(
@@ -875,7 +885,7 @@ def test_a_failed_poll_keeps_open_at_login_and_the_other_status_free_items(
     icon.poll_once()
 
     assert icon.view.enabled == frozenset(
-        {Action.LOGS, Action.DOCTOR, Action.AUTOSTART, Action.QUIT}
+        {Action.LOGS, Action.DOCTOR, Action.DIAGNOSTICS, Action.AUTOSTART, Action.QUIT}
     )
 
 

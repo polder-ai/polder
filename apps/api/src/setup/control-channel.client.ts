@@ -119,13 +119,17 @@ export class ControlChannelUntrustedError extends Error {
   override name = 'ControlChannelUntrustedError';
 }
 
-/** The channel answered with an error status; `message` is its `error` text, capped. */
+/**
+ * The channel answered with an error status; `channelMessage` is its `error` text, capped, and
+ * `channelBody` its whole answer (the `code` and `params` of a refusal, #261).
+ */
 export class ControlChannelHttpError extends Error {
   override name = 'ControlChannelHttpError';
 
   constructor(
     readonly status: number,
     readonly channelMessage: string,
+    readonly channelBody: Record<string, unknown> = {},
   ) {
     super(`control channel answered HTTP ${status}`);
   }
@@ -204,7 +208,7 @@ export class ControlChannelClient {
   ): Promise<Record<string, unknown>> {
     const answer = await this.request(method, path, body);
     if (answer.status < 200 || answer.status >= 300) {
-      throw new ControlChannelHttpError(answer.status, errorText(answer.body));
+      throw new ControlChannelHttpError(answer.status, errorText(answer.body), answer.body);
     }
     return answer.body;
   }

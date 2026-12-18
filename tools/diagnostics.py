@@ -22,19 +22,24 @@ strings. Settings appear only from a small allowlist (profile id, ports, enabled
 log line that may carry a question, an answer or document text is withheld. Read the output once
 before you post it.
 
+The redaction rules are those of ``polder_sdk.redact``, which ``tools/run-all.py`` and the status
+icon's reports use too.
+
 Configuration lives in ``tools/diagnostics.yaml``. PyYAML is needed for ``tools/run-all.yaml`` and
 ``tools/models.yaml``: run the tool with ``uv run`` (a missing PyYAML is reported, not fatal).
-Otherwise it uses only the standard library; ``polder_sdk.hardware`` and ``polder_sdk.paths`` are
-loaded by file path, like ``tools/setup.py`` does.
+Otherwise it uses only the standard library; in a checkout ``polder_sdk.hardware`` and
+``polder_sdk.paths`` are loaded by file path, like ``tools/setup.py`` does, and in a bundle (no SDK
+sources) from the installed SDK. A bundle has no ``uv``: there the ``polder diagnostics`` command
+(``Polder.cmd diagnostics``, ``./Polder.command diagnostics``) loads this file and runs it, and the
+status icon's "Collect diagnostics" item does the same without a terminal.
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
-import getpass
 import hashlib
 import http.client
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -76,174 +81,26 @@ MAX_HEALTH_BODY = 16 * 1024
 HASH_CHUNK = 8 * 1024 * 1024
 #: ``git`` is asked for a short hash: a full one is a 40-character run the redactor would mask.
 GIT_SHORT = 12
+#: The distribution whose version is Polder's, when the SDK sources are not there (a bundle).
+SDK_DISTRIBUTION = "polder-sdk"
 
-PLACEHOLDER_WITHHELD = "<line withheld: may contain a question, an answer, or document text>"
+# polder_sdk is installed in the workspace and in a bundle; a checkout without a synced
+# environment finds it in its sources. `polder_sdk.redact` is standard library only.
+if importlib.util.find_spec("polder_sdk") is None and SDK_SRC.is_dir():
+    sys.path.append(str(SDK_SRC.parent))
+
+from polder_sdk.redact import (  # noqa: E402 - importable only from here; re-exported for run-all
+    PLACEHOLDER_WITHHELD as PLACEHOLDER_WITHHELD,
+)
+from polder_sdk.redact import REPORT_HEADER as REPORT_HEADER  # noqa: E402
+from polder_sdk.redact import Redactor as Redactor  # noqa: E402
+from polder_sdk.redact import current_user_names as current_user_names  # noqa: E402
+from polder_sdk.redact import make_redactor as make_redactor  # noqa: E402
+from polder_sdk.redact import withhold_or_redact as withhold_or_redact  # noqa: E402
 
 
 class DiagnosticsError(Exception):
     """A configuration file is missing or invalid."""
-
-
-# ---------------------------------------------------------------------------
-# Redaction
-# ---------------------------------------------------------------------------
-
-_URL_USERINFO = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@\"'<>]+@")
-_URL_QUERY = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^\s?#\"'<>]*)[?#][^\s\"'<>]*")
-# An access-log request line has no scheme: `"GET /ask?q=text HTTP/1.1"`.
-_REQUEST_LINE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(\s+/[^\s?#]*)[?#]\S*")
-_SECRET_KEY = (
-    r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|api[_-]?key|apikey|secret|"
-    r"client[_-]?secret|password|passwd|pwd|authorization|credential|private[_-]?key|"
-    r"session[_-]?id|cookie)"
-)
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)(?<![A-Za-z0-9])([\"']?)(" + _SECRET_KEY + r")([\"']?)(\s*[=:]\s*)"
-    r"((?:(?:Bearer|Basic)\s+)?(?:\"[^\"]*\"|'[^']*'|[^\s,;&\"'}\]]+))"
-)
-_BEARER = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
-_BASIC = re.compile(r"\b(Basic)\s+[A-Za-z0-9+/=]{8,}")
-_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
-_KEY_PREFIX = re.compile(
-    r"\b(?:sk|pk|rk|ghp|gho|ghs|ghu|github_pat|xox[a-z]|AKIA|glpat)[-_A-Za-z0-9]{12,}"
-)
-# 32 or more base64url or hex characters in a row: a token, a key, a digest.
-_LONG_RUN = re.compile(r"(?<![A-Za-z0-9_+\-])[A-Za-z0-9_+\-]{32,}(?![A-Za-z0-9_+\-])")
-# A dot and a TLD that starts with a letter keep `python@3.14` and `pkg@1.0.0-alpha` intact.
-_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]")
-# A user, group, or machine SID names an account and its domain or computer:
-# S-1-5-21-<a>-<b>-<c>[-<rid>], and S-1-12-1-… for Microsoft Entra accounts. Well-known SIDs
-# (S-1-5-18, S-1-5-32-544, S-1-3-4) are the same everywhere and stay.
-_ACCOUNT_SID = re.compile(r"(?i)(?<![A-Za-z0-9_-])S-1-(?:5-21|12-1)(?:-\d{1,10}){3,4}(?![0-9-])")
-_WINDOWS_USER_DIR = re.compile(r"(?i)([A-Za-z]:[\\/]{1,2}Users[\\/]{1,2})[^\\/\s\"'<>:*?|]+")
-_POSIX_USER_DIR = re.compile(r"(?<![\w.])(/(?:Users|home))/[^/\s\"'<>:]+")
-# A log line with one of these field names may hold what a person typed or a document said.
-_CONTENT_FIELD = re.compile(
-    r"(?i)(?<![A-Za-z0-9])[\"']?(question|answer|query|prompt|messages?|content|text|snippet|"
-    r"passage|excerpt|completion|document|body|input_value|input|detail)[\"']?\s*[=:]"
-)
-#: A user name shorter than this is not replaced as a word (it would garble ordinary text);
-#: the home directory is replaced whatever the length.
-MIN_USER_NAME_WORD = 3
-
-
-def _path_variants(path: str) -> list[str]:
-    """The ways one path can appear in a log: as given, with forward slashes, JSON-escaped."""
-    variants = [path]
-    if "\\" in path:
-        variants.append(path.replace("\\", "/"))
-        variants.append(path.replace("\\", "\\\\"))
-    return variants
-
-
-def _path_pattern(path: str) -> re.Pattern[str] | None:
-    text = path.rstrip("\\/")
-    if not text or text in ("/", "~"):
-        return None
-    alternatives = sorted({re.escape(v) for v in _path_variants(text)}, key=len, reverse=True)
-    return re.compile("(?i)(?:" + "|".join(alternatives) + r")(?=$|[\\/\s\"'<>:,;)\]}])")
-
-
-class Redactor:
-    """Masks what must not leave the machine; built for one report and applied to all of it."""
-
-    def __init__(
-        self,
-        *,
-        home: str | None = None,
-        user_names: Sequence[str] = (),
-        repo_root: str | None = None,
-        data_dir: str | None = None,
-    ) -> None:
-        self._replacements: list[tuple[re.Pattern[str], str]] = []
-        # Most specific first: the checkout and the data directory usually sit under the home.
-        for path, replacement in ((repo_root, "<repo>"), (data_dir, "<data>"), (home, "~")):
-            pattern = _path_pattern(path) if path else None
-            if pattern is not None:
-                self._replacements.append((pattern, replacement))
-        names = {name for name in user_names if name and len(name) >= MIN_USER_NAME_WORD}
-        self._user_pattern = (
-            re.compile(
-                r"(?i)(?<![A-Za-z0-9])(?:"
-                + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-                + r")(?![A-Za-z0-9])"
-            )
-            if names
-            else None
-        )
-
-    def redact(self, text: str) -> str:
-        """Return ``text`` with paths, the user name, SIDs, URL queries, and secrets masked."""
-        text = _URL_USERINFO.sub(r"\1", text)
-        text = _URL_QUERY.sub(r"\1", text)
-        text = _REQUEST_LINE.sub(r"\1\2", text)
-        for pattern, replacement in self._replacements:
-            text = pattern.sub(replacement, text)
-        text = _WINDOWS_USER_DIR.sub(r"\1<user>", text)
-        text = _POSIX_USER_DIR.sub(r"\1/<user>", text)
-        if self._user_pattern is not None:
-            text = self._user_pattern.sub("<user>", text)
-        text = _ACCOUNT_SID.sub("<sid>", text)
-        text = _SECRET_ASSIGNMENT.sub(r"\1\2\3\4<redacted>", text)
-        text = _BEARER.sub(r"\1 <redacted>", text)
-        text = _BASIC.sub(r"\1 <redacted>", text)
-        text = _JWT.sub("<redacted>", text)
-        text = _KEY_PREFIX.sub("<redacted>", text)
-        text = _EMAIL.sub("<email>", text)
-        return _LONG_RUN.sub("<redacted>", text)
-
-    def redact_value(self, value: Any) -> Any:
-        """Redact every string in a JSON-like structure (keys of mappings included)."""
-        if isinstance(value, str):
-            return self.redact(value)
-        if isinstance(value, Mapping):
-            return {self.redact(str(key)): self.redact_value(item) for key, item in value.items()}
-        if isinstance(value, list | tuple):
-            return [self.redact_value(item) for item in value]
-        return value
-
-
-def current_user_names(env: Mapping[str, str], home: Path | None) -> list[str]:
-    """The account's name as the OS, the environment, and the home folder name it."""
-    names: list[str] = []
-    for key in ("USER", "USERNAME", "LOGNAME"):
-        names.append(env.get(key, "").strip())
-    if home is not None:
-        names.append(home.name)
-    with contextlib.suppress(Exception):  # no account name available (container, odd platform)
-        names.append(getpass.getuser())
-    seen: dict[str, None] = {}
-    for name in names:
-        if name:
-            seen.setdefault(name)
-    return list(seen)
-
-
-def make_redactor(
-    env: Mapping[str, str], root: Path, data_dir: Path | None, home: Path | None = None
-) -> Redactor:
-    """A redactor for this machine: its home folder, account names, checkout, and data folder."""
-    if home is None:
-        try:
-            home = Path.home()
-        except RuntimeError:
-            home = None
-    return Redactor(
-        home=str(home) if home is not None else None,
-        user_names=current_user_names(env, home),
-        repo_root=str(root),
-        data_dir=str(data_dir) if data_dir is not None else None,
-    )
-
-
-def withhold_or_redact(line: str, redactor: Redactor, max_chars: int) -> str:
-    """One log line, safe to show: withheld when it names a content field, else redacted."""
-    if _CONTENT_FIELD.search(line):
-        return PLACEHOLDER_WITHHELD
-    text = redactor.redact(line.rstrip("\r\n"))
-    if len(text) > max_chars:
-        return f"{text[:max_chars]}...[{len(text) - max_chars} more characters]"
-    return text
 
 
 # ---------------------------------------------------------------------------
@@ -331,9 +188,20 @@ def load_module_by_path(name: str, path: Path) -> ModuleType:
     return module
 
 
+def load_sdk_module(name: str) -> ModuleType:
+    """``polder_sdk.<name>``: from the SDK sources of a checkout by file path, else installed.
+
+    A bundle ships the SDK installed into its Python, without ``packages/``.
+    """
+    source = SDK_SRC / f"{name}.py"
+    if source.is_file():
+        return load_module_by_path(f"polder_{name}_for_diagnostics", source)
+    return importlib.import_module(f"polder_sdk.{name}")
+
+
 def detect_hardware() -> dict[str, Any]:
     """The ``polder_sdk.hardware`` report as a dictionary (probes that fail are in ``errors``)."""
-    module = load_module_by_path("polder_hardware_for_diagnostics", SDK_SRC / "hardware.py")
+    module = load_sdk_module("hardware")
     report: dict[str, Any] = module.detect_hardware().to_dict()
     return report
 
@@ -355,7 +223,8 @@ class Probes:
     run: Runner = run_command
     http_get: HttpGet = http_get_loopback
     tool_commands: Callable[[], dict[str, list[str] | None]] = resolve_tool_commands
-    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # Local time with its offset, as the log lines are in local time (finding 33).
+    now: Callable[[], datetime] = lambda: datetime.now(UTC).astimezone()
 
 
 @dataclass
@@ -459,13 +328,27 @@ def _mapping(value: Any) -> dict[str, Any]:
 
 
 def sdk_version(pyproject: Path = SDK_PYPROJECT) -> str | None:
-    """The version in ``packages/sdk/pyproject.toml``: the version of Polder."""
+    """The version in ``packages/sdk/pyproject.toml``: the version of Polder.
+
+    Without that file (a bundle ships no ``packages/``), the version of the installed SDK.
+    """
     try:
         data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
-        return None
+        try:
+            return importlib.metadata.version(SDK_DISTRIBUTION)
+        except importlib.metadata.PackageNotFoundError:
+            return None
     version = _mapping(data.get("project")).get("version")
     return version if isinstance(version, str) else None
+
+
+def bundle_release(root: Path) -> str | None:
+    """The release a bundle names in its ``bundle.json``; None in a checkout or a damaged bundle."""
+    detection = load_sdk_module("bundle").detect_bundle(root)
+    found = detection.bundle
+    release = found.release if found is not None else None
+    return release if isinstance(release, str) and release else None
 
 
 def git_facts(ctx: Context) -> dict[str, Any]:
@@ -876,6 +759,16 @@ def service_facts(ctx: Context, run_all: Mapping[str, Any]) -> list[dict[str, An
             fact["url"] = f"http://{LOOPBACK}:{fact['port']}{path}"
             result = ctx.probes.http_get(fact["port"], path, timeout)
             fact.update(_health_state(result, health["reported_keys"]))
+            optional = spec.get("optional")
+            if fact["state"] == "unreachable" and (
+                optional is True or (isinstance(optional, str) and optional.strip())
+            ):
+                # An optional service (Ollama) that does not answer is often just not started:
+                # run-all starts it only when the configuration needs it. This report does not
+                # check whether something needs it (`polder doctor` does), so it says "not
+                # running" and what the service is for, not that it is broken (finding 33).
+                fact["state"] = "not_running"
+                fact["optional"] = optional if isinstance(optional, str) else True
         results.append(fact)
     return results
 
@@ -1008,9 +901,14 @@ def collect_report(ctx: Context) -> dict[str, Any]:
     redactor = make_redactor(ctx.env, ctx.root, data_dir, ctx.home)
 
     report: dict[str, Any] = {
+        # First, so it is the first line a user sees in the report.
+        "read_before_sharing": REPORT_HEADER,
         "diagnostics_version": REPORT_VERSION,
         "generated_at": ctx.probes.now().isoformat(timespec="seconds"),
-        "polder": {"version": sdk_version(ctx.root / "packages" / "sdk" / "pyproject.toml")}
+        "polder": {
+            "version": sdk_version(ctx.root / "packages" / "sdk" / "pyproject.toml"),
+            "release": guard("bundle", lambda: bundle_release(ctx.root), None),
+        }
         | guard("git", lambda: git_facts(ctx), {}),
         "system": system_facts(hardware),
         "hardware": hardware,
@@ -1076,7 +974,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Run the tool. ``env`` replaces ``os.environ``: ``polder diagnostics`` passes the
+    environment the launcher runs this installation with (a bundle's data directory)."""
     args = build_parser().parse_args(argv)
     if args.lines is not None and args.lines < 0:
         print("[diagnostics] ERROR: --lines must be 0 or more", file=sys.stderr)
@@ -1087,14 +987,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"[diagnostics] ERROR: {exc}", file=sys.stderr)
         return 2
     try:
-        paths: ModuleType | None = load_module_by_path(
-            "polder_paths_for_diagnostics", SDK_SRC / "paths.py"
-        )
+        paths: ModuleType | None = load_sdk_module("paths")
     except ImportError:
         paths = None
     ctx = Context(
         root=REPO_ROOT,
-        env=os.environ,
+        env=os.environ if env is None else env,
         config=config,
         probes=Probes(),
         paths=paths,

@@ -2,14 +2,20 @@ import { describe, expect, it } from 'vitest';
 
 import {
   APP_SETTING_KEYS,
+  AGENT_CAPABILITIES,
+  AGENT_ID_MAX_LENGTH,
   AGENT_ID_PATTERN,
   ASK_MODES,
   CALCULATION_OPERATIONS,
   CALCULATION_NOTES,
+  CALCULATION_UNIT_KINDS,
   CALCULATION_REFUSALS,
   CALCULATION_ROW_STATUSES,
   STREAM_ERROR_CODES,
   AGENT_SOURCES,
+  AGENT_PHASE_STEPS,
+  BUILTIN_AGENT_IDS,
+  RESERVED_SOURCE_IDS,
   API_ERROR_CODES,
   DOCUMENT_TOOL_FIELD_KINDS,
   MAX_SNIPPET_ID_LENGTH,
@@ -30,6 +36,7 @@ import {
   UPLOAD_STATUSES,
   isAskMode,
   isCalculationNote,
+  isCalculationUnitKind,
   isCalculationOperation,
   isCalculationRefusal,
   isCalculationRowStatus,
@@ -39,9 +46,15 @@ import {
   isProjectDocumentStatus,
   isProjectDocumentNameConflictBody,
   isProjectNameConflictChoice,
-  isSearchHit,
+  isAgentDocument,
+  isAgentId,
+  isAgentTimestamp,
+  isAgentHealth,
+  isAgentSearchHit,
   isSnippetId,
   isUploadStatus,
+  type AgentInfo,
+  type AgentSource,
   type AskMeta,
   type AskRequest,
   type CalculationSummary,
@@ -56,41 +69,231 @@ import {
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
-  type SearchHit,
+  type AgentDocument,
+  type AgentCapability,
+  type AgentHealth,
+  type AgentSearchHit,
+  type AgentSearchResponse,
   type Snippet,
   type StreamPhase,
 } from './index.js';
 
-const hit: SearchHit = {
-  n: 1,
-  docId: 'doc-42',
-  shard: 'handbook',
+const agentDocument: AgentDocument = {
+  id: 'handbook/onboarding.md',
   title: 'Onboarding checklist',
-  url: 'https://wiki.example.test/pages/42',
-  score: 0.82,
-  snippet: 'Every new hire receives…',
+  source_url: 'https://wiki.example.test/pages/42',
+  path: 'Handbook / Onboarding checklist',
+  author: 'alice',
+  created_at: '2026-03-01T09:30:00Z',
+  modified_at: '2026-03-02T10:00:00.250+01:00',
+  access: { users: ['alice'], groups: ['staff'] },
 };
 
-describe('isSearchHit', () => {
-  it('accepts a complete hit', () => {
-    expect(isSearchHit(hit)).toBe(true);
+describe('isAgentDocument', () => {
+  it('accepts a complete document', () => {
+    expect(isAgentDocument(agentDocument)).toBe(true);
   });
 
-  it('accepts a hit without optional fields', () => {
-    const { url: _url, ...withoutUrl } = hit;
-    expect(isSearchHit(withoutUrl)).toBe(true);
+  it('accepts null for every field the source may not record', () => {
+    expect(
+      isAgentDocument({
+        id: 'PROJ-12',
+        title: 'Login fails',
+        source_url: null,
+        path: null,
+        author: null,
+        created_at: null,
+        modified_at: null,
+        access: null,
+      }),
+    ).toBe(true);
+  });
+
+  it('accepts empty access lists (nobody may see it) and keys from a later minor version', () => {
+    expect(isAgentDocument({ ...agentDocument, access: { users: [], groups: [] } })).toBe(true);
+    expect(isAgentDocument({ ...agentDocument, language: 'nl' })).toBe(true);
+  });
+
+  it.each(['source_url', 'path', 'author', 'created_at', 'modified_at', 'access'])(
+    'rejects a document without %s',
+    (key) => {
+      const copy: Record<string, unknown> = { ...agentDocument };
+      delete copy[key];
+      expect(isAgentDocument(copy)).toBe(false);
+    },
+  );
+
+  it.each([
+    ['null', null],
+    ['an empty id', { ...agentDocument, id: '' }],
+    ['a numeric title', { ...agentDocument, title: 7 }],
+    ['an author list', { ...agentDocument, author: ['alice'] }],
+    ['a date without a time', { ...agentDocument, modified_at: '2026-03-02' }],
+    ['a time without an offset', { ...agentDocument, created_at: '2026-03-01T09:30:00' }],
+    ['access as a string', { ...agentDocument, access: 'staff' }],
+    ['access without groups', { ...agentDocument, access: { users: ['alice'] } }],
+    ['an empty group name', { ...agentDocument, access: { users: [], groups: [''] } }],
+  ])('rejects %s', (_label, value) => {
+    expect(isAgentDocument(value)).toBe(false);
+  });
+});
+
+const mediaId = 'a'.repeat(32) + '0123456789abcdef'.repeat(2);
+
+const agentHit: AgentSearchHit = {
+  n: 1,
+  score: 0.82,
+  text: 'Every new hire receives a laptop.',
+  chunk_index: 0,
+  shard: 'handbook',
+  document: agentDocument,
+  images: [
+    {
+      media_id: mediaId,
+      file_name: 'laptop.png',
+      mime: 'image/png',
+      caption: null,
+      width: 640,
+      height: 480,
+      source_url: 'https://wiki.example.test/media/1',
+    },
+  ],
+  extra: { space_key: 'HB', page_id: 42, archived: false, status: null },
+};
+
+describe('isAgentSearchHit', () => {
+  it('accepts a complete hit', () => {
+    expect(isAgentSearchHit(agentHit)).toBe(true);
+  });
+
+  it('accepts empty images and extra, a negative score, and an image with only media_id', () => {
+    expect(isAgentSearchHit({ ...agentHit, images: [], extra: {} })).toBe(true);
+    expect(isAgentSearchHit({ ...agentHit, score: -3.5 })).toBe(true);
+    expect(isAgentSearchHit({ ...agentHit, images: [{ media_id: mediaId }] })).toBe(true);
+  });
+
+  it('accepts keys from a later minor version', () => {
+    expect(isAgentSearchHit({ ...agentHit, language: 'nl' })).toBe(true);
+    expect(isAgentSearchHit({ ...agentHit, images: [{ media_id: mediaId, alt: 'x' }] })).toBe(true);
+  });
+
+  it('types a search response', () => {
+    const response: AgentSearchResponse = { hits: [agentHit] };
+    expect(response.hits.every(isAgentSearchHit)).toBe(true);
+  });
+
+  it.each(['n', 'score', 'text', 'chunk_index', 'shard', 'document', 'images', 'extra'])(
+    'rejects a hit without %s',
+    (key) => {
+      const copy: Record<string, unknown> = { ...agentHit };
+      delete copy[key];
+      expect(isAgentSearchHit(copy)).toBe(false);
+    },
+  );
+
+  it.each([
+    ['null', null],
+    ['an array', [agentHit]],
+    ['a zero rank', { ...agentHit, n: 0 }],
+    ['a fractional rank', { ...agentHit, n: 1.5 }],
+    ['a string rank', { ...agentHit, n: '1' }],
+    ['a NaN score', { ...agentHit, score: Number.NaN }],
+    ['an infinite score', { ...agentHit, score: Number.POSITIVE_INFINITY }],
+    ['a string score', { ...agentHit, score: '0.8' }],
+    ['a numeric text', { ...agentHit, text: 7 }],
+    ['a negative chunk index', { ...agentHit, chunk_index: -1 }],
+    ['a fractional chunk index', { ...agentHit, chunk_index: 0.5 }],
+    ['a numeric shard', { ...agentHit, shard: 3 }],
+    ['an invalid document', { ...agentHit, document: { ...agentDocument, id: '' } }],
+    ['images as an object', { ...agentHit, images: { media_id: mediaId } }],
+    ['an image without media_id', { ...agentHit, images: [{ file_name: 'a.png' }] }],
+    ['an uppercase media_id', { ...agentHit, images: [{ media_id: mediaId.toUpperCase() }] }],
+    ['a short media_id', { ...agentHit, images: [{ media_id: mediaId.slice(1) }] }],
+    ['a media_id with a newline', { ...agentHit, images: [{ media_id: `${mediaId}\n` }] }],
+    ['a zero image width', { ...agentHit, images: [{ media_id: mediaId, width: 0 }] }],
+    ['a numeric image caption', { ...agentHit, images: [{ media_id: mediaId, caption: 1 }] }],
+    ['extra as an array', { ...agentHit, extra: [] }],
+    ['extra as null', { ...agentHit, extra: null }],
+    ['a nested extra value', { ...agentHit, extra: { labels: ['a'] } }],
+    ['an infinite extra value', { ...agentHit, extra: { weight: Number.POSITIVE_INFINITY } }],
+  ])('rejects %s', (_label, value) => {
+    expect(isAgentSearchHit(value)).toBe(false);
+  });
+});
+
+const agentHealth: AgentHealth = {
+  status: 'ok',
+  agent: 'filesystem',
+  version: '0.1.0',
+  contract: '1.0',
+  shards: ['finance', 'hr'],
+};
+
+describe('isAgentHealth', () => {
+  it('accepts a complete body, one without shards, and keys from a later minor version', () => {
+    expect(isAgentHealth(agentHealth)).toBe(true);
+    const { shards: _shards, ...withoutShards } = agentHealth;
+    expect(isAgentHealth(withoutShards)).toBe(true);
+    expect(isAgentHealth({ ...agentHealth, uptime_s: 12 })).toBe(true);
+  });
+
+  it.each(['status', 'agent', 'version', 'contract'])('rejects a body without %s', (key) => {
+    const copy: Record<string, unknown> = { ...agentHealth };
+    delete copy[key];
+    expect(isAgentHealth(copy)).toBe(false);
   });
 
   it.each([
     ['null', null],
-    ['an array', [hit]],
-    ['a zero rank', { ...hit, n: 0 }],
-    ['a fractional rank', { ...hit, n: 1.5 }],
-    ['a score above 1', { ...hit, score: 1.2 }],
-    ['a numeric url', { ...hit, url: 42 }],
-    ['a missing title', { ...hit, title: undefined }],
+    ['a status other than ok', { ...agentHealth, status: 'degraded' }],
+    ['an agent id with uppercase', { ...agentHealth, agent: 'FileSystem' }],
+    ['a numeric version', { ...agentHealth, version: 1 }],
+    ['a contract without a minor', { ...agentHealth, contract: '1' }],
+    ['a three-part contract', { ...agentHealth, contract: '1.0.0' }],
+    ['shards as null', { ...agentHealth, shards: null }],
+    ['a numeric shard', { ...agentHealth, shards: ['hr', 2] }],
   ])('rejects %s', (_label, value) => {
-    expect(isSearchHit(value)).toBe(false);
+    expect(isAgentHealth(value)).toBe(false);
+  });
+});
+
+describe('AGENT_CAPABILITIES', () => {
+  it('lists the nine capabilities of ADR 0025, without duplicates', () => {
+    const expected: AgentCapability[] = [
+      'search',
+      'ask',
+      'ingest',
+      'media',
+      'index-status',
+      'admin',
+      'projects',
+      'uploads',
+      'ephemeral',
+    ];
+    expect([...AGENT_CAPABILITIES].sort()).toEqual([...expected].sort());
+    expect(new Set(AGENT_CAPABILITIES).size).toBe(AGENT_CAPABILITIES.length);
+  });
+});
+
+describe('isAgentTimestamp', () => {
+  it.each([
+    '2026-03-01T09:30:00Z',
+    '2026-03-01T09:30:00.123456+00:00',
+    '2024-02-29T23:59:59-05:30',
+  ])('accepts %s', (value) => {
+    expect(isAgentTimestamp(value)).toBe(true);
+  });
+
+  it.each([
+    '2026-02-30T09:30:00Z',
+    '2025-02-29T09:30:00Z',
+    '2026-13-01T09:30:00Z',
+    '2026-03-01T24:00:00Z',
+    '2026-03-01 09:30:00Z',
+    '2026-03-01t09:30:00z',
+    '2026-03-01T09:30:00+24:00',
+  ])('rejects %s', (value) => {
+    expect(isAgentTimestamp(value)).toBe(false);
   });
 });
 
@@ -105,6 +308,89 @@ describe('AGENT_ID_PATTERN', () => {
 
   it.each(['', 'Wiki', '2wiki', '-wiki', 'wiki_space', 'wiki space'])('rejects %j', (id) => {
     expect(AGENT_ID_PATTERN.test(id)).toBe(false);
+  });
+});
+
+describe('agent ids from the registry (ADR 0025 step 4b)', () => {
+  it('lists the built-in agents in display order and keeps AGENT_SOURCES as an alias', () => {
+    expect([...BUILTIN_AGENT_IDS]).toEqual(['confluence', 'jira', 'filesystem']);
+    expect(AGENT_SOURCES).toBe(BUILTIN_AGENT_IDS);
+  });
+
+  it('accepts any agent id as an AgentSource, not only the built-in ones', () => {
+    const source: AgentSource = 'wiki';
+    expect(isAgentId(source)).toBe(true);
+  });
+
+  it.each([...BUILTIN_AGENT_IDS, 'wiki', 'issues-2', 'a'])('isAgentId accepts %s', (id) => {
+    expect(isAgentId(id)).toBe(true);
+  });
+
+  it.each([...RESERVED_SOURCE_IDS])('isAgentId rejects the reserved id %s', (id) => {
+    expect(AGENT_ID_PATTERN.test(id)).toBe(true);
+    expect(isAgentId(id)).toBe(false);
+  });
+
+  it('isAgentId caps the length at AGENT_ID_MAX_LENGTH, below MAX_SNIPPET_ID_LENGTH', () => {
+    expect(isAgentId('a'.repeat(AGENT_ID_MAX_LENGTH))).toBe(true);
+    expect(isAgentId('a'.repeat(AGENT_ID_MAX_LENGTH + 1))).toBe(false);
+    expect(isSnippetId(`${'a'.repeat(AGENT_ID_MAX_LENGTH)}-9999-9999`)).toBe(true);
+  });
+
+  it('isAgentId rejects the Object.prototype name the pattern admits', () => {
+    expect(isAgentId('constructor')).toBe(false);
+  });
+
+  it.each(['', 'Wiki', '2wiki', 'wiki_space', 42, null, undefined])(
+    'isAgentId rejects %j',
+    (id) => {
+      expect(isAgentId(id)).toBe(false);
+    },
+  );
+
+  it('reserves the non-agent retrieval sources, their snippet prefixes and the error origins', () => {
+    expect([...RESERVED_SOURCE_IDS].sort()).toEqual([
+      'cnv',
+      'constructor',
+      'conversation',
+      'fatal',
+      'fusion',
+      'gateway',
+      'inc',
+      'incognito',
+      'manifests',
+      'prj',
+      'project',
+    ]);
+    for (const id of BUILTIN_AGENT_IDS) {
+      expect(RESERVED_SOURCE_IDS as readonly string[]).not.toContain(id);
+    }
+  });
+
+  it('streams the phases of any agent id', () => {
+    expect([...AGENT_PHASE_STEPS]).toEqual(['fetching', 'done', 'skipped']);
+    const phases: StreamPhase[] = [
+      'agent.wiki.fetching',
+      'agent.wiki.done',
+      'agent.wiki.skipped',
+      'agent.confluence.done',
+      'gateway.start',
+    ];
+    expect(phases).toHaveLength(5);
+    // @ts-expect-error: an agent phase ends in fetching, done or skipped.
+    const unknownStep: StreamPhase = 'agent.wiki.started';
+    expect(unknownStep).toBe('agent.wiki.started');
+  });
+
+  it('lists the enabled agents with their display names in the capabilities', () => {
+    const agents: AgentInfo[] = [
+      { id: 'confluence', displayName: 'Confluence wiki' },
+      { id: 'wiki', displayName: 'Team wiki' },
+    ];
+    const capabilities: CapabilitiesResponse = { agents };
+    expect(capabilities.agents?.map((a) => a.id)).toEqual(['confluence', 'wiki']);
+    const older: CapabilitiesResponse = {};
+    expect(older.agents).toBeUndefined();
   });
 });
 
@@ -391,11 +677,16 @@ describe('projects', () => {
       'upload_not_found',
       'upload_target_forbidden',
       'upload_target_unavailable',
+      'upload_target_network_share',
       'upload_changed',
       'upload_file_too_small',
     ]) {
       expect(codes).toContain(code);
     }
+  });
+
+  it('has an API error code for an upload refused by the memory budget (#386)', () => {
+    expect(API_ERROR_CODES as readonly string[]).toContain('upload_busy');
   });
 });
 
@@ -605,6 +896,9 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       mode: 'calculate',
     };
     expect(req.mode).toBe('calculate');
+    // The page language, for the calculation's texts and number notation.
+    const dutch: AskRequest = { ...req, language: 'nl' };
+    expect(dutch.language).toBe('nl');
   });
 
   it('lists the operations, row statuses and refusals, each with a guard', () => {
@@ -627,6 +921,7 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       'mixed_currency',
       'mixed_unit',
       'no_values',
+      'measure_missing',
       'period_unsupported',
       'too_many_documents',
       'change_order_unclear',
@@ -635,6 +930,11 @@ describe('calculations over a project (#319, ADR 0023)', () => {
     expect([...CALCULATION_NOTES]).toEqual(['change_order_unclear', 'change_needs_two_values']);
     for (const note of CALCULATION_NOTES) expect(isCalculationNote(note)).toBe(true);
     expect(isCalculationNote('currency_assumed')).toBe(false);
+    expect([...CALCULATION_UNIT_KINDS]).toEqual(['per', 'quantity']);
+    for (const kind of CALCULATION_UNIT_KINDS) expect(isCalculationUnitKind(kind)).toBe(true);
+    for (const value of ['PER', 'ratio', '', null, undefined]) {
+      expect(isCalculationUnitKind(value)).toBe(false);
+    }
     for (const op of CALCULATION_OPERATIONS) expect(isCalculationOperation(op)).toBe(true);
     for (const status of CALCULATION_ROW_STATUSES)
       expect(isCalculationRowStatus(status)).toBe(true);

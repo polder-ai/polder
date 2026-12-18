@@ -18,6 +18,10 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 import argparse
 import logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from polder_agent_filesystem.config import Settings
 
 logger = logging.getLogger("filesystem.run_pipeline")
 
@@ -67,11 +71,20 @@ def main(argv: list[str] | None = None) -> None:
 
     from polder_agent_filesystem.config import load_config
     from polder_agent_filesystem.logging_config import setup_logging
-    from polder_agent_filesystem.pipeline.scheduler import run_rebuild_subprocess
-    from polder_agent_filesystem.storage.database import Database
+    from polder_agent_filesystem.processor.isolation import children_end_first_on_sigterm
 
     settings = load_config(args.config)
     setup_logging(settings.logging)
+    # `polder stop` and a supervisor send SIGTERM, maybe to this process alone: the parse
+    # children end their LibreOffice runs, and the index rebuild ends, before this process does.
+    with children_end_first_on_sigterm():
+        _run(args, settings)
+
+
+def _run(args: argparse.Namespace, settings: "Settings") -> None:
+    """The pass (or rollback) ``main`` asked for, with its configuration loaded."""
+    from polder_agent_filesystem.pipeline.scheduler import run_rebuild_subprocess
+    from polder_agent_filesystem.storage.database import Database
 
     if args.rebuild_only:
         raise SystemExit(run_rebuild_subprocess(settings.source_path))
@@ -93,7 +106,7 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(run_rebuild_subprocess(settings.source_path))
         return
 
-    from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+    from polder_agent_filesystem.pipeline.orchestrator import INTERRUPTED, PipelineOrchestrator
     from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
     from polder_agent_filesystem.pipeline.scheduler import tracked_rebuild_args
 
@@ -119,8 +132,8 @@ def main(argv: list[str] | None = None) -> None:
 
         # A failed run must not exit 0: supervisors and schedulers can only see the
         # exit code, and a silent success there hides a broken ingest until someone
-        # reads the log by hand.
-        if result.status == "failed":
+        # reads the log by hand. Nor must an interrupted one: its files are not all done.
+        if result.status in ("failed", INTERRUPTED):
             raise SystemExit(1)
 
         if result.status == "done" and rebuild_follows and result.run_id is not None:

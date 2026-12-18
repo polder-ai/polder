@@ -14,6 +14,8 @@ import { translateText } from '../i18n/i18n-text.pipe';
 import {
   ACCESS_DENIALS,
   accessDeniedBody,
+  agentsOf,
+  sourceName,
   accessDeniedText,
   accessSummary,
   askBlockedText,
@@ -113,6 +115,36 @@ describe('access helpers', () => {
     expect(text(denied({ code: 'source_not_granted' }))).toBe(
       'Your role does not give access to this source. Ask an administrator for access.',
     );
+  });
+
+  it('names an agent beyond the built-in ones by its registry display name (ADR 0025)', () => {
+    const { text, t } = english();
+    const agents = [
+      { id: 'filesystem', displayName: 'File shares' },
+      { id: 'wiki', displayName: 'Team wiki' },
+    ];
+    const body: AccessDeniedBody = {
+      statusCode: 403,
+      code: 'source_not_granted',
+      message: '',
+      source: 'wiki',
+    };
+    expect(text(accessDeniedText(body, agents))).toBe(
+      'Your role does not give access to the source Team wiki. Ask an administrator for access.',
+    );
+    // Without the registry the id stands in; a built-in agent keeps the app's own name.
+    expect(sourceName('wiki')).toBe('wiki');
+    expect(sourceName('filesystem', agents)).toEqual({ key: 'common.sources.filesystem' });
+    expect(accessSummary(financeAccess({ sources: ['filesystem', 'wiki'] }), t, agents)).toContain(
+      'Files, Team wiki',
+    );
+  });
+
+  it('reads the agents of a capabilities response, dropping malformed entries', () => {
+    expect(agentsOf({})).toBeNull();
+    expect(
+      agentsOf({ agents: [{ id: 'wiki', displayName: 'Team wiki' }, { id: 'x' }, null] }),
+    ).toEqual([{ id: 'wiki', displayName: 'Team wiki' }]);
   });
 
   it('explains a composer without local chat', () => {

@@ -16,6 +16,22 @@ With no `polder.yaml`, the gateway reads `polder.example.yaml` from the project 
 warning) and starts on `http://127.0.0.1:3000` in anonymous single-user mode: no sign-in, one
 browser-chosen identity, loopback only.
 
+On Windows, set `POLDER_PYTHON` to Polder's own Python before you start the gateway with `dev` or
+`start` (`polder start` sets it through `tools/run-all.py`). The gateway starts no other program
+to create its data folders private to you and to write and check the admin token file:
+
+```powershell
+uv sync                                                  # once, in the repository root
+$env:POLDER_PYTHON = "$PWD\.venv\Scripts\python.exe"     # an absolute path with a drive letter
+pnpm --filter @polder-ai/api dev
+```
+
+Without it the gateway does not open the threads database in a folder it has to create (the
+boot stops with a `SECURITY:` error; set `persistence.allowUnlimitedDataFolder: true` to open it
+anyway in a folder with the permissions of the folder above), keeps the admin token in memory,
+and logs a `SECURITY:` warning that it cannot check an existing data folder. See
+[Where the token lives](../../docs/operations/settings.md#where-the-token-lives).
+
 ## Configuration
 
 The gateway reads the shared platform file with the same rules as the Python SDK:
@@ -101,10 +117,12 @@ can read the token is the admin, of these settings and of roles and permissions 
 
 - It lives in the file `admin-token` in `POLDER_DATA_DIR` when that is set, else next to the
   threads database (`threads.databasePath`, so `data/admin-token` by default; `data/` is
-  gitignored). The gateway creates it at the first start with mode 0600, on Windows with an
-  owner-only ACL (`icacls`, without a shell; a failure is a warning). It opens an existing file
-  with `O_NOFOLLOW` and refuses one owned by another user. `POLDER_ADMIN_TOKEN` replaces the
-  file: at least 32 characters, each a letter, a digit, `_` or `-`.
+  gitignored). The gateway creates it at the first start with mode 0600. On Windows, Polder's
+  own Python (`POLDER_PYTHON`, see [Quickstart](#quickstart)) writes it, owner-only from the
+  moment it exists, in a folder it creates private to you, and checks an existing one; without
+  that Python the token lives in memory for that run, with a `SECURITY:` warning. It opens an
+  existing file with `O_NOFOLLOW` and refuses one owned by another user. `POLDER_ADMIN_TOKEN`
+  replaces the file: at least 32 characters, each a letter, a digit, `_` or `-`.
 - The token never leaves the file: not in a URL, not in a log. On a loopback bind the gateway
   logs where it lives, once at startup: "admin token: _path_; run `python3 tools/admin-url.py`
   for a sign-in link" (in an installed Polder, whose root has `bundle.json`, the line says to
