@@ -3,8 +3,9 @@
 # and open it in your browser. Polder keeps running in the background after the window closes;
 # on macOS its status icon shows in the menu bar (`./Polder.command start --no-tray` starts it
 # without the icon). From a terminal in this folder: `./Polder.command stop`,
-# `./Polder.command status`, `./Polder.command doctor`, `./Polder.command tray` (show the icon
-# again; `tray --autostart on` opens it at login).
+# `./Polder.command status`, `./Polder.command doctor`, `./Polder.command diagnostics` (the
+# redacted report for a bug report), `./Polder.command tray` (show the icon again; `tray
+# --autostart on` opens it at login).
 # Runs the Python that comes with Polder; nothing is downloaded or installed from here.
 CDPATH='' cd -- "$(dirname -- "$0")" || exit 1
 POLDER_ROOT=$(pwd -P) || exit 1
@@ -38,15 +39,15 @@ has_control() {
 # Without a command (a double-click, or only options such as --no-browser): start.
 implied_start=
 case "${1:-}" in
-  start | stop | status | index | logs | doctor | tray) ;;
+  start | stop | status | index | logs | doctor | diagnostics | tray) ;;
   *) set -- start "$@"; implied_start=1 ;;
 esac
 
 # Keep the window open only after a failed implied start: a double-click window can close at
 # once, so the message would be lost. A command typed in a terminal (stop, status, index, logs,
-# doctor, tray, or an explicit start) returns at once with its exit code, as Polder.cmd does:
-# `status` also exits non-zero when Polder simply is not running, and a script that runs it must
-# not wait for Return (#214).
+# doctor, diagnostics, tray, or an explicit start) returns at once with its exit code, as
+# Polder.cmd does: `status` also exits non-zero when Polder simply is not running, and a script
+# that runs it must not wait for Return (#214).
 pause_after_failure() {
   [ -n "$implied_start" ] || return 0
   printf 'Press Return to close this window. '

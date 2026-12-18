@@ -29,6 +29,7 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
 
 SCRIPT = Path(__file__).resolve().parents[3] / "deploy" / "bundle" / "Polder.command"
+WINDOWS_SCRIPT = SCRIPT.with_name("Polder.cmd")
 SHELLS = [
     pytest.param(path, id=name)
     for name in ("sh", "dash", "bash")
@@ -801,7 +802,7 @@ def test_a_clean_folder_starts(tmp_path, shell):
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor", "tray"])
+@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor", "diagnostics", "tray"])
 def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell, command):
     # Each loads native modules of the Python, which macOS would refuse one dialog at a time.
     bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")
@@ -827,13 +828,18 @@ def _args_of(tmp_path: Path) -> str:
     [
         (("tray",), ["tray"]),
         (("tray", "--autostart", "on"), ["tray", "--autostart", "on"]),
+        (("diagnostics",), ["diagnostics"]),
+        (("diagnostics", "--markdown"), ["diagnostics", "--markdown"]),
         (("start", "--no-tray"), ["start", "--no-tray"]),
         (("--no-tray",), ["start", "--no-tray"]),
         ((), ["start"]),
     ],
 )
-def test_tray_reaches_the_launcher_as_a_command_of_its_own(tmp_path, shell, args, expected):
-    # Not `start tray`: that would start Polder and then fail on an unknown argument (#236).
+def test_tray_and_diagnostics_reach_the_launcher_as_commands_of_their_own(
+    tmp_path, shell, args, expected
+):
+    # Not `start tray`: that would start Polder and then fail on an unknown argument (#236); the
+    # same holds for `diagnostics` (#283).
     bundle = make_bundle(tmp_path, _args_of(tmp_path), bundle_json="clean")
 
     result = bundle.run(shell, *args)
@@ -842,6 +848,16 @@ def test_tray_reaches_the_launcher_as_a_command_of_its_own(tmp_path, shell, args
     passed = (tmp_path / "args").read_text(encoding="utf-8").splitlines()
     assert passed == ["-I", "-m", "polder_launcher.cli", *expected]
     assert PROMPT not in result.stdout
+
+
+def test_both_entries_pass_the_same_commands_through():
+    # Polder.cmd cannot run here; a command missing from its list would run as `start <command>`.
+    # `shortcut` makes a Start menu entry and exists on Windows only.
+    sh = re.search(r"^  ([a-z |]+)\) ;;$", SCRIPT.read_text(encoding="utf-8"), re.MULTILINE)
+    cmd = re.search(r"^for %%c in \(([a-z ]+)\) do", WINDOWS_SCRIPT.read_text("utf-8"), re.M)
+    assert sh is not None
+    assert cmd is not None
+    assert set(cmd.group(1).split()) - {"shortcut"} == set(sh.group(1).split(" | "))
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -973,7 +989,19 @@ def _run_without_input(bundle: Bundle, shell: str, *args: str) -> subprocess.Com
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("command", ["status", "stop", "index", "logs", "doctor", "start", "tray"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "status",
+        "stop",
+        "index",
+        "logs",
+        "doctor",
+        "diagnostics",
+        "start",
+        "tray",
+    ],
+)
 def test_a_command_from_a_terminal_returns_without_waiting(tmp_path, shell, command):
     bundle = make_bundle(tmp_path, "exit 3\n")
 
