@@ -252,7 +252,7 @@ def test_a_larger_context_brings_a_matching_fusion_budget(path):
 
 @pytest.mark.parametrize("path", PROFILE_FILES, ids=lambda p: p.stem)
 def test_a_profile_prompt_budget_and_answer_limit_fit_its_context(path):
-    """#447: fusion.context_budget_tokens plus fusion.max_tokens leave an eighth of the context free.
+    """#447: fusion.context_budget_tokens plus fusion.max_tokens leave an eighth of ctx free.
 
     The default leaves 1168 of 8192 tokens (14%) after a 6000-token prompt and a 1024-token
     answer. A profile that raises the answer's limit keeps at least an eighth of its context as
