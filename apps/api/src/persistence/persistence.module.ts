@@ -10,7 +10,7 @@
  */
 
 import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, win32 } from 'node:path';
 import { DynamicModule, Global, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, ObjectLiteral, Repository } from 'typeorm';
@@ -20,9 +20,9 @@ import {
   CREATOR_OWNER_SID,
   type RunProgram,
   SYSTEM_SID,
+  daclGrantsOthersOf,
   restrictToOwner,
   runWithoutShell,
-  windowsAcl,
   windowsUser,
 } from '../admin/admin-token';
 import type { PersistenceConfig, PolderConfig } from '../config/configuration';
@@ -189,7 +189,9 @@ export class PersistenceModule implements OnApplicationShutdown {
  *
  * A folder that already exists is never changed, only checked: a warning when others may read
  * it (POSIX: group or other bits; Windows: an allow entry for an account other than this user,
- * SYSTEM, Administrators or CREATOR OWNER, read with PowerShell), or when that cannot be read.
+ * SYSTEM, Administrators or CREATOR OWNER, read with `icacls /save`), or when that cannot be read.
+ * icacls always gets the absolute path (`win32.resolve`), never a relative one it would read
+ * against its own working directory or as an option.
  */
 export function ensurePrivateDataDir(
   dir: string,
@@ -209,16 +211,21 @@ export function ensurePrivateDataDir(
     return;
   }
   const user = windowsUser(env, run);
+  const absolute = win32.resolve(dir);
   if (created !== undefined) {
-    restrictToOwner(dir, '(OI)(CI)F', env, run, warn, user?.sid ?? null);
+    restrictToOwner(absolute, '(OI)(CI)F', env, run, warn, user?.sid ?? null);
     return;
   }
   // SYSTEM and Administrators can read every file anyway; CREATOR OWNER only names whoever
   // creates a file. The default per-user folder grants exactly those, so it gives no warning.
-  const acl = windowsAcl(dir, user, env, run, [SYSTEM_SID, ADMINISTRATORS_SID, CREATOR_OWNER_SID]);
-  if (acl === null) {
-    warn(`could not read the permissions of data folder ${dir} (whoami or PowerShell failed)`);
-  } else if (acl.grantsOthers) {
+  const grantsOthers = daclGrantsOthersOf(absolute, user, env, run, [
+    SYSTEM_SID,
+    ADMINISTRATORS_SID,
+    CREATOR_OWNER_SID,
+  ]);
+  if (grantsOthers === null) {
+    warn(`could not read the permissions of data folder ${dir} (whoami or icacls failed)`);
+  } else if (grantsOthers) {
     warn(
       `data folder ${dir} can be read by other accounts; limit it to your account ` +
         '(Properties > Security, or icacls)',
