@@ -607,7 +607,7 @@ def _service_health(
             )
         else:
             fix = (
-                f"Fix what the error names, then run `{stop}` and start Polder again; `{logs}` "
+                f"Correct what the error names, then run `{stop}` and start Polder again; `{logs}` "
                 f"shows everything {name} printed."
             )
         if error:

@@ -1106,5 +1106,8 @@ def test_a_checkout_gets_no_quarantine_advice_for_a_refused_library(installation
     )
 
     [check] = [c for c in checks if c.text.startswith("fusion ")]
-    assert check.fix.startswith("Fix what the error names, then run `uv run polder stop`")
+    assert check.fix.startswith("Correct what the error names, then run `uv run polder stop`")
     assert "quarantine" not in check.fix
+    rendered = "\n".join(doctor.render([check])[0])
+    assert "Fix: Fix" not in rendered
+    assert "Fix: Correct what the error names" in rendered
