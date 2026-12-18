@@ -68,6 +68,22 @@ class Preflight:
     def gateway_url(self) -> str:
         return str((self.report or {}).get("gateway_url") or "")
 
+    @property
+    def agents_skipped(self) -> dict[str, str]:
+        """Agent folder to why the gateway skips its manifest; ``{}`` from an older run-all.
+
+        Only string keys with a non-blank string reason are kept: the report is another
+        program's output.
+        """
+        raw = (self.report or {}).get("agents_skipped")
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            name: reason
+            for name, reason in raw.items()
+            if isinstance(name, str) and isinstance(reason, str) and reason.strip()
+        }
+
 
 def preflight(
     installation: Installation, args: Sequence[str], run: Runner = subprocess.run

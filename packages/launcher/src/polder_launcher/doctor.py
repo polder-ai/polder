@@ -716,7 +716,7 @@ def run_checks(
         for service in result.services
         if service.get("skip_kind") == "manifest"
     }
-    checks += _agent_manifests(installation, reported)
+    checks += _agent_manifests(installation, reported, result.agents_skipped)
     checks += _start_menu(installation, sys.platform if platform is None else platform)
     checks += _install_access(installation, sys.platform if platform is None else platform)
     return checks
@@ -877,13 +877,21 @@ def _manifest_problem(agent_dir: Path) -> str:
     return ""
 
 
-def _agent_manifests(installation: Installation, reported: Set[str] = frozenset()) -> list[Check]:
+def _agent_manifests(
+    installation: Installation,
+    reported: Set[str] = frozenset(),
+    refused: Mapping[str, str] | None = None,
+) -> list[Check]:
     """One warning per agent manifest the gateway would skip, and why (#281).
 
-    Silent when every manifest is fine or there are none, and for the agents in ``reported``:
-    a service check already named them (run-all's ``manifest`` skip). The manifest text is
-    data: the CLI strips control characters from all output.
+    The folder, size, YAML, and id rules are checked here. ``refused`` is run-all's preflight
+    ``agents_skipped`` (folder name to reason, from tools/agent_discovery.py): it adds the
+    rules only the installation's own code knows, such as a missing ``display_name`` of an
+    agent that is not built in. Silent when every manifest is fine or there are none, and for
+    the agents in ``reported``: a service check already named them (run-all's ``manifest``
+    skip). The manifest text is data: the CLI strips control characters from all output.
     """
+    refused = refused or {}
     agents_dir = installation.root / "agents"
     try:
         entries = sorted(agents_dir.iterdir(), key=lambda entry: entry.name)
@@ -900,7 +908,7 @@ def _agent_manifests(installation: Installation, reported: Set[str] = frozenset(
             continue
         if entry.name in reported:
             continue
-        problem = _manifest_problem(entry)
+        problem = _manifest_problem(entry) or refused.get(entry.name, "")
         if problem == _SYNCED_FOLDER_PROBLEM:
             checks.append(
                 Check(

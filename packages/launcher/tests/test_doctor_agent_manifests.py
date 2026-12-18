@@ -260,3 +260,95 @@ def test_a_folder_that_cannot_be_inspected_is_reported(installation, monkeypatch
     assert doctor._manifest_problem(installation.root / "agents" / "jira") == (
         tools.manifest_problem(installation.root / "agents" / "jira")
     )
+
+
+# --- the gateway's field rules, through run-all's preflight (agents_skipped) -----------------
+
+DISPLAY_NAME_RULE = "display_name must be a non-empty string"
+THIRD_PARTY = (
+    "id: team-wiki\nport: 7310\ndisplay_name: Team wiki\nversion: 0.1.0\ncontract: '1.0'\n"
+    "capabilities: [search]\n"
+)
+
+
+def _checks_with_report(installation: Installation, extra: dict, services=()) -> list:
+    """run_checks with a preflight report that carries ``extra`` at the top level."""
+    import json
+
+    def run(cmd, **kwargs):
+        report = {"profile": "cpu-16gb", "gateway_url": "http://127.0.0.1:3000/"}
+        report["services"] = list(services)
+        report.update(extra)
+        return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(report), stderr="")
+
+    return doctor.run_checks(installation, [], run=run, which=lambda name: f"/usr/bin/{name}")
+
+
+def test_a_field_rule_run_all_reports_is_one_warning_with_a_correct_hint(installation):
+    path = _manifest(installation, "demo", "id: demo\n")
+
+    checks = _checks_with_report(installation, {"agents_skipped": {"demo": DISPLAY_NAME_RULE}})
+
+    about = [c for c in checks if "agents/demo" in c.text]
+    assert len(about) == 1
+    [check] = about
+    assert check.level == doctor.WARN
+    assert check.text == f"agents/demo/agent.yaml is skipped: {DISPLAY_NAME_RULE}."
+    assert check.fix.startswith(f"Correct {path} (or remove the folder ")
+    rendered = "\n".join(doctor.render(checks)[0])
+    assert "Fix: Correct " in rendered
+    assert "Fix: Fix" not in rendered
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},  # an older run-all
+        {"agents_skipped": None},
+        {"agents_skipped": ["demo"]},
+        {"agents_skipped": {"demo": ""}},
+        {"agents_skipped": {"demo": "   "}},
+        {"agents_skipped": {"demo": 3}},
+    ],
+)
+def test_without_a_usable_agents_skipped_the_id_only_manifest_is_silent(installation, extra):
+    _manifest(installation, "demo", "id: demo\n")
+
+    checks = _checks_with_report(installation, extra)
+
+    assert not [c for c in checks if "demo" in c.text]
+
+
+def test_preflight_keeps_only_text_reasons():
+    from polder_launcher.runall import Preflight
+
+    report = {"agents_skipped": {"demo": "why", "blank": " ", "number": 1, "none": None}}
+    assert Preflight(report).agents_skipped == {"demo": "why"}
+    assert Preflight(None).agents_skipped == {}
+    assert Preflight({"agents_skipped": "demo"}).agents_skipped == {}
+
+
+def test_an_agent_a_service_check_names_is_not_reported_again(installation):
+    _manifest(installation, "demo", "id: demo\n")
+    service = {"name": "demo-agent", "port": 7310, "skipped": f"agents/demo: {DISPLAY_NAME_RULE}"}
+    service.update(skip_kind="manifest", agent="demo", prereqs=[], busy=False)
+
+    checks = _checks_with_report(
+        installation, {"agents_skipped": {"demo": DISPLAY_NAME_RULE}}, [service]
+    )
+
+    about = [c for c in checks if DISPLAY_NAME_RULE in c.text]
+    assert len(about) == 1
+    assert about[0].text.startswith("demo-agent does not start: agents/demo: ")
+
+
+def test_the_tools_admission_names_only_the_refused_agent_that_is_not_built_in(installation):
+    """End to end with tools/agent_discovery.py, as run-all fills agents_skipped."""
+    _manifest(installation, "demo", "id: demo\n")
+    _manifest(installation, "jira", "id: jira\n")  # built in: its id is all that is checked
+    _manifest(installation, "team-wiki", THIRD_PARTY)
+
+    refused = _tools_discovery().admit_agents(installation.root)[1]
+    checks = doctor._agent_manifests(installation, refused=refused)
+
+    assert [c.text for c in checks] == [f"agents/demo/agent.yaml is skipped: {DISPLAY_NAME_RULE}."]

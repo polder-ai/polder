@@ -119,7 +119,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -3321,6 +3321,8 @@ def preflight_report(
     profile_id: str,
     listening: Callable[[str], bool] | None = None,
     owner: Callable[[int], str | None] | None = None,
+    *,
+    agents_skipped: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """What would happen to each selected service, without starting anything.
 
@@ -3341,6 +3343,11 @@ def preflight_report(
     skipped, or it is not enabled; ``agent`` names it and ``skipped`` says why and what to do),
     or ``""``. The top-level ``launch_id`` says this run-all
     accepts ``--launch-id``.
+
+    The top-level ``agents_skipped`` maps each folder under ``agents/`` with an ``agent.yaml``
+    that the gateway skips to why (agent_discovery.admit_agents): for an agent that is not built
+    in also a field rule its manifest breaks, for a built-in agent only a folder or id problem.
+    `polder doctor` names them, also when no service entry does (#281).
     """
     probe = listening or is_listening
     who = owner or port_owner
@@ -3411,6 +3418,7 @@ def preflight_report(
         "gateway_url": gateway_url(selected),
         "services": services,
         "launch_id": True,  # capability: `polder start` may pass --launch-id
+        "agents_skipped": dict(agents_skipped or {}),
     }
 
 
@@ -5086,6 +5094,13 @@ def pin_project_root(environ: Any = None) -> str:
     )
 
 
+def print_preflight(selected: list[tuple[str, dict[str, Any]]], profile_id: str) -> None:
+    """Print the preflight report as one line of JSON, last on stdout: what a launcher reads."""
+    skipped_agents = agent_discovery.admit_agents(REPO_ROOT)[1]
+    report = preflight_report(selected, profile_id, agents_skipped=skipped_agents)
+    print(json.dumps(report), flush=True)
+
+
 def main() -> int:
     global ACTIVE_PROFILE
 
@@ -5415,12 +5430,11 @@ def main() -> int:
         if not selected:
             info("every selected service was skipped; nothing to start")
             if args.preflight:
-                print(json.dumps(preflight_report([], profile_id)), flush=True)
+                print_preflight([], profile_id)
             return 0
 
     if args.preflight:
-        # One line of JSON, last on stdout: what a launcher reads.
-        print(json.dumps(preflight_report(selected, profile_id)), flush=True)
+        print_preflight(selected, profile_id)
         return 0
 
     if args.allow_network_bootstrap:

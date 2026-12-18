@@ -358,6 +358,40 @@ def test_an_agent_that_the_gateway_would_skip_does_not_start(root, scripts) -> N
     )
 
 
+def test_the_preflight_names_every_agent_the_gateway_skips(tmp_path) -> None:
+    """agents_skipped: `polder doctor` names an off agent's broken manifest too (#281)."""
+    root = tmp_path / "install"
+    _agent(root, "demo", "id: demo\n")
+    _agent(root, "jira", "id: jira\n")  # built in: only its folder and id are checked
+    _agent(root, "team-wiki", WIKI)
+    skipped = agent_discovery.admit_agents(root)[1]
+
+    report = run_all.preflight_report([], "", agents_skipped=skipped)
+
+    assert report["agents_skipped"] == {"demo": "display_name must be a non-empty string"}
+    assert run_all.preflight_report([], "")["agents_skipped"] == {}
+
+
+def test_main_preflight_reports_the_skipped_agents(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    root = tmp_path / "install"
+    _agent(root, "demo", "id: demo\n")
+    config = tmp_path / "inventory.yaml"
+    config.write_text("services:\n  probe:\n    type: command\n    argv: [x]\n", encoding="utf-8")
+    monkeypatch.setattr(run_all, "REPO_ROOT", root)
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", None)
+    monkeypatch.setattr(run_all, "is_listening", lambda address, timeout_s=1.0: False)
+    monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("must not start"))
+    argv = ["run-all.py", "--config", str(config), "--no-env-file", "--preflight"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert run_all.main() == 0
+
+    report = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert report["agents_skipped"] == {"demo": "display_name must be a non-empty string"}
+
+
 @pytest.mark.parametrize("override", ["true", "1"])
 def test_an_unreadable_polder_yaml_keeps_the_agent_off_whatever_the_override(
     root, scripts, monkeypatch, tmp_path, override
