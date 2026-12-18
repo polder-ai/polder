@@ -54,6 +54,17 @@ the items broken, and exits 1 when a category loses more than ``--max-category-d
 (default 1), on top of the global thresholds. The categories hold 2 to 12 items, so the table
 counts items. Compare runs made with the same ``fusion.seed``.
 
+Variants (#448): ``--variants DIR`` runs the same dataset against several settings. Every
+``*.yaml`` or ``*.yml`` file in DIR is one variant: a platform-config overlay with a ``fusion``
+section that holds only the settings that differ (camelCase or snake_case keys). The runner
+starts one fusion service per variant, one after the other, on a free loopback port
+(``127.0.0.1`` only), with the overlay as ``POLDER_FUSION_*`` environment variables, which win
+over the profile and the config file. It stops the service after the variant's run. The first
+variant (in file name order) is the baseline: the others are compared with it per category and
+per item, with the code of ``--baseline``. A run without ``fusion.seed`` is refused, and an
+overlay may not set ``host``, ``port`` or ``seed``. Prompt text (``locales/``) is part of the
+code, not of the settings, so a variant cannot change it.
+
 Usage::
 
     uv run python services/fusion/eval/run_eval.py
@@ -63,19 +74,27 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
+import signal
+import socket
 import statistics
+import subprocess
 import sys
+import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import httpx
 import yaml
+from pydantic.alias_generators import to_snake
 
-from polder_fusion.config import get_settings
+from polder_fusion.config import FusionSettings, get_settings
 from polder_fusion.prompt import abstain_phrase, fold_answer
 
 DEFAULT_TIMEOUT_S = 120.0
@@ -85,6 +104,18 @@ DEFAULT_MIN_MULTI_SOURCE = 0.70
 DEFAULT_MAX_HALLUCINATION_RATE = 0.10
 DEFAULT_MIN_ANSWER_FORM = 0.80
 DEFAULT_MAX_CATEGORY_DROP = 1
+#: Least time a fusion service gets to answer on ``/healthz``. A variant that lengthens
+#: ``startup_probe_delays_s`` gets their sum plus ``STARTUP_MARGIN_S``, if that is more.
+MIN_STARTUP_TIMEOUT_S = 60.0
+STARTUP_MARGIN_S = 20.0
+#: Seconds a fusion service gets to stop after SIGTERM before it is killed.
+STOP_TIMEOUT_S = 10.0
+#: Exit code of a runner that SIGTERM stopped (128 + 15), as a shell reports it.
+SIGTERM_EXIT_CODE = 143
+#: Settings the variants runner owns: it picks the loopback port itself, and every variant must
+#: share one seed (the one the runner itself reads), or the comparison measures sampling noise.
+VARIANT_RESERVED_KEYS = frozenset({"host", "port", "seed"})
+VARIANT_SUFFIXES = (".yaml", ".yml")
 DEFAULT_PATTERNS_PATH = Path(__file__).resolve().parent / "decline_patterns.yaml"
 DEFAULT_ANSWER_PATTERNS_PATH = Path(__file__).resolve().parent / "answer_patterns.yaml"
 FALLBACK_LANGUAGE = "en"
@@ -959,6 +990,480 @@ def run(
     return 0 if summary.passed and not regressed else 1
 
 
+class VariantError(ValueError):
+    """A variant overlay cannot be used, or its fusion service cannot be started."""
+
+
+@dataclass
+class Variant:
+    """One ``--variants`` file: a name (the file stem) and the settings it overrides."""
+
+    name: str
+    path: Path
+    #: Setting name (snake_case, as in ``FusionSettings``) to the value the overlay sets.
+    settings: dict[str, Any]
+
+
+def _read_variant(path: Path, seed: int | None = None) -> Variant:
+    """Read one overlay and check it the way the service will read it: as environment variables.
+
+    The check builds the service's environment (:func:`_child_env`) and instantiates
+    ``FusionSettings`` under it, on top of the current config, so a value that only fails as
+    text (``5.0`` for an integer, a list that is not JSON) is found before a service starts.
+    """
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise VariantError(f"Cannot read the variant {path}: {exc}") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict) or set(data) - {"fusion"}:
+        raise VariantError(
+            f"The variant {path} must hold only a 'fusion' section (or be empty), like polder.yaml."
+        )
+    section = data.get("fusion")
+    if section is None:
+        section = {}
+    if not isinstance(section, dict):
+        raise VariantError(f"The 'fusion' section of the variant {path} must be a mapping.")
+    values: dict[str, Any] = {}
+    for key, value in section.items():
+        name = to_snake(str(key))
+        if name in values:
+            raise VariantError(f"The variant {path} sets {name} twice.")
+        if name in VARIANT_RESERVED_KEYS:
+            raise VariantError(
+                f"The variant {path} sets {name}: the runner owns host, port and seed "
+                "(set the seed once, as fusion.seed or POLDER_FUSION_SEED)."
+            )
+        if value is None:
+            raise VariantError(f"The variant {path} sets {name} to null: leave the key out.")
+        values[name] = value
+    # The environment source ignores a name that is not a field, so check the names here.
+    unknown = sorted(set(values) - set(FusionSettings.model_fields))
+    if unknown:
+        raise VariantError(f"The variant {path} sets an unknown setting: {', '.join(unknown)}.")
+    try:
+        with mock.patch.dict(os.environ, _child_env(values, port=1, seed=seed), clear=True):
+            FusionSettings()
+    except (ValueError, RuntimeError) as exc:  # includes ValidationError and ProfileError
+        raise VariantError(f"The variant {path} is not valid: {exc}") from exc
+    return Variant(name=path.stem, path=path, settings=values)
+
+
+def load_variants(directory: Path, seed: int | None = None) -> list[Variant]:
+    """Read the overlays in ``directory``, sorted by file name; the first is the baseline.
+
+    ``seed`` is the one every service will get; it is part of the environment an overlay is
+    checked in.
+
+    Raises :class:`VariantError` for a missing directory, fewer than two overlays, two files
+    with one name (``a.yaml`` and ``a.yml``), or an overlay that is not valid.
+    """
+    if not directory.is_dir():
+        raise VariantError(f"The variants directory {directory} does not exist.")
+    paths = sorted(
+        (p for p in directory.iterdir() if p.is_file() and p.suffix in VARIANT_SUFFIXES),
+        key=lambda p: p.name,
+    )
+    if len(paths) < 2:
+        raise VariantError(
+            f"{directory} holds {len(paths)} variant file(s) (*.yaml, *.yml); a comparison needs "
+            "at least two: the baseline first, then the variants."
+        )
+    names = [p.stem for p in paths]
+    if len(set(names)) != len(names):
+        raise VariantError(f"Two variant files in {directory} share a name: {sorted(names)}.")
+    return [_read_variant(p, seed) for p in paths]
+
+
+def _env_prefix() -> str:
+    """The prefix of the service's environment variables (``POLDER_FUSION_``)."""
+    return str(FusionSettings.model_config.get("env_prefix", ""))
+
+
+def _overlay_env(settings: Mapping[str, Any]) -> dict[str, str]:
+    """The overlay as ``POLDER_FUSION_*`` variables: scalars as text, lists as JSON."""
+    prefix = _env_prefix()
+    env: dict[str, str] = {}
+    for name, value in settings.items():
+        if isinstance(value, bool):
+            text = "true" if value else "false"
+        elif isinstance(value, list | dict):
+            text = json.dumps(value)
+        else:
+            text = str(value)
+        env[f"{prefix}{name.upper()}"] = text
+    return env
+
+
+def _runner_env(port: int, seed: int | None) -> dict[str, str]:
+    """The settings the runner owns: a loopback address, its port, and the shared seed."""
+    prefix = _env_prefix()
+    env = {f"{prefix}HOST": "127.0.0.1", f"{prefix}PORT": str(port)}
+    if seed is not None:
+        env[f"{prefix}SEED"] = str(seed)
+    return env
+
+
+def _child_env(settings: Mapping[str, Any], port: int, seed: int | None) -> dict[str, str]:
+    """The environment of one fusion service: this one, the overlay, then what the runner owns.
+
+    The settings source reads variable names without regard to case, so an inherited
+    ``polder_fusion_host`` would compete with the ``POLDER_FUSION_HOST`` set here: names that
+    are not upper case and would match the prefix are left out.
+    """
+    prefix = _env_prefix()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key == key.upper() or not key.upper().startswith(prefix)
+    }
+    env.update(_overlay_env(settings))
+    env.update(_runner_env(port, seed))
+    return env
+
+
+def _inherited_fusion_names(settings: Mapping[str, Any]) -> list[str]:
+    """Names of the ``POLDER_FUSION_*`` variables a service inherits and nothing replaces."""
+    prefix = _env_prefix()
+    replaced = {*_overlay_env(settings), *_runner_env(0, 0)}
+    return sorted(
+        key
+        for key in os.environ
+        if key == key.upper() and key.startswith(prefix) and key not in replaced
+    )
+
+
+def _startup_timeout(settings: Mapping[str, Any], base_delays: Sequence[float]) -> float:
+    """Seconds a service gets to answer: it probes the inference server before it does.
+
+    At least :data:`MIN_STARTUP_TIMEOUT_S`; more when the variant's (or the configured)
+    ``startup_probe_delays_s`` add up to more than that, less the margin.
+    """
+    delays = settings.get("startup_probe_delays_s", base_delays)
+    return max(MIN_STARTUP_TIMEOUT_S, sum(delays) + STARTUP_MARGIN_S)
+
+
+def _free_loopback_port() -> int:
+    """A port that was free on ``127.0.0.1`` a moment ago (the service binds it right after)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+    return port
+
+
+def _spawn_fusion(env: Mapping[str, str], log: Any) -> subprocess.Popen[bytes]:
+    """Start ``polder-fusion`` with this interpreter, so it needs no path to the virtualenv."""
+    return subprocess.Popen(
+        [sys.executable, "-m", "polder_fusion.cli"],
+        env=dict(env),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def _stop(process: subprocess.Popen[bytes]) -> None:
+    """Stop a process this runner started; kill it when it will not stop or this is interrupted."""
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=STOP_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        except BaseException:  # Ctrl-C or SIGTERM while waiting: never leave the service behind
+            process.kill()
+            raise
+
+
+def _wait_for_service(
+    base_url: str, process: subprocess.Popen[bytes], timeout_s: float
+) -> dict[str, Any]:
+    """Poll ``/healthz`` until it answers 200 and return its body.
+
+    Raises :class:`VariantError` when the process exits or the time runs out.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        code = process.poll()
+        if code is not None:
+            raise VariantError(f"the fusion service exited with code {code} before it answered.")
+        answered = False
+        body: Any = None
+        try:
+            response = httpx.get(f"{base_url}/healthz", timeout=2.0)
+            if response.status_code == 200:
+                body = response.json()
+                answered = True
+        except (httpx.HTTPError, ValueError):
+            pass
+        if answered:
+            # A free port can be taken between the lookup and the bind: then another program
+            # answers, and the service is already gone.
+            code = process.poll()
+            if code is not None:
+                raise VariantError(
+                    f"the fusion service exited with code {code}, and something else answers "
+                    "on its port."
+                )
+            return body if isinstance(body, dict) else {}
+        if time.monotonic() >= deadline:
+            raise VariantError(f"the fusion service did not answer within {timeout_s:g} s.")
+        time.sleep(0.5)
+
+
+@contextlib.contextmanager
+def _exit_on_sigterm() -> Iterator[None]:
+    """Turn SIGTERM into ``sys.exit(143)`` while the block runs, so ``finally`` blocks run.
+
+    Without it SIGTERM ends the runner at once and leaves the fusion service it started running.
+    The previous handler comes back afterwards. Nothing happens where there is no SIGTERM, or
+    outside the main thread (which cannot install a handler).
+    """
+    if not hasattr(signal, "SIGTERM"):
+        yield
+        return
+    try:
+        previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(SIGTERM_EXIT_CODE))
+    except ValueError:  # not the main thread
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@contextlib.contextmanager
+def running_fusion(variant: Variant, expected_seed: int, startup_timeout_s: float) -> Iterator[str]:
+    """Run a fusion service with the variant's settings; yield its ``/synthesize`` URL.
+
+    The service listens on a free port of ``127.0.0.1`` and stops when the block ends, also
+    on Ctrl-C or SIGTERM. Its log goes to a temporary file, deleted afterwards unless the
+    service did not start or exited during the block (the path is then in the error). Raises
+    :class:`VariantError` when the service cannot be started, does not answer, reports another
+    seed than the one the runner expects, or is gone when the block ends.
+    """
+    process: subprocess.Popen[bytes] | None = None
+    log_name: str | None = None
+    keep_log = False
+    with _exit_on_sigterm():
+        try:
+            try:
+                port = _free_loopback_port()
+                handle, log_name = tempfile.mkstemp(
+                    prefix=f"polder-fusion-eval-{variant.name}-", suffix=".log"
+                )
+                with os.fdopen(handle, "wb") as log:
+                    process = _spawn_fusion(_child_env(variant.settings, port, expected_seed), log)
+            except OSError as exc:
+                raise VariantError(f"cannot start the fusion service: {exc}") from exc
+            base_url = f"http://127.0.0.1:{port}"
+            keep_log = True
+            try:
+                health = _wait_for_service(base_url, process, startup_timeout_s)
+            except VariantError as exc:
+                raise VariantError(f"{exc} Service log: {log_name}") from exc
+            seed, _, source = _service_sampling(health)
+            if source != "service" or seed != expected_seed:
+                raise VariantError(
+                    f"the service of variant {variant.name} reports seed={seed}, expected "
+                    f"{expected_seed}: another configuration reached it. Service log: {log_name}"
+                )
+            keep_log = False
+            yield f"{base_url}/synthesize"
+            code = process.poll()
+            if code is not None:
+                keep_log = True
+                raise VariantError(
+                    f"the fusion service exited with code {code} during the run, so its "
+                    f"results cannot be trusted. Service log: {log_name}"
+                )
+        finally:
+            try:
+                if process is not None:
+                    _stop(process)
+            finally:
+                if not keep_log and log_name is not None:
+                    with contextlib.suppress(OSError):
+                        os.unlink(log_name)
+
+
+def _variant_report_path(output_path: Path, variant: Variant) -> Path:
+    """``last-run.json`` becomes ``last-run.<variant>.json`` next to it."""
+    return output_path.with_name(f"{output_path.stem}.{variant.name}{output_path.suffix}")
+
+
+def format_variant_comparison(
+    names: Sequence[str],
+    comparisons: Sequence[RunComparison],
+    categories_of: Mapping[str, str],
+) -> str:
+    """One table for all variants, then the fixed and broken items of each, and the verdicts.
+
+    ``comparisons[i]`` compares ``names[i + 1]`` with ``names[0]``, the baseline. A cell reads
+    ``passed/total``, and for a variant ``passed/total (delta in items)``; a star marks a
+    category that lost more items than allowed.
+    """
+    first = names[0]
+    rows = {row.category: row for row in comparisons[0].categories}
+    cells: dict[str, list[str]] = {
+        category: [f"{row.baseline_passed}/{row.baseline_total}"] for category, row in rows.items()
+    }
+    for comparison in comparisons:
+        for row in comparison.categories:
+            star = "*" if row.category in comparison.regressed else ""
+            cells[row.category].append(f"{row.passed}/{row.total} ({row.delta:+d}){star}")
+    headers = ["Category", f"{first} (baseline)", *names[1:]]
+    table = [headers, *([category, *row] for category, row in sorted(cells.items()))]
+    widths = [max(len(line[col]) for line in table) for col in range(len(headers))]
+    lines = [f"=== Variants compared with {first} ==="]
+    for line in table:
+        lines.append(
+            "  ".join(cell.ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
+        )
+    lines.append(
+        f"Delta: items passing minus items passing in {first}. "
+        "* = lost more than --max-category-drop items."
+    )
+    for name, comparison in zip(names[1:], comparisons, strict=True):
+        for title, ids in (
+            (f"Fixed by {name} (failing in {first}, passing now)", comparison.fixed),
+            (f"Broken by {name} (passing in {first}, failing now)", comparison.broken),
+        ):
+            lines.append(f"{title}: {len(ids)}")
+            lines.extend(f"  - {i} [{categories_of.get(i, '?')}]" for i in ids)
+    for name, comparison in zip(names[1:], comparisons, strict=True):
+        if comparison.failed:
+            lines.append(
+                f"REGRESSION in {name}: {', '.join(comparison.regressed)} lost more than "
+                f"{comparison.max_category_drop} item(s) against {first}."
+            )
+        else:
+            lines.append(
+                f"{name}: no category lost more than {comparison.max_category_drop} item(s) "
+                f"against {first}."
+            )
+    return "\n".join(lines)
+
+
+def run_variants(
+    dataset_path: Path,
+    variants_dir: Path,
+    output_path: Path,
+    timeout_s: float,
+    min_abstain: float,
+    min_citation: float,
+    min_multi_source: float = DEFAULT_MIN_MULTI_SOURCE,
+    max_hallucination_rate: float = DEFAULT_MAX_HALLUCINATION_RATE,
+    filter_category: str | None = None,
+    language: str | None = None,
+    min_answer_form: float = DEFAULT_MIN_ANSWER_FORM,
+    max_category_drop: int = DEFAULT_MAX_CATEGORY_DROP,
+    startup_timeout_s: float | None = None,
+) -> int:
+    """Run the eval once per variant and compare each variant with the first one.
+
+    Everything that can be wrong is checked before the first service starts: the seed, the
+    overlays, and the dataset. Each variant's report goes to ``last-run.<variant>.json`` next to
+    ``output_path``. Returns 1 when a variant misses a global threshold, when a variant loses
+    more than ``max_category_drop`` items in a category against the first one, or when a run
+    cannot be made; 0 otherwise. ``startup_timeout_s`` is how long each service gets to answer;
+    unset, it is :func:`_startup_timeout` of the variant.
+    """
+    try:
+        base_settings = get_settings()
+    except (ValueError, RuntimeError) as exc:  # includes ValidationError and ProfileError
+        print(f"ERROR: the fusion settings are not valid: {exc}", file=sys.stderr)
+        return 1
+    seed = base_settings.seed
+    if seed is None:
+        print(
+            "ERROR: --variants needs a seed: set fusion.seed in the platform config or "
+            "POLDER_FUSION_SEED. Without one, every variant samples differently and the "
+            "comparison measures noise.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        variants = load_variants(variants_dir, seed)
+    except VariantError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    items, _ = _load_dataset(dataset_path)
+    if filter_category:
+        items = [i for i in items if i.get("category") == filter_category]
+        if not items:
+            print(
+                f"ERROR: no items in the dataset with category={filter_category!r}.",
+                file=sys.stderr,
+            )
+            return 1
+    categories_of = {str(i["id"]): str(i["category"]) for i in items}
+
+    reports: list[dict[str, Any]] = []
+    thresholds_met: list[bool] = []
+    for variant in variants:
+        report_path = _variant_report_path(output_path, variant)
+        report_path.unlink(missing_ok=True)  # a failed run must not leave an old report behind
+        shown = ", ".join(f"{k}={v}" for k, v in variant.settings.items()) or "no overrides"
+        print(f"=== Variant {variant.name} ({shown}) ===")
+        inherited = _inherited_fusion_names(variant.settings)
+        if inherited:
+            print(f"Inherited from the environment: {', '.join(inherited)}")
+        if startup_timeout_s is None:
+            timeout_for_variant = _startup_timeout(
+                variant.settings, base_settings.startup_probe_delays_s
+            )
+        else:
+            timeout_for_variant = startup_timeout_s
+        try:
+            with running_fusion(variant, seed, timeout_for_variant) as endpoint:
+                code = run(
+                    dataset_path,
+                    endpoint,
+                    report_path,
+                    timeout_s,
+                    min_abstain,
+                    min_citation,
+                    min_multi_source,
+                    max_hallucination_rate,
+                    filter_category,
+                    language,
+                    min_answer_form,
+                )
+        except VariantError as exc:
+            report_path.unlink(missing_ok=True)  # the run of a service that died is no result
+            print(f"ERROR: variant {variant.name}: {exc}", file=sys.stderr)
+            return 1
+        try:
+            reports.append(json.loads(report_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            print(f"ERROR: variant {variant.name} wrote no report.", file=sys.stderr)
+            return 1
+        thresholds_met.append(code == 0)
+        print()
+
+    comparisons: list[RunComparison] = []
+    try:
+        for variant, report in zip(variants[1:], reports[1:], strict=True):
+            comparison = compare_runs(reports[0], report, max_category_drop)
+            comparisons.append(comparison)
+            for warning in comparison.warnings:
+                print(f"WARNING: {variant.name}: {warning}", file=sys.stderr)
+    except BaselineError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(format_variant_comparison([v.name for v in variants], comparisons, categories_of))
+    for variant, ok in zip(variants, thresholds_met, strict=True):
+        if not ok:
+            print(f"{variant.name}: missed a global threshold (see its summary above).")
+    regressed = any(c.failed for c in comparisons)
+    return 0 if all(thresholds_met) and not regressed else 1
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     """Build CLI parser for the runner."""
     here = Path(__file__).resolve().parent
@@ -1050,15 +1555,55 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="Items a category may lose against --baseline before the run fails "
         f"(default {DEFAULT_MAX_CATEGORY_DROP}).",
     )
+    parser.add_argument(
+        "--variants",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="A directory of fusion.yaml overlays (*.yaml, *.yml; a 'fusion' section with only "
+        "the settings that differ). Start one fusion service per variant on a free loopback "
+        "port, run the dataset against each, and compare every variant with the first one (in "
+        "file name order). Needs fusion.seed; not with --endpoint or --baseline.",
+    )
+    parser.add_argument(
+        "--startup-timeout",
+        type=float,
+        default=None,
+        help="With --variants: seconds to wait for each fusion service to answer on /healthz "
+        f"(default {MIN_STARTUP_TIMEOUT_S:g}, or more: the variant's startupProbeDelaysS "
+        f"added up plus {STARTUP_MARGIN_S:g}).",
+    )
     args = parser.parse_args(argv)
     if args.max_category_drop < 0:
         parser.error("--max-category-drop must be 0 or more")
+    if args.startup_timeout is not None and args.startup_timeout <= 0:
+        parser.error("--startup-timeout must be more than 0")
+    if args.variants is not None and (args.endpoint or args.baseline):
+        parser.error(
+            "--variants starts its own services: do not combine it with --endpoint or --baseline"
+        )
     return args
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = _parse_args(argv if argv is not None else sys.argv[1:])
+    if args.variants is not None:
+        return run_variants(
+            dataset_path=args.dataset,
+            variants_dir=args.variants,
+            output_path=args.output,
+            timeout_s=args.timeout,
+            min_abstain=args.min_abstain,
+            min_citation=args.min_citation,
+            min_multi_source=args.min_multi_source,
+            max_hallucination_rate=args.max_hallucination_rate,
+            filter_category=args.filter_category,
+            language=args.language,
+            min_answer_form=args.min_answer_form,
+            max_category_drop=args.max_category_drop,
+            startup_timeout_s=args.startup_timeout,
+        )
     return run(
         dataset_path=args.dataset,
         endpoint=args.endpoint or _default_endpoint(),

@@ -1,2 +1,4 @@
 # Report of the last local eval run (run_eval.py --output default).
 last-run.json
+# Reports of a --variants run: last-run.<variant>.json (answer previews, like last-run.json).
+last-run.*.json

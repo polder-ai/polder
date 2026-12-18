@@ -11,7 +11,7 @@ snippets. It does not measure retrieval: the agents are never queried.
 | `eval/dataset.yaml` | 60 synthetic items. All URLs use the reserved domain `example.invalid`. |
 | `eval/decline_patterns.yaml` | Plain-text decline patterns per language (see [How a decline is detected](#how-a-decline-is-detected)). |
 | `eval/answer_patterns.yaml` | Plain-text answer-form patterns per group and language (see [Answer form](#answer-form)). |
-| `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
+| `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. Compares a run with a baseline (`--baseline`) or several settings with each other (`--variants`). |
 | `eval/ci-eval.sh`, `eval/ci-eval.ps1` | Start the service, run the eval, and stop the service (POSIX and Windows). |
 
 The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
@@ -176,9 +176,122 @@ loss fails.
   run then overwrites. Keep a copy if you want to compare against it again.
 - A baseline holds answer previews of the model: keep it out of the repository.
 
-Not done yet: running several `fusion.yaml` overlays against the same seed and printing one
-comparison table (`--variants DIR`, the other half of #448). For now, run the eval once per
-configuration and compare each report with `--baseline`.
+## Comparing several settings
+
+`--variants DIR` runs the same dataset against several `fusion` settings and prints one table for
+all of them (#448). Use it to answer "which of these three hand-written configurations holds up
+best?" without starting the service by hand each time.
+
+**How a variant is applied.** The fusion service reads its settings once, at startup, so the
+runner starts one service per variant, one after the other, and stops it when that variant's run
+ends. It listens on a free port of `127.0.0.1` (never another address), with the same Python
+as the runner (`python -m polder_fusion.cli`). The overlay reaches the service as
+`POLDER_FUSION_*` environment variables, which win over the active profile and over `polder.yaml`;
+everything the overlay does not name stays as you configured it. You start only the inference
+server (see [Running it](#running-it)), not the fusion service.
+
+**A variant file.** Every `*.yaml` and `*.yml` file in DIR is one variant: a `fusion` section as in
+`polder.yaml` that holds only the settings that differ, with camelCase or snake_case keys. The
+files are read in file name order and the **first one is the baseline** that the others are
+compared with, so number them and keep the baseline empty or as your current settings:
+
+```text
+~/fusion-variants/
+  00-baseline.yaml     # fusion: {}
+  10-small-budget.yaml
+  20-completion.yaml
+```
+
+```yaml
+# 10-small-budget.yaml
+fusion:
+  contextBudgetTokens: 4000
+  maxTokens: 512
+```
+
+```bash
+export POLDER_FUSION_SEED=42
+uv run python services/fusion/eval/run_eval.py --variants ~/fusion-variants
+```
+
+The runner checks everything before it starts a service. It stops with exit code 1 and an error
+when:
+
+- there is no seed (`fusion.seed` in the platform config, or `POLDER_FUSION_SEED`). All variants
+  share this one seed, so an overlay may not set `seed`, nor `host` or `port`, which the runner
+  owns. After each service starts, the runner also checks that its `/healthz` reports the same
+  seed. The service gets that seed as `POLDER_FUSION_SEED`, whatever the environment holds.
+- DIR holds fewer than two variant files, or an overlay is not valid: another top-level key than
+  `fusion`, an unknown key, a value the service would reject, or a `null` (leave the key out). The
+  runner checks a value the way the service reads it: it builds the service's environment
+  variables from the overlay and loads the settings from them, so a value that only fails as
+  text (`5.0` for an integer, a list that is not JSON) stops the run before a service starts.
+
+A run also stops, with exit code 1, when:
+
+- a service does not answer on `/healthz` in time or exits at startup. The time is
+  `--startup-timeout SECONDS`; without it, 60 s, or more when the variant's
+  `startupProbeDelaysS` (the pauses of the service's probes of the inference server, 39 s in
+  total by default) add up to more than 40 s: their sum plus 20 s.
+- a service exits during its run, or answers with another seed than the runner expects.
+- the service cannot be started at all (for example, no more processes).
+
+In every such case the error names the service's log file, which is kept; it is deleted when the
+variant ran. Ctrl-C and SIGTERM stop the running service too.
+
+The service also inherits the environment of the runner. `POLDER_FUSION_HOST`,
+`POLDER_FUSION_PORT` and `POLDER_FUSION_SEED` are always replaced, and a variable with the prefix
+`POLDER_FUSION_` that is not in upper case (`polder_fusion_port`) is left out. Any other
+`POLDER_FUSION_*` variable stays in effect for every variant, and the runner prints its name
+under the variant's header (`Inherited from the environment:`), so a variant that does not
+differ from the baseline in the way you expect is easy to explain.
+
+Each variant runs like a plain run: the same per-item lines, the summary, and the report in
+`eval/last-run.<variant>.json` (next to `--output`; gitignored, with the answer previews, so keep
+it out of the repository). Then the runner compares every variant with the first one with the
+code of `--baseline`, and prints one table with a row per category:
+
+```text
+=== Variants compared with 00-baseline ===
+Category  00-baseline (baseline)  10-small-budget
+issues    1/2                     2/2 (+1)
+wiki      3/3                     1/3 (-2)*
+Delta: items passing minus items passing in 00-baseline. * = lost more than --max-category-drop items.
+Fixed by 10-small-budget (failing in 00-baseline, passing now): 1
+  - q-5 [issues]
+Broken by 10-small-budget (passing in 00-baseline, failing now): 2
+  - q-2 [wiki]
+  - q-3 [wiki]
+REGRESSION in 10-small-budget: wiki lost more than 1 item(s) against 00-baseline.
+```
+
+A cell is `passed/total`; for a variant, the number in brackets is the difference in items with the
+baseline. The exit code is 1 when a variant loses more than `--max-category-drop` items in any
+category (default 1), when any variant, the baseline included, misses a global threshold, or when
+a run cannot be made. A comparison that mixes seeds or temperatures prints a warning, as with
+`--baseline`.
+
+Notes:
+
+- `--variants` cannot be combined with `--endpoint` (the runner chooses the endpoints) or with
+  `--baseline` (the first variant is the baseline). `--filter-category`, `--dataset`,
+  `--language`, `--timeout`, the thresholds, and `--max-category-drop` apply to every variant.
+  `--output` names the base of the reports: with `--output eval/last-run.json` a variant's report
+  is `eval/last-run.<variant>.json`.
+- A variant that changes `temperature` makes the runner warn that its own `fusion.temperature`
+  differs from the service's. That is expected: the report records the service's value.
+- A variant can change settings only. The prompt text is part of the code
+  (`locales/<language>/fusion.yaml`, see [Reading a regression](#reading-a-regression)), so to
+  compare two prompts, run the baseline on one checkout (for example a `git worktree`), keep its
+  report, and run the other checkout with `--baseline` as in [Comparing with a
+  baseline](#comparing-with-a-baseline).
+- The runner starts services itself, so it needs the workspace environment (`uv sync
+  --all-packages`) and an inference server with the model on `fusion.inferenceUrl` (or the
+  variant's own `inferenceUrl`, which must be on loopback). With one inference server, the
+  variants differ only in the fusion settings; to compare models, keep one variant per server
+  address and start the servers yourself.
+- The categories hold 2 to 12 items, so read the table in items: with a seed, a difference of one
+  item is a hint, not evidence.
 
 ## Reading a regression
 
