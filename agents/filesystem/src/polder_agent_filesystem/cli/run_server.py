@@ -40,13 +40,21 @@ def stopping_server(config: "uvicorn.Config", on_signal: Callable[[], None]) -> 
     """A uvicorn server that calls ``on_signal`` when a stop signal arrives, then stops as usual.
 
     ``on_signal`` runs in the signal handler, so it may only do what is safe there, such as set
-    a ``threading.Event``.
+    a ``threading.Event``. It runs for the first stop signal only. A stop usually brings two:
+    run-all signals the process group, and ``uv run`` forwards the same SIGTERM to this process.
+    Python can run the handler for the second one on the same thread while the first is still
+    inside ``on_signal``, and a ``threading.Event.set()`` there would then wait forever on the
+    lock the first call holds: the server never shut down and was killed (#454).
     """
     import uvicorn
 
     class _StoppingServer(uvicorn.Server):
+        _signalled = False
+
         def handle_exit(self, sig: int, frame: FrameType | None) -> None:
-            on_signal()
+            if not self._signalled:
+                self._signalled = True  # before the call: a nested signal must see it
+                on_signal()
             super().handle_exit(sig, frame)
 
     return _StoppingServer(config)
