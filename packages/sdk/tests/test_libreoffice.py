@@ -507,6 +507,65 @@ def test_end_process_tree_never_signals_the_callers_own_group(monkeypatch):
     assert leader.killed
 
 
+SYSTEM_TASKKILL = "fake-system-directory\\taskkill.exe"
+
+
+class _Leader:
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def test_end_process_tree_runs_taskkill_by_absolute_path_on_windows(monkeypatch):
+    """The Windows tool comes from the system directory, never from PATH (#453)."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(libreoffice.sys, "platform", "win32")
+    monkeypatch.setattr(libreoffice, "system_taskkill", lambda: SYSTEM_TASKKILL)
+    monkeypatch.setattr(
+        libreoffice.subprocess,
+        "run",
+        lambda argv, **kwargs: ran.append(argv),  # type: ignore[arg-type]
+    )
+    leader = _Leader()
+
+    libreoffice.end_process_tree(leader)  # type: ignore[arg-type]
+
+    assert ran == [[SYSTEM_TASKKILL, "/PID", "4242", "/T", "/F"]]
+    assert leader.killed
+
+
+def test_end_process_tree_kills_alone_when_the_system_directory_is_unknown(monkeypatch):
+    """No taskkill is run from PATH instead: the process itself is killed."""
+
+    def unknown() -> str:
+        raise OSError("no system directory")
+
+    def must_not_run(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no program may be started without its absolute path")
+
+    monkeypatch.setattr(libreoffice.sys, "platform", "win32")
+    monkeypatch.setattr(libreoffice, "system_taskkill", unknown)
+    monkeypatch.setattr(libreoffice.subprocess, "run", must_not_run)
+    leader = _Leader()
+
+    libreoffice.end_process_tree(leader)  # type: ignore[arg-type]
+
+    assert leader.killed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the system directory is Windows-only")
+def test_the_system_taskkill_is_the_one_in_the_system_directory():
+    found = Path(libreoffice.system_taskkill())
+
+    assert found.is_absolute()
+    assert found.name.lower() == "taskkill.exe"
+    assert found.is_file()
+
+
 @posix_only
 def test_end_process_tree_stops_waiting_once_the_group_has_ended(tmp_path):
     process = subprocess.Popen(["sleep", "60"], **libreoffice.spawn_options())

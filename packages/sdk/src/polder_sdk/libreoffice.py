@@ -76,6 +76,7 @@ from typing import Any
 
 from polder_sdk import paths
 from polder_sdk.profile import project_root
+from polder_sdk.runfile import system_taskkill
 
 #: The only file names accepted for the program (``soffice.bin`` is what some Linux installs run).
 BINARY_NAMES: tuple[str, ...] = ("soffice", "soffice.exe", "soffice.bin")
@@ -460,7 +461,7 @@ def end_process_tree(process: subprocess.Popen[bytes], *, grace_s: float = TERM_
     if sys.platform == "win32":
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                [system_taskkill(), "/PID", str(process.pid), "/T", "/F"],
                 capture_output=True,
                 timeout=_KILL_WAIT_S,
                 check=False,
