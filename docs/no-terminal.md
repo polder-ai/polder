@@ -54,7 +54,7 @@ is sent anywhere.
 1. **Download.** Open the [Polder releases page](https://github.com/polder-ai/polder/releases) in
    your browser. Pick the newest release. Under **Assets**, download two files for your system:
    the ZIP, and the `.sha256` file next to it. The names look like this, where `<release>` is the
-   version, for example `0.1.0-beta.4`:
+   version, for example `0.1.0-rc.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -315,7 +315,7 @@ a new version over the old install folder.
    `%LOCALAPPDATA%\Polder` on Windows and `~/Library/Application Support/Polder` on macOS, a
    different folder that also has the name `Polder`.
 
-Updating from 0.1.0-beta.3 to 0.1.0-beta.4 can need one more step for a model; see
+Updating from an older release can need one more step for a model or a setting; see
 [Update](install.md#update).
 
 ## Report a problem
@@ -327,7 +327,7 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
    If a window printed a message, copy its text, or take a screenshot. Check the screenshot for
    names and folders you do not want to share.
 2. **Find your versions.**
-    - Polder: the version in the name of your ZIP or install folder, such as `0.1.0-beta.4`.
+    - Polder: the version in the name of your ZIP or install folder, such as `0.1.0-rc.1`.
     - Windows: **Settings**, **System**, **About**. It shows the Windows version, the processor,
       and the memory.
     - macOS: the Apple menu, **About This Mac**. It shows the chip, the memory, and the macOS

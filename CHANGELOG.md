@@ -7,6 +7,138 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0-rc.1] - 2026-12-18
+
+### Added
+
+- Agent contract v1 and registry: ADR 0025 defines an `agent.yaml` manifest, one versioned HTTP
+  API (`docs/contracts/agent-api.openapi.yaml`), and a common `Document` with timestamps, author,
+  source URL, and access list, mirrored in the SDK and the shared types. The filesystem, Jira, and
+  Confluence agents serve `/v1` next to their current routes, report their id, version, and
+  contract on `GET /healthz`, and pass the shared contract suite in `polder_sdk.agent_contract`.
+  A fourth agent now works end to end: put its folder with an `agent.yaml` under `agents/`, set
+  `agents.<id>.enabled: true` in `polder.yaml`, and the gateway queries it, roles can grant it,
+  run-all starts it, and the web app shows its name, progress, and sources. An agent whose
+  manifest the gateway would skip is not started, and the log, `polder status`, and
+  `polder doctor` say why. The unversioned routes go in the next minor release (#281).
+- `polder doctor` warns when other local accounts can change what Polder runs from its install
+  folder (the folder, `agents/`, `tools/`, each agent folder and its `agent.yaml`, or a folder
+  above), because Polder trusts the agent manifests there like code. The Windows install guides
+  now extract to `%LOCALAPPDATA%\Programs\Polder\polder-<release>` (#281).
+- Evaluation sets per agent: a synthetic corpus with judged questions for the filesystem, Jira,
+  and Confluence agents, and `tools/eval_retrieval.py` for Recall@5, Recall@10, MRR, and nDCG@10
+  per agent and question kind against a baseline per profile. The citation check gains a release
+  set and a multi-source coherence rate, and runs before every release (#282). See
+  `docs/operations/evaluation.md`. The fusion evaluation runner compares a run with an earlier
+  report (`--baseline`, fails on a category regression) and several fusion settings in one run
+  (`--variants`); `/healthz` of fusion reports its seed and temperature (#448).
+- A guide for people who do not use a terminal, `docs/no-terminal.md`: install, start, stop,
+  update, and report a problem by clicking, with the few steps that still need one pasted line
+  marked (#283). The status icon has a **Collect diagnostics** item, and the `polder` command a
+  `diagnostics` command, that write the redacted report for a bug report, also from a download.
+  The report stays on the computer (#283).
+- Questions about a Mermaid diagram in a Markdown document find the whole diagram, and the chat
+  draws a Mermaid block in an answer as a diagram, with the code behind **Show code**. The library
+  loads only when an answer holds a diagram, and its output is sanitized. Diagrams in a PDF or an
+  image are still not read. The first index run after the update re-chunks every document
+  (#362, [Diagrams in answers](docs/diagrams.md)).
+- Under "All sources", an answer that leaves out documents the search found says so, and an answer
+  with a count, a total, or a maximum says that it rests on the sources shown and points to
+  **Calculate** in a project (#418).
+- The setup wizard asks for the answer language on its last step and proposes the browser's
+  language, so an installation set up in a Dutch browser answers in Dutch (#431).
+
+### Changed
+
+- The gateway finds agents from their `agent.yaml` manifests and talks to every agent over the v1
+  contract. `agents.<id>.enabled: false` turns an agent off, and the default endpoint comes from
+  the manifest's port. Jira source titles now read "KEY: summary" (#281).
+- An answer over many sources no longer cuts every excerpt to a few lines: each source keeps at
+  least `fusion.minTokenBudgetPerSource` tokens (200), and the lowest-ranked sources are left out
+  when the context cannot hold that much for all of them. The "uses 8 of the 13 documents" note
+  and the source list show only what the model read (#381).
+- The profiles for Macs with 32 GB or more, which run the model with a 16384-token context, raise
+  `fusion.contextBudgetTokens` from 6000 to 12800 and `fusion.maxTokens` from 1024 to 1536. A
+  profile can set both under `profile.fusion`, and its value wins over `polder.yaml`; the
+  environment variables still win over both. The fusion service now reads the active profile and
+  stops at startup when `POLDER_PROFILE` names no valid profile (#381, #447).
+- The gateway asks each agent for 10 hits per question instead of 5 (`agents.<id>.topK`), so the
+  note that more documents were found can appear. Upgrading: an existing `polder.yaml` keeps
+  `topK: 5`; change it to 10 by hand (#418).
+- On Windows, starting Polder also shows its status icon, as on macOS (`--no-tray` skips it).
+  After an update, the first start from the new folder says when the Start menu shortcut or
+  "Start the tray with Windows" still points at the old folder, and the icon's menu moves both to
+  the new one (#283, #453).
+- Polder passes `--no-ui` to llama-server instead of the older alias `--no-webui`, in run-all, the
+  systemd units, and the Windows scheduled tasks. Upgrading: install the new unit or run
+  `deploy\windows\install-as-task.ps1` again (#423).
+- The filesystem agent's `config.example.yaml` lists the parser limits and
+  `classifier.max_failed_classifications` with their defaults (#383).
+- The `CFBundleVersion` of `Polder.app` tells betas and release candidates apart and rises with
+  every one (`0.1.0rc1` gives `0.1.301`), so Spotlight and Launch Services can order them (#394).
+
+### Fixed
+
+- Answers: the default model no longer adds a "the sources only cover…" sentence to nearly every
+  answer (#419); a previous answer in the same chat is no longer treated as a source (#420); a
+  question that links two kinds of document cites both and says what each contributes, and an
+  answer that finds nothing no longer sums up unrelated documents (#446); an answer cut off at
+  `fusion.maxTokens` says so, with advice (#447); and in a project, "list all documents with one
+  sentence each" gets an answer instead of "No information found in the sources." (#455).
+- Calculations over a project: a question that does not name the figure asks you to name it
+  instead of saying no document gives a value; a calculation over all periods is no longer refused
+  as one over some of them; a document left out says why; a unit or currency from a title applies
+  only to the table or line it captions; a price per 100 or 1000 is left out instead of read as a
+  price per unit; and a calculation answers in the page language while no answer language is
+  saved (#319). A price per unit reads "2.40 per kg" instead of "2.40 kg" (#452). Word documents
+  are read in document order, so a table follows its own heading; the next index run reads every
+  `.docx` and `.doc` file again (#319).
+- Stopping Polder, cancelling or deleting a project, or stopping an index pass no longer leaves a
+  LibreOffice conversion running, and stopping Polder during an index pass records the pass as
+  interrupted instead of counting the file being parsed as failed (#396). A second stop signal no
+  longer deadlocks the filesystem agent (#454).
+- On Windows, Polder no longer starts a hidden PowerShell, `whoami`, or `icacls`, which antivirus
+  software flagged: `Polder.cmd start` no longer rewrites the Start menu shortcut or the Run value
+  by itself, the shortcut is written in-process, and the gateway checks the admin token and data
+  folder through Polder's own Python and the Windows API. A data folder that cannot be made private
+  stops the gateway unless `persistence.allowUnlimitedDataFolder: true` is set (#453).
+- After an update that gives the recorded profile another model, the setup wizard shows the
+  **Models** step instead of "set up", and Polder restarts its services once the model is
+  installed; deleting `state.json` is no longer needed (#422).
+- `polder start` no longer says "Polder is ready" when a service did not start because of a
+  configuration problem, such as a model that does not match its pin (#388), and run-all checks
+  the model pin again when it restarts llama-server after a crash (#382).
+- The setup wizard shows every error, the hardware advice, and its warnings in the page language,
+  without internal step ids, and writes numbers the way the page language does (#261, #391).
+- Replacing a project document no longer removes the new version when deleting an old one partly
+  fails (#384). A disk error while an upload is staged is refused like any failed write, without a
+  traceback that names the path (#387). An upload to a shared folder on a Windows network share
+  says that Polder never adds files there (#424).
+- The chat's error block no longer stays above a new chat or another thread, and comes back with
+  **Retry** after a reload in the same thread (#389). Incognito sources show their own label
+  everywhere (#385).
+- The sign-out hint and the "Older Office files" section in Administration use the product name
+  instead of "Polder" (#390).
+- On Windows, the commands that `polder doctor` and the launcher print start with `.\Polder.cmd`,
+  and in a source checkout they suggest `py -3 tools/setup.py`, so they run when pasted into
+  PowerShell (#393).
+- The diagnostics report calls an optional service that does not answer `not_running` instead of
+  "unreachable", and writes local time. `polder doctor` hints no longer read "Fix: Fix". A folder in
+  `agents/` that holds only an `agent.yaml` no longer breaks `uv run` in a checkout, and an
+  installation in a OneDrive folder says that it must move (#281).
+
+### Security
+
+- The gateway bounds the memory of uploads in flight with `projects.maxUploadMemoryMb` (256 MB, at
+  most half for one user), refuses an upload that does not fit with 503 `upload_busy`, and cuts off
+  a body that does not arrive within `projects.uploadTimeoutMs` (#386).
+- The gateway no longer writes request content into its log: no fusion error reply that can quote
+  the question or retrieved text, and unexpected errors are logged by type, message, and stack
+  without query parameters (#397).
+- The doctor report of the status icon is redacted like the diagnostics report, and both reports
+  also mask network servers and shares, document file names, and other accounts' folders. Each
+  report starts with a reminder to read it before sharing (#283).
+
 ## [0.1.0-beta.4] - 2026-12-13
 
 ### Added
@@ -830,7 +962,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.4...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-rc.1...main
+[0.1.0-rc.1]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.4...v0.1.0-rc.1
 [0.1.0-beta.4]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...v0.1.0-beta.4
 [0.1.0-beta.3]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.1...v0.1.0-beta.2

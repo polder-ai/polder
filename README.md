@@ -21,8 +21,8 @@ offline when it has to.
 </p>
 
 > [!IMPORTANT]
-> **Status: beta (0.1.0-beta.4).** All v0.1 components are in the repository and their test suites
-> pass. For you, beta means:
+> **Status: release candidate (0.1.0-rc.1).** All v0.1 components are in the repository and their
+> test suites pass. For you, this pre-release means:
 >
 > - **Downloads.** A ZIP for Windows 11 (x86-64) and one for macOS on Apple silicon, from the
 >   [releases page](https://github.com/polder-ai/polder/releases). They need no Git, Python, or
@@ -32,8 +32,8 @@ offline when it has to.
 > - The quickstart below has been verified end to end on macOS (Apple Silicon) with the
 >   `cpu-16gb` profile and the file-share agent, and on a Windows 11 laptop (x86-64) with
 >   the same profile and agent, from a partly warm install. Linux has not been verified.
-> - Some contracts (agent registry, generic OpenID Connect) are still being finalized. Expect
->   breaking changes until v0.1.0.
+> - The agent contract v1 and registry are in ([ADR 0025](docs/adr/0025-agent-contract-v1-and-registry.md)).
+>   Generic OpenID Connect is still being finalized. Expect breaking changes until v0.1.0.
 > - `main` is work in progress. Run a release tag, as the quickstart shows.
 >
 > See the [roadmap](docs/roadmap.md) and the [known issues](docs/known-issues.md).
@@ -53,7 +53,7 @@ gap.
 |---|---|---|
 | **Local-first** | Inference, embeddings, and retrieval run on your machine. Agents and internal services refuse to bind anywhere but loopback. | Unchanged. |
 | **Offline-capable** | No telemetry. Services never download models at runtime. Setup downloads pinned, checksum-verified files once from an allow-list of Hugging Face hosts, or imports them from an [offline model pack](docs/operations/model-downloads.md). | Documented air-gapped deployments. |
-| **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. Adding an agent means editing platform files as well ([CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). | Agents and profiles as plugins with a documented contract, added without touching the core. |
+| **Pluggable** | Data sources are *agents* and hardware setups are *system profiles*. Three agents ship in the repository. A new agent is a folder with an `agent.yaml` manifest that `polder.yaml` enables; the gateway, run-all, and the web app pick it up without changes to the core ([ADR 0025](docs/adr/0025-agent-contract-v1-and-registry.md), [CONTRIBUTING](CONTRIBUTING.md#adding-an-agent)). Profiles are still files in the repository. | Agents and profiles as plugins with a documented contract, added without touching the core. |
 | **Hardware-aware** | Eight profiles. Serving: `cpu-16gb` (any x86-64 or ARM64 machine, no GPU needed), `apple-silicon-16gb`, `apple-silicon-32gb`, `apple-silicon-48gb`, and `apple-silicon-64gb` (Metal, by memory class), and `amd-unified-64gb` (AMD, Vulkan). Ingest: `apple-silicon-36gb` and `strix-halo-128gb`. `--profile auto` picks the serving profile that fits. Only `cpu-16gb` has been verified end to end, on macOS and on Windows 11. | A profile for NVIDIA GPUs. |
 | **Vendor-neutral** | The inference and embedding clients speak the OpenAI-compatible API. Setup installs llama.cpp for that, and the file-share agent classifies documents on the same llama.cpp inference server. Ollama is an optional classifier backend. | More runtimes (vLLM, MLX, LM Studio) as plugins. They are not supported today. |
 

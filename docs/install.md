@@ -43,7 +43,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-beta.4`:
+   `0.1.0-rc.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -539,6 +539,15 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 The new version uses the same data folder, so your configuration, models, and indices stay
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
 Watch the releases page for new versions.
+
+Updating from 0.1.0-beta.4 to 0.1.0-rc.1 needs no extra step, but note:
+
+- The first index run after the update reads every Word document (`.docx` and `.doc`) again, and
+  cuts every document into chunks again so that a Mermaid diagram stays in one piece. Only chunks
+  that changed get a new embedding, but the run takes longer than a normal one.
+- The gateway now asks each agent for 10 hits instead of 5. An existing `polder.yaml` keeps its
+  own value: change `topK: 5` to `topK: 10` under `agents` to get the note that more documents
+  were found under "All sources".
 
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
 `apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not

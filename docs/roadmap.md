@@ -268,6 +268,7 @@ In detail:
 ## 0.1.0-rc.1: release candidate
 
 The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/polder-ai/polder/milestone/5).
+Shipped in 0.1.0-rc.1 on 2026-12-18.
 
 - [x] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
       suite, and a `Document` type with required metadata (timestamps, author, source URL, access
@@ -305,6 +306,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
 - [x] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
+- [ ] A legal review of the Microsoft Distributable Code conditions in CPython's Windows license,
+      needed before 0.1.0
+      ([#426](https://github.com/polder-ai/polder/issues/426))
 - [ ] A better OpenSSF Scorecard result, moved from beta.4. The OpenSSF Best Practices badge is
       passing since 2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher,
       then its badge ([#217](https://github.com/polder-ai/polder/issues/217))
@@ -315,6 +319,13 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           ([#419](https://github.com/polder-ai/polder/issues/419))
     - [x] A previous answer in the same chat is treated as a source, so repeated questions
           contradict each other ([#420](https://github.com/polder-ai/polder/issues/420))
+    - [x] The new answer rules kept multi-source answers and abstention at the level of beta.4
+          ([#446](https://github.com/polder-ai/polder/issues/446)), a cut-off answer says so
+          ([#447](https://github.com/polder-ai/polder/issues/447)), and an overview question in a
+          project gets an answer ([#455](https://github.com/polder-ai/polder/issues/455))
+    - [ ] A regression gate per category for prompt changes, compared against a baseline run;
+          the runs on macOS and Windows are left
+          ([#448](https://github.com/polder-ai/polder/issues/448))
 - [x] Projects and uploads, found while testing beta.4:
     - [x] Keep a minimum piece of text per source, and give profiles with a 16384-token context a
           matching budget ([#381](https://github.com/polder-ai/polder/issues/381))
@@ -326,6 +337,9 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           staging path ([#387](https://github.com/polder-ai/polder/issues/387))
     - [x] Stopping or cancelling an ingest leaves a LibreOffice conversion running
           ([#396](https://github.com/polder-ai/polder/issues/396))
+    - [x] An upload to a Windows network share says that the refusal is permanent
+          ([#424](https://github.com/polder-ai/polder/issues/424)), and a price per unit no longer
+          reads as a quantity ([#452](https://github.com/polder-ai/polder/issues/452))
 - [x] Incognito chat:
     - [x] Label incognito sources everywhere, and add the missing page tests
           ([#385](https://github.com/polder-ai/polder/issues/385))
@@ -344,6 +358,12 @@ The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/pold
           PowerShell ([#393](https://github.com/polder-ai/polder/issues/393))
     - [x] `Polder.app` follow-ups, such as build numbers that tell betas apart
           ([#394](https://github.com/polder-ai/polder/issues/394))
+    - [x] llama-server gets `--no-ui` instead of the deprecated `--no-webui`
+          ([#423](https://github.com/polder-ai/polder/issues/423)), and a second stop signal no
+          longer deadlocks the filesystem agent ([#454](https://github.com/polder-ai/polder/issues/454))
+    - [ ] On Windows, no hidden PowerShell and no automatic shortcut changes, which antivirus
+          software flagged; a repeat of the Windows check with the antivirus on is left
+          ([#453](https://github.com/polder-ai/polder/issues/453))
 - [x] Web app:
     - [x] Clean up the chat's error states after a reload and after switching threads
           ([#389](https://github.com/polder-ai/polder/issues/389))
