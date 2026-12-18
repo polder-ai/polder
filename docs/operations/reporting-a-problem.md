@@ -46,7 +46,7 @@ can read; see [process supervisor](run-all.md). `polder diagnostics` reads the l
 | `profile` | The profile in `POLDER_PROFILE`, the profile recorded in `state.json` (id, how it was chosen, when, hardware fingerprint), and its role |
 | `models` | For each model of the active profile in `tools/models.yaml`: whether the file or cache entry exists, and the size of a GGUF file. Never the content of a model. |
 | `tools` | Whether uv, node, pnpm, and llama.cpp are found, and the first line of their `--version` |
-| `services` | For each service in `tools/run-all.yaml`: the port, whether it is enabled, and the answer of its health URL on `127.0.0.1` (HTTP status, time, and a short `status` or `version` word). A service skipped because its `config.yaml` is missing shows `not_configured`. |
+| `services` | For each service in `tools/run-all.yaml`: the port, whether it is enabled, and the answer of its health URL on `127.0.0.1` (HTTP status, time, and a short `status` or `version` word). A service skipped because its `config.yaml` is missing shows `not_configured`; an optional service, such as Ollama, that does not answer shows `not_running` and what it is needed for (`polder doctor` says whether something needs it). |
 | `logs` | The last lines of the newest run-all log files, redacted |
 | `errors` | Probes that failed, as `probe: reason` |
 

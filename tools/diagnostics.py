@@ -223,7 +223,8 @@ class Probes:
     run: Runner = run_command
     http_get: HttpGet = http_get_loopback
     tool_commands: Callable[[], dict[str, list[str] | None]] = resolve_tool_commands
-    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    # Local time with its offset, as the log lines are in local time (finding 33).
+    now: Callable[[], datetime] = lambda: datetime.now(UTC).astimezone()
 
 
 @dataclass
@@ -758,6 +759,16 @@ def service_facts(ctx: Context, run_all: Mapping[str, Any]) -> list[dict[str, An
             fact["url"] = f"http://{LOOPBACK}:{fact['port']}{path}"
             result = ctx.probes.http_get(fact["port"], path, timeout)
             fact.update(_health_state(result, health["reported_keys"]))
+            optional = spec.get("optional")
+            if fact["state"] == "unreachable" and (
+                optional is True or (isinstance(optional, str) and optional.strip())
+            ):
+                # An optional service (Ollama) that does not answer is often just not started:
+                # run-all starts it only when the configuration needs it. This report does not
+                # check whether something needs it (`polder doctor` does), so it says "not
+                # running" and what the service is for, not that it is broken (finding 33).
+                fact["state"] = "not_running"
+                fact["optional"] = optional if isinstance(optional, str) else True
         results.append(fact)
     return results
 

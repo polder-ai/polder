@@ -302,6 +302,7 @@ services:
     requires_config: agents/filesystem/config.yaml
   ollama:
     type: ollama
+    optional: "only needed for `classifier.backend: ollama` or vision OCR"
   web:
     enabled: false
     type: pnpm
@@ -499,6 +500,9 @@ def test_report_shape_and_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert services["filesystem-agent"]["state"] == "not_configured"
     assert services["ollama"]["port"] == 11434
     assert services["ollama"]["url"] == "http://127.0.0.1:11434/api/version"
+    # An optional service that does not answer is not reported as broken (finding 33).
+    assert services["ollama"]["state"] == "not_running"
+    assert services["ollama"]["optional"].startswith("only needed for")
     assert services["web"]["state"] == "disabled"
     assert services["proxy"]["state"] == "disabled"
     # Probes ran with the configured timeout, on loopback ports only; disabled and
@@ -778,6 +782,23 @@ def test_service_probe_end_to_end_with_the_real_client(tmp_path: Path, fake_serv
     assert services["one"]["reported"] == {"status": "ok", "version": "1.2.3"}
     assert "documents" not in json.dumps(services)
     assert services["two"]["state"] == "unreachable"
+
+
+def test_the_report_time_is_local_time_with_its_offset(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The log lines are in local time; the report's own time matches them (finding 33).
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is POSIX only")
+    monkeypatch.setenv("TZ", "XYZ-3")  # POSIX: three hours east of UTC
+    time.tzset()
+    try:
+        stamp = diagnostics.Probes().now()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    offset = stamp.utcoffset()
+    assert offset is not None
+    assert offset.total_seconds() == 3 * 3600
+    assert stamp.isoformat(timespec="seconds").endswith("+03:00")
 
 
 def _free_port() -> int:
