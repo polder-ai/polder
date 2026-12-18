@@ -29,8 +29,9 @@ empty, ask for one (lowercase, one word, named after the source type, not after 
 
 1. Create `agents/<id>/` with the structure of `agents/jira`: `agent.yaml`, `pyproject.toml`,
    `src/polder_agent_<id>/`, a complete `config.example.yaml` with `${ENV_VAR}` for secrets,
-   `tests/`, and `README.md`. The manifest declares `contract: "1.0"`, `default_enabled: false`,
-   the `capabilities` the agent serves (they must include `search`), and `auth` when routes need a
+   `tests/`, and `README.md`. Add `agents/<id>` to `[tool.uv.workspace].members` in the root
+   `pyproject.toml` and run `uv lock`. The manifest declares `contract: "1.0"`,
+   `default_enabled: false`, the `capabilities` the agent serves (they must include `search`), and `auth` when routes need a
    token. The server answers `POST /v1/search`, `GET /v1/media/{media_id}` if it serves media, and
    `GET /healthz` with `agent` and `contract`; the gateway has one client for every agent. The agent's tests
    run the SDK contract suite, `polder_sdk.agent_contract.check_agent_contract`, against its app.

@@ -229,8 +229,9 @@ Copy the structure of `agents/jira` (the smallest agent):
 - `config.example.yaml`: complete and runnable, `${ENV_VAR}` for secrets.
 - `tests/`: offline unit tests; `README.md`: what it indexes, configuration, limitations.
 
-The Python tooling picks the new directory up automatically: the uv workspace, pytest, mypy, and
-ruff all use `agents/*` globs.
+Add `agents/<id>` to `members` under `[tool.uv.workspace]` in the root `pyproject.toml` and run
+`uv lock`; a test fails until the list and the folders match. pytest, mypy, and ruff pick the new
+directory up through their `agents/*` globs.
 
 ### 2. Platform wiring
 
