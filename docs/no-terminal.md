@@ -199,15 +199,16 @@ The tooltip, and the grey first line of the menu, say the state in words.
 === "macOS"
 
     The icon appears by itself every time you start Polder. Click it. The menu has **Open Polder**,
-    **Start**, **Stop**, **Index the documents**, **Show the log**, **Run doctor**, **Open at
-    Login**, and **Quit**. Items that do not apply are greyed out.
+    **Start**, **Stop**, **Index the documents**, **Show the log**, **Run doctor**, **Collect
+    diagnostics**, **Open at Login**, and **Quit**. Items that do not apply are greyed out.
 
 === "Windows"
 
     The icon appears by itself every time you start Polder, in the notification area at the right
     end of the taskbar. If you do not see it, click the small arrow (**Show hidden icons**).
     Right-click the icon. The menu has **Open Polder**, **Start**, **Stop**, **Index the
-    documents**, **Show the log**, **Run doctor**, **Start the tray with Windows**, **Use this
+    documents**, **Show the log**, **Run doctor**, **Collect diagnostics**, **Start the tray with
+    Windows**, **Use this
     folder for the shortcut and autostart** (after an update, see [Update](#update-polder)), and
     **Quit**.
     Choose **Start the tray with Windows** once, and the icon is also there after every sign-in,
@@ -320,27 +321,37 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
       and the memory.
     - macOS: the Apple menu, **About This Mac**. It shows the chip, the memory, and the macOS
       version.
-3. **Collect the doctor report.** `doctor` checks what Polder needs and says how to fix each
-   problem. Click the Polder icon and choose **Run doctor**. Polder writes a report, then opens it
-   in your text editor. This can take a minute. Without the icon, start Polder again the usual
-   way: that brings the icon back. Without a working icon at all, **needs a pasted line**, in the
-   install folder; the output stays in that window, so select it and copy it:
+3. **Collect the diagnostics report.** Click the Polder icon and choose **Collect
+   diagnostics**. Polder writes a report about your computer and your Polder (versions, hardware,
+   profile, which services answer, the last lines of the log), then opens it in your text editor.
+   This can take a minute. The report stays on your computer: Polder sends nothing anywhere. It
+   masks your home folder, your user name, keys, e-mail addresses, network servers and shares,
+   and the names of your documents, and leaves out log lines that may hold a question, an answer,
+   document text, or the name of a document.
+
+    Also choose **Run doctor**: it checks what Polder needs and says how to fix each problem. Its
+    report is masked the same way.
+
+    Without the icon, start Polder again the usual way: that brings the icon back. Without a
+    working icon at all, **needs a pasted line**, in the install folder; the report appears in
+    that window, so select it and copy it (`doctor` in place of `diagnostics` for the doctor):
 
     === "Windows"
 
         ```powershell
-        .\Polder.cmd doctor
+        .\Polder.cmd diagnostics
         ```
 
     === "macOS"
 
         ```bash
-        ./Polder.command doctor
+        ./Polder.command diagnostics
         ```
 
-4. **Add the log, when it helps.** Click the icon and choose **Show the log**. The newest log
-   opens in your text editor. Copy only the last lines, around the time of the problem. To open
-   the folder with all log files instead:
+4. **Add more of the log, only when asked.** The diagnostics report already holds the last
+   lines of the log, masked. When the developers ask for more, click the icon and choose **Show
+   the log**. The newest log opens in your text editor; it is not masked. Copy only the lines
+   around the time of the problem. To open the folder with all log files instead:
 
     === "Windows"
 
@@ -352,21 +363,20 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
         In Finder, choose **Go**, then **Go to Folder...** (Shift-Command-G). Type
         `~/Library/Application Support/Polder/logs/run-all` and press Return.
 
-    The log files are named `run-all-<date>.log`, and the doctor report is `doctor-report.txt` in
-    the same folder. If the folder holds no log file, Polder has not started yet: use the message
-    from the window.
-5. **Read everything before you share it.** The doctor report and the logs are not scrubbed the
-   way the developers' diagnostics tool scrubs its output. They can hold folder names with your
-   user name, file names of your documents, and parts of your questions. Remove what you do not
-   want to be public: a placeholder such as `<removed>` is fine.
+    The log files are named `run-all-<date>.log`. The diagnostics report
+    (`diagnostics-report.txt`) and the doctor report (`doctor-report.txt`) are in the same folder.
+    If the folder holds no log file, Polder has not started yet: use the message from the window.
+5. **Read everything before you share it.** Masking is a safety net, not a guarantee: a report
+   can still hold a folder name, a server in a web address, or a name in an unusual place. A log
+   you copy yourself is not masked at all: it can hold folder names with your user name, file
+   names of your documents, and parts of your questions. Remove what you do not want to be
+   public: a placeholder such as `<removed>` is fine.
 6. **Open the form.** Go to the [beta test
    report](https://github.com/polder-ai/polder/issues/new?template=beta_report.yml). Fill in the
-   fields from steps 1 and 2, and paste the doctor report (and the log lines) into **Diagnostics**.
-   The form asks you to run a developer command there. A downloaded Polder has no such tool, so
-   write "downloaded bundle, doctor output" in the field and paste the doctor report. Tick the
-   privacy check only when you did step 5. A report is public, as the rest of the issue is. See
-   [Reporting a problem](operations/reporting-a-problem.md) for what the developers' diagnostics
-   report holds.
+   fields from steps 1 and 2, paste the whole diagnostics report into **Diagnostics**, and add the
+   doctor report (and any log lines) under **What happened?**. Tick the privacy check only when
+   you did step 5. A report is public, as the rest of the issue is. See
+   [Reporting a problem](operations/reporting-a-problem.md) for what the diagnostics report holds.
 
 ## Other tasks you can do by clicking
 

@@ -13,6 +13,8 @@
     polder stop                                  stop cleanly, then report
     polder logs [--follow]                       the supervisor's log
     polder doctor                                check what Polder needs; plain-language fixes
+    polder diagnostics [--markdown] [--out FILE] a redacted report to paste into a bug report;
+                                                 never sent anywhere
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
     polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
@@ -75,6 +77,7 @@ from polder_launcher.runall import (
 from polder_sdk import leftovers, paths
 from polder_sdk.leftovers import Leftovers, StopOutcome
 from polder_sdk.profile import AUTO_PROFILE, ENV_PROFILE, ProfileError, read_profile_state
+from polder_sdk.redact import Redactor
 from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
@@ -93,6 +96,10 @@ CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
+#: The diagnostics report of the installation (``polder diagnostics``), loaded like setup: a
+#: bundle has no uv to run it with (#283).
+DIAGNOSTICS_TOOL = Path("tools") / "diagnostics.py"
+_DIAGNOSTICS_MODULE = "polder_diagnostics_for_launcher"
 #: The name under which tools/setup.py loads ``polder_sdk/paths.py`` by file path. A bundle
 #: ships the SDK installed, not as source, so the launcher lends setup the installed module.
 #: Must match ``name`` in ``load_sdk_paths()`` of tools/setup.py, which returns a module already
@@ -322,10 +329,10 @@ class _Lines(io.TextIOBase):
             self._pending = ""
 
 
-def _load_setup(root: Path) -> ModuleType:
-    """``tools/setup.py`` of the installation, loaded by path (it imports its own siblings)."""
-    path = root / SETUP_TOOL
-    spec = importlib.util.spec_from_file_location(_SETUP_MODULE, path)
+def _load_tool(path: Path, name: str) -> ModuleType:
+    """A ``tools/`` script of the installation, loaded by path as ``name`` (it imports its own
+    siblings, so ``tools/`` is on ``sys.path`` while it loads)."""
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise LauncherError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -333,16 +340,21 @@ def _load_setup(root: Path) -> ModuleType:
     added = tools not in sys.path
     if added:
         sys.path.insert(0, tools)
-    sys.modules[_SETUP_MODULE] = module  # dataclasses resolve annotations through it
+    sys.modules[name] = module  # dataclasses resolve annotations through it
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        sys.modules.pop(_SETUP_MODULE, None)
+        sys.modules.pop(name, None)
         raise LauncherError(f"cannot load {path}: {exc}") from exc
     finally:
         if added:
             sys.path.remove(tools)
     return module
+
+
+def _load_setup(root: Path) -> ModuleType:
+    """``tools/setup.py`` of the installation, loaded by path (it imports its own siblings)."""
+    return _load_tool(root / SETUP_TOOL, _SETUP_MODULE)
 
 
 def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
@@ -1076,6 +1088,44 @@ def cmd_doctor(args: argparse.Namespace, ctx: Context) -> int:
     return code
 
 
+def cmd_diagnostics(args: argparse.Namespace, ctx: Context) -> int:
+    """Print the redacted report of ``tools/diagnostics.py`` for a bug report (#283).
+
+    The installation's own tool runs in this process with the launcher's environment, so a
+    bundle reports its data directory, and with the supervisor's log folder, as ``polder logs``
+    finds it. Nothing is sent anywhere: the report goes to stdout or to ``--out``.
+    """
+    installation = ctx.load()
+    # Which installation the report is about; on stderr, so it never mixes into the report.
+    # The home folder is shown as ~, in case the user copies the whole terminal window.
+    home = ctx.home
+    if home is None:
+        with contextlib.suppress(RuntimeError):  # no home folder known (a service account)
+            home = Path.home()
+    shown = Redactor(home=str(home) if home is not None else None).redact(str(installation.root))
+    print(f"[diagnostics] installation: {printable(shown)}", file=sys.stderr)
+    argv: list[str] = []
+    log_dir = _log_dir(installation)
+    if log_dir.is_dir():
+        argv += ["--log-dir", str(log_dir)]
+    if args.markdown:
+        argv.append("--markdown")
+    if args.out:
+        argv += ["--out", args.out]
+    if args.lines is not None:
+        argv += ["--lines", str(args.lines)]
+    if args.no_logs:
+        argv.append("--no-logs")
+    if args.verify:
+        argv.append("--verify")
+    tool = _load_tool(installation.root / DIAGNOSTICS_TOOL, _DIAGNOSTICS_MODULE)
+    try:
+        code: int = tool.main(argv, env=installation.env)
+    finally:
+        sys.modules.pop(_DIAGNOSTICS_MODULE, None)
+    return code
+
+
 def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
     installation = ctx.load()
@@ -1228,6 +1278,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-hardware", action="store_true", help="skip the hardware check of the profile"
     )
     check.set_defaults(handler=cmd_doctor)
+
+    report = sub.add_parser(
+        "diagnostics",
+        help="print a redacted report for a bug report (never sent anywhere)",
+        description=(
+            "Print a redacted JSON report of this installation for a bug report. It goes to "
+            "stdout or to --out and is never sent anywhere. Nothing is read from your documents, "
+            "indices, databases, or models; the only network traffic is one GET per service to "
+            "127.0.0.1."
+        ),
+    )
+    report.add_argument("--markdown", action="store_true", help="a fenced block, ready to paste")
+    report.add_argument("--out", default="", metavar="FILE", help="write the report to FILE")
+    report.add_argument("--lines", type=int, default=None, metavar="N", help="log lines to show")
+    report.add_argument("--no-logs", action="store_true", help="leave the log lines out")
+    report.add_argument(
+        "--verify", action="store_true", help="also hash the model files (slow; reads each file)"
+    )
+    report.set_defaults(handler=cmd_diagnostics)
 
     link = sub.add_parser(
         "shortcut", help="(Windows) add Polder to the Start menu, so Windows search finds it"

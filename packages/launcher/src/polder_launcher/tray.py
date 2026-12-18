@@ -23,16 +23,27 @@ On Windows the icon starts from the logo an administrator uploaded, when there i
 (:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
 new logo at most once a minute, so an upload shows without restarting the tray. On macOS the icon
 is a monochrome template glyph (:mod:`polder_launcher.glyph`); the logo is not used there.
+
+"Run doctor" and "Collect diagnostics" write a report next to the logs and open it, so a user
+can attach it to an issue without a terminal (#283). Both are redacted with the rules of
+:mod:`polder_sdk.redact`: the doctor's output passes the redactor here before it is written, and
+the diagnostics report (``polder diagnostics``) is redacted by ``tools/diagnostics.py`` itself.
+Nothing is uploaded; the user reads the report and decides what to share.
 """
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import locale
 import os
 import plistlib
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import webbrowser
@@ -53,6 +64,7 @@ from polder_launcher.layout import (
     may_take_over,
 )
 from polder_sdk import paths
+from polder_sdk.redact import REPORT_HEADER, Redactor, make_redactor, redact_report
 from polder_sdk.runfile import loopback_url
 
 PRODUCT = "Polder"
@@ -77,6 +89,12 @@ RUN_VALUE = "Polder tray"
 #: The doctor's report, written next to the logs and opened in the user's text editor.
 DOCTOR_REPORT = "doctor-report.txt"
 DOCTOR_TIMEOUT_S = 300.0
+#: The redacted diagnostics report (``polder diagnostics``), written and opened the same way. A
+#: ``.txt`` file, so every system opens it in a text editor; its content is JSON.
+DIAGNOSTICS_REPORT = "diagnostics-report.txt"
+DIAGNOSTICS_TIMEOUT_S = 120.0
+#: What a report says instead of the doctor's output when that output cannot be redacted.
+DOCTOR_WITHHELD = "(the doctor's output is withheld: it could not be redacted)"
 #: The macOS name of the autostart item, as other menu bar apps call it.
 AUTOSTART_LABEL_MACOS = "Open at Login"
 #: The per-user LaunchAgent that starts the icon at login on macOS, when the user opts in.
@@ -88,15 +106,8 @@ OPEN_COMMAND = "/usr/bin/open"
 OPEN_TIMEOUT_S = 30.0
 #: Held by the running icon (POSIX), next to the run file: one icon per user and installation.
 LOCK_NAME = "tray.lock"
-#: How the doctor's report is opened: a new file or the old one emptied, never through a link.
-_REPORT_FLAGS = (
-    os.O_WRONLY
-    | os.O_CREAT
-    | os.O_TRUNC
-    | getattr(os, "O_NOFOLLOW", 0)
-    | getattr(os, "O_CLOEXEC", 0)
-    | getattr(os, "O_BINARY", 0)  # Windows: Python's text layer writes the line ends, once
-)
+#: ``FILE_ATTRIBUTE_REPARSE_POINT``: a junction, a symbolic link, or another reparse point.
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 #: The frameworks that say whether a macOS desktop session is there (see :func:`gui_session`).
 _CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
@@ -126,6 +137,7 @@ class Action(Enum):
     INDEX = "Index the documents"
     LOGS = "Show the log"
     DOCTOR = "Run doctor"
+    DIAGNOSTICS = "Collect diagnostics"
     AUTOSTART = "Start the tray with Windows"
     USE_THIS_FOLDER = "Use this folder for the shortcut and autostart"
     QUIT = "Quit"
@@ -148,6 +160,7 @@ MENU: tuple[Action | None, ...] = (
     None,
     Action.LOGS,
     Action.DOCTOR,
+    Action.DIAGNOSTICS,
     Action.AUTOSTART,
     Action.USE_THIS_FOLDER,
     None,
@@ -217,7 +230,7 @@ def menu_entries(
     return entries
 
 
-_ALWAYS = frozenset({Action.LOGS, Action.DOCTOR, Action.AUTOSTART, Action.QUIT})
+_ALWAYS = frozenset({Action.LOGS, Action.DOCTOR, Action.DIAGNOSTICS, Action.AUTOSTART, Action.QUIT})
 
 
 def _view(state: TrayState, detail: str = "", url: str = "", *extra: Action) -> TrayView:
@@ -756,6 +769,8 @@ class TrayActions:
             self.show_log()
         elif action is Action.DOCTOR:
             self.doctor()
+        elif action is Action.DIAGNOSTICS:
+            self.collect_diagnostics()
 
     def show_log(self) -> Path | None:
         """Open the newest supervisor log in the default program for text files (on macOS the
@@ -769,29 +784,118 @@ class TrayActions:
         self.open_file(newest)
         return newest
 
-    def doctor(self) -> Path:
-        """Run ``polder doctor`` into a report next to the logs, then open the report.
+    def _output(self, proc: Any, timeout: float) -> tuple[str, int | None]:
+        """What ``proc`` printed, read from its pipe, and its exit code; None when it did not
+        finish in time. It is then killed and reaped (no zombie stays behind), and the text is
+        what it printed until then. Nothing it printed touches the disk unredacted."""
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            code: int | None = proc.returncode
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+            code = None
+        return _decode(out), code
 
-        The report is owner-only (0600) and never written through a symbolic link.
+    def _write_report(self, name: str, text: str) -> Path:
+        """Write the report ``name`` next to the logs and return its path.
+
+        The text goes to a new owner-only (0600) file with a random name in the same folder,
+        created exclusively (never an existing file, never through a link), which then replaces
+        the report in one step. A report that is a symbolic link, a junction, or another reparse
+        point is refused (``OSError``); the replace itself never follows one either.
         """
         directory = self.installation.log_dir
         directory.mkdir(parents=True, exist_ok=True)
-        report = directory / DOCTOR_REPORT
-        fd = os.open(report, _REPORT_FLAGS, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            proc = self.cli("doctor", stdout=handle, stderr=subprocess.STDOUT)
-            try:
-                proc.wait(timeout=DOCTOR_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()  # reaped, so it does not stay behind as a zombie
-                handle.flush()
-                handle.write(
-                    f"\n(doctor did not finish within {DOCTOR_TIMEOUT_S:.0f} seconds; "
-                    "this report is incomplete)\n"
-                )
+        report = directory / name
+        if _is_link(report):
+            raise OSError(
+                errno.ELOOP, "a report is never written through symbolic links", str(report)
+            )
+        fd, temporary = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(temporary, report)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
+        return report
+
+    def redactor(self) -> Redactor:
+        """The redactor for this installation: its home folder, account, checkout, and data."""
+        return make_redactor(
+            self.installation.env, self.installation.root, self.installation.data_dir
+        )
+
+    def doctor(self) -> Path:
+        """Run ``polder doctor``, redact what it printed, write that next to the logs, and open it.
+
+        The output is read from a pipe; only the redacted text is written, under a line that
+        asks the user to read it before sharing. A line that names a document file is withheld.
+        """
+        proc = self.cli("doctor", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output, code = self._output(proc, DOCTOR_TIMEOUT_S)
+        try:
+            shown = redact_report(output, self.redactor())
+        except Exception:  # never the unredacted text instead
+            shown = DOCTOR_WITHHELD + "\n"
+        if code is None:
+            shown += (
+                f"\n(doctor did not finish within {DOCTOR_TIMEOUT_S:.0f} seconds; "
+                "this report is incomplete)\n"
+            )
+        report = self._write_report(DOCTOR_REPORT, f"{REPORT_HEADER}\n\n{shown}")
         self.open_file(report)
         return report
+
+    def collect_diagnostics(self) -> Path:
+        """Run ``polder diagnostics`` into a report next to the logs, then open the report.
+
+        ``tools/diagnostics.py`` redacts the report itself, and its first field asks the user to
+        read it before sharing. Its error output is not kept (it is not redacted), so a report
+        that failed names the command that shows why. Nothing is uploaded.
+        """
+        proc = self.cli("diagnostics", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        text, code = self._output(proc, DIAGNOSTICS_TIMEOUT_S)
+        command = self.installation.polder_command("diagnostics", windows=self.windows)
+        if code is None:
+            text += (
+                f"\n(diagnostics did not finish within {DIAGNOSTICS_TIMEOUT_S:.0f} seconds; "
+                f"this report is incomplete. `{command}` in a terminal shows why.)\n"
+            )
+        elif code:
+            text += (
+                f"\n(diagnostics failed with exit code {code}; "
+                f"`{command}` in a terminal shows why.)\n"
+            )
+        report = self._write_report(DIAGNOSTICS_REPORT, text)
+        self.open_file(report)
+        return report
+
+
+def _decode(output: bytes | str | None) -> str:
+    """A command's output as text: UTF-8, else the system's encoding (a Windows console code
+    page), with undecodable bytes replaced."""
+    if output is None:
+        return ""
+    if isinstance(output, str):
+        return output
+    try:
+        return output.decode("utf-8")
+    except UnicodeDecodeError:
+        return output.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def _is_link(path: Path) -> bool:
+    """True when ``path`` is a symbolic link, a junction, or another reparse point (Windows)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    attributes = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & _REPARSE_POINT)
 
 
 # ---------------------------------------------------------------------------

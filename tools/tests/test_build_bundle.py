@@ -440,6 +440,8 @@ def test_tools_closure_of_the_real_tools_has_what_run_all_imports() -> None:
         "run-all.py",
         "setup.py",
         "admin-url.py",
+        "diagnostics.py",
+        "llama_install.py",
         "bootstrap_helpers.py",
         "log_sink.py",
         "win_supervision.py",
@@ -467,6 +469,9 @@ def test_project_manifest_of_the_repository(key: str, launcher: str, other: str)
         "tools/models.yaml",
         "tools/setup.py",
         "tools/control_channel.py",
+        # `polder diagnostics` and the icon's "Collect diagnostics" load these (#283).
+        "tools/diagnostics.py",
+        "tools/diagnostics.yaml",
         "profiles/cpu-16gb.yaml",
         "profiles/schema.json",
         "agents/filesystem/agent.yaml",
@@ -489,7 +494,7 @@ def _fake_root(root: Path) -> Path:
     _write(root / "deploy/bundle/Polder.cmd", "@echo off\r\n")
     _write(root / "deploy/bundle/Polder.command", "#!/bin/sh\n")
     (root / bb.WINDOWS_ICON).write_bytes(REPO_ICON.read_bytes())
-    for name in ("run-all.py", "setup.py", "admin-url.py"):
+    for name in bb.TOOLS_ENTRIES:
         _write(root / "tools" / name)
     for name in bb.TOOLS_DATA:
         _write(root / "tools" / name)
@@ -554,6 +559,8 @@ def test_project_manifest_leaves_out_local_and_private_files(tmp_path: Path) -> 
         "polder.ico",
         "profiles/cpu-16gb.yaml",
         "tools/admin-url.py",
+        "tools/diagnostics.py",
+        "tools/diagnostics.yaml",
         "tools/llama.yaml",
         "tools/models.yaml",
         "tools/run-all.py",

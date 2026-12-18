@@ -9,10 +9,13 @@ body:
         Thank you for testing Polder. A good report lets us reproduce the problem on a machine
         like yours.
 
-        **Before you post, read everything you paste.** The diagnostics report masks your home
-        folder, user name, tokens, and URL query strings, and it never includes document text,
-        questions, or answers. Remove anything else that is private (hostnames, names, file
-        names). See [Reporting a problem](https://github.com/polder-ai/polder/blob/main/docs/operations/reporting-a-problem.md).
+        **Before you post, read everything you paste.** The diagnostics report and the doctor
+        report mask your home folder, user name, tokens, e-mail addresses, URL query strings,
+        network share and server names in file paths and connection errors, and document file
+        names, and they leave out lines that name a document file. The diagnostics report
+        never includes document text, questions, or answers. Masking is a safety net, not a
+        guarantee: remove anything else that is private (server names in web addresses, folder
+        names, other names). See [Reporting a problem](https://github.com/polder-ai/polder/blob/main/docs/operations/reporting-a-problem.md).
   - type: textarea
     id: what-happened
     attributes:
@@ -61,8 +64,10 @@ body:
     id: version
     attributes:
       label: Polder version
-      description: The `polder.version` and `polder.git_commit` values of the diagnostics report.
-      placeholder: "e.g. 0.1.0b4, commit 04cd1238a3ca"
+      description: >-
+        The `polder.version` value of the diagnostics report, and `polder.release` (a download)
+        or `polder.git_commit` (a checkout).
+      placeholder: "e.g. 0.1.0b4, release 0.1.0-rc.1 or commit 04cd1238a3ca"
     validations:
       required: true
   - type: textarea
@@ -70,9 +75,12 @@ body:
     attributes:
       label: Diagnostics
       description: |
-        Run `uv run python tools/diagnostics.py` from the Polder folder and paste the output here
-        **without** `--markdown`: this form puts it in a code block for you. If the command does
-        not run, say so and paste its error instead.
+        Click the Polder icon and choose **Collect diagnostics**, then paste the whole report it
+        opens here. Nothing is uploaded: you decide what to paste. Without the icon, run
+        `.\Polder.cmd diagnostics` (Windows) or `./Polder.command diagnostics` (macOS) in the
+        Polder folder; in a Git checkout, `uv run polder diagnostics`. Paste it **without**
+        `--markdown`: this form puts it in a code block for you. If it does not run, say so and
+        paste its error instead. Add the doctor report under "What happened?".
       render: json
     validations:
       required: true

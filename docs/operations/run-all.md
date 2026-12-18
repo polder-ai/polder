@@ -82,9 +82,10 @@ job, so closing the terminal or stopping run-all does not end it. A named mutex 
 installation keeps it to one icon. Every few seconds it reads the run file and `GET /status` over
 the control channel, as `polder status` does, and maps the answer to running, starting, stopping,
 stopped, or problem (a service that restarts or stays down, setup mode, or no answer). Its menu runs
-`polder start`, `stop`, `index`, and `doctor` without a window (the doctor's report is written to
-`doctor-report.txt` next to the logs and opened), opens the newest log, and opens the gateway
-address only when it is a loopback address. It opens no port of its own.
+`polder start`, `stop`, `index`, `doctor`, and `diagnostics` without a window (the doctor's
+report is redacted and written to `doctor-report.txt` next to the logs, the diagnostics report to
+`diagnostics-report.txt`, and each is opened; nothing is uploaded), opens the newest log, and
+opens the gateway address only when it is a loopback address. It opens no port of its own.
 `polder tray --autostart on|off` writes or removes the value `Polder tray` under
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. When an existing value starts the tray
 of another Polder install folder, or an existing Start menu shortcut starts its `Polder.cmd`, and
@@ -114,9 +115,9 @@ do, and shows the same five states. The glyph is a monochrome template image tha
 light or dark menu bar; the state shows in its shape (plain: running, hollow ring: starting or
 stopping, disc with an exclamation mark: problem, faded: stopped) and in the tooltip. The menu has
 a greyed state line, then Open Polder, Start, Stop, Index the documents, Show the log, Run doctor,
-Open at Login, and Quit. Start, Stop, and Index run the `polder` commands without a window; Start
+Collect diagnostics, Open at Login, and Quit. Start, Stop, and Index run the `polder` commands without a window; Start
 passes `--no-tray`, because the icon already runs. The log and the doctor's report open in the
-default text editor (`open -t`), never through a symbolic link; the report is owner-only (0600).
+default text editor (`open -t`), never through a symbolic link; the reports are owner-only (0600).
 Service names from the status lose control and format characters before they are shown. It opens no port of its own and posts no notifications. The uploaded
 logo is not used on macOS.
 
@@ -553,8 +554,8 @@ mentions an error does not count, and neither does a line that starts with white
 frame, an echoed input), except Node's `[cause]: Error:`. The line is cut to 1000 characters and
 redacted before run-all stores it, as `tools/diagnostics.py` redacts a log line: paths become
 `<repo>`, `<data>`, and `~`, and secrets, including this run's llama-server key, control
-token, and document-tools token, become `<redacted>`. A line that may carry a question, an answer, input, or document text
-is withheld, and the stored line is at most 500 characters. A restart keeps it, with
+token, and document-tools token, become `<redacted>`. A line that may carry a question, an answer, input, or document text,
+or that names a document file (`.pdf`, `.docx`, and the like), is withheld, and the stored line is at most 500 characters. A restart keeps it, with
 `last_error_from_previous_start: true`, until the new process prints an error line of its own or
 the service answers. A line that an earlier process of the service prints later never counts.
 `up_s` is the number of seconds since the service last started (`null` before its first start).

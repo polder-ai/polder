@@ -169,11 +169,12 @@ SHARED_TYPES_PACKAGE = "@polder-ai/shared-types"
 SHARED_TYPES_DIR = "packages/shared-types"
 
 #: The tools/ scripts a bundle runs: run-all (the supervisor), setup (the launcher loads it to
-#: prepare the data directory), and admin-url (the launcher's sign-in link). Their sibling
+#: prepare the data directory), admin-url (the launcher's sign-in link), and diagnostics
+#: (``polder diagnostics`` and the status icon's "Collect diagnostics" load it). Their sibling
 #: imports, and the tools/ scripts they name, come along (:func:`tools_closure`).
-TOOLS_ENTRIES = ("run-all.py", "setup.py", "admin-url.py")
+TOOLS_ENTRIES = ("run-all.py", "setup.py", "admin-url.py", "diagnostics.py")
 #: What those scripts read from tools/ at runtime.
-TOOLS_DATA = ("run-all.yaml", "llama.yaml", "models.yaml")
+TOOLS_DATA = ("run-all.yaml", "llama.yaml", "models.yaml", "diagnostics.yaml")
 TOOLS_DATA_GLOBS = ("run-all.*.yaml",)
 #: Project files and folders copied as they are (relative to the repository root).
 PROJECT_FILES = ("LICENSE", "NOTICE", "polder.example.yaml")

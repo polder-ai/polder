@@ -51,8 +51,8 @@ def redactor(**kwargs: Any) -> Redactor:
 
 
 def test_home_directory_becomes_tilde() -> None:
-    text = f"loading {HOME}/Documents/notes.txt and {HOME}"
-    assert redactor().redact(text) == "loading ~/Documents/notes.txt and ~"
+    text = f"loading {HOME}/Documents/settings.yaml and {HOME}"
+    assert redactor().redact(text) == "loading ~/Documents/settings.yaml and ~"
 
 
 def test_home_directory_prefix_of_another_name_is_not_cut() -> None:
@@ -447,9 +447,12 @@ def test_report_shape_and_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     )
     report = collect_report(make_context(machine, http))
 
+    assert next(iter(report)) == "read_before_sharing"  # the first line a user sees (#283)
+    assert report["read_before_sharing"] == diagnostics.REPORT_HEADER
     assert report["diagnostics_version"] == 1
     assert report["polder"] == {
         "version": "9.8.7",
+        "release": None,  # a checkout: no bundle.json
         "git_commit": "abc123def456",
         "git_dirty": False,
     }
@@ -612,14 +615,13 @@ def test_run_all_log_tail_is_redacted_and_limited(tmp_path: Path) -> None:
     assert logs["files"] == ["run-all-2026-11-14.log"]
     assert len(logs["lines"]) == 4
     joined = "\n".join(logs["lines"])
-    assert "~/docs/secret.pdf" in joined
-    assert "opened ~" in joined
+    assert "secret.pdf" not in joined  # a line that names a document is withheld (#283)
     assert secret not in joined
     assert "token=<redacted>" in joined
     assert "what is bob paid" not in joined
     assert diagnostics.PLACEHOLDER_WITHHELD in joined
     assert "q=bob" not in joined
-    assert logs["withheld"] == 1
+    assert logs["withheld"] == 2
 
 
 def test_log_tail_continues_into_the_previous_day(tmp_path: Path) -> None:
@@ -847,3 +849,75 @@ def test_help_says_nothing_is_sent_anywhere(capsys: pytest.CaptureFixture[str]) 
     out = " ".join(capsys.readouterr().out.split())
     assert "never sent anywhere" in out
     assert "127.0.0.1" in out
+
+
+# ---------------------------------------------------------------------------
+# A bundle: no uv, no SDK sources, the launcher's environment (#283)
+# ---------------------------------------------------------------------------
+
+
+def test_the_redaction_rules_are_the_sdks() -> None:
+    # run-all and the status icon's reports use the same rules as the report.
+    from polder_sdk import redact
+
+    assert diagnostics.Redactor is redact.Redactor
+    assert diagnostics.make_redactor is redact.make_redactor
+    assert diagnostics.withhold_or_redact is redact.withhold_or_redact
+    assert diagnostics.PLACEHOLDER_WITHHELD == redact.PLACEHOLDER_WITHHELD
+
+
+def test_without_sdk_sources_the_installed_sdk_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A bundle ships the SDK installed into its Python, without packages/.
+    import polder_sdk.hardware
+
+    monkeypatch.setattr(diagnostics, "SDK_SRC", tmp_path / "no-sources")
+    assert diagnostics.load_sdk_module("hardware") is polder_sdk.hardware
+
+
+def test_without_the_sdk_pyproject_the_installed_version_is_reported(tmp_path: Path) -> None:
+    import importlib.metadata
+
+    expected = importlib.metadata.version("polder-sdk")
+    assert diagnostics.sdk_version(tmp_path / "packages" / "sdk" / "pyproject.toml") == expected
+
+
+def _bundle_machine(tmp_path: Path) -> Machine:
+    machine = Machine(tmp_path)
+    (machine.root / "packages" / "sdk" / "pyproject.toml").unlink()
+    marker = {
+        "version": 1,
+        "release": "0.1.0-rc.1",
+        "os": sys.platform,
+        "arch": "x86_64",
+        "runtime": {"python": "runtime/python"},
+    }
+    (machine.root / "bundle.json").write_text(json.dumps(marker), encoding="utf-8")
+    return machine
+
+
+def test_a_bundle_reports_its_release_and_the_installed_version(tmp_path: Path) -> None:
+    import importlib.metadata
+
+    machine = _bundle_machine(tmp_path)
+    report = collect_report(make_context(machine, FakeHttp({})))
+    assert report["polder"]["release"] == "0.1.0-rc.1"
+    assert report["polder"]["version"] == importlib.metadata.version("polder-sdk")
+    assert report["polder"]["git_commit"] is None  # no .git in a bundle
+    assert report["errors"] == []
+
+
+def test_main_uses_the_environment_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # `polder diagnostics` passes the launcher's environment: a bundle's data directory is set
+    # there, not in the shell.
+    machine = Machine(tmp_path)
+    machine.record_profile()
+    _patch_main(monkeypatch, machine)
+    monkeypatch.setattr(diagnostics.os, "environ", {})
+    assert diagnostics.main(["--no-logs"], env=machine.env) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data_directory_mode"] is True
+    assert report["profile"]["active"] == "cpu-test"

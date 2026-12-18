@@ -12,9 +12,12 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +26,7 @@ from polder_launcher import cli, layout, shortcut, tray
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
 from polder_launcher.layout import Installation, LauncherError, may_take_over
 from polder_launcher.tray import Action, TrayState, view_of
+from polder_sdk.redact import PLACEHOLDER_WITHHELD, REPORT_HEADER
 from polder_sdk.runfile import RunInfo
 
 URL = "http://127.0.0.1:8080/"
@@ -220,18 +224,25 @@ def test_every_state_has_a_distinct_icon() -> None:
 
 
 class FakePopen:
+    """A ``polder`` command that prints ``text`` to its pipe and exits with ``code``."""
+
+    text = "Polder doctor: all fine\n"
+    code = 0
+
     def __init__(self) -> None:
         self.calls: list[tuple[list[str], dict[str, Any]]] = []
+        self.returncode: int | None = None
 
     def __call__(self, command: list[str], **kwargs: Any) -> FakePopen:
         self.calls.append((command, kwargs))
-        stdout = kwargs.get("stdout")
-        if hasattr(stdout, "write"):
-            stdout.write("Polder doctor: all fine\n")
         return self
 
     def wait(self, timeout: float | None = None) -> int:
-        return 0
+        return self.code
+
+    def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+        self.returncode = self.code
+        return self.text.encode("utf-8"), None
 
 
 def _actions(installation: Installation) -> tuple[tray.TrayActions, FakePopen, list[Any]]:
@@ -281,8 +292,6 @@ def test_show_the_log_opens_the_newest_log(installation: Installation) -> None:
     old, new = installation.log_dir / "run-all-1.log", installation.log_dir / "run-all-2.log"
     old.write_text("a\n", encoding="utf-8")
     new.write_text("b\n", encoding="utf-8")
-    import os
-
     os.utime(old, (1, 1))
     assert actions.show_log() == new
     assert seen == [new]
@@ -291,9 +300,205 @@ def test_show_the_log_opens_the_newest_log(installation: Installation) -> None:
 def test_doctor_writes_a_report_and_opens_it(installation: Installation) -> None:
     actions, popen, seen = _actions(installation)
     report = actions.doctor()
-    assert popen.calls[0][0][-1] == "doctor"
-    assert report.read_text(encoding="utf-8") == "Polder doctor: all fine\n"
+    [(command, kwargs)] = popen.calls
+    assert command[-1] == "doctor"
+    # Read from a pipe: no file holds the unredacted output, not even for a moment.
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.STDOUT
+    assert report.read_text(encoding="utf-8") == (f"{REPORT_HEADER}\n\nPolder doctor: all fine\n")
     assert seen == [report]
+
+
+# ---------------------------------------------------------------------------
+# Reports a user can attach to an issue: redacted, never uploaded (#283)
+# ---------------------------------------------------------------------------
+
+
+class WritingPopen(FakePopen):
+    """A ``polder`` command that prints ``text`` and exits with ``code``."""
+
+    def __init__(self, text: str, code: int = 0) -> None:
+        super().__init__()
+        self.text, self.code = text, code
+
+
+def test_collect_diagnostics_is_on_every_menu_and_always_enabled() -> None:
+    for platform in ("win32", "darwin"):
+        menu = tray.menu(platform)
+        assert menu.index(Action.DIAGNOSTICS) == menu.index(Action.DOCTOR) + 1
+    assert tray.label(Action.DIAGNOSTICS) == "Collect diagnostics"
+    for found in (Supervisor(SupervisorState.NONE), Supervisor(SupervisorState.UNSAFE)):
+        assert Action.DIAGNOSTICS in view_of(found, None).enabled
+    assert Action.DIAGNOSTICS in view_of(_running(), _body(_service("gateway"))).enabled
+
+
+def test_collect_diagnostics_writes_the_report_and_opens_it(installation: Installation) -> None:
+    report_json = json.dumps({"diagnostics_version": 1, "polder": {"version": "0.1.0"}})
+    popen, seen = WritingPopen(report_json + "\n"), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+
+    actions.run(Action.DIAGNOSTICS, view_of(Supervisor(SupervisorState.NONE), None))
+
+    [(command, kwargs)] = popen.calls
+    assert command[1:] == ["-I", "-m", "polder_launcher.cli", "diagnostics"]
+    assert kwargs["creationflags"] == tray.CREATE_NO_WINDOW
+    assert kwargs["stdout"] is subprocess.PIPE
+    assert kwargs["stderr"] is subprocess.DEVNULL  # not redacted, so never in the report
+    report = installation.log_dir / tray.DIAGNOSTICS_REPORT
+    assert seen == [report]
+    assert json.loads(report.read_text(encoding="utf-8"))["polder"]["version"] == "0.1.0"
+
+
+def test_collect_diagnostics_that_fails_names_the_terminal_command(
+    installation: Installation,
+) -> None:
+    popen, seen = WritingPopen("", code=1), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+    report = actions.collect_diagnostics()
+    text = report.read_text(encoding="utf-8")
+    assert "exit code 1" in text
+    assert installation.polder_command("diagnostics", windows=True) in text
+    assert seen == [report]
+
+
+def test_collect_diagnostics_that_hangs_is_killed_and_says_so(installation: Installation) -> None:
+    class Hanging(FakePopen):
+        killed = False
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(["diagnostics"], timeout)
+            self.returncode = -9
+            return b"{", None
+
+        def kill(self) -> None:
+            self.killed = True
+
+    popen = Hanging()
+    report = tray.TrayActions(
+        installation, popen=popen, open_file=lambda _p: None, windows=True
+    ).collect_diagnostics()
+    assert popen.killed
+    assert "incomplete" in report.read_text(encoding="utf-8")
+
+
+def test_the_doctor_report_is_redacted(installation: Installation) -> None:
+    home = Path.home()
+    token = "Zm9vYmFyYmF6cXV4cXV1eHF1dXhmb29iYXJiYXo"
+    data = installation.data_dir
+    assert data is not None
+    printed = (
+        f"Polder doctor ({installation.root})\n"
+        f"OK    data directory: {data}\n"
+        f"WARN  cannot read {home / 'Documents' / 'offer-acme.docx'}\n"
+        "WARN  agents/filesystem: HTTPSConnectionPool(host='intranet.corp.example.test', "
+        "port=443): Max retries exceeded with url: /sites/legal/list?view=salaries\n"
+        f"FAIL  gateway: GET http://127.0.0.1:3000/api/ask?q=private+question\n"
+        f"      api_key={token} for support@example.com\n"
+    )
+    popen, seen = WritingPopen(printed, code=1), []
+    actions = tray.TrayActions(installation, popen=popen, open_file=seen.append, windows=True)
+
+    report = actions.doctor()
+
+    text = report.read_text(encoding="utf-8")
+    for private in (str(installation.root), str(data), str(home), token, "private+question"):
+        assert private not in text, private
+    assert "support@example.com" not in text
+    assert "Polder doctor (<repo>)" in text
+    assert "data directory: <data>" in text
+    assert "offer-acme" not in text  # a line that names a document is withheld
+    assert PLACEHOLDER_WITHHELD in text
+    assert "intranet.corp" not in text
+    assert "salaries" not in text
+    assert "host='<host>'" in text
+    assert text.startswith(REPORT_HEADER + "\n")
+    assert "api_key=<redacted>" in text
+    assert [p for p in installation.log_dir.iterdir()] == [report]  # no raw copy is left
+    assert seen == [report]
+
+
+def test_a_doctor_report_that_cannot_be_redacted_is_withheld(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: tray.TrayActions) -> Any:
+        raise RuntimeError("no redactor")
+
+    monkeypatch.setattr(tray.TrayActions, "redactor", broken)
+    popen = WritingPopen(f"Polder doctor ({installation.root})\n")
+    report = tray.TrayActions(
+        installation, popen=popen, open_file=lambda _p: None, windows=True
+    ).doctor()
+    text = report.read_text(encoding="utf-8")
+    assert str(installation.root) not in text
+    assert tray.DOCTOR_WITHHELD in text
+
+
+def test_a_report_replaces_a_hard_link_and_never_writes_its_target(
+    installation: Installation, tmp_path: Path
+) -> None:
+    # A3: a hard link in the report's place (another file under another name) stays untouched.
+    installation.log_dir.mkdir(parents=True)
+    target = tmp_path / "elsewhere.txt"
+    target.write_text("untouched", encoding="utf-8")
+    report = installation.log_dir / tray.DOCTOR_REPORT
+    try:
+        os.link(target, report)
+    except OSError as exc:  # pragma: no cover - a file system without hard links
+        pytest.skip(f"no hard links here: {exc}")
+    actions, _popen, _seen = _actions(installation)
+
+    assert actions.doctor() == report
+
+    assert target.read_text(encoding="utf-8") == "untouched"
+    assert "Polder doctor: all fine" in report.read_text(encoding="utf-8")
+    assert report.stat().st_nlink == 1
+    assert sorted(p.name for p in installation.log_dir.iterdir()) == [tray.DOCTOR_REPORT]
+
+
+def test_a_reparse_point_in_the_reports_place_counts_as_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A3: on Windows a junction or another reparse point is not a symbolic link to S_ISLNK.
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x", encoding="utf-8")
+    junction = tmp_path / "junction"
+    real_lstat = os.lstat
+
+    def lstat(path: Any) -> Any:
+        if Path(path) == junction:
+            return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=0x400)
+        return real_lstat(path)
+
+    monkeypatch.setattr(tray.os, "lstat", lstat)
+    assert tray._is_link(junction) is True
+    assert tray._is_link(plain) is False
+    assert tray._is_link(tmp_path / "missing.txt") is False
+
+
+def test_a_report_that_is_a_reparse_point_is_refused(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tray, "_is_link", lambda _path: True)
+    actions, _popen, seen = _actions(installation)
+    with pytest.raises(OSError, match="symbolic links"):
+        actions.collect_diagnostics()
+    assert seen == []
+    assert list(installation.log_dir.iterdir()) == []
+
+
+def test_a_report_that_cannot_be_put_in_place_leaves_no_temporary_file(
+    installation: Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_src: Any, _dst: Any) -> None:
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(tray.os, "replace", refuse)
+    actions, _popen, seen = _actions(installation)
+    with pytest.raises(PermissionError):
+        actions.doctor()
+    assert seen == []
+    assert list(installation.log_dir.iterdir()) == []
 
 
 class DictRegistry:
@@ -451,10 +656,11 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
     class Hanging(FakePopen):
         killed = False
 
-        def wait(self, timeout: float | None = None) -> int:
-            if timeout is None:  # the wait after kill() reaps it
-                return -9
-            raise subprocess.TimeoutExpired(["doctor"], timeout)
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, None]:
+            if timeout is not None:
+                raise subprocess.TimeoutExpired(["doctor"], timeout)
+            self.returncode = -9  # the communicate after kill() reaps it
+            return b"Polder doctor: all fine\n", None
 
         def kill(self) -> None:
             self.killed = True
@@ -465,7 +671,7 @@ def test_doctor_that_hangs_still_opens_the_partial_report(installation: Installa
     assert popen.killed
     assert seen == [report]
     text = report.read_text(encoding="utf-8")
-    assert text.startswith("Polder doctor: all fine")
+    assert text.startswith(f"{REPORT_HEADER}\n\nPolder doctor: all fine")
     assert "incomplete" in text
 
 

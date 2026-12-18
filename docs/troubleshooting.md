@@ -11,7 +11,8 @@ Python by itself.
 
 For the steps these messages come from, see the [first-answer tutorial](first-answer.md). If your
 message is not here, [report the problem](operations/reporting-a-problem.md) with a diagnostics
-report: `uv run python tools/diagnostics.py`.
+report: choose **Collect diagnostics** in the menu of the Polder icon, or run
+`uv run polder diagnostics` in a checkout.
 
 ## Setup
 

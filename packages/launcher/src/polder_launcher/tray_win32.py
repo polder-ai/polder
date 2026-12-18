@@ -336,7 +336,14 @@ class TrayApp:
                     tray.TrayState.PROBLEM,
                     f"cannot read the status: {type(exc).__name__}",
                     "",
-                    frozenset({tray.Action.LOGS, tray.Action.DOCTOR, tray.Action.QUIT}),
+                    frozenset(
+                        {
+                            tray.Action.LOGS,
+                            tray.Action.DOCTOR,
+                            tray.Action.DIAGNOSTICS,
+                            tray.Action.QUIT,
+                        }
+                    ),
                 )
             # Off the window thread: the shortcut file, the Run value, the old folder's marker.
             try:

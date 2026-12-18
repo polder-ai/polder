@@ -408,8 +408,8 @@ To show the icon without starting Polder, or to bring it back after you quit it:
 The icon is the Polder mark, or the logo an administrator uploaded, with a colored dot: green when
 Polder runs, amber while it starts or stops, red when a service is down or setup is not finished.
 When Polder is stopped, the mark is grey. A newly uploaded logo shows within a minute. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
-the documents, Show the log, Run doctor, Start the tray with Windows, Use this folder for the
-shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
+the documents, Show the log, Run doctor, Collect diagnostics, Start the tray with Windows, Use
+this folder for the shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
 asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
 Polder stops, so you can start it again from there.
 
@@ -479,8 +479,8 @@ it to fit a light or dark menu bar. The shape tells you the state, so you never 
 
 Hold the pointer over the icon, or ask VoiceOver, for the state in words. Click the icon for the
 menu. Its first line, greyed out, also names the state. The items are Open Polder, Start, Stop,
-Index the documents, Show the log, Run doctor, Open at Login, and Quit. Items that do not apply
-are greyed out: you cannot choose Start while Polder runs, or Stop while it is stopped. The
+Index the documents, Show the log, Run doctor, Collect diagnostics, Open at Login, and Quit. Items
+that do not apply are greyed out: you cannot choose Start while Polder runs, or Stop while it is stopped. The
 icon stays when Polder stops,
 so you can start Polder again from the menu.
 
