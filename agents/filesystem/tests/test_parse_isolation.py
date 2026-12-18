@@ -7,8 +7,11 @@ each test proves one way a parser can go wrong without a real document that trig
 from __future__ import annotations
 
 import logging
+import os
 import pickle
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +26,7 @@ from polder_agent_filesystem.processor.isolation import (
     ParseLimits,
     ParseProcessError,
     ParseProcesses,
+    ParseStopped,
     Stopped,
     reraise_memory_error,
 )
@@ -86,6 +90,70 @@ def test_a_child_that_dies_is_a_crash_and_is_replaced(parse_fakes):
     assert outcomes[0].kind == CRASHED
     assert "exit code 3" in outcomes[0].message
     assert outcomes[1] == "fine"
+
+
+def test_a_stop_ends_the_busy_children_and_starts_no_task(parse_fakes):
+    """The server's shutdown: hanging tasks end at once, not at their limit."""
+    stop = threading.Event()
+    limits = ParseLimits(timeout_s=600.0)
+    with ParseProcesses(parse_fakes.echo, limits, workers=2, stop=stop) as pool:
+        stopper = threading.Timer(1.0, stop.set)
+        stopper.start()
+        started = time.monotonic()
+        with pytest.raises(ParseStopped):
+            list(pool.map(["hang", "hang", "never"]))
+        assert time.monotonic() - started < 1.0 + SLACK_S
+        assert pool._children == [None, None], "a busy child outlived the stop"
+        with pytest.raises(ParseStopped):
+            pool.run("next")  # once stopped, no child starts again
+        assert pool._children == [None, None]
+        stopper.join()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill there is TerminateProcess")
+def test_a_child_stopped_from_outside_gives_no_outcome(parse_fakes):
+    """A SIGTERM to the server's process group: the file is not to blame, so it is no crash.
+
+    The server's own handler sets the stop event just after the child got the signal.
+    """
+    stop = threading.Event()
+    limits = ParseLimits(timeout_s=600.0)
+    with ParseProcesses(parse_fakes.record_pid_then_hang, limits, stop=stop) as pool:
+        outcomes = pool.map(["spin"])
+        killer = threading.Thread(
+            target=_terminate_reported_child, args=(parse_fakes,), kwargs={"then": stop.set}
+        )
+        killer.start()
+        with pytest.raises(ParseStopped):
+            next(outcomes)
+        killer.join()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="os.kill there is TerminateProcess")
+@pytest.mark.parametrize("with_stop_event", [False, True])
+def test_a_child_ended_by_sigterm_alone_is_a_crash(parse_fakes, with_stop_event):
+    """No stop of the caller goes with the signal: the task crashed, as before (rc.1 review L1)."""
+    stop = threading.Event() if with_stop_event else None
+    limits = ParseLimits(timeout_s=600.0)
+    with ParseProcesses(parse_fakes.record_pid_then_hang, limits, stop=stop) as pool:
+        outcomes = pool.map(["spin"])
+        killer = threading.Thread(target=_terminate_reported_child, args=(parse_fakes,))
+        killer.start()
+        outcome = next(outcomes)
+        killer.join()
+    assert isinstance(outcome, Stopped)
+    assert outcome.kind == CRASHED
+
+
+def _terminate_reported_child(parse_fakes, then=None) -> None:
+    deadline = time.monotonic() + 60
+    while not parse_fakes.calls(parse_fakes.log):
+        assert time.monotonic() < deadline, "the child did not report its process id"
+        time.sleep(0.05)
+    os.kill(int(parse_fakes.calls(parse_fakes.log)[0]), signal.SIGTERM)
+    if then is not None:
+        time.sleep(0.2)  # the server's handler runs a moment after the child got the signal
+        then()
 
 
 def test_a_task_that_raises_reports_only_the_exception_type(parse_fakes):

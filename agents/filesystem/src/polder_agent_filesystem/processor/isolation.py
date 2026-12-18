@@ -60,6 +60,16 @@ a :class:`_RestrictedUnpickler` that refuses every class except the ones the cal
 results. A child that sends anything else is ended and its task fails. The parent reads a bounded
 number of messages at a time, so a child that floods the pipe cannot keep it from its deadlines.
 
+A caller that must be able to stop its work early (the agent server's own pipeline run and its
+calculations, which run in a thread that no signal reaches) passes a ``stop`` event. Once it is
+set, :class:`ParseProcesses` starts no task, ends its busy children as above (``SIGTERM`` first,
+so they end their conversions) within ``_STOP_POLL_S`` plus their exit, and raises
+:class:`ParseStopped`. A child that ended by a ``SIGTERM`` this module did not send (a stop of the
+whole process group) raises it too once the caller's ``stop`` is set within ``_SIGNAL_WAIT_S``:
+the task was not at fault, so it gets no outcome. Without a ``stop`` event, or when it stays
+unset, such a child counts as crashed. Parse children ignore ``SIGINT`` (and ``SIGBREAK`` on
+Windows), which reach the whole process group or console: the parent decides when they end.
+
 Reasons in :class:`Stopped` never name the file: the caller logs them at INFO and up and stores
 them as the file's error.
 """
@@ -116,6 +126,11 @@ _EXIT_WAIT_S = 5.0
 _TERM_WAIT_S = 1.0
 #: Seconds between two looks at a forwarded child (:func:`sigterm_reaches`) while it ends.
 _FORWARD_POLL_S = 0.02
+#: Seconds at most between two looks at the caller's ``stop`` event while children work.
+_STOP_POLL_S = 0.1
+#: Seconds a child ended by a ``SIGTERM`` from outside waits for the caller's ``stop`` event,
+#: set by the same stop of the server (see :meth:`ParseProcesses._stopping`).
+_SIGNAL_WAIT_S = 1.0
 
 #: Log records one task may send to the parent; the rest are dropped and counted (issue #244).
 _MAX_RECORDS_PER_TASK = 1000
@@ -157,6 +172,14 @@ class Stopped:
 
 class ParseProcessError(RuntimeError):
     """A child process could not be started: no task can run, so the caller's run fails."""
+
+
+class ParseStopped(ParseProcessError):
+    """The work was stopped: the caller's ``stop`` event (also with a ``SIGTERM`` from outside).
+
+    No outcome exists for the tasks that were in progress; their children have ended. A caller
+    that catches :class:`ParseProcessError` treats it as a system fault, never as the task's.
+    """
 
 
 def stopped_message(kind: str, limits: ParseLimits, detail: str = "") -> str:
@@ -604,6 +627,10 @@ def _child_main(
     _die_with_parent()
     # Ctrl+C reaches the whole process group; the parent decides what happens to its children.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if sys.platform == "win32":
+        # So does run-all's CTRL_BREAK on Windows: without this the child would end at once
+        # and its file would count as crashed while the parent stops the work.
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     _end_conversions_on_sigterm()
     _use_temp_dir(temp_dir)
     channel = _ChildChannel(conn)
@@ -731,6 +758,7 @@ class ParseProcesses[T, R]:
     ``functools.partial`` of one). ``fn``'s results must be plain data or instances of the
     classes in ``result_types``; a result with any other class fails its task. Use it as a
     context manager, so its children end, and from one thread only (``PR_SET_PDEATHSIG``).
+    ``stop`` may be set from any thread: the work then ends with :class:`ParseStopped`.
     """
 
     def __init__(
@@ -739,6 +767,8 @@ class ParseProcesses[T, R]:
         limits: ParseLimits,
         workers: int = 1,
         result_types: Iterable[type] = (),
+        *,
+        stop: threading.Event | None = None,
     ) -> None:
         self._ctx = multiprocessing.get_context("spawn")
         self._fn = fn
@@ -746,6 +776,7 @@ class ParseProcesses[T, R]:
         self._children: list[_Child | None] = [None] * max(1, workers)
         self._allowed = {(t.__module__, t.__qualname__): t for t in result_types}
         self._warned_cap = False
+        self._stop = stop
 
     def __enter__(self) -> ParseProcesses[T, R]:
         return self
@@ -766,7 +797,7 @@ class ParseProcesses[T, R]:
 
         At most twice as many tasks as children are ahead of the one yielded next, so a slow
         file does not make the finished ones pile up. Raises :class:`ParseProcessError` when a
-        child cannot start.
+        child cannot start, and :class:`ParseStopped` once the work is stopped.
         """
         pending = deque(enumerate(tasks))
         total = len(pending)
@@ -781,14 +812,26 @@ class ParseProcesses[T, R]:
                     next_out += 1
                 if next_out >= total:
                     break
+                if self._stop is not None and self._stop.is_set():
+                    raise ParseStopped("the parse work was stopped")
                 self._dispatch(pending, next_out + window)
                 self._collect(done)
             finished = True
         finally:
             if not finished:  # the caller stopped early or something raised: end busy children
-                for slot, child in enumerate(self._children):
-                    if child is not None and child.busy:
-                        self._end(slot, kill=True)
+                busy = [
+                    slot
+                    for slot, child in enumerate(self._children)
+                    if child is not None and child.busy
+                ]
+                # SIGTERM to all of them first, so they end their conversions at the same time.
+                for slot in busy:
+                    child = self._children[slot]
+                    if child is not None and child.process.is_alive():
+                        with contextlib.suppress(OSError):
+                            child.process.terminate()
+                for slot in busy:
+                    self._end(slot, kill=True)
 
     def close(self) -> None:
         """End every child: idle ones are asked to stop, busy ones are killed."""
@@ -888,7 +931,10 @@ class ParseProcesses[T, R]:
         now = time.monotonic()
         until = min(c.deadline if c.ready else c.started + _START_TIMEOUT_S for c in busy)
         handles: list[Any] = [c.conn for c in busy] + [c.process.sentinel for c in busy]
-        wait(handles, max(0.0, until - now))
+        timeout = max(0.0, until - now)
+        if self._stop is not None:  # an Event cannot be waited on with the pipes: look often
+            timeout = min(timeout, _STOP_POLL_S)
+        wait(handles, timeout)
         for slot, child in enumerate(self._children):
             if child is None or not child.busy:
                 continue
@@ -985,6 +1031,10 @@ class ParseProcesses[T, R]:
         index = child.index
         assert index is not None
         self._end(slot, kill=False)
+        if code == -signal.SIGTERM and self._stopping():
+            # Not sent here (a kill here settles the task first): the process group is being
+            # stopped (`polder stop`), and the child ended its conversions. Not the file's fault.
+            raise ParseStopped("a parse process was stopped from outside")
         if not child.ready:
             raise ParseProcessError(f"the parse process could not start (exit code {code})")
         if code == _EXIT_OVER_MEMORY:
@@ -993,6 +1043,16 @@ class ParseProcesses[T, R]:
             done[index] = Stopped(
                 CRASHED, stopped_message(CRASHED, self._limits, f"exit code {code}")
             )
+
+    def _stopping(self) -> bool:
+        """True when the caller's ``stop`` is set, or gets set within ``_SIGNAL_WAIT_S``.
+
+        A ``SIGTERM`` to the server's process group reaches the parse child and the server at
+        the same time; the server sets ``stop`` when its own handler runs, which may be just
+        after this thread saw the child end. Without a ``stop`` event, or when it stays unset
+        (the child alone was ended), the task counts as crashed, as any other ended child.
+        """
+        return self._stop is not None and self._stop.wait(_SIGNAL_WAIT_S)
 
     def _note_cap(self, cap: str) -> None:
         if cap == CAP_UNAVAILABLE and not self._warned_cap:

@@ -4,8 +4,9 @@
 signal to the parse process's group does not reach. These tests run a fake soffice (a shell that
 starts a child, as soffice starts soffice.bin) and check that both its processes are gone once
 the parse process is stopped at its time limit, once a project or incognito job is cancelled or
-stopped, once the server that started a job is gone, or once the pipeline command gets
-``SIGTERM`` (#396), and that a process of someone else's is left alone. Linux and macOS only:
+stopped, once the server that started a job is gone, once the pipeline command gets ``SIGTERM``
+(#396), or once the server stops during its own pipeline run (rc.1 finding 1), and that a
+process of someone else's is left alone. Linux and macOS only:
 Windows ends the tree with ``taskkill /T`` and the parse processes' job object.
 """
 
@@ -18,14 +19,27 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from polder_agent_filesystem.config import (
+    ParserExtensionConfig,
+    ParsersConfig,
+    Settings,
+    SourceRootConfig,
+    SourcesConfig,
+)
+from polder_agent_filesystem.pipeline import orchestrator as orchestrator_module
+from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+from polder_agent_filesystem.pipeline.scheduler import PipelineScheduler
 from polder_agent_filesystem.processor.isolation import TIMEOUT, ParseLimits, ParseProcesses
 from polder_agent_filesystem.projects import jobs as jobs_mod
 from polder_agent_filesystem.projects.jobs import ProjectJobQueue
+from polder_agent_filesystem.storage.database import Database
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 
@@ -495,3 +509,109 @@ def _wait_ready(path: Path, timeout: float = 30.0) -> str:
             pytest.fail(f"{path.name} was not written")
         time.sleep(0.05)
     return path.read_text(encoding="utf-8")
+
+
+# --- rc.1 finding 1: the pipeline run inside the server ------------------------------------------
+
+#: Seconds a stop of the server's pipeline run may take: SIGTERM, the parse process's grace, a
+#: slow CI. Far below the hour the fake conversion would run.
+STOP_BOUND_S = 8.0
+
+
+def _server_pipeline(tmp_path: Path, monkeypatch: Any, parse_fakes: Any) -> tuple[Any, Any, Path]:
+    """Settings and database of a share with one file whose parse runs a conversion forever."""
+    work = tmp_path / "work"
+    work.mkdir()
+    root = tmp_path / "share"
+    root.mkdir()
+    (root / "notes.txt").write_text("Synthetic notes about nothing in particular.", "utf-8")
+    monkeypatch.setenv(parse_fakes.WORK_ENV, str(work))
+    monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.converting_parse_worker)
+    settings = Settings()
+    settings.sources = SourcesConfig(
+        roots=[SourceRootConfig(key="share", path=str(root), enabled=True)]
+    )
+    settings.parsers = ParsersConfig(
+        extensions={"txt": ParserExtensionConfig(enabled=True)},
+        min_file_size_bytes=1,
+        # Far above STOP_BOUND_S; only bounds a run that cannot be stopped (a failing test).
+        file_timeout_s=30.0,
+    )
+    db = Database(str(tmp_path / "index.sqlite"))
+    db.initialize()
+    return settings, db, work
+
+
+def _files(db: Database) -> list[dict[str, Any]]:
+    return [dict(r) for r in db._query("SELECT status, error_message FROM files")]
+
+
+@pytest.mark.asyncio
+async def test_a_server_shutdown_stops_its_pipeline_run_and_ends_libreoffice(
+    tmp_path, monkeypatch, parse_fakes, bystander
+):
+    """The scheduler's run is told to stop: its conversion ends, and so does the run, in time."""
+    settings, db, work = _server_pipeline(tmp_path, monkeypatch, parse_fakes)
+    scheduler = PipelineScheduler(settings, db)
+    leader = child = 0
+    try:
+        job = scheduler.spawn(scheduler.run_pipeline_job())
+        leader, child = await asyncio.to_thread(_pids, work)
+        assert scheduler.request_run() == "follow-up"  # an upload during the run
+
+        started = time.monotonic()
+        scheduler.stop()
+        assert await scheduler.wait_stopped(STOP_BOUND_S)
+        assert time.monotonic() - started < STOP_BOUND_S
+        assert await asyncio.to_thread(_ended, leader, child), "LibreOffice outlived the run"
+        assert bystander.poll() is None
+
+        await asyncio.wait_for(job, 10)
+        await asyncio.sleep(0)
+        assert not scheduler.is_running
+        assert not scheduler._background, "a stopping server started the follow-up run"
+        run = db.get_last_run()
+        assert run is not None
+        assert (run["status"], run["phase"]) == ("interrupted", None)
+        assert run["rebuild_status"] is None
+        assert _files(db) == [], "the file was stored although its parse never came back"
+    finally:
+        scheduler.stop()
+        await scheduler.wait_stopped(STOP_BOUND_S)
+        db.close()
+        _kill(*(pid for pid in (leader, child) if pid))
+
+
+def test_a_parse_process_stopped_from_outside_interrupts_the_run_without_blaming_the_file(
+    tmp_path, monkeypatch, parse_fakes, bystander
+):
+    """`polder stop` signals the server's whole group: the parse process gets SIGTERM directly.
+
+    The server's own handler sets the run's stop event at the same time (``cli/run_server.py``).
+    """
+    settings, db, work = _server_pipeline(tmp_path, monkeypatch, parse_fakes)
+    outcome: dict[str, Any] = {}
+    stop = threading.Event()
+    run = threading.Thread(
+        target=lambda: outcome.setdefault(
+            "result", PipelineOrchestrator(settings, db).run(stop=stop)
+        )
+    )
+    leader = child = 0
+    run.start()
+    try:
+        leader, child = _pids(work)
+        parse_pid = int(parse_fakes.calls(parse_fakes.log)[0])
+        os.kill(parse_pid, signal.SIGTERM)
+        stop.set()
+        run.join(STOP_BOUND_S)
+        assert not run.is_alive(), "the run went on after its parse process was stopped"
+        assert outcome["result"].status == "interrupted"
+        assert _ended(leader, child), "LibreOffice outlived the parse process"
+        assert bystander.poll() is None
+        assert _files(db) == [], "a file whose parse was stopped from outside counted as failed"
+        assert db.get_stats()["errors"] == 0
+    finally:
+        _kill(*(pid for pid in (leader, child) if pid))
+        run.join(30)
+        db.close()

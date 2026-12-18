@@ -106,7 +106,7 @@ def _run(args: argparse.Namespace, settings: "Settings") -> None:
             raise SystemExit(run_rebuild_subprocess(settings.source_path))
         return
 
-    from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+    from polder_agent_filesystem.pipeline.orchestrator import INTERRUPTED, PipelineOrchestrator
     from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
     from polder_agent_filesystem.pipeline.scheduler import tracked_rebuild_args
 
@@ -132,8 +132,8 @@ def _run(args: argparse.Namespace, settings: "Settings") -> None:
 
         # A failed run must not exit 0: supervisors and schedulers can only see the
         # exit code, and a silent success there hides a broken ingest until someone
-        # reads the log by hand.
-        if result.status == "failed":
+        # reads the log by hand. Nor must an interrupted one: its files are not all done.
+        if result.status in ("failed", INTERRUPTED):
             raise SystemExit(1)
 
         if result.status == "done" and rebuild_follows and result.run_id is not None:

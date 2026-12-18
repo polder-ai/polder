@@ -12,6 +12,9 @@ import asyncio
 import io
 import json
 import logging
+import os
+import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -925,6 +928,91 @@ async def test_a_client_that_goes_away_stops_the_reading(settings, model, monkey
             break
     await stream.aclose()
     assert reads == ids[:1]
+
+
+def _reported_pid(parse_fakes: Any, timeout: float = 60.0) -> int:
+    deadline = time.monotonic() + timeout
+    while not parse_fakes.calls(parse_fakes.log):
+        assert time.monotonic() < deadline, "the parse process did not report its process id"
+        time.sleep(0.05)
+    return int(parse_fakes.calls(parse_fakes.log)[0])
+
+
+def _gone(pid: int, timeout: float = 10.0) -> bool:
+    """POSIX: True once ``pid`` no longer exists (the parse process was ended and reaped)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_shutdown_ends_the_parse_process_of_a_calculation(
+    settings, model, monkeypatch, parse_fakes
+):
+    """rc.1 finding 1: the xlsx read in progress ends at once, and so does the calculation."""
+    settings.projects.calculation.time_limit_s = 30.0  # only bounds a calculation that cannot stop
+    add_price_workbooks(settings, PRICES[:2])
+    monkeypatch.setattr(service_module, "read_xlsx_value", parse_fakes.record_pid_then_hang)
+    service = CalculationService(settings)
+    paths = ProjectStore(settings.projects).paths(PID)
+
+    async def never() -> bool:
+        return False
+
+    async def events() -> list[dict[str, Any]]:
+        return [e async for e in service.run(paths, QUESTION, "en", IDS[:2], never)]
+
+    stream = asyncio.create_task(events())
+    pid = await asyncio.to_thread(_reported_pid, parse_fakes)
+    started = time.monotonic()
+    assert await service.stop(timeout_s=10.0)
+    assert time.monotonic() - started < 10.0
+    got = await asyncio.wait_for(stream, 10)
+    assert [e["type"] for e in got] == ["request", "error"]
+    assert got[-1] == {"type": "error", "code": "stopped"}
+    if sys.platform != "win32":
+        assert _gone(pid), "the parse process outlived the shutdown"
+
+
+@pytest.mark.asyncio
+async def test_the_stop_signal_ends_an_open_calculation_stream_before_the_shutdown(
+    settings, model, monkeypatch, parse_fakes
+):
+    """rc.1 review M2: uvicorn runs the shutdown only after open streams end, so the signal ends
+    them: the server's handler sets the stop event, and the stream ends with ``stopped``."""
+    import signal
+
+    import uvicorn
+
+    from polder_agent_filesystem.cli import run_server
+
+    settings.projects.calculation.time_limit_s = 30.0  # only bounds a calculation that cannot stop
+    add_price_workbooks(settings, PRICES[:2])
+    monkeypatch.setattr(service_module, "read_xlsx_value", parse_fakes.record_pid_then_hang)
+    service = CalculationService(settings)
+    paths = ProjectStore(settings.projects).paths(PID)
+    server = run_server.stopping_server(uvicorn.Config(app=lambda *_: None), service.stop_event.set)
+
+    async def never() -> bool:
+        return False
+
+    async def events() -> list[dict[str, Any]]:
+        return [e async for e in service.run(paths, QUESTION, "en", IDS[:2], never)]
+
+    stream = asyncio.create_task(events())
+    pid = await asyncio.to_thread(_reported_pid, parse_fakes)
+    server.handle_exit(signal.SIGTERM, None)  # what the signal does; no shutdown runs here
+    got = await asyncio.wait_for(stream, 10)
+    assert [e["type"] for e in got] == ["request", "error"]
+    assert got[-1] == {"type": "error", "code": "stopped"}
+    if sys.platform != "win32":
+        assert _gone(pid), "the parse process outlived the stop"
 
 
 # --- access ------------------------------------------------------------------------------------

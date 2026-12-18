@@ -262,7 +262,19 @@ class ProjectsService:
             logger.info("Projects: %d project(s) with pending documents queued", len(pending))
 
     async def shutdown(self) -> None:
-        await self.queue.stop()
+        # Together: each ends parse processes, and both wait for them. One that fails does not
+        # cut the other's wait short.
+        outcomes = await asyncio.gather(
+            self.queue.stop(), self.calculation.stop(), return_exceptions=True
+        )
+        for name, outcome in zip(("job queue", "calculations"), outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                logger.error(
+                    "Projects: stopping the %s failed (%s)",
+                    name,
+                    type(outcome).__name__,
+                    exc_info=outcome,
+                )
 
     def pending_documents(self, project_id: str) -> int:
         """The queue's ``job_size``: documents a job will work on (1 when it cannot tell)."""

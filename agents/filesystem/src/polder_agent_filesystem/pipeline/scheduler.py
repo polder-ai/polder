@@ -7,14 +7,24 @@ the POST /api/run endpoint, for systems that cannot afford a nightly scan.
 The index rebuild always runs in a separate process (``python -m
 polder_agent_filesystem.cli.rebuild_index``), never in-process: embedding libraries are not
 fork-safe on macOS, and a separate process keeps the server's memory flat.
+
+The pipeline itself runs in a thread of the server, which no signal reaches. When the server's
+stop signal arrives, :meth:`PipelineScheduler.request_stop` sets the run's stop event (the
+server's signal handler calls it, ``cli/run_server.py``; :meth:`PipelineScheduler.stop` does too
+and also ends the cron trigger): the run ends its parse processes (and so their LibreOffice
+conversions) and is recorded as interrupted. The server's shutdown waits for the run's thread
+(:meth:`PipelineScheduler.wait_stopped`, at most ``STOP_WAIT_S``) before it closes the database.
+A stopped run starts no follow-up run and no index rebuild; a run that finished just before the
+stop records its rebuild as not run (``rebuild_status`` ``interrupted``) instead of leaving it
+pending.
 """
 
 import asyncio
 import logging
 import subprocess
 import sys
+import threading
 from collections.abc import Coroutine
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +36,19 @@ from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
 from polder_agent_filesystem.processor.isolation import sigterm_reaches
 from polder_agent_filesystem.storage.database import Database
+from polder_agent_filesystem.storage.models import PipelineRunResult
 
 logger = logging.getLogger("filesystem.scheduler")
 
 #: Module run as ``python -m`` for the index rebuild.
 REBUILD_MODULE = "polder_agent_filesystem.cli.rebuild_index"
+
+#: Seconds a server shutdown waits for a stopped pipeline run to end. A parse ends within about
+#: a second; only a classifier call that is under way can take longer.
+STOP_WAIT_S = 10.0
+
+#: error_message of a run whose index rebuild was not started because the agent was stopping.
+REBUILD_NOT_RUN_REASON = "The index rebuild did not start: the agent was stopping."
 
 
 def _parse_cron(cron_str: str) -> dict[str, str]:
@@ -97,6 +115,11 @@ class PipelineScheduler:
         # Strong references to fire-and-forget tasks: the event loop only keeps
         # weak ones, so an unreferenced task can be garbage-collected mid-run.
         self._background: set[asyncio.Task[None]] = set()
+        # Set by request_stop() (and stop()): a running run stops, no new run starts.
+        self._stop = threading.Event()
+        # Clear while a run's thread works; set by that thread when the run has returned.
+        self._idle = threading.Event()
+        self._idle.set()
 
     def spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
         """Run ``coro`` as a background task that stays referenced until it finishes."""
@@ -108,6 +131,11 @@ class PipelineScheduler:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    @property
+    def stopping(self) -> bool:
+        """True once :meth:`request_stop` or :meth:`stop` was called."""
+        return self._stop.is_set()
 
     @property
     def follow_up_pending(self) -> bool:
@@ -130,26 +158,58 @@ class PipelineScheduler:
 
     async def run_pipeline_job(self) -> None:
         """Run the pipeline off-thread, then rebuild dirty shards in a subprocess."""
+        if self._stop.is_set():
+            logger.debug("The agent is stopping; no pipeline run starts")
+            return
         if self._running:
             logger.warning("Pipeline already running; skipping this trigger")
             return
         self._running = True
         rebuild_follows = self.settings.research.auto_rebuild_index_after_pipeline
+        self._idle.clear()
         try:
-            result = await asyncio.to_thread(
-                partial(self._orchestrator.run, rebuild_follows=rebuild_follows)
-            )
+            result, rebuild = await asyncio.to_thread(self._run_in_thread, rebuild_follows)
             logger.info("Scheduled run finished: %s (%s)", result.status, result.partition_line())
-            if result.status == "done" and rebuild_follows:
+            if rebuild and self._stop.is_set():
+                # Stopped after the run's thread decided: the shutdown waits for that thread
+                # only, so this is recorded at once, on the loop, before the database closes.
+                self._skip_rebuild(result.run_id)
+            elif rebuild:
                 await self._rebuild_index_in_subprocess(result.run_id)
         except Exception:
             logger.error("Scheduled pipeline run failed", exc_info=True)
         finally:
             self._running = False
-            if self._follow_up:
+            if self._follow_up and not self._stop.is_set():
                 self._follow_up = False
                 logger.info("Starting the follow-up pipeline run an upload asked for")
                 self.spawn(self.run_pipeline_job())
+
+    def _run_in_thread(self, rebuild_follows: bool) -> tuple[PipelineRunResult, bool]:
+        """One pipeline run, in a worker thread; marks the scheduler idle when it returns.
+
+        Also returns whether the index rebuild is to follow: not once the agent is stopping,
+        and the run's row then says so (here, before the shutdown may close the database).
+        """
+        try:
+            result = self._orchestrator.run(rebuild_follows=rebuild_follows, stop=self._stop)
+            rebuild = result.status == "done" and rebuild_follows
+            if rebuild and self._stop.is_set():
+                self._skip_rebuild(result.run_id)
+                rebuild = False
+            return result, rebuild
+        finally:
+            self._idle.set()
+
+    def _skip_rebuild(self, run_id: int | None) -> None:
+        """Record that the index rebuild of run ``run_id`` does not run: the agent is stopping."""
+        logger.info("The agent is stopping; the index rebuild of this run does not start")
+        if run_id is None:
+            return
+        try:
+            self.db.set_rebuild(run_id, "interrupted", REBUILD_NOT_RUN_REASON)
+        except Exception:  # the database closed meanwhile: the row reads as interrupted anyway
+            logger.warning("Could not record that the index rebuild did not run", exc_info=True)
 
     async def _rebuild_index_in_subprocess(self, run_id: int | None = None) -> None:
         """Rebuild dirty shards in a subprocess.
@@ -211,7 +271,35 @@ class PipelineScheduler:
             logger.info("run_on_startup=true: pipeline starting now")
             self.spawn(self.run_pipeline_job())
 
+    def request_stop(self) -> None:
+        """Ask a running pipeline run to stop, and start no other; returns at once.
+
+        Safe in a signal handler: it only sets an event and a flag (``cli/run_server.py``).
+        """
+        self._stop.set()
+        self._follow_up = False
+
     def stop(self) -> None:
+        """:meth:`request_stop`, and stop the cron trigger; returns at once. Idempotent."""
+        self.request_stop()
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
             logger.info("Scheduler stopped")
+
+    async def wait_stopped(self, timeout_s: float = STOP_WAIT_S) -> bool:
+        """After :meth:`stop`: wait until a running pipeline run has returned.
+
+        False when it is still running after ``timeout_s`` (it still uses the database then).
+        """
+        if self._idle.is_set():
+            return True
+        logger.info("Waiting for the pipeline run to stop")
+        if await asyncio.to_thread(self._idle.wait, timeout_s):
+            return True
+        logger.warning(
+            "The pipeline run did not stop within %.0f s (it waits for work it cannot "
+            "interrupt, such as a classifier call); the database stays open, and the agent "
+            "exits once the run has returned, or when it is stopped hard",
+            timeout_s,
+        )
+        return False

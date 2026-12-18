@@ -1209,8 +1209,9 @@ class Database:
         """Record the state of the index rebuild that follows run ``run_id``.
 
         ``running`` takes over the row's pid (the rebuild process is now the one that has to
-        stay alive); ``done`` and ``failed`` end the run, and ``failed`` keeps ``error`` as
-        the run's short reason.
+        stay alive); ``done``, ``failed`` and ``interrupted`` (the rebuild did not run to its
+        end, for example because the agent stopped first) end the run, and ``failed`` and
+        ``interrupted`` keep ``error`` as the run's short reason.
         """
         if status == "running":
             self._execute(
@@ -1218,11 +1219,11 @@ class Database:
                 "files_done = NULL, files_total = NULL, pid = COALESCE(?, pid) WHERE id = ?",
                 (pid, run_id),
             )
-        elif status in ("done", "failed"):
+        elif status in ("done", "failed", "interrupted"):
             self._execute(
                 "UPDATE pipeline_runs SET rebuild_status = ?, phase = NULL, finished_at = ?, "
                 "error_message = ? WHERE id = ?",
-                (status, _now_iso(), _short_error(error) if status == "failed" else None, run_id),
+                (status, _now_iso(), None if status == "done" else _short_error(error), run_id),
             )
         else:
             raise ValueError(f"unknown rebuild status: {status!r}")

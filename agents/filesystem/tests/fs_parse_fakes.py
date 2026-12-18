@@ -160,6 +160,22 @@ def convert_in_own_session(task: str) -> Any:
     ).returncode
 
 
+#: Environment variable with the directory ``converting_parse_worker`` gives the fake soffice.
+WORK_ENV = "FS_PARSE_FAKES_WORK"
+
+
+def converting_parse_worker(task: tuple[str, str, str], *args: Any, **kwargs: Any) -> Any:
+    """Record this process's id, then run a conversion that never ends (directory: WORK_ENV)."""
+    _record(str(os.getpid()))
+    return convert_in_own_session(os.environ[WORK_ENV])
+
+
+def record_pid_then_hang(task: Any, *args: Any, **kwargs: Any) -> Any:
+    """Record this process's id, then hang (any signature: stands in for a reader)."""
+    _record(str(os.getpid()))
+    time.sleep(3600)
+
+
 # --- Share pipeline (stands in for pipeline.parse_worker.parse_worker) ----------------------
 
 
