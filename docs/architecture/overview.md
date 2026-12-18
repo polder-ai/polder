@@ -109,15 +109,16 @@ release, differ:
 | `/projects/...` (private documents) | ✓ (bearer token; gateway only) | — | — |
 | `GET /` (status page) | ✓ | ✓ | ✓ |
 
-Adding an agent today therefore touches the gateway, shared types, web app, and tooling. The
-[contributing guide](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)
+Adding an agent that is not built in needs only its folder under `agents/` (plus its line in the
+uv workspace) and `agents.<id>.enabled: true` in `polder.yaml`; the gateway, shared types, and web
+app stay as they are. The [contributing guide](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#adding-an-agent)
 lists every place.
 
 **Target (proposed in [ADR 0025](../adr/0025-agent-contract-v1-and-registry.md)).** An agent is
 only a directory under `agents/`:
 
 - The manifest is the single source of truth. The gateway, the supervisor, and setup discover
-  agents from it, so no list needs editing.
+  agents from it, so no list needs editing apart from the agent's line in the uv workspace.
 - Every agent serves the same versioned API: `GET /healthz` and `POST /v1/search`, and per
   declared capability `POST /v1/ask`, `GET /v1/media/{sha256}`, `GET /v1/status`, and
   `POST /v1/admin/{run,rebuild-index}`. The contract is

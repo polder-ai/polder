@@ -62,7 +62,8 @@ is sent anywhere.
     | macOS | `polder-<release>-macos-arm64.zip` | `polder-<release>-macos-arm64.zip.sha256` |
 
 2. **Check the download.** **Needs a pasted line.** The checksum shows that the file arrived
-   whole and was not changed on the way. Do not skip it: the beta is unsigned.
+   whole and was not changed on the way. It does not show who built it: the beta is unsigned, and
+   the checksum comes from the same release page as the ZIP.
 
     === "Windows"
 

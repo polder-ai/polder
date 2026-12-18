@@ -269,10 +269,10 @@ In detail:
 
 The contracts and checks that 0.1.0 freezes. [Milestone](https://github.com/polder-ai/polder/milestone/5).
 
-- [ ] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
+- [x] Agent contract v1 and registry: `agent.yaml` manifest, HTTP API (OpenAPI), shared contract test
       suite, and a `Document` type with required metadata (timestamps, author, source URL, access
-      list). Agents are still listed in the gateway ([#281](https://github.com/polder-ai/polder/issues/281))
-- [ ] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check,
+      list). The gateway finds agents from their manifests ([#281](https://github.com/polder-ai/polder/issues/281))
+- [x] Evaluation sets per agent (synthetic corpus and questions) and an end-to-end citation check,
       with retrieval measures (recall@k, MRR, nDCG) that later retrieval changes are judged against
       ([#282](https://github.com/polder-ai/polder/issues/282))
 - [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the

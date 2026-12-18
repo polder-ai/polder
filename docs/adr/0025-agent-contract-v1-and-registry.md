@@ -237,9 +237,9 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
    agent is back; a write can keep such a grant but not add one. A Standard role that the seed
    wrote without sources and that nobody edited gets the enabled agents at the next boot.
 
-   Left after step 4: step 5 below, and a `polder doctor` check of the install root's ACL on
-   Windows (see Consequences). `agents.manifests` (a configured list of manifests instead of the
-   scan) is not planned: `agents.<id>.enabled` already selects the agents of the installation,
+   Left after step 4: step 5 below. The `polder doctor` check of the install root's ACL (see
+   Consequences) is done and ships in 0.1.0-rc.1. `agents.manifests` (a configured list of
+   manifests instead of the scan) is not planned: `agents.<id>.enabled` already selects the agents of the installation,
    and a list in `polder.yaml` would let a file that can live in the data directory name a
    manifest, trusted like code, outside the installation.
 5. The unversioned routes are removed one minor release later.
@@ -272,8 +272,9 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
   loopback stay unauthenticated: any process on the machine can still search an agent, as today.
 - A manifest is trusted like code: it ships with the installation and is read only from there.
 - On Windows, an install folder directly under `C:\` can be writable by other local users, and
-  such a user could then change a manifest or an agent. Follow-up: `polder doctor` checks the
-  ACL of the install root, or the docs recommend a per-user location.
+  such a user could then change a manifest or an agent. `polder doctor` warns when other accounts
+  can change the install root, `agents/` or a manifest, and the docs recommend a per-user location
+  (`%LOCALAPPDATA%\Programs\Polder`).
 
 ## Alternatives considered
 
