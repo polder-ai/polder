@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -660,7 +661,7 @@ def test_posix_a_world_writable_bundle_is_one_warning(tmp_path, platform):
         "everyone may write in it (mode 0777)."
     )
     assert "~/Polder" in check.fix
-    assert f"chmod -R go-w {installation.root}" in check.fix
+    assert f"chmod -R go-w {shlex.quote(str(installation.root))}" in check.fix
     assert "access lists" in check.fix
     assert "like code" in check.fix
 
