@@ -480,6 +480,10 @@ reranking (#449).
 Not tied to a release. [Milestone](https://github.com/polder-ai/polder/milestone/8). The 0.2.0
 milestone was dropped on 2026-12-21; its items are here. Items are grouped by theme, roughly in
 order of value within each group, and each release takes from the top.
+Issues labeled
+[`next-up`](https://github.com/polder-ai/polder/issues?q=is%3Aopen+label%3Anext-up) go into the
+current milestone first when there is room. Every open issue carries an effort estimate as an
+`sp/1` to `sp/13` label (story points: 1 is a small, well-scoped change; 13 has to be split first).
 
 - [ ] Answers and retrieval:
     - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))

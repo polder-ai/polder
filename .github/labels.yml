@@ -106,3 +106,26 @@ labels:
   - name: hw/gpu
     color: "76b900"
     description: Machine with a discrete GPU
+
+  # --- Planning -------------------------------------------------------------------------------
+  - name: sp/1
+    color: "ededed"
+    description: "Effort estimate: 1 story point, a small well-scoped change"
+  - name: sp/2
+    color: "ededed"
+    description: "Effort estimate: 2 story points"
+  - name: sp/3
+    color: "d4c5f9"
+    description: "Effort estimate: 3 story points"
+  - name: sp/5
+    color: "d4c5f9"
+    description: "Effort estimate: 5 story points"
+  - name: sp/8
+    color: "5319e7"
+    description: "Effort estimate: 8 story points"
+  - name: sp/13
+    color: "5319e7"
+    description: "Effort estimate: 13 story points, split it before starting"
+  - name: next-up
+    color: "0e8a16"
+    description: Backlog item that goes into the current milestone first when there is room
