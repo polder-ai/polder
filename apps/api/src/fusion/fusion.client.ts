@@ -102,6 +102,21 @@ function isConnectionRefused(err: unknown): boolean {
   return errors.length > 0 && errors.every((e) => e?.code === 'ECONNREFUSED');
 }
 
+/** One earlier turn sent to fusion's `/rewrite` (#433): a question and its shortened answer. */
+export interface FusionRewriteTurn {
+  question: string;
+  answer: string;
+}
+
+/** Body of fusion's `/rewrite` (#433); gateway-internal, so not in shared-types. */
+export interface FusionRewriteRequest {
+  question: string;
+  /** One or two turns, oldest first. */
+  turns: FusionRewriteTurn[];
+  /** 100 to 10000; fusion cancels the model call after it, the gateway stops waiting. */
+  timeoutMs: number;
+}
+
 @Injectable()
 export class FusionClient {
   private readonly logger = new Logger(FusionClient.name);
@@ -296,6 +311,35 @@ export class FusionClient {
         controller.abort();
       };
     });
+  }
+
+  /**
+   * Asks fusion's `/rewrite` for a standalone search query (#433). Resolves with the query, or
+   * null when the model gave none that could be read. Rejects on any other answer (busy or
+   * unreachable model: 503; timeout: 504; model error: 502), on `timeoutMs` without an answer,
+   * and when `signal` aborts. The error message carries the status only, never a body.
+   */
+  async rewrite(
+    req: FusionRewriteRequest,
+    requestId?: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    const headers = withRequestId(
+      { 'content-type': 'application/json', accept: 'application/json' },
+      requestId,
+    );
+    const res = await fetch(`${this.cfg.endpoint}/rewrite`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(req),
+      signal: combineSignals(AbortSignal.timeout(req.timeoutMs), signal),
+    });
+    if (!res.ok) {
+      await this.discardErrorBody(res);
+      throw new Error(`fusion /rewrite returned HTTP ${res.status}`);
+    }
+    const body = (await res.json()) as { query?: unknown };
+    return typeof body.query === 'string' ? body.query : null;
   }
 }
 

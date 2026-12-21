@@ -119,6 +119,31 @@ class FusionResponse(BaseModel):
     finishReason: FinishReason | None = None
 
 
+class RewriteTurn(BaseModel):
+    """One earlier turn of a conversation: the question and (the start of) its answer."""
+
+    question: Annotated[str, StringConstraints(max_length=2000)]
+    answer: Annotated[str, StringConstraints(max_length=4000)]
+
+
+class RewriteRequest(BaseModel):
+    """Inbound payload of ``POST /rewrite`` (#433): a follow-up question and the turns before it.
+
+    The gateway sends the last one or two turns, their answers shortened. ``timeoutMs`` bounds the
+    model call: the gateway searches the question as typed once it has waited that long.
+    """
+
+    question: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+    turns: Annotated[list[RewriteTurn], Field(min_length=1, max_length=2)]
+    timeoutMs: Annotated[int, Field(ge=100, le=10_000)] = 1000
+
+
+class RewriteResponse(BaseModel):
+    """The standalone search query; None when the model gave none that could be read."""
+
+    query: str | None = None
+
+
 class FusionStreamChunk(BaseModel):
     """One SSE event emitted by ``POST /synthesize/stream``.
 

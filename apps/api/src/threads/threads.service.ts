@@ -102,6 +102,7 @@ export class ThreadsService {
         followupContextTurns: 1,
         autoTitleMaxChars: 60,
         followupRelevanceThreshold: 0,
+        followupRewrite: { enabled: false, timeoutMs: 1000 },
       }
     );
   }
@@ -291,6 +292,35 @@ export class ThreadsService {
       }
     }
     return parts.length > 0 ? parts.join('\n') : undefined;
+  }
+
+  /**
+   * The last `maxTurns` question-and-answer turns of the thread, oldest first, for rewriting a
+   * follow-up question into a search query (#433, FollowupRewriteService). Call it before the new
+   * question is stored. Rows with role `error` are left out, as in buildThreadSummary; a question
+   * whose answer is missing gets an empty answer. The answers keep their full text: the caller
+   * shortens them.
+   */
+  async followupTurns(
+    threadId: string,
+    maxTurns: number,
+  ): Promise<{ question: string; answer: string }[]> {
+    if (maxTurns <= 0) return [];
+    const rows = await this.messages.find({
+      where: { threadId, role: In(SUMMARY_ROLES) },
+      order: { createdAt: 'DESC' },
+      take: maxTurns * 2,
+    });
+    rows.reverse();
+    const turns: { question: string; answer: string }[] = [];
+    for (const m of rows) {
+      if (m.role === 'user') {
+        turns.push({ question: m.content, answer: '' });
+      } else if (m.role === 'assistant' && turns.length > 0 && turns.at(-1)?.answer === '') {
+        turns[turns.length - 1].answer = stripCoverageNote(m.content);
+      }
+    }
+    return turns.slice(-maxTurns);
   }
 
   /**

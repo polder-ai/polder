@@ -267,6 +267,15 @@ threads:
   autoTitleMaxChars: 60
   # Minimum rerank score for the thread summary to reach the prompt; 0 always includes it.
   followupRelevanceThreshold: 0
+  # Rewrite a follow-up question ("and who signed it?") into a standalone search query before
+  # the sources are searched (#433). One short call of the local model through fusion, with the
+  # last one or two turns; the answer still gets the question as typed. Off until the gain is
+  # measured on hardware (docs/operations/evaluation.md).
+  followupRewrite:
+    enabled: false
+    # Wait at most this long (100 to 10000 ms); after it, or when the model is busy or off, the
+    # question is searched as typed.
+    timeoutMs: 1000
 
 # --- API gateway: identity and sign-in ----------------------------------------------------
 identity:

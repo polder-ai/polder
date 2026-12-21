@@ -7,6 +7,10 @@
  *   2a. if the question asks who the assistant is ("what is your name?", see
  *      common/assistant-intent.ts), answer with the configured name
  *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
+ *   2b. in a thread with earlier turns, and with `threads.followupRewrite.enabled`, ask
+ *      FollowupRewriteService for a standalone search query (#433); it is the question as
+ *      typed on any failure. Steps 3 and 5 (agents, project search, rerank) search with it;
+ *      fusion, the stored messages, and the intent checks keep the user's own question
  *   3. fan out the question across the granted agents (parallel); with a
  *      `projectId`, search only that project instead (one `project`
  *      retrieval, no agent; the controller checked ownership). A failed
@@ -44,6 +48,7 @@ import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
+import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
@@ -79,6 +84,8 @@ export class AskService {
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
     /** Project questions (AskRequest.projectId); absent in hand-built specs without projects. */
     @Optional() private readonly projects?: ProjectsService,
+    /** Follow-up rewriting (#433); absent in hand-built specs, which then search as typed. */
+    @Optional() private readonly followupRewrite?: FollowupRewriteService,
   ) {}
 
   async ask(
@@ -90,11 +97,15 @@ export class AskService {
 
     let threadId: string | undefined;
     let threadSummary: string | undefined;
+    let earlierTurns: { question: string; answer: string }[] = [];
     if (ctx.userId) {
       if (req.threadId) {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
         threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
+        if (this.followupRewrite?.enabled) {
+          earlierTurns = await this.threads.followupTurns(threadId, REWRITE_MAX_TURNS);
+        }
       } else {
         const thread = await this.threads.create(
           ctx.userId,
@@ -122,14 +133,20 @@ export class AskService {
       };
     }
 
-    const fan = await this.gateway.fanOut(req.question, {
+    // Retrieval searches with the standalone query of a follow-up (#433), else the question.
+    const searchQuery =
+      this.followupRewrite && earlierTurns.length > 0
+        ? await this.followupRewrite.searchQuery(req.question, earlierTurns, { requestId })
+        : req.question;
+
+    const fan = await this.gateway.fanOut(searchQuery, {
       sources: req.sources,
       topK: req.topK,
       requestId,
       project:
         req.projectId === undefined
           ? undefined
-          : projectSearch(this.projects, ctx.userId, req.projectId, req.question, {
+          : projectSearch(this.projects, ctx.userId, req.projectId, searchQuery, {
               topK: req.topK,
               requestId,
             }),
@@ -163,7 +180,7 @@ export class AskService {
     // the top-K before fusion. On a disabled or unreachable reranker,
     // RerankService returns the input order unchanged, so the chat flow never
     // breaks because the rerank service is degraded.
-    const rerankOutcome = await this.rerank.rerank(req.question, fan.snippets, {
+    const rerankOutcome = await this.rerank.rerank(searchQuery, fan.snippets, {
       requestId,
       topK: rerankTopK(req.projectId, fan.snippets),
     });

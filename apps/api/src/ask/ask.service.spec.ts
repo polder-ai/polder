@@ -8,6 +8,7 @@ import type { Snippet } from '@polder-ai/shared-types';
 
 import { AskService } from './ask.service';
 import { GatewayService } from '../gateway/gateway.service';
+import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
@@ -352,5 +353,100 @@ describe('AskService', () => {
       userId: 'u-1',
     });
     expect(buildThreadSummary).toHaveBeenCalledWith('t-1', 'What is the notice period?');
+  });
+});
+
+describe('AskService follow-up rewriting (#433)', () => {
+  const QUESTION = 'and who signed it?';
+  const STANDALONE = 'who signed the support contract';
+
+  function setup(opts: { rewrite?: FollowupRewriteService; threadId?: string } = {}) {
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({
+        snippets: [snippet('conf-1')],
+        latencies: { confluence: 1 },
+        errors: {},
+      }),
+    } as unknown as GatewayService;
+    const fusion = {
+      synthesize: jest.fn().mockResolvedValue({
+        response: { answer: 'Signed by [conf-1].', citations: [] },
+        fusionLatencyMs: 1,
+      }),
+    } as unknown as FusionService;
+    const rerank = {
+      rerank: jest.fn().mockImplementation(async (_q: string, snippets: Snippet[]) => ({
+        snippets,
+        applied: false,
+        latencyMs: null,
+      })),
+    } as unknown as RerankService;
+    const followupTurns = jest
+      .fn()
+      .mockResolvedValue([{ question: 'What does the contract cover?', answer: 'Support.' }]);
+    const threads = {
+      ...noopThreads,
+      getOwned: jest.fn().mockResolvedValue({ id: 't-1' }),
+      create: jest.fn().mockResolvedValue({ id: 't-new' }),
+      buildThreadSummary: jest.fn().mockResolvedValue('Question: ...\nAnswer: Support.'),
+      followupTurns,
+    } as unknown as ThreadsService;
+    const svc = new AskService(
+      gateway,
+      fusion,
+      rerank,
+      threads,
+      undefined,
+      undefined,
+      undefined,
+      opts.rewrite,
+    );
+    return { svc, gateway, fusion, rerank, followupTurns };
+  }
+
+  function rewriter(enabled: boolean, result = STANDALONE) {
+    return {
+      enabled,
+      searchQuery: jest.fn().mockResolvedValue(result),
+    } as unknown as FollowupRewriteService & { searchQuery: jest.Mock };
+  }
+
+  it('searches and reranks with the standalone query; fusion gets the question', async () => {
+    const rewrite = rewriter(true);
+    const { svc, gateway, fusion, rerank, followupTurns } = setup({ rewrite });
+
+    await svc.ask({ question: QUESTION, threadId: 't-1' }, 'req-r', { userId: 'u-1' });
+
+    expect(followupTurns).toHaveBeenCalledWith('t-1', 2);
+    expect(rewrite.searchQuery).toHaveBeenCalledWith(
+      QUESTION,
+      [{ question: 'What does the contract cover?', answer: 'Support.' }],
+      { requestId: 'req-r' },
+    );
+    expect((gateway.fanOut as jest.Mock).mock.calls[0][0]).toBe(STANDALONE);
+    expect((rerank.rerank as jest.Mock).mock.calls[0][0]).toBe(STANDALONE);
+    expect((fusion.synthesize as jest.Mock).mock.calls[0][0]).toBe(QUESTION);
+  });
+
+  it('searches as typed when the switch is off', async () => {
+    const rewrite = rewriter(false);
+    const { svc, gateway, followupTurns } = setup({ rewrite });
+
+    await svc.ask({ question: QUESTION, threadId: 't-1' }, 'req-o', { userId: 'u-1' });
+
+    expect(followupTurns).not.toHaveBeenCalled();
+    expect(rewrite.searchQuery).not.toHaveBeenCalled();
+    expect((gateway.fanOut as jest.Mock).mock.calls[0][0]).toBe(QUESTION);
+  });
+
+  it('searches a first question as typed: no earlier turns', async () => {
+    const rewrite = rewriter(true);
+    const { svc, gateway, followupTurns } = setup({ rewrite });
+
+    await svc.ask({ question: QUESTION }, 'req-f', { userId: 'u-1' });
+
+    expect(followupTurns).not.toHaveBeenCalled();
+    expect(rewrite.searchQuery).not.toHaveBeenCalled();
+    expect((gateway.fanOut as jest.Mock).mock.calls[0][0]).toBe(QUESTION);
   });
 });

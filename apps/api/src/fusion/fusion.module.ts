@@ -1,5 +1,6 @@
 /**
- * Fusion module — exposes FusionService backed by FusionClient.
+ * Fusion module — exposes FusionService backed by FusionClient, and FollowupRewriteService
+ * (fusion's `/rewrite`, #433).
  */
 
 import { Module } from '@nestjs/common';
@@ -9,6 +10,7 @@ import { gatewayAssistantProvider } from '../common/gateway-assistant.provider';
 import { savedLanguageProvider } from '../common/gateway-language.provider';
 import type { PolderConfig } from '../config/configuration';
 
+import { FollowupRewriteService } from './followup-rewrite.service';
 import { FusionClient } from './fusion.client';
 import { FusionService } from './fusion.service';
 import { FUSION_CONFIG } from './fusion.tokens';
@@ -25,7 +27,8 @@ import { FUSION_CONFIG } from './fusion.tokens';
     savedLanguageProvider,
     FusionClient,
     FusionService,
+    FollowupRewriteService,
   ],
-  exports: [FusionService, FusionClient],
+  exports: [FusionService, FusionClient, FollowupRewriteService],
 })
 export class FusionModule {}

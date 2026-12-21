@@ -340,6 +340,12 @@ in between, no re-embedding. The target from the issue: Recall@10 on `exact-term
 uv run python tools/eval_retrieval.py --set large --agent filesystem   # run once per setting
 ```
 
+Follow-up rewriting (#433) is switched on by default only after it is measured on hardware: the
+`follow-up` questions of `tools/eval_retrieval.py --set large`, against the profile's baseline,
+with the rewritten queries; the extra wait per follow-up on `cpu-16gb` with
+`tools/bench-inference.py`; and the fusion evaluation, which must not get worse. No numbers are
+recorded yet.
+
 ## Citation check before a release
 
 `tools/eval_citations.py` asks a running gateway the same questions several times and counts
@@ -369,9 +375,9 @@ pull request, and compare them with the previous release. The step is part of
   X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
   split or a model as judge; neither is built, so read the abstain rates together with the
   answers (`--show-answers` on a synthetic set).
-- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so a
-  rewrite in the gateway is not on its path. Until rewriting runs before `/search`, the
-  `standalone` mode stands in for it.
+- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so the
+  gateway's rewrite (`threads.followupRewrite`, #433, off by default) is not on its path. Until
+  the tool can ask fusion's `/rewrite` for the query, the `standalone` mode stands in for it.
 - **Span@5 reads hit text.** The Confluence agent returns only the first
   `research.chunk_char_limit` characters of a chunk (400 in the example configuration), so the
   anchor phrases of its multi-chunk question open a paragraph of their own. A profile that

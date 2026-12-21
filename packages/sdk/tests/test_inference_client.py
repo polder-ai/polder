@@ -295,6 +295,30 @@ def test_async_client_sends_seed_and_temperature() -> None:
     assert bodies[0]["temperature"] == 0.1
 
 
+def test_chat_completion_sends_extra_body_without_overriding_its_own_fields() -> None:
+    bodies, transport = _capture_bodies()
+    fmt = {"type": "json_schema", "json_schema": {"name": "q", "schema": {"type": "object"}}}
+    extra: dict[str, Any] = {"response_format": fmt, "max_tokens": 9999, "stream": True}
+    client = InferenceClient("http://127.0.0.1:8005", client=httpx.Client(transport=transport))
+    client.chat_completion([{"role": "user", "content": "hi"}], max_tokens=32, extra_body=extra)
+
+    async def run() -> None:
+        aclient = AsyncInferenceClient(
+            "http://127.0.0.1:8005", client=httpx.AsyncClient(transport=transport)
+        )
+        await aclient.chat_completion(
+            [{"role": "user", "content": "hi"}], max_tokens=32, extra_body=extra
+        )
+
+    asyncio.run(run())
+    for body in bodies:
+        assert body["response_format"] == fmt
+        assert body["max_tokens"] == 32
+        assert body["stream"] is False
+    client.chat_completion([{"role": "user", "content": "hi"}])
+    assert "response_format" not in bodies[-1]
+
+
 _SECRET_REPLY = '{"error":{"message":"cannot parse: the confidential question about ACME"}}'
 
 

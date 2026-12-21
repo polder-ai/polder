@@ -173,6 +173,20 @@ export interface ThreadsConfig {
    * the reranker and drops the summary on a low score.
    */
   followupRelevanceThreshold: number;
+  /** Rewriting a follow-up question into a standalone search query before retrieval (#433). */
+  followupRewrite: FollowupRewriteConfig;
+}
+
+/**
+ * Follow-up rewriting (#433). With `enabled`, a question in a thread with earlier turns is first
+ * sent to fusion's `/rewrite` together with those turns; the standalone query it returns is what
+ * the agents search for. The answer prompt still gets the user's own question. Any failure, a
+ * busy model, or `timeoutMs` without a reply falls back to searching the question as typed.
+ */
+export interface FollowupRewriteConfig {
+  enabled: boolean;
+  /** How long a question waits for the rewrite before it is searched as typed. */
+  timeoutMs: number;
 }
 
 export interface IdentityConfig {
@@ -602,6 +616,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     followupContextTurns: 'number',
     autoTitleMaxChars: 'number',
     followupRelevanceThreshold: 'number',
+    followupRewrite: { enabled: 'boolean', timeoutMs: 'number' },
   },
   identity: {
     cookieName: 'string',
@@ -879,6 +894,12 @@ const ANY_NUMBER: NumberRule = { test: () => true, what: 'a finite number' };
 const CLOCK_TOLERANCE_SECONDS: NumberRule = {
   test: (v) => Number.isInteger(v) && v >= 0 && v <= 300,
   what: 'an integer between 0 and 300',
+};
+
+/** The wait for a follow-up rewrite (#433): fusion's `/rewrite` accepts the same range. */
+const REWRITE_TIMEOUT_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 100 && v <= 10_000,
+  what: 'an integer between 100 and 10000',
 };
 
 /** Reads one mapping of the raw config with type checks; absent or null keys get the default. */
@@ -1580,6 +1601,11 @@ export function validate(
     followupContextTurns: t.num('followupContextTurns', 1, NON_NEGATIVE_INT),
     autoTitleMaxChars: t.num('autoTitleMaxChars', 60, POSITIVE_INT),
     followupRelevanceThreshold: t.num('followupRelevanceThreshold', 0),
+    followupRewrite: {
+      // Off until the gain is measured on hardware (docs/operations/evaluation.md).
+      enabled: t.sub('followupRewrite').bool('enabled', false),
+      timeoutMs: t.sub('followupRewrite').num('timeoutMs', 1000, REWRITE_TIMEOUT_MS),
+    },
   };
 
   // ---- identity ----

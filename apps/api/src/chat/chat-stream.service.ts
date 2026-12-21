@@ -21,6 +21,10 @@
  *      `conversation`, `agent.conversation.*` phases. Rerank orders its hits
  *      but never cuts them; the other sources keep their cut
  *      (`rerank.topKAfterRerank`, none for a project question)
+ *      In a thread with earlier turns, and with `threads.followupRewrite.enabled`, the
+ *      setup asks FollowupRewriteService for a standalone search query (#433) once the
+ *      question is stored; the searches and rerank use it, or the question as typed when it
+ *      gives none. Fusion, the stored messages and the intent checks keep the user's question
  *   4. emit `fusion.start` with the total snippet count
  *   5. if 0 snippets: emit the `no_results` fallback answer (in the
  *      configured `language`) and a `done` carrying
@@ -109,6 +113,7 @@ import { isInventoryQuestion } from '../common/inventory-intent';
 import { truncateForLog } from '../common/log-redact';
 import { GatewayService } from '../gateway/gateway.service';
 import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
@@ -150,6 +155,8 @@ export class ChatStreamService {
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
     /** Project questions (AskRequest.projectId); absent in hand-built specs without projects. */
     @Optional() private readonly projects?: ProjectsService,
+    /** Follow-up rewriting (#433); absent in hand-built specs, which then search as typed. */
+    @Optional() private readonly followupRewrite?: FollowupRewriteService,
   ) {}
 
   stream(req: AskRequest, requestId: string, ctx: ChatStreamContext = {}): Observable<StreamEvent> {
@@ -172,6 +179,10 @@ export class ChatStreamService {
       let fusionSub: { unsubscribe(): void } | null = null;
       let resolvedThreadId: string | undefined;
       let threadSummary: string | undefined;
+      /** What the agents, the project searches and rerank search for (#433). */
+      let searchQuery = req.question;
+      /** The thread's earlier turns, loaded only when a follow-up may be rewritten (#433). */
+      let earlierTurns: { question: string; answer: string }[] = [];
       /** The thread's project when it holds files and the user may search them (#413). */
       let conversationProjectId: string | null = null;
 
@@ -254,6 +265,9 @@ export class ChatStreamService {
           const thread = await this.threads.getOwned(userId, req.threadId);
           resolvedThreadId = req.threadId;
           threadSummary = await this.threads.buildThreadSummary(resolvedThreadId, req.question);
+          if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
+            earlierTurns = await this.threads.followupTurns(resolvedThreadId, REWRITE_MAX_TURNS);
+          }
           if (this.projects?.enabled && ctx.documents === true) {
             conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
           }
@@ -270,6 +284,13 @@ export class ChatStreamService {
           role: 'user',
           content: req.question,
         });
+        // A follow-up is searched as a standalone query when the model makes one in time (#433).
+        if (this.followupRewrite && earlierTurns.length > 0) {
+          searchQuery = await this.followupRewrite.searchQuery(req.question, earlierTurns, {
+            requestId,
+            signal: controller.signal,
+          });
+        }
       };
 
       const onSetupReady = (): void => {
@@ -305,7 +326,7 @@ export class ChatStreamService {
 
         // 2) Fan out across the granted agents, or search only the project.
         const fanOutSub = this.gateway
-          .fanOutObservable(req.question, {
+          .fanOutObservable(searchQuery, {
             sources: ctx.sources ?? req.sources,
             topK: req.topK,
             requestId,
@@ -313,7 +334,7 @@ export class ChatStreamService {
             project:
               req.projectId === undefined
                 ? undefined
-                : projectSearch(this.projects, userId, req.projectId, req.question, {
+                : projectSearch(this.projects, userId, req.projectId, searchQuery, {
                     topK: req.topK,
                     requestId,
                     signal: controller.signal,
@@ -321,7 +342,7 @@ export class ChatStreamService {
             conversation:
               conversationProjectId === null
                 ? undefined
-                : conversationSearch(this.projects, userId, conversationProjectId, req.question, {
+                : conversationSearch(this.projects, userId, conversationProjectId, searchQuery, {
                     topK: req.topK,
                     requestId,
                     signal: controller.signal,
@@ -358,7 +379,7 @@ export class ChatStreamService {
               // fusion. Failures fall back to the raw fan-out order so
               // the chat flow is never blocked by a degraded reranker.
               void this.rerank
-                .rerank(req.question, snippets, {
+                .rerank(searchQuery, snippets, {
                   requestId,
                   signal: controller.signal,
                   topK: rerankTopK(req.projectId, snippets),

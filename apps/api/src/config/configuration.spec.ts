@@ -183,6 +183,8 @@ describe('validate()', () => {
         allowAnonymousIdentity: true,
       });
       expect(cfg.threads.databasePath).toBe(resolve(ROOT, 'data/threads.db'));
+      // Follow-up rewriting (#433) is off until measured.
+      expect(cfg.threads.followupRewrite).toEqual({ enabled: false, timeoutMs: 1000 });
       expect(cfg.observability.logRotation.file).toBe(resolve(ROOT, 'data/api.log'));
       expect(cfg.rateLimit).toEqual({ ttl: 60_000, limit: 30 });
       expect(cfg.access.roleGroupPrefixes).toEqual(['Polder_']);
@@ -604,6 +606,11 @@ describe('validate()', () => {
         { logRotation: { enable: true } },
         /observability\.logRotation\.enable is not a known key/,
       ],
+      [
+        'threads',
+        { followupRewrite: { timeout: 500 } },
+        /threads\.followupRewrite\.timeout is not a known key/,
+      ],
       ['rateLimit', { ttlSeconds: 60 }, /rateLimit\.ttlSeconds is not a known key/],
     ])('%s: %p', (section, patch, error) => {
       expect(() => validate(withSection(section, patch), 'dev', ROOT)).toThrow(error);
@@ -613,6 +620,16 @@ describe('validate()', () => {
       ['api', { port: '3000' }, 'api.port must be an integer between 1 and 65535, got "3000"'],
       ['api', { corsOrigins: [] }, 'api.corsOrigins must be a non-empty array of strings, got []'],
       ['threads', { lastN: 0 }, 'threads.lastN must be a positive integer, got 0'],
+      [
+        'threads',
+        { followupRewrite: { timeoutMs: 50 } },
+        'threads.followupRewrite.timeoutMs must be an integer between 100 and 10000, got 50',
+      ],
+      [
+        'threads',
+        { followupRewrite: { enabled: 'yes' } },
+        'threads.followupRewrite.enabled must be true or false, got "yes"',
+      ],
       [
         'identity',
         { requireHttps: 'yes' },

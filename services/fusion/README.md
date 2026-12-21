@@ -123,6 +123,20 @@ Both endpoints share one lock, so the service runs one completion at a time. Whe
 client disconnects, the upstream request to the inference server is closed before the next
 request starts.
 
+### `POST /rewrite`
+
+Turns a follow-up question into a standalone search query for the gateway (#433, used only with
+`threads.followupRewrite.enabled`). The request holds the `question`, one or two earlier `turns`
+(`question` and `answer`, the answer shortened by the gateway), and `timeoutMs` (100 to 10000).
+The turns and the question go to the model as one JSON document marked as data; the reply is
+constrained to `{"query": "..."}` (`response_format` with a JSON schema, temperature 0, at most
+96 tokens). The response is `{"query": "..."}`, or `{"query": null}` when the reply held none.
+
+The endpoint never waits for the model: 503 when the inference server is not ready or the lock
+is held by a synthesis, 504 after `timeoutMs` (the call is cancelled), 502 on a model error. The
+gateway then searches the question as typed. Logs hold lengths only, never the question, the
+turns, or the query.
+
 ### Labeled ids
 
 The model sometimes puts a label or a file name before the id inside the brackets. Fusion

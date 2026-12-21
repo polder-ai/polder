@@ -506,6 +506,19 @@ export class IncognitoService implements OnApplicationBootstrap, OnModuleDestroy
       .join('\n');
   }
 
+  /**
+   * The session's turns in memory, oldest first, as copies: for rewriting a follow-up question
+   * into a search query (#433). Reading them changes nothing in the session.
+   */
+  followupTurns(sessionId: string): { question: string; answer: string }[] {
+    const session = this.sessions.get(sessionId);
+    if (!session) return [];
+    return session.history.map((t) => ({
+      question: t.question,
+      answer: stripCoverageNote(t.answer),
+    }));
+  }
+
   /** Keeps a finished turn in memory, for the next question's history (bounded). */
   recordTurn(sessionId: string, question: string, answer: string): void {
     const session = this.sessions.get(sessionId);
