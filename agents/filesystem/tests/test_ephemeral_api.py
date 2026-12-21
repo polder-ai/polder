@@ -198,10 +198,10 @@ def test_a_failing_entry_does_not_stop_the_wipe_and_the_delete_answers_503(
     real_rmtree = ephemeral_mod._rmtree
     stuck = {"on": True}
 
-    def rmtree(path: Path) -> None:
+    def rmtree(path: Path, **kwargs: Any) -> None:
         if stuck["on"] and path.name == SID:
             raise PermissionError("held open")
-        real_rmtree(path)
+        real_rmtree(path, **kwargs)
 
     with _client(projects_settings) as client:
         client.put(f"/ephemeral/{SID}", headers=AUTH)
@@ -222,13 +222,13 @@ def test_a_session_delete_answers_503_until_its_tombstone_is_gone(projects_setti
     real_rmtree = ephemeral_mod._rmtree
     stuck = {"on": True}
 
-    def failing(path: Path) -> None:
+    def failing(path: Path, **kwargs: Any) -> None:
         raise PermissionError("held open")
 
-    def rmtree(path: Path) -> None:
+    def rmtree(path: Path, **kwargs: Any) -> None:
         if stuck["on"]:
             raise PermissionError("held open")
-        real_rmtree(path)
+        real_rmtree(path, **kwargs)
 
     with _client(projects_settings) as client:
         client.put(f"/ephemeral/{SID}", headers=AUTH)
@@ -245,6 +245,73 @@ def test_a_session_delete_answers_503_until_its_tombstone_is_gone(projects_setti
         stuck["on"] = False
         assert client.delete(f"/ephemeral/{SID}", headers=AUTH).status_code == 200
         assert _left(base) == []
+
+
+def _swap_for_link(base: Path, outside: Path) -> Path:
+    """Move ``base`` aside and put a link to ``outside`` in its place; returns the moved path."""
+    moved = base.with_name(f"{base.name}-moved")
+    base.rename(moved)
+    _make_link(outside, base)
+    return moved
+
+
+@pytest.mark.skipif(not ephemeral_mod.FD_DELETES, reason="no handle-based deletes (Windows)")
+def test_a_swap_after_the_wipe_checked_the_directory_deletes_nothing_outside(tmp_path, monkeypatch):
+    """#410: the directory becomes a link between the marker check and the deletes."""
+    outside = _outside(tmp_path)
+    (outside / SID).mkdir()
+    (outside / SID / "keep.txt").write_text("not Polder's", encoding="utf-8")
+    base = tmp_path / "ephemeral"
+    _mark(base)
+    (base / SID / "files").mkdir(parents=True)
+    (base / SID / "files" / f"{DID}.txt").write_text(KIWI, encoding="utf-8")
+    real_scandir = os.scandir
+    swapped: list[Path] = []
+
+    def scandir(path: Any) -> Any:
+        # The wipe lists the entries after its checks: swap right then, once.
+        if not swapped:
+            swapped.append(_swap_for_link(base, outside))
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    wipe(base)
+    monkeypatch.undo()
+
+    assert swapped, "the race was not staged"
+    assert (outside / SID / "keep.txt").read_text(encoding="utf-8") == "not Polder's"
+    assert (outside / "keep.txt").exists()
+    assert _left(swapped[0]) == []  # the deletes went to the directory that was checked
+
+
+@pytest.mark.skipif(not ephemeral_mod.FD_DELETES, reason="no handle-based deletes (Windows)")
+def test_a_swap_before_a_session_delete_deletes_nothing_outside(
+    projects_settings, tmp_path, monkeypatch
+):
+    """#410: the directory becomes a link after the route's check, before the delete."""
+    outside = _outside(tmp_path)
+    (outside / SID).mkdir()
+    (outside / SID / "keep.txt").write_text("not Polder's", encoding="utf-8")
+    base = Path(projects_settings.projects.ephemeral_dir)
+    real_evict = search_mod.evict_shards_under
+    swapped: list[Path] = []
+
+    def evict(path: Path) -> None:
+        # Called by the session delete after the route checked the directory.
+        if not swapped and path.name == SID:
+            swapped.append(_swap_for_link(base, outside))
+        real_evict(path)
+
+    with _client(projects_settings) as client:
+        assert client.put(f"/ephemeral/{SID}", headers=AUTH).status_code == 200
+        monkeypatch.setattr(search_mod, "evict_shards_under", evict)
+        response = client.delete(f"/ephemeral/{SID}", headers=AUTH)
+        monkeypatch.undo()
+
+    assert swapped, "the race was not staged"
+    assert response.status_code == 503
+    assert sorted(p.name for p in outside.iterdir()) == sorted(["keep.txt", SID])
+    assert (outside / SID / "keep.txt").read_text(encoding="utf-8") == "not Polder's"
 
 
 def test_a_link_that_appears_after_the_start_is_refused(projects_settings, tmp_path):

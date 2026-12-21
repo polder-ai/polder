@@ -10,8 +10,8 @@
  *   - **Bound to its user.** Every route checks the caller's user id; an unknown id, an ended
  *     session and a session of another user are all 404 `incognito_session_not_found`.
  *   - **One per user.** Starting a session ends the caller's previous one. One start per user
- *     runs at a time: a second start while the first is still on its way is refused (503
- *     `incognito_session_limit_reached`), so two parallel starts never both leave a session.
+ *     runs at a time: a second start while the first is still on its way is refused (409
+ *     `incognito_session_starting`), so two parallel starts never both leave a session.
  *   - **Bounded.** At most `incognito.maxSessions` at once (503
  *     `incognito_session_limit_reached`); at most `incognito.maxBytes` of files per session (409
  *     `incognito_storage_limit_reached`), counted before the agent call so parallel uploads
@@ -78,6 +78,7 @@ import { isRepeatQuestion } from '../threads/repeat-question';
 import {
   incognitoDisabled,
   incognitoSessionLimitReached,
+  incognitoSessionStarting,
   incognitoSessionNotFound,
   incognitoStorageLimitReached,
 } from './incognito.errors';
@@ -246,7 +247,7 @@ export class IncognitoService implements OnApplicationBootstrap, OnModuleDestroy
     // Claimed before the first await, so a parallel start of the same user sees it.
     if (this.creating.has(userId)) {
       this.logger.warn({ msg: 'incognito: a session start is already on its way', userId });
-      throw incognitoSessionLimitReached();
+      throw incognitoSessionStarting();
     }
     this.creating.add(userId);
     try {

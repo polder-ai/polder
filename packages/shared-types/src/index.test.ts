@@ -690,6 +690,10 @@ describe('projects', () => {
   it('has an API error code for an upload refused by the memory budget (#386)', () => {
     expect(API_ERROR_CODES as readonly string[]).toContain('upload_busy');
   });
+
+  it('has an API error code for a second incognito start at the same moment (#409)', () => {
+    expect(API_ERROR_CODES as readonly string[]).toContain('incognito_session_starting');
+  });
 });
 
 describe('upload targets and incognito sessions (ADR 0020)', () => {

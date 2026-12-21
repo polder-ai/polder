@@ -188,8 +188,8 @@ describe('/api/incognito over HTTP', () => {
     const second = await call('post', '/api/incognito/sessions');
     release();
     expect((await first).status).toBe(201);
-    expect(second.status).toBe(503);
-    expect(second.body.code).toBe('incognito_session_limit_reached');
+    expect(second.status).toBe(409);
+    expect(second.body.code).toBe('incognito_session_starting');
     expect(agent['createSession']).toHaveBeenCalledTimes(1);
   });
 

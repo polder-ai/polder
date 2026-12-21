@@ -2405,6 +2405,9 @@ export interface AccessAdminErrorBody {
  *     session, or a session of another user;
  *   - `incognito_session_limit_reached` (503): the gateway already holds
  *     `incognito.maxSessions` sessions; try again later;
+ *   - `incognito_session_starting` (409): a session start of the same user
+ *     is still on its way (another tab started one at the same moment);
+ *     nothing was created, try again once it is done;
  *   - `incognito_storage_limit_reached` (409): the upload would take the
  *     session above `incognito.maxBytes`; nothing was stored;
  *   - `calculation_requires_project` (400): POST /api/chat/stream with
@@ -2469,6 +2472,7 @@ export const API_ERROR_CODES = [
   'incognito_disabled',
   'incognito_session_not_found',
   'incognito_session_limit_reached',
+  'incognito_session_starting',
   'incognito_storage_limit_reached',
   'calculation_requires_project',
   'calculation_unavailable',

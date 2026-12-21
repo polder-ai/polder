@@ -258,6 +258,22 @@ describe('ChatPageComponent — incognito chat (#385)', () => {
       expect(q('incognito-strip')).toBeNull();
       expect(q('incognito-notice')?.textContent).toContain('Too many incognito chats');
     });
+
+    it('says a start is already on its way when another tab started one at the same moment', async () => {
+      await render();
+      q<HTMLButtonElement>('incognito-toggle')!.click();
+      await flush();
+      created.error(
+        new HttpErrorResponse({
+          status: 409,
+          error: { statusCode: 409, code: 'incognito_session_starting', message: 'busy' },
+        }),
+      );
+      await flush();
+
+      expect(q<HTMLButtonElement>('incognito-toggle')!.disabled).toBe(false);
+      expect(q('incognito-notice')?.textContent).toContain('already starting');
+    });
   });
 
   describe('with a session open', () => {
