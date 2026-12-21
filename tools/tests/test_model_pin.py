@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,13 @@ def test_a_same_size_edit_with_the_old_mtime_is_caught_by_the_change_time(model)
         pytest.skip("Windows has no change time")
     model_pin.verify_model(model, PIN)
     st = model.stat()
-    model.write_bytes(b"x" * len(CONTENT))  # same size, new content
+    # Linux before 6.13 stamps files from a coarse clock, so a write right after the stamp can keep
+    # the same change time. Write again until the change time moves, as a later edit would.
+    for _ in range(200):
+        model.write_bytes(b"x" * len(CONTENT))  # same size, new content
+        if model.stat().st_ctime_ns != st.st_ctime_ns:
+            break
+        time.sleep(0.005)
     os.utime(model, ns=(st.st_atime_ns, st.st_mtime_ns))  # old modification time back
     with pytest.raises(model_pin.ModelPinError):
         model_pin.verify_model(model, PIN)

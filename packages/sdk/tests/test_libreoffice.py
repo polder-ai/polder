@@ -442,13 +442,15 @@ def _alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        try:
-            state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
-        except (OSError, IndexError):
-            return False
-        return state != "Z"
-    return True
+    try:
+        # The process can end between the kill above and here: /proc then answers ESRCH, which
+        # Path.exists() raises as ProcessLookupError instead of returning False.
+        if not stat.exists():
+            return True
+        state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
 
 
 def _gone(pid: int, timeout: float = 10.0) -> bool:
