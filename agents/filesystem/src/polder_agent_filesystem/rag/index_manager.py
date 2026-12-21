@@ -100,6 +100,19 @@ def doc_key_for_record(record: dict) -> str | None:
     return f"file:{abspath}" if abspath else None
 
 
+def _chunk_position(record: dict) -> tuple[str, int] | None:
+    """``(document key, chunk_index)`` of one chunk record; None when either is missing.
+
+    The key is the record's ``doc_key`` (a project shard's ``doc:<id>``, a domain shard's
+    ``file:<abspath>``), or for a record written before keys were stamped, its abspath.
+    """
+    doc_key = record.get("doc_key") or doc_key_for_record(record)
+    index = record.get("chunk_index")
+    if not doc_key or isinstance(index, bool) or not isinstance(index, int):
+        return None
+    return str(doc_key), index
+
+
 def _images_for_chunk(text: str, images_by_name: dict, cap: int) -> list[dict]:
     """Resolve the image markers in one chunk to its image descriptors (deduped)."""
     out: list[dict] = []
@@ -219,6 +232,9 @@ class IndexManager:
         self._index: Any = None
         self._metadata: list[dict] = []
         self._metadata_format: int = SHARD_METADATA_FORMAT_VERSION
+        # (records list id, record count, (document key, chunk_index) -> row): built on the
+        # first neighbor lookup (#435) and rebuilt when the records change.
+        self._chunk_rows: tuple[int, int, dict[tuple[str, int], int]] | None = None
         # Filled by rebuild_from()/add_documents_incremental(); rebuild_index.py
         # reads it for the 'N reused / M newly embedded' log line.
         self.last_rebuild_stats = RebuildStats()
@@ -670,6 +686,44 @@ class IndexManager:
         """One field of the record at ``row``, without copying the record (for filters)."""
         self._ensure_loaded()
         return self._metadata[row].get(key)
+
+    def _chunk_row_map(self) -> dict[tuple[str, int], int]:
+        """``(document key, chunk_index) -> row`` for the records loaded now.
+
+        Chunks are stored length-sorted (see :meth:`_build_chunks`), so the chunks of one
+        document are not adjacent rows; this map finds them. Built on first use and again
+        after the records change; two threads building it at once both get a correct map.
+        """
+        self._ensure_loaded()
+        records = self._metadata
+        cached = self._chunk_rows
+        if cached is not None and cached[0] == id(records) and cached[1] == len(records):
+            return cached[2]
+        rows: dict[tuple[str, int], int] = {}
+        for row, record in enumerate(records):
+            position = _chunk_position(record)
+            if position is not None:
+                rows.setdefault(position, row)
+        self._chunk_rows = (id(records), len(records), rows)
+        return rows
+
+    def row_of(self, doc_key: str, chunk_index: int) -> int | None:
+        """The row of chunk ``chunk_index`` of document ``doc_key``, or None when absent."""
+        return self._chunk_row_map().get((doc_key, chunk_index))
+
+    def neighbor_row(self, row: int, offset: int) -> int | None:
+        """The row of the chunk ``offset`` places from ``row`` in the same document (#435).
+
+        None when ``row`` is out of range, its record names no document or chunk index, or
+        the document has no chunk there. A neighbor is never taken from another document.
+        """
+        self._ensure_loaded()
+        if not 0 <= row < len(self._metadata):
+            return None
+        position = _chunk_position(self._metadata[row])
+        if position is None:
+            return None
+        return self._chunk_row_map().get((position[0], position[1] + offset))
 
     def similarity(self, q_emb: np.ndarray, row: int) -> float:
         """The dense score of record ``row`` for the query, as the dense search reports it.

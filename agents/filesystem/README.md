@@ -107,6 +107,7 @@ Key settings:
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
+| `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
@@ -440,6 +441,36 @@ The rules are in `rag/question_filter.py`: no model call, English and Dutch.
   and the filter are not logged above debug level.
 - **Off.** `search.question_filters.enabled: false` searches the question as it reads, as before.
   Project and incognito searches do not read question filters.
+
+## Neighboring chunks
+
+A hit is one chunk of at most `embeddings.chunk_max_chars` characters. When an answer runs across
+two chunks, such as a list of steps or a table that continues, the model sees only half of it.
+With `search.neighbors.window` above 0 the agent merges the neighboring chunks of each hit into
+the hit's text after the final ranking (small-to-big, #435).
+
+- **Same document only.** A neighbor is the chunk before or after the hit in the same document
+  (its `doc_key` and `chunk_index`), never a chunk of another document. No re-indexing is needed.
+- **Same filters.** A neighbor that the search's filters would reject (the question filter that
+  was applied, the ready documents of a project) is left out.
+- **Each chunk once.** Hits are handled best first. A neighbor that is itself a hit, or is already
+  merged into a better hit, is not added again. Hits are never dropped or reordered.
+- **One passage.** The chunks nearest the hit come first, the next chunk before the previous one
+  at each distance. A side stops at the first chunk that is missing, rejected, already shown, or
+  too long for what is left of `max_extra_chars`, so the text never skips a chunk.
+- **No repeated overlap.** Two pieces of one split paragraph share `chunk_overlap_chars`
+  characters; the merged text keeps them once and reads as the paragraph did. Chunks from
+  different paragraphs are joined by a blank line. The document heading appears once.
+- **What changes in a hit.** Only its text (`chunk`, the contract's `text`) is longer. It keeps
+  its rank, scores, `chunk_index` (citations point at the chunk that matched), and images.
+  `/search` adds `context_chunks`, the chunk indexes the text spans in order; the key is absent
+  when nothing was added.
+- **Context budget.** The fusion service budgets every snippet by tokens and cuts the end of one
+  that is too long (#318, #381), so a longer text never pushes out another hit. Keep
+  `chunk_max_chars` plus `max_extra_chars` within fusion's `token_budget_per_source`, about four
+  characters per token, so the hit itself is not cut. The agent's own `/ask` cuts each snippet at
+  `research.chunk_char_limit`.
+- **Off.** `window: 0`, the default until the retrieval evaluation (#282) has measured it.
 
 ## Endpoints
 

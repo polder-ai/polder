@@ -369,6 +369,13 @@ search:
   # English and Dutch; a filter that leaves no hits is dropped. Off = search as before.
   question_filters:
     enabled: true
+  # Neighboring chunks (#435, small-to-big): the previous and next chunks of the same document
+  # are merged into a hit's text, so a list or table that runs across two chunks arrives whole.
+  # Never from another document, never one the filters reject, never a chunk already shown.
+  # Off until measured with the retrieval evaluation. Switching needs no re-indexing.
+  neighbors:
+    window: 0                             # chunks per side; 0 = off, 1 = previous and next
+    max_extra_chars: 2000                 # at most this many characters added to one hit
 
 # --- Source links in hits -----------------------------------------------------------
 links:

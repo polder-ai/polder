@@ -22,6 +22,9 @@ With ``search.hybrid.enabled`` (#296) the candidates are the dense and keyword (
 fused by reciprocal rank fusion (``rag.search.hybrid_hits``). The ``ready`` filter applies to
 both sides before their candidates are counted, so a keyword hit can never bring back a deleted
 document, and the fused order (``rrf_score``) decides which chunk of a document comes first.
+
+With ``search.neighbors.window`` above 0 (#435) the chosen hits' texts take in the neighboring
+chunks of the same document (``rag.search.attach_neighbors``), again only from ready documents.
 """
 
 from __future__ import annotations
@@ -93,6 +96,9 @@ def search_project(
             break
         k = min(total, k * 2)
 
+    chosen = cover_documents(hits, top_k, key=rank_key)
+    # Only ready documents' chunks, as for the hits: a deleted document lends no neighbor.
+    search_mod.attach_neighbors(chosen, [mgr], settings.search.neighbors, accept=is_ready)
     out = [
         {
             "documentId": h["document_id"],
@@ -101,7 +107,7 @@ def search_project(
             "score": float(h.get("score", 0.0)),
             "metadata": {"extension": h.get("extension", "")},
         }
-        for h in cover_documents(hits, top_k, key=rank_key)
+        for h in chosen
     ]
     logger.info("Project %s: search returned %d hit(s)", project_id, len(out))
     return out

@@ -24,6 +24,12 @@ question (:mod:`polder_agent_filesystem.rag.question_filter`) filters both sides
 ``accept`` hook, before candidates are counted. When the filter leaves no hit at all, the search
 runs again without it and says so (``applied: false``): a misread question never comes back
 empty. :func:`search_detailed` reports the filter; :func:`search` returns the hits only.
+
+Neighboring chunks (``search.neighbors``, #435): after the final ranking,
+:func:`attach_neighbors` merges the previous and next chunks of each hit's document into the
+hit's ``chunk``, best hits first, within ``max_extra_chars`` per hit. The hit keeps its rank,
+score, and ``chunk_index``; ``context_chunks`` lists the chunk indexes its text now spans. The
+contract's ``text`` is simply longer, so fusion budgets it as any snippet (#318, #381).
 """
 
 import logging
@@ -43,12 +49,17 @@ import numpy as np
 from polder_agent_filesystem.config import (
     EmbeddingsConfig,
     HybridSearchConfig,
+    NeighborsConfig,
     RecencyBoostConfig,
     Settings,
 )
 from polder_agent_filesystem.links import build_file_url, display_path
 from polder_agent_filesystem.rag.embedder import get_query_embedder
-from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_agent_filesystem.rag.index_manager import (
+    IndexManager,
+    _shard_paths,
+    doc_key_for_record,
+)
 from polder_agent_filesystem.rag.question_filter import QuestionFilter, recognize
 from polder_sdk.keyword_index import rrf_fuse
 
@@ -330,6 +341,115 @@ def hybrid_hits(
     return hits
 
 
+#: Shorter common text at the seam of two neighbors is not taken for the chunk overlap: two
+#: paragraphs may end and begin alike by chance; the overlap of a split is far longer.
+_MIN_OVERLAP = 16
+
+
+def _chunk_body(chunk: str, title: str) -> tuple[str, str]:
+    """``(heading, body)`` of a chunk: the ``### title`` line every chunk of a titled document
+    starts with (index_manager._build_chunks), and the rest."""
+    heading = f"### {title}\n\n" if title else ""
+    if heading and chunk.startswith(heading):
+        return heading, chunk[len(heading) :]
+    return "", chunk
+
+
+def _join_chunks(left: str, right: str, max_overlap: int) -> str:
+    """``left`` then ``right``, with the overlap of a split paragraph kept once.
+
+    A paragraph split into chunks repeats the end of one chunk at the start of the next
+    (``chunk_overlap_chars``); the two join without a separator, as the paragraph read. Chunks
+    from different paragraphs share no such seam and are joined by a blank line.
+    """
+    for n in range(min(len(left), len(right), max_overlap), _MIN_OVERLAP - 1, -1):
+        if left.endswith(right[:n]):
+            return left + right[n:]
+    return f"{left}\n\n{right}"
+
+
+def _locate(hit: dict, shards: list[IndexManager]) -> HitKey | None:
+    """The shard and row a hit came from, found by its document and chunk index."""
+    doc_key = hit.get("doc_key") or doc_key_for_record(hit)
+    index = hit.get("chunk_index")
+    if not doc_key or isinstance(index, bool) or not isinstance(index, int):
+        return None
+    for s, mgr in enumerate(shards):
+        row = mgr.row_of(str(doc_key), index)
+        if row is not None and mgr.record_value(row, "chunk") == hit.get("chunk"):
+            return s, row
+    return None
+
+
+def attach_neighbors(
+    hits: list[dict],
+    shards: list[IndexManager],
+    cfg: NeighborsConfig,
+    accept: Callable[[IndexManager, int], bool] | None = None,
+) -> None:
+    """Merge the neighboring chunks of each hit into its ``chunk``, in place (#435).
+
+    Up to ``cfg.window`` chunks on each side, nearest first and the next chunk before the
+    previous one at each distance, while the hit's added text stays within
+    ``cfg.max_extra_chars``. Hits are handled in their order (best first), and a chunk is
+    shown once: a neighbor that is itself a hit, or already merged into a better hit, ends the
+    growth on that side, as does a missing chunk, one ``accept`` rejects, and one that does not
+    fit. So the text stays one continuous passage of one document. The hit keeps its rank,
+    scores, and ``chunk_index``; ``context_chunks`` lists the chunk indexes of its text.
+    """
+    if cfg.window <= 0 or cfg.max_extra_chars <= 0 or not hits:
+        return
+    located = [_locate(hit, shards) for hit in hits]
+    used: set[HitKey] = {key for key in located if key is not None}
+    added = 0
+    for hit, key in zip(hits, located, strict=True):
+        if key is None:
+            continue
+        s, row = key
+        mgr = shards[s]
+        title = str(hit.get("title") or "")
+        heading, text = _chunk_body(str(hit.get("chunk") or ""), title)
+        max_chars = int(getattr(mgr.config, "chunk_max_chars", 0) or 0)
+        max_overlap = max(int(getattr(mgr.config, "chunk_overlap_chars", 0) or 0), max_chars // 3)
+        budget = cfg.max_extra_chars
+        indexes = [hit["chunk_index"]]
+        open_sides = {1: True, -1: True}
+        for distance in range(1, cfg.window + 1):
+            for side in (1, -1):
+                if not open_sides[side]:
+                    continue
+                neighbor = mgr.neighbor_row(row, side * distance)
+                if (
+                    neighbor is None
+                    or (s, neighbor) in used
+                    or (accept is not None and not accept(mgr, neighbor))
+                ):
+                    open_sides[side] = False
+                    continue
+                _, body = _chunk_body(str(mgr.record_value(neighbor, "chunk") or ""), title)
+                if side > 0:
+                    merged = _join_chunks(text, body, max_overlap)
+                else:
+                    merged = _join_chunks(body, text, max_overlap)
+                cost = len(merged) - len(text)
+                if cost > budget:
+                    open_sides[side] = False
+                    continue
+                budget -= cost
+                text = merged
+                used.add((s, neighbor))
+                neighbor_index = mgr.record_value(neighbor, "chunk_index")
+                if side > 0:
+                    indexes.append(neighbor_index)
+                else:
+                    indexes.insert(0, neighbor_index)
+        if len(indexes) > 1:
+            hit["chunk"] = heading + text
+            hit["context_chunks"] = indexes
+            added += len(indexes) - 1
+    logger.debug("neighbors: %d chunk(s) merged into %d hit(s)", added, len(hits))
+
+
 @dataclass
 class SearchOutcome:
     """The hits of one search and the question filter it recognized, if any.
@@ -442,17 +562,23 @@ def search_detailed(
         return _dense_hits(shards, q_emb, k, settings, accept)
 
     question_filter: dict[str, Any] | None = None
+    accept: Callable[[IndexManager, int], bool] | None = None
     if qfilter:
-        hits = run(_record_accept(qfilter))
+        accept = _record_accept(qfilter)
+        hits = run(accept)
         applied = bool(hits)
         if not applied:
             # A misread question must never empty the answer: search as if it named nothing.
             logger.info("search: the question filter matched no document; searching unfiltered")
+            accept = None
             hits = run(None)
         question_filter = qfilter.describe(applied=applied)
         logger.debug("search: question filter %s", question_filter)
     else:
         hits = run(None)
+
+    # The same filter as the hits: a neighbor the filter would reject is never added.
+    attach_neighbors(hits, shards, settings.search.neighbors, accept)
 
     for h in hits:
         abspath = h.get("abspath", "")

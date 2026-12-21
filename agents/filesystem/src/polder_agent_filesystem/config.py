@@ -529,10 +529,31 @@ class QuestionFiltersConfig:
 
 
 @dataclass
+class NeighborsConfig:
+    """Neighboring chunks of a hit go into its text (small-to-big, #435).
+
+    An answer that runs across two chunks, such as a list of steps or a table that continues,
+    reaches the model whole: the previous and next chunks of the same document are merged into
+    the hit's text, best hits first, without repeating the chunk overlap. A neighbor is never
+    taken from another document, never one the search's filters would reject, and never one
+    that is already a hit or another hit's neighbor. Off by default until the retrieval
+    evaluation (#282) has measured it. No re-indexing is needed to switch it.
+    """
+
+    # Chunks taken on each side of a hit: 0 is off, 1 the previous and the next chunk.
+    window: int = 0
+    # At most this many characters added to one hit. A neighbor that does not fit is left
+    # out whole, and the side stops there, so the text stays one continuous passage. Keep
+    # chunk_max_chars plus this within the fusion service's token_budget_per_source.
+    max_extra_chars: int = 2000
+
+
+@dataclass
 class SearchConfig:
     recency_boost: RecencyBoostConfig = field(default_factory=RecencyBoostConfig)
     hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
     question_filters: QuestionFiltersConfig = field(default_factory=QuestionFiltersConfig)
+    neighbors: NeighborsConfig = field(default_factory=NeighborsConfig)
 
 
 @dataclass
@@ -1073,6 +1094,16 @@ def _build_question_filters(data: Any) -> QuestionFiltersConfig:
     return filters
 
 
+def _build_neighbors(data: Any) -> NeighborsConfig:
+    """Validate ``search.neighbors``: ``window`` and ``max_extra_chars`` are 0 or more."""
+    neighbors = _build_dataclass(NeighborsConfig, data)
+    for name in ("window", "max_extra_chars"):
+        value = getattr(neighbors, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"search.neighbors.{name} must be a whole number of 0 or more")
+    return neighbors
+
+
 def _build_hybrid(data: Any) -> HybridSearchConfig:
     """Validate ``search.hybrid``: the candidate counts and query terms at least 1, rrf_k 0+."""
     hybrid = _build_dataclass(HybridSearchConfig, data)
@@ -1196,6 +1227,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         recency_boost=_build_dataclass(RecencyBoostConfig, search_data.get("recency_boost")),
         hybrid=_build_hybrid(search_data.get("hybrid")),
         question_filters=_build_question_filters(search_data.get("question_filters")),
+        neighbors=_build_neighbors(search_data.get("neighbors")),
     )
 
     # Anchoring index_dir matters most: a rebuild started from another working
