@@ -504,7 +504,7 @@ current milestone first when there is room. Every open issue carries an effort e
           ([#357](https://github.com/polder-ai/polder/issues/357))
     - [ ] Diagram questions are answered with a rendered diagram for every agent, and the Jira and
           Confluence chunkers keep a diagram whole ([#462](https://github.com/polder-ai/polder/issues/462))
-    - [ ] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
+    - [x] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
     - [ ] ADR: the model plans once, the code executes, and the model is asked again only for a new
           decision ([#436](https://github.com/polder-ai/polder/issues/436))
     - [ ] Query routing across agents, and model routing per system profile (small model for routing and
@@ -523,11 +523,11 @@ current milestone first when there is room. Every open issue carries an effort e
     - [x] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
           ([#404](https://github.com/polder-ai/polder/issues/404))
     - [ ] Read scanned documents with OCR from the release bundle ([#472](https://github.com/polder-ai/polder/issues/472))
-    - [ ] Replacing a document never loses both versions when the agent's delete outlives the
+    - [x] Replacing a document never loses both versions when the agent's delete outlives the
           gateway's timeout ([#456](https://github.com/polder-ai/polder/issues/456))
     - [ ] The indexing page shows how many files wait for the classifier
           ([#401](https://github.com/polder-ai/polder/issues/401))
-    - [ ] A crash between parse and classify no longer leaves a changed file with its old domain
+    - [x] A crash between parse and classify no longer leaves a changed file with its old domain
           ([#400](https://github.com/polder-ai/polder/issues/400))
     - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
@@ -570,12 +570,12 @@ current milestone first when there is room. Every open issue carries an effort e
           2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
           badge ([#217](https://github.com/polder-ai/polder/issues/217))
     - [ ] Incognito chat: close the swap race on the temporary folder ([#410](https://github.com/polder-ai/polder/issues/410))
-    - [ ] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
-    - [ ] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
+    - [x] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
+    - [x] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
           ([#457](https://github.com/polder-ai/polder/issues/457))
-    - [ ] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
+    - [x] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
           ([#399](https://github.com/polder-ai/polder/issues/399))
-    - [ ] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
+    - [x] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
 
 ## Considered and not planned
 
