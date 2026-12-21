@@ -30,6 +30,8 @@ models on their own data without handing that data to a cloud AI vendor.
 ## Where to go next
 
 - [Install Polder (beta)](install.md): download one ZIP for Windows or macOS and start it
+- [Polder without a terminal](no-terminal.md): install, start, stop, update, and report a problem
+  by clicking
 - [Tutorial: get your first cited answer](first-answer.md): run it from a Git checkout
 - [Projects](projects.md): ask questions about your own documents
 - [Known issues](known-issues.md): what we know does not work yet

@@ -54,7 +54,7 @@ is sent anywhere.
 1. **Download.** Open the [Polder releases page](https://github.com/polder-ai/polder/releases) in
    your browser. Pick the newest release. Under **Assets**, download two files for your system:
    the ZIP, and the `.sha256` file next to it. The names look like this, where `<release>` is the
-   version, for example `0.1.0-beta.4`:
+   version, for example `0.1.0-rc.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -182,8 +182,9 @@ is sent anywhere.
     5. A small Polder icon appears in the notification area at the right end of the taskbar. If
        you do not see it, click the small arrow (**Show hidden icons**).
 
-    On the last wizard step, keep **Add Polder to the Start menu, so Windows search finds it** ticked. From then on you can
-    press the Windows key, type `Polder`, and press Enter instead of opening the folder.
+    On the last wizard step, keep **Add Polder to the Start menu, so Windows search finds it**
+    ticked. From then on you can press the Windows key, type `Polder`, and press Enter instead of
+    opening the folder.
 
     If a security dialog offers no **Run anyway**, Smart App Control is blocking the beta. See
     [Windows: SmartScreen and Smart App Control](install.md#windows-smartscreen-and-smart-app-control).
@@ -219,11 +220,9 @@ The tooltip, and the grey first line of the menu, say the state in words.
     end of the taskbar. If you do not see it, click the small arrow (**Show hidden icons**).
     Right-click the icon. The menu has **Open Polder**, **Start**, **Stop**, **Index the
     documents**, **Show the log**, **Run doctor**, **Collect diagnostics**, **Start the tray with
-    Windows**, **Use this
-    folder for the shortcut and autostart** (after an update, see [Update](#update-polder)), and
-    **Quit**.
-    Choose **Start the tray with Windows** once, and the icon is also there after every sign-in,
-    before you start Polder. The icon stays when Polder stops, so you can start Polder again from
+    Windows**, **Use this folder for the shortcut and autostart** (after an update, see
+    [Update](#update-polder)), and **Quit**. Choose **Start the tray with Windows** once, and the
+    icon is also there after every sign-in, before you start Polder. The icon stays when Polder stops, so you can start Polder again from
     its menu. If you quit the icon, start Polder again the usual way: that brings the icon back.
 
 For more about the icon, see [Windows: the status icon](install.md#windows-the-status-icon) and
@@ -311,9 +310,10 @@ a new version over the old install folder.
 7. **Delete the old install folder** when the new version works. It is the folder of the old
    version, `polder-<old release>` (on macOS `polder-<old release>-macos-arm64`), inside the
    `Polder` folder you made: in `%LOCALAPPDATA%\Programs` on Windows (or on your system drive, if
-   you installed there), in your home folder on macOS. Move it to the Recycle Bin or the Trash. Never delete the data folder in this step: that is
-   `%LOCALAPPDATA%\Polder` on Windows and `~/Library/Application Support/Polder` on macOS, a
-   different folder that also has the name `Polder`.
+   you installed there), in your home folder on macOS. Move it to the Recycle Bin or the Trash.
+   Never delete the data folder in this step: that is `%LOCALAPPDATA%\Polder` on Windows and
+   `~/Library/Application Support/Polder` on macOS, a different folder that also has the name
+   `Polder`.
 
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 can need one more step for a model; see
 [Update](install.md#update).
@@ -327,7 +327,7 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
    If a window printed a message, copy its text, or take a screenshot. Check the screenshot for
    names and folders you do not want to share.
 2. **Find your versions.**
-    - Polder: the version in the name of your ZIP or install folder, such as `0.1.0-beta.4`.
+    - Polder: the version in the name of your ZIP or install folder, such as `0.1.0-rc.1`.
     - Windows: **Settings**, **System**, **About**. It shows the Windows version, the processor,
       and the memory.
     - macOS: the Apple menu, **About This Mac**. It shows the chip, the memory, and the macOS

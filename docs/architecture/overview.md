@@ -61,9 +61,8 @@
    timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent).
    Each agent searches its FAISS shards; the filesystem agent also searches a keyword (BM25,
    SQLite FTS5) index next to each shard and merges both lists with reciprocal rank fusion
-   (hybrid search, `search.hybrid` in its configuration).
-   With
-   `threads.followupRewrite.enabled` (off by default), a follow-up question is first rewritten
+   (hybrid search, `search.hybrid` in its configuration). With `threads.followupRewrite.enabled`
+   (off by default), a follow-up question is first rewritten
    into a standalone search query by fusion `POST /rewrite`, within `timeoutMs`; the agents and
    rerank get that query, fusion gets the question as typed.
 3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
