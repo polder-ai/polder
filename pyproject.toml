@@ -59,6 +59,7 @@ files = [
   "packages/launcher/src",
   "agents/*/src",
   "services/*/src",
+  "eval/retrieval/large/generate_corpus.py",
   "tools/admin-url.py",
   "tools/agent_discovery.py",
   "tools/bench-inference.py",

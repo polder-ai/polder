@@ -37,9 +37,15 @@ indexed more than the corpus), and the report holds no endpoint. Every agent nee
 ``--endpoint``: the agent's own configuration may point at the instance with real data. Agents
 must be on a loopback host unless ``--allow-remote``; requests never go through a proxy.
 
+Two sets ship: ``--set small`` (default, ``eval/retrieval/``) is the fast regression alarm,
+``--set large`` (``eval/retrieval/large/``) the measurement set for retrieval changes. The large
+set's corpus is generated, not committed: ``eval/retrieval/large/generate_corpus.py`` writes it,
+and the set's ``filesystem/manifest.json`` lists its document ids.
+
 Usage (from the repository root)::
 
     uv run python tools/eval_retrieval.py --check-only
+    uv run python tools/eval_retrieval.py --set large --check-only
     uv run python tools/eval_retrieval.py --profile apple-silicon-16gb --agent filesystem \\
         --endpoint filesystem=http://127.0.0.1:17777 --json retrieval.json
 
@@ -94,6 +100,14 @@ SPAN_K = 5
 
 SET_FILE = "questions.yaml"
 BASELINES_DIR = "baselines"
+#: A filesystem set whose corpus is generated lists its document ids here instead of a corpus/.
+MANIFEST_FILE = "manifest.json"
+#: Named sets, relative to the repository root: the small set is the fast regression alarm, the
+#: large one (#470) the measurement set for retrieval changes.
+NAMED_SETS: dict[str, tuple[str, ...]] = {
+    "small": ("eval", "retrieval"),
+    "large": ("eval", "retrieval", "large"),
+}
 PROFILE_ENV = "POLDER_PROFILE"
 
 #: Where a hit keeps its text, per agent response shape (filesystem and jira: ``chunk``;
@@ -226,11 +240,14 @@ def available_agents(set_dir: Path) -> list[str]:
 def corpus_ids(set_dir: Path, agent: str) -> set[str]:
     """The document ids of an agent's synthetic corpus, as a question judges them.
 
-    filesystem: paths below ``filesystem/corpus`` (``/`` separated); jira: issue keys of
+    filesystem: the ids in ``filesystem/manifest.json`` when the set has one (a generated
+    corpus), else the paths below ``filesystem/corpus`` (``/`` separated); jira: issue keys of
     ``jira/issues.yaml``; confluence: page ids of ``confluence/pages.yaml``.
     """
     base = set_dir / agent
     if agent == "filesystem":
+        if (base / MANIFEST_FILE).is_file():
+            return manifest_ids(base / MANIFEST_FILE)
         root = base / "corpus"
         return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
     name, key = ("issues.yaml", "key") if agent == "jira" else ("pages.yaml", "id")
@@ -240,6 +257,21 @@ def corpus_ids(set_dir: Path, agent: str) -> set[str]:
         raise SetupError(f"{base / name}: unreadable: {exc}") from exc
     entries = data.get("issues" if agent == "jira" else "pages") if isinstance(data, dict) else []
     return {str(e.get(key)) for e in entries or [] if isinstance(e, dict) and e.get(key)}
+
+
+def manifest_ids(path: Path) -> set[str]:
+    """The document ids of a generated corpus: ``documents[].id`` of its manifest."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SetupError(f"{path}: unreadable: {exc}") from exc
+    entries = data.get("documents") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise SetupError(f"{path}: needs a 'documents' list")
+    ids = {str(e.get("id")) for e in entries if isinstance(e, dict) and e.get("id")}
+    if not ids:
+        raise SetupError(f"{path}: lists no document ids")
+    return ids
 
 
 def check_set(set_dir: Path, agent: str, questions: Sequence[Question]) -> list[str]:
@@ -693,11 +725,19 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Score the retrieval of the live agents on the synthetic evaluation sets.",
     )
-    parser.add_argument(
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument(
+        "--set",
+        choices=tuple(NAMED_SETS),
+        default="small",
+        help="named set: small (eval/retrieval, the default fast set) or large "
+        "(eval/retrieval/large, the measurement set; generate its corpus first)",
+    )
+    which.add_argument(
         "--sets",
         type=Path,
-        default=root / "eval" / "retrieval",
-        help="directory with <agent>/questions.yaml (default: eval/retrieval)",
+        default=None,
+        help="directory with <agent>/questions.yaml, instead of a named --set",
     )
     parser.add_argument(
         "--agent",
@@ -776,7 +816,7 @@ def main(
     root = root or default_root()
     args = build_parser(root).parse_args(argv)
     try:
-        set_dir: Path = args.sets
+        set_dir: Path = args.sets or root.joinpath(*NAMED_SETS[args.set])
         agents = args.agent or available_agents(set_dir)
         if not agents:
             raise SetupError(f"no <agent>/{SET_FILE} under {set_dir}")

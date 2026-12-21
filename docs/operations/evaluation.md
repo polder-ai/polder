@@ -25,8 +25,12 @@ of documents and scores the list against the graded judgments of the question.
 
 ### The sets and the corpus
 
-Everything lives under `eval/retrieval/`. The corpus is fictional and belongs to the same invented
-company as the sample corpus (Kestrelbrook Software, maker of Rotawick).
+There are two sets. The **small set** (`--set small`, the default) is the fast regression alarm
+described here. The **large set** (`--set large`) is the measurement set for retrieval changes;
+[The large set](#the-large-set) describes it.
+
+Everything of the small set lives under `eval/retrieval/`. The corpus is fictional and belongs to
+the same invented company as the sample corpus (Kestrelbrook Software, maker of Rotawick).
 
 | Agent | Corpus | Documents | Questions |
 |---|---|---|---|
@@ -228,6 +232,102 @@ synthetic corpus, and every other document by its rank only (`other:3`); it neve
 question or a hit text, nor an endpoint. Agents must be on a loopback host unless `--allow-remote`, and the
 requests never go through a proxy.
 
+### The large set
+
+The small set is too easy to show whether a retrieval change helps: in the first measured
+baseline, 14 of its 16 agent and kind cells already had Recall@10 = 1.0
+([#470](https://github.com/polder-ai/polder/issues/470)). The large set is built to be hard. It
+lives in `eval/retrieval/large/` and covers the filesystem agent:
+
+| File | What it is |
+|---|---|
+| `generate_corpus.py` | The generator: seeded, standard library only, writes the corpus |
+| `filesystem/manifest.json` | Id, type, language, date and SHA-256 checksum of every document |
+| `filesystem/questions.yaml` | The judged questions, generated from the same model as the corpus |
+| `baselines/<profile>.json` | One baseline per profile, separate from the small set's |
+
+The corpus is not committed: 316 documents of Kestrelbrook and six invented customers from 2023
+to 2026, in Markdown, text, Word (`.docx`), HTML, JSON and XML, in Dutch and English. Invoices,
+payment reminders, purchase orders, contracts with their summaries, support tickets, account
+reviews, quarterly service reports and price lists follow one template per type, so documents
+look alike on purpose:
+
+- invoice numbers one digit apart (`INV-10423` next to `INV-10424` and `INV-10433`), and the same
+  for tickets (`SUP-2341`), contracts (`KB-C-2023-03` and `KB-C-2025-03`) and purchase orders;
+- amounts a few euros apart, written as `EUR 1,234.50` in English and `EUR 1.234,50` in Dutch;
+- the same customer in every quarter and year, so a period question needs the right year;
+- the same content in two file types: a draft review in Markdown next to the final Word file, a
+  price list in JSON and in Markdown, a service report in JSON and in HTML. In a `file-type`
+  question only the named file type is relevant; the other one is a distractor.
+
+All names are invented placeholders and every address is under `*.example.test`. The file dates
+of the generated files are the document dates, so date metadata agrees with the text.
+
+The 144 questions cover every kind at least 20 times: 24 `general`, 28 `exact-term`, 24
+`follow-up` (each with two or three earlier turns), 24 `multi-chunk`, 62 `period` and 24
+`file-type`. A question can have more than one kind, which is why the counts add up to more than
+144. Every multi-chunk anchor phrase occurs in one document only, and in a different chunk than
+the other anchor under the chunk settings of `agents/filesystem/config.example.yaml`; a test
+checks both.
+
+The generator draws only through `random()`, writes UTF-8 with LF line endings, and stores
+`.docx` files uncompressed with fixed timestamps, so the bytes are the same on macOS, Linux and
+Windows. After it writes the corpus, it checks every file against the manifest.
+
+What runs where:
+
+- The unit tests (`tools/tests/test_eval_large_set.py`) and `--set large --check-only` run offline
+  in CI: determinism, checksums against the manifest, every judged document in the manifest, at
+  least 20 questions per kind, the anchor placement.
+- The measurement itself needs a running Polder with its models and never runs in CI.
+
+To change the set, edit `generate_corpus.py`, then run it with `--write-set` and commit the
+regenerated `manifest.json` and `questions.yaml` with it. `--check` says whether they are current.
+
+#### Run the large set
+
+Follow steps 1 and 2 of [Run it on a Mac](#run-it-on-a-mac), then replace steps 3 to 5 with the
+following. The large set gets its own data folder, so no document of the small corpus ends up in
+its index.
+
+```bash
+python3 eval/retrieval/large/generate_corpus.py --out "$EVAL_DIR/large-corpus"
+export POLDER_DATA_DIR="$EVAL_DIR/data-large"
+mkdir -m 700 -p "$POLDER_DATA_DIR"
+export POLDER_FILESYSTEM_ROOT="$EVAL_DIR/large-corpus"
+uv run polder-filesystem-pipeline
+uv run polder-filesystem-server --port 17777 > "$EVAL_DIR/filesystem-large.log" 2>&1 &
+until curl -sf --noproxy '*' http://127.0.0.1:17777/healthz > /dev/null; do sleep 2; done
+uv run python tools/eval_retrieval.py --set large --agent filesystem \
+  --profile "$POLDER_PROFILE" --endpoint filesystem=http://127.0.0.1:17777 \
+  --json "$EVAL_DIR/retrieval-large.json" --markdown "$EVAL_DIR/retrieval-large.md"
+```
+
+Without `--out`, the generator writes into `eval/retrieval/large/filesystem/corpus/`, which git
+ignores. It refuses a folder that holds files outside the corpus, since the agent would index
+them too. Indexing takes longer than for the small set: the pipeline classifies every one of the
+316 documents with the model.
+
+Run it again with `--write-baseline` to store `eval/retrieval/large/baselines/$POLDER_PROFILE.json`
+(the same rules as for the small set apply), and once with `--follow-up-mode standalone` to see
+what query rewriting could gain. Stop the server with `kill %1` and remove `$EVAL_DIR` afterwards.
+
+#### Baselines of the large set
+
+Recording a baseline needs the profile's hardware and models, so none is recorded yet; every
+profile has a placeholder. These are to measure first:
+
+| Profile | Status |
+|---|---|
+| `apple-silicon-32gb` | to measure |
+| `cpu-16gb` | to measure |
+| `apple-silicon-64gb` | to measure |
+| `amd-unified-64gb` | to measure |
+
+When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
+does cannot show a gain. Changes to retrieval such as #296, #433, #435, #437 and #449 are then
+measured against this set, before and after, on the same profile.
+
 ## Citation check before a release
 
 `tools/eval_citations.py` asks a running gateway the same questions several times and counts
@@ -270,5 +370,8 @@ pull request, and compare them with the previous release. The step is part of
   names say, not date metadata.
 - **Small sets.** 37 questions over 40 documents are a regression alarm, not a benchmark. Read a
   change of one question (0.05 to 0.1 on a kind with few questions) as noise until it repeats.
+  Measure retrieval changes on the [large set](#the-large-set) instead.
+- **The large set covers one agent.** It measures the filesystem agent only; the Jira and
+  Confluence agents have only their small sets.
 - **One run, one machine.** Retrieval is close to deterministic, so one run per profile is enough;
   measuring other hardware for the same profile can still differ slightly.

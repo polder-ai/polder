@@ -77,6 +77,9 @@ configuration (the normal load order applies). See
 - `retrieval/`: a synthetic corpus and judged questions per agent for `tools/eval_retrieval.py`
   (Recall@5, Recall@10, MRR and nDCG@10 per question kind), with a baseline per profile in
   `retrieval/baselines/`.
+- `retrieval/large/`: the larger, harder measurement set for retrieval changes
+  (`tools/eval_retrieval.py --set large`). Its generator writes a corpus of a few hundred
+  look-alike documents; only the generator, the manifest and the questions are committed.
 - `citations/release-questions.yaml`: the set that `tools/eval_citations.py` runs before a
   release, including questions that need two sources.
 

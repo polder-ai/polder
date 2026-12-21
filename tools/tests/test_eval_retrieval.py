@@ -98,6 +98,75 @@ def test_check_only_validates_without_asking_an_agent(capsys):
     assert "valid" in capsys.readouterr().out
 
 
+def test_the_large_set_checks_against_its_manifest_without_a_corpus(capsys):
+    """The large set's corpus is generated, not committed: its manifest names the documents."""
+
+    def transport(url, payload, timeout):  # pragma: no cover - must not be called
+        raise AssertionError("no request expected")
+
+    assert er.main(["--set", "large", "--check-only"], transport=transport) == 0
+    assert "for filesystem: valid" in capsys.readouterr().out
+
+
+def test_set_and_sets_exclude_each_other(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        er.main(["--set", "large", "--sets", str(tmp_path), "--check-only"])
+    assert exc.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_corpus_ids_come_from_a_manifest_when_the_set_has_one(tmp_path):
+    (tmp_path / "filesystem" / "corpus").mkdir(parents=True)
+    (tmp_path / "filesystem" / "corpus" / "stray.md").write_text("x", encoding="utf-8")
+    manifest = tmp_path / "filesystem" / er.MANIFEST_FILE
+    manifest.write_text(
+        json.dumps({"documents": [{"id": "a/x.md", "sha256": "0"}, {"id": "b.docx"}]}),
+        encoding="utf-8",
+    )
+    assert er.corpus_ids(tmp_path, "filesystem") == {"a/x.md", "b.docx"}
+    manifest.write_text('{"documents": {}}', encoding="utf-8")
+    with pytest.raises(er.SetupError, match="'documents' list"):
+        er.corpus_ids(tmp_path, "filesystem")
+    manifest.write_text("{", encoding="utf-8")
+    with pytest.raises(er.SetupError, match="unreadable"):
+        er.corpus_ids(tmp_path, "filesystem")
+
+
+def test_the_large_set_keeps_its_own_baselines(tmp_path, capsys):
+    """``--set large`` reads its set and writes its baseline under eval/retrieval/large."""
+    large = tmp_path.joinpath(*er.NAMED_SETS["large"])
+    (large / "filesystem").mkdir(parents=True)
+    (large / "filesystem" / er.MANIFEST_FILE).write_text(
+        json.dumps({"documents": [{"id": "a.md"}, {"id": "b.md"}]}), encoding="utf-8"
+    )
+    data = {
+        "agent": "filesystem",
+        "questions": [{"id": "plain", "question": "Where is A? 4711", "relevant": {"a.md": 3}}],
+    }
+    (large / "filesystem" / er.SET_FILE).write_text(yaml.safe_dump(data), encoding="utf-8")
+    args = [
+        "--set", "large", "--profile", "p", "--endpoint", "filesystem=http://127.0.0.1:9001",
+    ]  # fmt: skip
+    assert er.main([*args, "--write-baseline"], transport=FakeAgents(ANSWERS), root=tmp_path) == 0
+    baseline = er.load_baseline(large / er.BASELINES_DIR / "p.json")
+    assert baseline is not None
+    assert baseline["agents"]["filesystem"]["all"]["mrr"] == 1.0
+    assert not (tmp_path / "eval" / "retrieval" / er.BASELINES_DIR).exists()
+    # A hit outside the manifest means the agent indexed more than the generated corpus.
+    foreign = FakeAgents({"Where is A? 4711": [_fs_hit("a.md"), _fs_hit("private/x.md")]})
+    assert er.main([*args, "--write-baseline"], transport=foreign, root=tmp_path) == 1
+    assert "outside the synthetic corpus" in capsys.readouterr().err
+
+
+def test_every_profile_has_a_large_set_baseline_file():
+    large = REPO.joinpath(*er.NAMED_SETS["large"])
+    for profile in sorted((REPO / "profiles").glob("*.yaml")):
+        data = er.load_baseline(large / er.BASELINES_DIR / f"{profile.stem}.json")
+        assert data is not None, profile.stem
+        assert data["profile"] == profile.stem
+        assert data["status"] in {er.STATUS_MEASURED, er.STATUS_NOT_MEASURED}
+
+
 # --- Set validation ----------------------------------------------------------------------------
 
 
