@@ -216,6 +216,13 @@ describe('ProjectDetailPageComponent', () => {
     expect(q('[data-testid="document-error"]').textContent).toContain('text recognition (OCR)');
   });
 
+  it('says plainly that a scanned document is not read (no OCR)', async () => {
+    await load(project({ documentCount: 1 }), [failed(1, 'scanned')]);
+    const text = q('[data-testid="document-error"]').textContent;
+    expect(text).toContain('Scanned document');
+    expect(text).toContain('does not read scans (no OCR)');
+  });
+
   it('says so when the project has no documents yet', async () => {
     await load(project(), []);
     expect(q('[data-testid="documents-empty"]').textContent).toContain('no documents yet');

@@ -467,7 +467,8 @@ subprocess, as the index rebuild does. The job parses each queued document, then
 project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
 `failed` with a reason code. The agent queues documents that a crash left half-done again when it
 starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
-(see [Install](#install)); without them such a document fails with `no_text`. Uploaded `.doc` and
+(see [Install](#install)); without them a PDF whose pages hold images but no text fails with
+`scanned`, and any other document without text with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
 (see [Older Word and Excel files](#older-word-and-excel-files)); a password-protected one, or one
 in an unsupported format, ends `failed` with the reason `parse_failed`. Each document is parsed in

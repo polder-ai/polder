@@ -221,6 +221,14 @@ class EmptyContentError(ParseError):
     """
 
 
+class ScannedContentError(EmptyContentError):
+    """Raised when a document gave no text because it looks like a scan and OCR is not available.
+
+    A subclass of EmptyContentError, so a caller that does not tell the two apart keeps working.
+    The release bundle has no OCR (#355): the message says so and never quotes the document.
+    """
+
+
 class UnsupportedFormatError(ParseError):
     """Raised for a file in a format Polder does not read: not damaged, not too large.
 
@@ -1279,6 +1287,25 @@ def _ocr_zip_images(
     return text if len(text) >= ocr_cfg.min_chars else ""
 
 
+def _pdf_page_has_image(page) -> bool:
+    """True when the page lists an image XObject in its resources (no decoding).
+
+    Cheap on purpose: dictionary lookups only. Images drawn inline in the content stream or
+    inside a form XObject are not seen, so a False answer means "not known to hold an image".
+    """
+    try:
+        resources = page.get("/Resources")
+        resources = resources.get_object() if resources is not None else None
+        xobjects = resources.get("/XObject") if resources is not None else None
+        xobjects = xobjects.get_object() if xobjects is not None else None
+        if not xobjects:
+            return False
+        return any(xobjects[name].get_object().get("/Subtype") == "/Image" for name in xobjects)
+    except Exception as e:  # a damaged resource tree must not fail the parse
+        logger.debug("PDF page resources unreadable: %s", e)
+        return False
+
+
 def parse_pdf(
     path: Path,
     cfg: ParserExtensionConfig,
@@ -1300,6 +1327,7 @@ def parse_pdf(
     reader = PdfReader(str(path))
     blocks: list[tuple[int, str]] = []
     unreadable_pages: list[int] = []
+    image_only_pages = 0  # pages with no text layer that list an image
     for i, page in enumerate(reader.pages):
         if i >= cfg.max_pages:
             logger.info("PDF page cap reached (%d): %s", cfg.max_pages, path)
@@ -1313,6 +1341,8 @@ def parse_pdf(
         text = text.strip()
         if text:
             blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
+        elif _pdf_page_has_image(page):
+            image_only_pages += 1
 
     if not blocks:
         fallback_blocks, looks_scanned = _parse_pdf_with_pymupdf(path, cfg)
@@ -1330,6 +1360,18 @@ def parse_pdf(
                 blocks = _ocr_pdf(path, cfg, ocr_cfg, page_ocr)
                 if blocks:
                     logger.info("Recovered text via OCR: %s", path)
+            if (
+                not blocks
+                and not markers_by_page
+                and (looks_scanned or image_only_pages)
+                and _ocr_engine_or_none(ocr_cfg) is None
+            ):
+                # Pages with pictures and no text, and nothing to read the pictures: a scan.
+                # Reported as such instead of as an empty file (#355).
+                raise ScannedContentError(
+                    "scanned document: the pages hold images but no text, and OCR is not "
+                    "available in this version of Polder"
+                )
     if unreadable_pages:
         # One summary line per file instead of one per bad page — malformed
         # filters (e.g. corrupt Ascii85 streams) can affect dozens of pages

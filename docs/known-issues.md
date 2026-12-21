@@ -77,6 +77,10 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 
 ## Indexing
 
+- **The release bundle does not read scans.** The shared index has no OCR in the release bundle:
+  text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that
+  could not be processed, which the indexing page shows, and its error says "scanned document".
+  OCR in the bundle is planned ([#472](https://github.com/polder-ai/polder/issues/472)).
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
   `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
@@ -97,9 +101,11 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **Text files in a project must be UTF-8.** A `.txt`, `.md`, or `.html` file in another encoding,
   including UTF-16, is refused with "The content of the file does not match its file type".
   Save the file as UTF-8 and upload it again. See [Projects](projects.md).
-- **Scanned PDFs need three extra parts.** Tesseract, the `ocr` extra, and the AGPL-licensed
-  `pdf-fallback-agpl` extra. Without them such a PDF ends as failed with "No text could be found
-  in this file". See [Scanned PDFs](projects.md#scanned-pdfs).
+- **The release bundle does not read scans.** It has no OCR, so a scanned PDF ends as failed with
+  "Scanned document: this version of Polder does not read scans (no OCR)". OCR in the bundle is
+  planned ([#472](https://github.com/polder-ai/polder/issues/472)). In a source checkout it needs
+  three extra parts: Tesseract, the `ocr` extra, and the AGPL-licensed `pdf-fallback-agpl` extra.
+  See [Scanned PDFs](projects.md#scanned-pdfs).
 - **Deleting a project has not been checked on Windows.** Windows refuses to delete a folder
   while a program holds a file in it. The agent keeps its database connections short and retries
   the removal, but nobody has run it on real hardware yet. If a delete fails there, try it again

@@ -332,6 +332,7 @@
     "filesOf": "{{ done }} of {{ total }} files",
     "files": "{{ done }} files",
     "failedFiles": "Files that could not be processed: {{ count }}",
+    "noOcr": "This version of Polder does not read scans: text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that could not be processed.",
     "folders": "Folders in the index",
     "noFolders": "No folder is set up."
   },

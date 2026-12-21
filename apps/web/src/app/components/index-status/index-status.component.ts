@@ -92,6 +92,7 @@ function sentenceOf(key: string, params: Record<string, string | number>): Sente
               {{ KEY + 'failedFiles' | transloco: { count: st.failed } }}
             </p>
           }
+          <p class="muted" data-testid="index-no-ocr">{{ KEY + 'noOcr' | transloco }}</p>
           <div class="folders" data-testid="index-roots">
             <p class="label">{{ KEY + 'folders' | transloco }}</p>
             @if (roots().length > 0) {

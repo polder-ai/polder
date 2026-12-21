@@ -332,6 +332,7 @@
     "filesOf": "{{ done }} van {{ total }} bestanden",
     "files": "{{ done }} bestanden",
     "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
+    "noOcr": "Deze versie van Polder leest geen scans: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
     "folders": "Mappen in de index",
     "noFolders": "Er is geen map ingesteld."
   },

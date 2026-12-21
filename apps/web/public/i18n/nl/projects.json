@@ -83,6 +83,7 @@
   "document": {
     "error": {
       "no_text": "In dit bestand is geen tekst gevonden. Een gescand document heeft tekstherkenning (OCR) nodig, die mogelijk niet op deze computer is geïnstalleerd. Een leeg bestand heeft niets om te lezen.",
+      "scanned": "Gescand document: deze versie van Polder leest geen scans (geen OCR), dus de tekst op deze pagina's is niet te gebruiken. Voeg een versie van het bestand toe met echte tekst.",
       "unsupported_type": "De inhoud van dit bestand komt niet overeen met het bestandstype.",
       "too_large": "De inhoud van dit bestand is te groot om te verwerken, hoewel het bestand zelf binnen de uploadlimiet valt.",
       "parse_failed": "Het bestand kon niet worden gelezen. Het is mogelijk beschadigd of beveiligd met een wachtwoord.",

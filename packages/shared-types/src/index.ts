@@ -1438,6 +1438,9 @@ export function isProjectDocumentStatus(value: unknown): value is ProjectDocumen
  * Why a document `failed`. The web app shows its own text for each code:
  *   - `no_text`: no text could be extracted, e.g. a scanned PDF while OCR
  *     (Tesseract) is not installed, or an empty file;
+ *   - `scanned`: no text could be extracted from a PDF whose pages hold images,
+ *     and OCR is not available (the release bundle has none), so it is
+ *     probably a scan;
  *   - `unsupported_type`: the agent's own content check does not recognize
  *     the file as its extension's type;
  *   - `too_large`: the content exceeds a parse limit (for example the
@@ -1453,6 +1456,7 @@ export function isProjectDocumentStatus(value: unknown): value is ProjectDocumen
  */
 export const PROJECT_DOCUMENT_ERROR_CODES = [
   'no_text',
+  'scanned',
   'unsupported_type',
   'too_large',
   'parse_failed',

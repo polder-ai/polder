@@ -47,7 +47,7 @@ Open the project, then drag files onto the page or choose "Choose files".
 
 | Allowed type | Notes |
 |---|---|
-| `pdf` | Text is read directly. A scanned PDF needs OCR, see [Scanned PDFs](#scanned-pdfs). |
+| `pdf` | Text is read directly. The release bundle does not read scanned pages, see [Scanned PDFs](#scanned-pdfs). |
 | `docx`, `xlsx` | Word and Excel files in the current format. |
 | `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
@@ -127,7 +127,7 @@ soon as a document is ready.
 | Status | Meaning |
 |---|---|
 | Waiting (`queued`) | Stored, waiting for its turn |
-| Reading (`parsing`) | Polder extracts the text, and runs OCR on images |
+| Reading (`parsing`) | Polder extracts the text. The release bundle runs no OCR, so text in pictures is not read |
 | Indexing (`indexing`) | Polder embeds the text with the local embedding server |
 | Ready (`ready`) | You can search it |
 | Failed (`failed`) | It will not become searchable. The page shows the reason. |
@@ -139,7 +139,8 @@ filesystem agent starts.
 
 | Reason on the page | What to do |
 |---|---|
-| No text could be found in this file | The file has no readable text, or it is a scan and OCR is not set up. See [Scanned PDFs](#scanned-pdfs). |
+| Scanned document: this version of Polder does not read scans (no OCR) | The PDF holds pages as pictures and no text. The release bundle cannot read it. Add a version of the file that has real text. See [Scanned PDFs](#scanned-pdfs). |
+| No text could be found in this file | The file has no readable text, for example because it is empty. See [Scanned PDFs](#scanned-pdfs). |
 | The content of this file does not match its file type | The file is not what its extension says. Convert it and upload it again. |
 | The content of this file is too large to process | The file passed the upload limit, but what is inside is too big, for example a DOCX or XLSX that unpacks to a huge size, or an image with too many pixels. Split or shrink it. |
 | The file could not be read | It may be damaged or protected with a password. Remove the password and upload it again. A `.doc` or `.xls` in Word 6.0/95 or Excel 4.0 format ends here too: save it in a newer format first. |
@@ -148,8 +149,18 @@ filesystem agent starts.
 
 ### Scanned PDFs
 
-A scanned PDF has no text layer, so Polder has to run OCR on its pages. That needs three things
-on the machine that runs the filesystem agent:
+**The release bundle does not read scans.** It has no OCR (text recognition): text in scanned
+pages and text inside pictures is not read, and so it is not searchable. A PDF whose pages hold
+pictures and no text ends as failed with "Scanned document: this version of Polder does not read
+scans (no OCR)". Add a version of the file that has a text layer, for example the original export
+instead of a scan. OCR in the release bundle is planned
+([#472](https://github.com/polder-ai/polder/issues/472)).
+
+A PDF with no text and no pictures, and any other file without text, ends as failed with "No text
+could be found in this file". Files that carry a text layer need no OCR.
+
+If you run Polder from a source checkout, you can add OCR yourself. That needs three things on the
+machine that runs the filesystem agent:
 
 - The Tesseract program, installed and on `PATH`, with the language data you need
   (`parsers.ocr.languages` in the agent's `config.yaml`, `eng` by default).
@@ -158,9 +169,8 @@ on the machine that runs the filesystem agent:
   read the license first. Polder never installs it for you.
 
 [Deployment](deployment.md#1-bootstrap) lists the extras and how to add them. Polder reads
-only the first `parsers.ocr.max_pages` pages of a scan (10 by default). Without these parts a
-scanned PDF ends as failed with "No text could be found in this file". Files that carry a text
-layer need none of this.
+only the first `parsers.ocr.max_pages` pages of a scan (10 by default). A scan that this OCR
+cannot read ends as "No text could be found in this file".
 
 ## Ask a question
 

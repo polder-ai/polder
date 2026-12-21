@@ -133,6 +133,15 @@ def _blank_pdf() -> bytes:
     return buffer.getvalue()
 
 
+def _image_only_pdf() -> bytes:
+    """A one-page PDF with only a picture, like a page scan (flat, so no media is harvested)."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 64), "white").save(buffer, format="PDF")
+    return buffer.getvalue()
+
+
 def _project_dir(settings: Any, pid: str = PID) -> Path:
     return Path(settings.projects.dir) / pid
 
@@ -173,9 +182,15 @@ def test_search_ranks_the_matching_document_first_and_respects_top_k(client):
     assert len(_search(client, "kiwi", top_k=1)) == 1
 
 
-def test_a_scanned_pdf_without_ocr_fails_with_no_text(client):
+def test_a_pdf_without_text_or_images_fails_with_no_text(client):
     assert _put(client, _blank_pdf(), ext="pdf").status_code == 202
     assert _wait_settled(client) == [{"id": DID, "status": "failed", "errorCode": "no_text"}]
+    assert _search(client, "anything") == []
+
+
+def test_a_scanned_pdf_without_ocr_fails_with_scanned(client):
+    assert _put(client, _image_only_pdf(), ext="pdf").status_code == 202
+    assert _wait_settled(client) == [{"id": DID, "status": "failed", "errorCode": "scanned"}]
     assert _search(client, "anything") == []
 
 

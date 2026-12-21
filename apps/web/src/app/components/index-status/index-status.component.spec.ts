@@ -160,6 +160,7 @@ describe('IndexStatusComponent', () => {
     expect(q('index-failed-files')!.textContent!.trim()).toBe(
       'Files that could not be processed: 2',
     );
+    expect(q('index-no-ocr')!.textContent).toContain('does not read scans');
     const paths = Array.from(el().querySelectorAll('[data-testid="index-roots"] li code')).map(
       (c) => c.textContent,
     );
