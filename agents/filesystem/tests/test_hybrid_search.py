@@ -397,6 +397,23 @@ def test_hybrid_off_writes_no_keyword_index(settings, embedder):
     assert mgr.ensure_keyword_index() == (False, "hybrid search is off")
 
 
+def test_saving_a_shard_logs_that_the_keyword_index_was_written(settings, embedder, caplog):
+    with caplog.at_level(logging.INFO, logger="filesystem.rag.index"):
+        _build(settings, embedder, "finance", _docs())
+    assert "Saved shard" in caplog.text
+    assert "keyword index written" in caplog.text
+
+
+def test_saving_a_shard_with_hybrid_off_does_not_log_a_keyword_index(settings, embedder, caplog):
+    mgr = IndexManager(settings.embeddings, domain="finance", hybrid=False)
+    mgr.embedder = embedder
+    mgr.rebuild_from(_docs())
+    with caplog.at_level(logging.INFO, logger="filesystem.rag.index"):
+        mgr.save()
+    assert "Saved shard" in caplog.text
+    assert "keyword index written" not in caplog.text
+
+
 def test_the_rebuild_follows_the_hybrid_setting(settings, monkeypatch):
     built: list[bool] = []
 

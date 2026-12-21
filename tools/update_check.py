@@ -183,6 +183,18 @@ def _captured_log() -> Iterator[io.StringIO]:
         root.setLevel(previous)
 
 
+def _has_backfill_line(log_text: str) -> bool:
+    """Whether the log has a backfill line: ``keyword index written`` without ``Saved shard``.
+
+    ``IndexManager.save()`` logs the same phrase (#471) when it writes the keyword index with a
+    rebuilt shard; only the backfill of an unchanged shard logs it on its own.
+    """
+    return any(
+        "keyword index written" in line and "Saved shard" not in line
+        for line in log_text.splitlines()
+    )
+
+
 # --- the data folder ----------------------------------------------------------------------------
 
 
@@ -485,7 +497,7 @@ def _check_index(report: CheckReport, settings: Any) -> None:
                 f"{settings.embeddings.index_prefix}_kw_{domain}.sqlite"
             )
             report.expect(path.is_file(), f"the rebuild wrote no keyword index for {domain}")
-        if "keyword index written" in log.getvalue():
+        if _has_backfill_line(log.getvalue()):
             report.notes.append("the rebuild backfilled the keyword index of an unchanged shard")
         after = _files(db)
         if DOCX_NAME in reread:
