@@ -29,7 +29,7 @@ import logging
 import multiprocessing
 import os
 import sys
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,21 @@ if os.name == "nt":
 logger = logging.getLogger("filesystem.rebuild_index")
 
 
+def _iso(ts: float | None) -> str:
+    """The day of ``ts`` on this computer's clock, as ``YYYY-MM-DD`` ("" without a time).
+
+    Local, not UTC (#437): a file saved on 1 January at 00:30 in Amsterdam belongs to the new
+    year, which is how the question filter and the user read it. Windows cannot convert some
+    local times near or before 1970; the UTC day is then close enough.
+    """
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(ts, tz=UTC).date().isoformat()
+
+
 def _to_doc(row: dict[str, Any], settings: Any, db: Any) -> dict[str, Any]:
     """Map a files row to the IndexManager document format.
 
@@ -54,14 +69,7 @@ def _to_doc(row: dict[str, Any], settings: Any, db: Any) -> dict[str, Any]:
     the image markers inside each chunk and then drops it; underscore-prefixed
     keys are never persisted into a shard.
     """
-    from datetime import datetime
-
     from polder_agent_filesystem.links import build_file_url, display_path
-
-    def _iso(ts: float | None) -> str:
-        if not ts:
-            return ""
-        return datetime.fromtimestamp(ts, tz=UTC).date().isoformat()
 
     filename = row["relpath"].replace("/", "\\").rsplit("\\", 1)[-1]
     images_by_name = {
