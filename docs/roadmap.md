@@ -428,9 +428,9 @@ blocking the release; a profile nobody could measure ships marked as not measure
           [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
           item shipped in rc.1; left is a walkthrough by someone who has never used a terminal
           ([#283](https://github.com/polder-ai/polder/issues/283))
-    - [ ] The gateway keeps logging the signed-in user name for audits, and the security
+    - [x] The gateway keeps logging the signed-in user name for audits, and the security
           documentation says so ([#465](https://github.com/polder-ai/polder/issues/465))
-    - [ ] An automated update test: a new build starts on the data folder of the previous release
+    - [x] An automated update test: a new build starts on the data folder of the previous release
           and keeps its threads, settings, and index, or rebuilds the index with a clear message
           ([#471](https://github.com/polder-ai/polder/issues/471))
 - [ ] Speed, measured in one round per machine:
@@ -458,16 +458,16 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [ ] A follow-up question in a chat is rewritten into a standalone search query before
           retrieval, so "and what does that cost?" finds the subject of the conversation
           ([#433](https://github.com/polder-ai/polder/issues/433))
-    - [ ] A calculation asks back when the question narrows the documents but the model extracted
+    - [x] A calculation asks back when the question narrows the documents but the model extracted
           no filter, instead of computing over every document
           ([#460](https://github.com/polder-ai/polder/issues/460))
 - [ ] Text that is indexed today without a warning missing:
-    - [ ] Word text in content controls, tracked insertions, and `customXml` is indexed
+    - [x] Word text in content controls, tracked insertions, and `customXml` is indexed
           ([#463](https://github.com/polder-ai/polder/issues/463))
-    - [ ] Word headers, footers, footnotes, comments, and text boxes are indexed, in the same parser
+    - [x] Word headers, footers, footnotes, comments, and text boxes are indexed, in the same parser
           version as #463 so files are read again once
           ([#354](https://github.com/polder-ai/polder/issues/354))
-    - [ ] The documentation and the indexing page say plainly that the release bundle does not read
+    - [x] The documentation and the indexing page say plainly that the release bundle does not read
           scans; bundling OCR is in the backlog
           ([#355](https://github.com/polder-ai/polder/issues/355))
 
@@ -488,7 +488,7 @@ current milestone first when there is room. Every open issue carries an effort e
 
 - [ ] Answers and retrieval:
     - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
-    - [ ] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
+    - [x] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
     - [ ] Snippets that score far below the best one after reranking are left out before they reach
           the model, off until measured ([#449](https://github.com/polder-ai/polder/issues/449))
     - [ ] Structure-aware parsing: tables and heading paths preserved in chunks ([#297](https://github.com/polder-ai/polder/issues/297))
@@ -498,7 +498,7 @@ current milestone first when there is room. Every open issue carries an effort e
           two chunks is complete ([#435](https://github.com/polder-ai/polder/issues/435))
     - [ ] A stronger multilingual reranker evaluated on the retrieval sets, and adopted only if it
           wins ([#450](https://github.com/polder-ai/polder/issues/450))
-    - [ ] One setting decides the answer language for fusion and the gateway
+    - [x] One setting decides the answer language for fusion and the gateway
           ([#461](https://github.com/polder-ai/polder/issues/461))
     - [ ] Calculations work out ambiguous numbers across languages instead of leaving the document out
           ([#357](https://github.com/polder-ai/polder/issues/357))
@@ -514,13 +514,13 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Switch large shards to an HNSW index, only when exact search gets measurably slow
           ([#440](https://github.com/polder-ai/polder/issues/440))
 - [ ] Indexing, projects, and uploads:
-    - [ ] Retry failed files from the web app, not only with `--retry-failed`
+    - [x] Retry failed files from the web app, not only with `--retry-failed`
           ([#402](https://github.com/polder-ai/polder/issues/402))
-    - [ ] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
+    - [x] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
           ([#356](https://github.com/polder-ai/polder/issues/356))
-    - [ ] The free-space check of a model download counts Hugging Face files and re-downloads
+    - [x] The free-space check of a model download counts Hugging Face files and re-downloads
           ([#405](https://github.com/polder-ai/polder/issues/405))
-    - [ ] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
+    - [x] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
           ([#404](https://github.com/polder-ai/polder/issues/404))
     - [ ] Read scanned documents with OCR from the release bundle ([#472](https://github.com/polder-ai/polder/issues/472))
     - [ ] Replacing a document never loses both versions when the agent's delete outlives the
