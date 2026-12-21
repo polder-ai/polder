@@ -533,9 +533,9 @@ def merge_no_proxy(values: list[str]) -> None:
     that is NO_PROXY alone.
     """
     env = dict(os.environ)
-    env["NO_PROXY"] = ",".join(
-        [env.get("NO_PROXY") or "", env.pop("no_proxy", None) or "", *values]
-    )
+    upper = env.get("NO_PROXY") or ""
+    lower = env.pop("no_proxy", None) or ""
+    env["NO_PROXY"] = ",".join([upper, lower, *values])
     merged = with_loopback_no_proxy(env)
     for name in ("NO_PROXY", "no_proxy"):
         if name in merged:
@@ -846,7 +846,8 @@ def proxy_env(config_path: Path, root: Path | None = None) -> dict[str, str]:
             f"({public_url!r}); the proxy serves the app at the root of :443"
         )
 
-    tls = api.get("tls") if isinstance(api.get("tls"), dict) else {}
+    tls_section = api.get("tls")
+    tls = tls_section if isinstance(tls_section, dict) else {}
     cert = str(tls.get("certPath") or "").strip()
     key = str(tls.get("keyPath") or "").strip()
     if not cert or not key:
@@ -2015,7 +2016,7 @@ class Service:
         if self.new_group:
             if IS_WINDOWS:
                 # The group receives CTRL_BREAK on a stop (see request_clean_stop).
-                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined,unused-ignore]
             else:
                 group["process_group"] = 0
         try:
@@ -2149,11 +2150,11 @@ class Service:
         info(f"asking {self.name} to stop (pid={proc.pid})")
         if IS_WINDOWS:
             if self.new_group:
-                proc.send_signal(signal.CTRL_BREAK_EVENT)
+                proc.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined,unused-ignore]
             else:
                 proc.terminate()
         elif self.new_group:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGTERM)  # type: ignore[attr-defined,unused-ignore]
         else:
             proc.send_signal(signal.SIGTERM)
 
@@ -2168,7 +2169,7 @@ class Service:
             return
         warn(f"{self.name}: still running after the grace period; killing it (pid={proc.pid})")
         if self.new_group and not IS_WINDOWS:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
         else:
             proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -2184,7 +2185,7 @@ class Service:
         if self.proc is None or not self.new_group or IS_WINDOWS:
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(self.proc.pid, signal.SIGKILL)
+            os.killpg(self.proc.pid, signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
 
     @property
     def running(self) -> bool:
@@ -2566,15 +2567,15 @@ def add_agent_services(
             log(f"{name} not started: {why}")
             extra[name] = {"enabled": False, "agent": agent_id, "type": "uv"}
             continue
-        spec: dict[str, Any] = {
+        agent_spec: dict[str, Any] = {
             "enabled": True,
             "agent": agent_id,
             "type": "uv",
             "env": {"HF_HUB_OFFLINE": "1"},
             "restart": "on-failure",
         }
-        spec = apply(spec, agent_id)
-        port = None if spec.get(MANIFEST_SKIP) else service_port(spec)
+        agent_spec = apply(agent_spec, agent_id)
+        port = None if agent_spec.get(MANIFEST_SKIP) else service_port(agent_spec)
         clash = [
             other
             for other, other_spec in (*result.items(), *extra.items())
@@ -2584,11 +2585,11 @@ def add_agent_services(
             and service_port(other_spec) == port
         ]
         if clash:
-            spec[MANIFEST_SKIP] = (
+            agent_spec[MANIFEST_SKIP] = (
                 f"port {port} of agents/{agent_id}/{agent_discovery.MANIFEST_NAME} is the port "
                 f"of {clash[0]}; give the agent a port of its own"
             )
-        extra[name] = spec
+        extra[name] = agent_spec
     if not extra:
         return result
     # Stop order is the reverse of the inventory: the new agents go before the gateway.
@@ -3670,7 +3671,7 @@ def own_session() -> bool:
     if IS_WINDOWS:
         return False
     try:
-        return os.getsid(0) == os.getpid()
+        return os.getsid(0) == os.getpid()  # type: ignore[attr-defined,no-any-return,unused-ignore]
     except OSError:
         return False
 

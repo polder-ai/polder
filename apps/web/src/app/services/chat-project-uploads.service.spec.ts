@@ -265,11 +265,9 @@ describe('ChatProjectUploads', () => {
       await setup(PERSONAL);
       chosen.set(INBOX);
       TestBed.inject(ProjectsService).list().subscribe();
-      http
-        .expectOne(BASE)
-        .flush({
-          projects: [{ ...project(INBOX, 'Inbox'), inbox: true }, project(PID, 'Contracts')],
-        });
+      http.expectOne(BASE).flush({
+        projects: [{ ...project(INBOX, 'Inbox'), inbox: true }, project(PID, 'Contracts')],
+      });
       expect(store.targetIsInbox()).toBe(true);
       expect(store.target()).toEqual({ id: INBOX, name: 'My inbox' });
       chosen.set(PID);

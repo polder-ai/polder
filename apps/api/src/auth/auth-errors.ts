@@ -9,11 +9,7 @@
  */
 
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import type {
-  AuthErrorBody,
-  AuthForbiddenCode,
-  SessionErrorCode,
-} from '@polder-ai/shared-types';
+import type { AuthErrorBody, AuthForbiddenCode, SessionErrorCode } from '@polder-ai/shared-types';
 
 export { AUTH_ERROR_CODES } from '@polder-ai/shared-types';
 export type { AuthErrorBody, AuthErrorCode } from '@polder-ai/shared-types';

@@ -295,18 +295,24 @@ describe('AskController — fusion cannot answer yet', () => {
       'fusion_failed',
       'The answer model could not answer this question. Try again.',
     ],
-  ])('answers 502 for a model that gave no answer (%s), never an empty answer', async (reason, code, message) => {
-    const failed = new FusionFailedError(`fusion /synthesize returned HTTP 502 (${reason})`, reason);
-    const controller = await controllerWith(jest.fn().mockRejectedValue(failed));
+  ])(
+    'answers 502 for a model that gave no answer (%s), never an empty answer',
+    async (reason, code, message) => {
+      const failed = new FusionFailedError(
+        `fusion /synthesize returned HTTP 502 (${reason})`,
+        reason,
+      );
+      const controller = await controllerWith(jest.fn().mockRejectedValue(failed));
 
-    const err = await controller.post({ question: 'q' }, req()).catch((e: unknown) => e);
+      const err = await controller.post({ question: 'q' }, req()).catch((e: unknown) => e);
 
-    expect(err).toBeInstanceOf(BadGatewayException);
-    const bad = err as BadGatewayException;
-    expect(bad.getStatus()).toBe(502);
-    expect(bad.getResponse()).toEqual({ statusCode: 502, code, message });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
-  });
+      expect(err).toBeInstanceOf(BadGatewayException);
+      const bad = err as BadGatewayException;
+      expect(bad.getStatus()).toBe(502);
+      expect(bad.getResponse()).toEqual({ statusCode: 502, code, message });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
+    },
+  );
 
   it('passes any other fusion failure on as it was', async () => {
     const broken = new Error('fusion /synthesize returned HTTP 502');

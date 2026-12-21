@@ -31,6 +31,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import IO
 
 _MB = 1024 * 1024
 
@@ -70,7 +71,7 @@ class DailyFileSink:
         self._name_re = re.compile(
             rf"{re.escape(config.file_prefix)}-([0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}})(?:\.([0-9]+))?\.log"
         )
-        self._fh = None  # binary append handle of the file being written
+        self._fh: IO[bytes] | None = None  # binary append handle of the file being written
         self._date: date | None = None
         self._part = 0
         self._size = 0
@@ -110,8 +111,10 @@ class DailyFileSink:
                 for text in line.splitlines() or [""]:
                     payload = f"{prefix} {text}\n".encode("utf-8", "replace")
                     self._rotate_if_full(len(payload))
-                    self._fh.write(payload)
-                    self._fh.flush()
+                    handle = self._fh
+                    assert handle is not None  # opened above, kept by _rotate_if_full
+                    handle.write(payload)
+                    handle.flush()
                     self._size += len(payload)
             except OSError as exc:
                 self._close_quietly()
@@ -169,6 +172,7 @@ class DailyFileSink:
             self._close_quietly()
             self._part += 1
             self._size = 0
+            assert self._date is not None  # set together with the open handle
             self._fh = open(self._path_for(self._date, self._part), "ab")  # noqa: SIM115
 
     def _prune(self, today: date) -> int:

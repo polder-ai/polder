@@ -54,7 +54,7 @@ export function normalizeAssistantName(raw: unknown): string {
   }
   if (!ASSISTANT_NAME_PATTERN.test(name)) {
     throw new Error(
-      'must start with a letter or digit and contain only letters, digits, spaces and . \' -, ' +
+      "must start with a letter or digit and contain only letters, digits, spaces and . ' -, " +
         `got ${visible(name)}`,
     );
   }

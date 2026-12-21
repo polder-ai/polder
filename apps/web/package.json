@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "ng serve",
     "build": "ng build && node scripts/check-no-bare-elkjs.mjs && node scripts/precompress.mjs",
-    "lint": "eslint \"src/**/*.ts\"",
+    "lint": "eslint \"src/**/*.ts\" && prettier --check src",
     "test": "ng test --watch=false && node --test scripts/precompress.test.mjs"
   },
   "dependencies": {

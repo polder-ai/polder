@@ -12,7 +12,15 @@ import type { FusionClient } from './fusion.client';
 import { FusionService } from './fusion.service';
 
 const snippets: Snippet[] = [
-  { id: 'conf-1', source: 'confluence', title: 't', url: 'http://x', score: 1, text: 'x', metadata: {} },
+  {
+    id: 'conf-1',
+    source: 'confluence',
+    title: 't',
+    url: 'http://x',
+    score: 1,
+    text: 'x',
+    metadata: {},
+  },
 ];
 
 function client(): FusionClient & { synthesize: jest.Mock; synthesizeStream: jest.Mock } {

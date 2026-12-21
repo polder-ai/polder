@@ -93,13 +93,16 @@ describe('httpLogLevel through a real pino-http instance', () => {
       expect(done[0]?.level).toBe(LEVEL_INFO);
     });
 
-    it.each([301, 403, 503])('still logs a /healthz probe that answers %i at info', async (status) => {
-      const { server, lines } = startServer('info', () => status);
-      await request(server).get('/healthz').expect(status);
-      const done = completedFor(lines, '/healthz');
-      expect(done).toHaveLength(1);
-      expect(done[0]?.level).toBe(LEVEL_INFO);
-    });
+    it.each([301, 403, 503])(
+      'still logs a /healthz probe that answers %i at info',
+      async (status) => {
+        const { server, lines } = startServer('info', () => status);
+        await request(server).get('/healthz').expect(status);
+        const done = completedFor(lines, '/healthz');
+        expect(done).toHaveLength(1);
+        expect(done[0]?.level).toBe(LEVEL_INFO);
+      },
+    );
 
     it('still logs a non-GET request to /healthz', async () => {
       const { server, lines } = startServer('info');
