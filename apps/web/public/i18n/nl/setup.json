@@ -210,7 +210,7 @@
     },
     "done": {
       "title": "{{ product }} is klaar",
-      "started": "Het indexeren is begonnen.",
+      "started": "Je hebt het indexeren gestart. De status hieronder laat zien hoe ver het is.",
       "alreadyRunning": "Het indexeren loopt al.",
       "grow": "De antwoorden groeien mee met het indexeren: vraag nu, en vraag later opnieuw voor antwoorden uit documenten die nog niet geïndexeerd waren."
     },

@@ -210,7 +210,7 @@
     },
     "done": {
       "title": "{{ product }} is ready",
-      "started": "Indexing has started.",
+      "started": "You started indexing. The status below shows how far it is.",
       "alreadyRunning": "Indexing is running already.",
       "grow": "Answers grow as documents are indexed: ask now, and ask again later for answers from documents that were not indexed yet."
     },

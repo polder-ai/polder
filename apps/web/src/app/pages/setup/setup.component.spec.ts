@@ -1793,7 +1793,7 @@ describe('SetupPageComponent', () => {
     await click('index');
     await until(() => step() === 'done', 'the done step');
 
-    expect(q('done')!.textContent).toContain('Indexing has started.');
+    expect(q('done')!.textContent).toContain('You started indexing.');
     expect(el().textContent).toContain('Answers grow as documents are indexed');
     expect(q<HTMLAnchorElement>('to-chat')!.getAttribute('href')).toBe('/');
   });
@@ -2184,7 +2184,7 @@ describe('SetupPageComponent', () => {
     refuse = false;
     await click('index');
     await until(() => step() === 'done', 'the done step');
-    expect(q('done')!.textContent).toContain('Indexing has started.');
+    expect(q('done')!.textContent).toContain('You started indexing.');
   });
 
   it('says when indexing already runs', async () => {
@@ -2252,7 +2252,7 @@ describe('SetupPageComponent', () => {
 
     await click('index');
     await until(() => step() === 'done', 'the done step');
-    expect(q('done')!.textContent).toContain('Indexing has started.');
+    expect(q('done')!.textContent).toContain('You started indexing.');
     expect(gateway.count('POST /api/setup/index')).toBe(1);
   });
 
