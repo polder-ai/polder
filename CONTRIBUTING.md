@@ -364,9 +364,9 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
 Pushing the tag runs `.github/workflows/release.yml`. It builds the per-OS bundles and creates a
 **draft** GitHub release with the ZIPs, their `.sha256` files, and the build provenance bundle
 (`polder-X.Y.Z.intoto.jsonl`, which OpenSSF Scorecard counts as signed provenance). It publishes nothing: a
-maintainer reviews the draft and publishes it. Publishing waits for a legal review of the
-Microsoft redistribution clause in CPython's Windows license (see
-`deploy/bundle/licenses/cpython/manifest.yaml`). The workflow also checks that the tag is on
+maintainer reviews the draft and publishes it. The Windows bundle must keep CPython's
+`LICENSE.txt`, which passes the conditions for the Microsoft runtime on to users (see
+`deploy/bundle/licenses/cpython/manifest.yaml` and #426). The workflow also checks that the tag is on
 `main` and that it still points at the commit it built.
 
 Write the release notes on the draft by hand, in two languages: US English (en-US) as the main

@@ -109,7 +109,8 @@ holds the issues.
       config. See the [changelog](https://github.com/polder-ai/polder/blob/main/CHANGELOG.md)
 
 Two checks from the Node.js 26 test ([#164](https://github.com/polder-ai/polder/issues/164)) were not
-done and moved to beta.4, then to 0.1.0-rc.1: [#277](https://github.com/polder-ai/polder/issues/277), [#278](https://github.com/polder-ai/polder/issues/278).
+done and moved to beta.4, then to 0.1.0-rc.1. [#277](https://github.com/polder-ai/polder/issues/277) passed in
+rc.1; [#278](https://github.com/polder-ai/polder/issues/278) moved to Later.
 
 ### beta.3: older Office files, indexing progress, and profile tools
 
@@ -218,6 +219,8 @@ In detail:
       [Your personal inbox](projects.md#your-personal-inbox))
 - [x] A file that is already in a project is not added and indexed a second time
       ([#314](https://github.com/polder-ai/polder/issues/314))
+- [x] A question about a project draws on every document it needs, not on at most 5 sources
+      ([#318](https://github.com/polder-ai/polder/issues/318))
 - [x] [Incognito chat](incognito.md): questions and files are removed from Polder when the session
       ends ([#252](https://github.com/polder-ai/polder/issues/252); proposed design in
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
@@ -310,10 +313,6 @@ In detail:
 - [x] A regression gate for fusion prompt changes: a run is compared with a baseline per category,
       and several settings run against the same seed in one table
       ([#448](https://github.com/polder-ai/polder/issues/448); see `services/fusion/EVAL.md`)
-- [ ] Documentation for non-developers that assumes no terminal. The unsigned-build steps are in the
-      [install guide](install.md), the click-only steps in [Polder without a terminal](no-terminal.md),
-      and the status icon has a "Collect diagnostics" item
-      ([#283](https://github.com/polder-ai/polder/issues/283))
 - [x] Calculations over a project's documents: the average, total, lowest, highest and change of a
       value across every document, computed in code, with a cited value per document. A question
       that does not name the figure is asked to name it, and the answer follows the page language
@@ -332,24 +331,14 @@ In detail:
       Mermaid block in a Markdown source stays in one chunk. Diagrams in a PDF or an image are not
       read ([#362](https://github.com/polder-ai/polder/issues/362),
       [Diagrams in answers](diagrams.md))
-- [ ] A legal review of the Microsoft Distributable Code conditions in CPython's license, which the
-      Windows bundle carries; publishing waits for it
+- [x] The Microsoft Distributable Code conditions in CPython's license: the Windows bundle ships
+      CPython's `LICENSE.txt`, which passes them on, and no further legal review is needed
       ([#426](https://github.com/polder-ai/polder/issues/426))
-- [ ] Two checks of the published downloads, moved from beta.4: the macOS bundle in a clean
-      standard account, and a Microsoft Defender scan of the Windows bundle on a computer where
-      Defender is the active antivirus ([#277](https://github.com/polder-ai/polder/issues/277),
-      [#278](https://github.com/polder-ai/polder/issues/278))
-- [ ] Manual checks that beta.4 has not had yet: a second review of the last calculation fixes
-      ([#359](https://github.com/polder-ai/polder/issues/359); its Windows and Linux checks passed
-      on 2026-12-13), and on an iPhone, with an input
-      method, with real Word and Excel files, after an upgrade, and for uploads to a shared folder
-      ([#417](https://github.com/polder-ai/polder/issues/417))
+- [x] The macOS bundle passes the install guide in a clean standard account, moved from beta.4
+      ([#277](https://github.com/polder-ai/polder/issues/277))
 - [x] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
       on `apple-silicon-32gb` gets Qwen3.5-9B without deleting `state.json`
       ([#422](https://github.com/polder-ai/polder/issues/422))
-- [ ] A better OpenSSF Scorecard result, moved from beta.4. The OpenSSF Best Practices badge is
-      passing since 2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher,
-      then its badge ([#217](https://github.com/polder-ai/polder/issues/217))
 - [x] Answers, from a beta tester's results on beta.3:
     - [x] Under **All sources**, say when a count or a total is based on the five best sources only,
           and point to a project ([#418](https://github.com/polder-ai/polder/issues/418))
@@ -398,9 +387,6 @@ In detail:
           ([#394](https://github.com/polder-ai/polder/issues/394))
     - [x] llama-server gets `--no-ui` instead of the deprecated `--no-webui`
           ([#423](https://github.com/polder-ai/polder/issues/423))
-    - [x] On Windows, antivirus software no longer flags the Start menu shortcut or the gateway: the
-          shortcut is left alone at start, and no hidden PowerShell, `whoami`, or `icacls` runs
-          ([#453](https://github.com/polder-ai/polder/issues/453))
     - [x] `polder stop` during the classify phase of an index run no longer kills the agent after
           the grace period ([#454](https://github.com/polder-ai/polder/issues/454))
 - [x] Web app:
@@ -486,6 +472,22 @@ release; a profile nobody could measure ships marked as not measured.
           decision records why not ([#459](https://github.com/polder-ai/polder/issues/459))
     - [ ] Word text in content controls, tracked insertions, and `customXml` is indexed
           ([#463](https://github.com/polder-ai/polder/issues/463))
+- [ ] Moved from rc.1, not finished there:
+    - [ ] Documentation for non-developers that assumes no terminal. The guide
+          [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
+          item shipped in rc.1; left is a walkthrough by someone who has never used a terminal
+          ([#283](https://github.com/polder-ai/polder/issues/283))
+    - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
+          are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
+          no hidden PowerShell, `whoami`, or `icacls` runs
+          ([#453](https://github.com/polder-ai/polder/issues/453))
+    - [ ] Manual checks left: a second review of the last calculation fixes
+          ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
+          method, after an upgrade, and for uploads to a shared folder. Word and Excel files passed
+          on Windows for rc.1 ([#417](https://github.com/polder-ai/polder/issues/417))
+    - [ ] A better OpenSSF Scorecard result. The OpenSSF Best Practices badge is passing since
+          2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
+          badge ([#217](https://github.com/polder-ai/polder/issues/217))
 - [ ] Release and tooling:
     - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
           ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
@@ -537,6 +539,9 @@ Not tied to a release yet. [Milestone](https://github.com/polder-ai/polder/miles
 - [ ] Load a LoRA adapter per domain pack; training stays outside Polder ([#439](https://github.com/polder-ai/polder/issues/439))
 - [ ] Switch large shards to an HNSW index, only when exact search gets measurably slow
       ([#440](https://github.com/polder-ai/polder/issues/440))
+- [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
+      active antivirus; it waits for such a test computer
+      ([#278](https://github.com/polder-ai/polder/issues/278))
 
 ## Considered and not planned
 

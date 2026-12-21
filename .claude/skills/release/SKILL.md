@@ -88,7 +88,10 @@ Give the maintainer the remaining steps, in order, without running them:
    with `chore(release): X.Y.Z` (a squash merge appends ` (#N)`). Then tag that commit and push the tag:
    `git tag -a vX.Y.Z -m "Polder X.Y.Z" && git push origin vX.Y.Z`. The tag uses the SemVer form
    (`v0.2.0-alpha.1`).
-3. After the maintainer has published the draft release, post the announcement in GitHub
+3. The tag builds a draft GitHub release. Write its notes by hand in US English (en-US) with a
+   Dutch (nl-NL) version in a collapsed block, as `CONTRIBUTING.md` describes, and show them to
+   the maintainer before anything is published.
+4. After the maintainer has published the draft release, post the announcement in GitHub
    Discussions as described in `CONTRIBUTING.md`, section "Cut a release": category
    **Announcements**, title `Polder X.Y.Z is out`, written from the published notes and
    hygiene-checked. Pin it and unpin the previous one. Post only after an explicit yes.
