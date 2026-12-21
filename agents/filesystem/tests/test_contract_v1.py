@@ -24,6 +24,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from polder_agent_filesystem.config import EmbeddingsConfig, MediaConfig, Settings
+from polder_agent_filesystem.rag.search import SearchOutcome
 from polder_agent_filesystem.server import v1
 from polder_agent_filesystem.server.app import create_app
 from polder_agent_filesystem.storage.database import Database
@@ -38,6 +39,13 @@ MANIFEST_FILE = Path(__file__).resolve().parents[1] / "agent.yaml"
 ADMIN_KEY = "test-key-not-a-secret"
 ABSPATH = "/srv/share/general/manual.docx"
 MTIME = 1772443800.0  # 2026-03-02T09:30:00Z
+#: What search reports for a question that names a period and a file type.
+QUESTION_FILTER = {
+    "applied": True,
+    "date_from": "2026-01-01",
+    "date_to": "2026-12-31",
+    "file_types": ["docx"],
+}
 
 
 def _doc_id(doc_key: str) -> str:
@@ -120,7 +128,7 @@ def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_key: str = "") -
 
     def fake_search(
         query: str, _settings: Settings, k: int = 5, domains: list[str] | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> SearchOutcome:
         calls.append((query, k, domains))
         hits = [
             _record(media_id.media_id),
@@ -136,9 +144,10 @@ def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_key: str = "") -
         ]
         if domains:
             hits = [hit for hit in hits if hit["domain"] in domains]
-        return hits[:k]
+        question_filter = QUESTION_FILTER if "2026" in query else None
+        return SearchOutcome(hits[:k], question_filter)
 
-    monkeypatch.setattr("polder_agent_filesystem.rag.search.search", fake_search)
+    monkeypatch.setattr("polder_agent_filesystem.rag.search.search_detailed", fake_search)
     monkeypatch.setattr("polder_agent_filesystem.rag.synthesize.InferenceClient", _StubInference)
 
     async def job() -> None:
@@ -342,3 +351,33 @@ def test_the_unversioned_search_and_ask_keep_their_shapes(agent: _Agent) -> None
 def test_shard_bounds_are_enforced(agent: _Agent, route: str, shards: list[str]) -> None:
     key = "query" if route == "/v1/search" else "question"
     assert agent.client.post(route, json={key: "q", "shards": shards}).status_code == 422
+
+
+# --- question filters (#437) -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("route", "body"),
+    [
+        ("/v1/search", {"query": "Word files from 2026"}),
+        ("/v1/ask", {"question": "Word files from 2026"}),
+        ("/search", {"query": "Word files from 2026"}),
+        ("/ask", {"question": "Word files from 2026"}),
+    ],
+)
+def test_a_recognized_question_filter_is_reported(
+    agent: _Agent, route: str, body: dict[str, Any]
+) -> None:
+    res = agent.client.post(route, json=body)
+    assert res.status_code == 200
+    assert res.json()["question_filter"] == QUESTION_FILTER
+    if route == "/v1/search":
+        validate_search_response(res.json())
+
+
+@pytest.mark.parametrize("route", ["/v1/search", "/v1/ask", "/search", "/ask"])
+def test_no_question_filter_key_without_a_filter(agent: _Agent, route: str) -> None:
+    key = "query" if "search" in route else "question"
+    res = agent.client.post(route, json={key: "where is Save"})
+    assert res.status_code == 200
+    assert "question_filter" not in res.json()

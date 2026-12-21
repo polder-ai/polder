@@ -2795,9 +2795,24 @@ export interface AgentSearchHit {
   extra: Record<string, AgentSearchHitExtraValue>;
 }
 
+/**
+ * A period or file type an agent read from the question and searched with (schema
+ * `QuestionFilter`). Dates are `YYYY-MM-DD`, both inclusive; `null` is an open end.
+ */
+export interface AgentQuestionFilter {
+  /** False when the filter would have left no hits: the hits are then unfiltered. */
+  applied: boolean;
+  date_from: string | null;
+  date_to: string | null;
+  /** Extensions, lowercase without the dot; empty for every type. */
+  file_types: string[];
+}
+
 /** Response of `POST /v1/search` (schema `SearchResponse`): the hits, best first. */
 export interface AgentSearchResponse {
   hits: AgentSearchHit[];
+  /** Absent when the question names no period or file type, or the agent reads no filters. */
+  question_filter?: AgentQuestionFilter;
 }
 
 /** Response of `GET /healthz` (schema `Health`). */

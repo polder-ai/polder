@@ -364,6 +364,11 @@ search:
     bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
     rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
     max_query_terms: 32                   # at most this many terms of a question are matched
+  # Question filters (#437): a period or file type named in the question ("the PDFs from 2024",
+  # "facturen sinds maart", "Excel Q3 2025") narrows the search to those documents. Rules only,
+  # English and Dutch; a filter that leaves no hits is dropped. Off = search as before.
+  question_filters:
+    enabled: true
 
 # --- Source links in hits -----------------------------------------------------------
 links:

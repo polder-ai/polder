@@ -18,6 +18,12 @@ shard-local IDF in other sharded engines). Every hit keeps a dense ``score``
 downstream means what it did; the fused ``rrf_score`` decides the order. A shard
 whose keyword index is still being built, or whose keyword search fails, contributes
 its dense candidates only.
+
+Question filters (``search.question_filters``, #437): a period or file type named in the
+question (:mod:`polder_agent_filesystem.rag.question_filter`) filters both sides through the same
+``accept`` hook, before candidates are counted. When the filter leaves no hit at all, the search
+runs again without it and says so (``applied: false``): a misread question never comes back
+empty. :func:`search_detailed` reports the filter; :func:`search` returns the hits only.
 """
 
 import logging
@@ -27,8 +33,10 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -41,6 +49,7 @@ from polder_agent_filesystem.config import (
 from polder_agent_filesystem.links import build_file_url, display_path
 from polder_agent_filesystem.rag.embedder import get_query_embedder
 from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_agent_filesystem.rag.question_filter import QuestionFilter, recognize
 from polder_sdk.keyword_index import rrf_fuse
 
 logger = logging.getLogger("filesystem.rag.search")
@@ -321,13 +330,68 @@ def hybrid_hits(
     return hits
 
 
+@dataclass
+class SearchOutcome:
+    """The hits of one search and the question filter it recognized, if any.
+
+    ``question_filter`` is the wire form of :meth:`QuestionFilter.describe`: ``None`` when the
+    question names no period or file type, or the filters are off.
+    """
+
+    hits: list[dict]
+    question_filter: dict[str, Any] | None = None
+
+
 def search(
     query: str, settings: Settings, k: int = 5, domains: list[str] | None = None
 ) -> list[dict]:
+    """Multi-shard search with optional explicit domain restriction; the hits of
+    :func:`search_detailed`.
+    """
+    return search_detailed(query, settings, k, domains).hits
+
+
+def _record_accept(qfilter: QuestionFilter) -> Callable[[IndexManager, int], bool]:
+    """``accept(shard, row)`` for :func:`hybrid_hits`: reads fields without copying the record."""
+    matches = qfilter.matcher()
+    return lambda mgr, row: matches(lambda key: mgr.record_value(row, key))
+
+
+def _dense_hits(
+    shards: list[IndexManager],
+    q_emb: np.ndarray,
+    k: int,
+    settings: Settings,
+    accept: Callable[[IndexManager, int], bool] | None,
+) -> list[dict]:
+    """The dense-only search: the best ``k`` per shard, recency-boosted, best ``k`` overall."""
+    all_hits: list[dict] = []
+    for mgr in shards:
+        if accept is None:
+            all_hits.extend(mgr.search_with_embedded_query(q_emb, k=k))
+        else:
+            all_hits.extend(
+                {**mgr.record(row), "score": score}
+                for row, score in _accepted_dense_rows(mgr, q_emb, k, accept)
+            )
+    apply_recency_boost(all_hits, settings.search.recency_boost)
+    all_hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
+    return all_hits[:k]
+
+
+def search_detailed(
+    query: str,
+    settings: Settings,
+    k: int = 5,
+    domains: list[str] | None = None,
+    *,
+    today: date | None = None,
+) -> SearchOutcome:
     """Multi-shard search with optional explicit domain restriction.
 
     Hits carry url/path fields built from the links config so the UI can
-    render clickable sources.
+    render clickable sources. ``today`` anchors relative periods in the question (default:
+    this computer's date).
     """
     config = settings.embeddings
     routed = route_query_to_domains(query, settings) if domains is None else (domains or None)
@@ -341,44 +405,54 @@ def search(
             logger.info(
                 "search: requested domains %s have no shards (available %s)", routed, available
             )
-            return []
+            return SearchOutcome([])
 
     if not targets:
         logger.info("search: no shards available")
-        return []
+        return SearchOutcome([])
 
     logger.info("search: routed to domains %s (of %d available)", targets, len(available))
+
+    qfilter = (
+        recognize(query, today) if settings.search.question_filters.enabled else QuestionFilter()
+    )
 
     # get_query_embedder routes via the shared embedding-server when
     # embeddings.service_url is set and healthy (local model otherwise).
     embedder = get_query_embedder(config)
     q_emb = embedder.embed([query])
 
-    if settings.search.hybrid.enabled:
-        shards = [
-            mgr
-            for mgr in (_get_shard(config, domain) for domain in targets)
-            if mgr is not None and mgr.total_vectors > 0
-        ]
-        hits = hybrid_hits(
-            shards,
-            query,
-            q_emb,
-            k,
-            settings.search.hybrid,
-            boost=lambda batch: apply_recency_boost(batch, settings.search.recency_boost),
-        )
-    else:
-        all_hits: list[dict] = []
-        for domain in targets:
-            mgr = _get_shard(config, domain)
-            if mgr is None or mgr.total_vectors == 0:
-                continue
-            all_hits.extend(mgr.search_with_embedded_query(q_emb, k=k))
+    shards = [
+        mgr
+        for mgr in (_get_shard(config, domain) for domain in targets)
+        if mgr is not None and mgr.total_vectors > 0
+    ]
 
-        apply_recency_boost(all_hits, settings.search.recency_boost)
-        all_hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
-        hits = all_hits[:k]
+    def run(accept: Callable[[IndexManager, int], bool] | None) -> list[dict]:
+        if settings.search.hybrid.enabled:
+            return hybrid_hits(
+                shards,
+                query,
+                q_emb,
+                k,
+                settings.search.hybrid,
+                boost=lambda batch: apply_recency_boost(batch, settings.search.recency_boost),
+                accept=accept,
+            )
+        return _dense_hits(shards, q_emb, k, settings, accept)
+
+    question_filter: dict[str, Any] | None = None
+    if qfilter:
+        hits = run(_record_accept(qfilter))
+        applied = bool(hits)
+        if not applied:
+            # A misread question must never empty the answer: search as if it named nothing.
+            logger.info("search: the question filter matched no document; searching unfiltered")
+            hits = run(None)
+        question_filter = qfilter.describe(applied=applied)
+        logger.debug("search: question filter %s", question_filter)
+    else:
+        hits = run(None)
 
     for h in hits:
         abspath = h.get("abspath", "")
@@ -391,4 +465,4 @@ def search(
         # Always present, so a client never has to branch on whether the
         # shard predates image harvesting.
         h["images"] = h.get("images") or []
-    return hits
+    return SearchOutcome(hits, question_filter)

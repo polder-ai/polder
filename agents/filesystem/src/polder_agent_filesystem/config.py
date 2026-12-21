@@ -516,9 +516,23 @@ class HybridSearchConfig:
 
 
 @dataclass
+class QuestionFiltersConfig:
+    """A period or file type named in the question filters the search (#437).
+
+    "The PDFs from 2024" searches only PDF files of 2024: the rules in
+    ``rag/question_filter.py`` read the period and the file type (English and Dutch, no model
+    call). A filter that would leave no hits is dropped for that search. Off: the question is
+    searched as it reads, as before.
+    """
+
+    enabled: bool = True
+
+
+@dataclass
 class SearchConfig:
     recency_boost: RecencyBoostConfig = field(default_factory=RecencyBoostConfig)
     hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
+    question_filters: QuestionFiltersConfig = field(default_factory=QuestionFiltersConfig)
 
 
 @dataclass
@@ -1051,6 +1065,14 @@ def _check_ephemeral_dir(
             )
 
 
+def _build_question_filters(data: Any) -> QuestionFiltersConfig:
+    """Validate ``search.question_filters``: ``enabled`` is true or false."""
+    filters = _build_dataclass(QuestionFiltersConfig, data)
+    if not isinstance(filters.enabled, bool):
+        raise ValueError("search.question_filters.enabled must be true or false")
+    return filters
+
+
 def _build_hybrid(data: Any) -> HybridSearchConfig:
     """Validate ``search.hybrid``: the candidate counts and query terms at least 1, rrf_k 0+."""
     hybrid = _build_dataclass(HybridSearchConfig, data)
@@ -1173,6 +1195,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     search = SearchConfig(
         recency_boost=_build_dataclass(RecencyBoostConfig, search_data.get("recency_boost")),
         hybrid=_build_hybrid(search_data.get("hybrid")),
+        question_filters=_build_question_filters(search_data.get("question_filters")),
     )
 
     # Anchoring index_dir matters most: a rebuild started from another working

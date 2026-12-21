@@ -235,8 +235,11 @@ def create_app(
 
     async def search_hits(
         query: str, top_k: int, domains: list[str] | None, route: str
-    ) -> list[dict[str, Any]]:
-        hits = await asyncio.to_thread(search_mod.search, query, settings, top_k, domains)
+    ) -> search_mod.SearchOutcome:
+        outcome = await asyncio.to_thread(
+            search_mod.search_detailed, query, settings, top_k, domains
+        )
+        hits = outcome.hits
         # Corpus dedupe on the way out: logos and letterheads shared by
         # dozens of documents are house style, not an answer to anything.
         dropped = await asyncio.to_thread(
@@ -244,38 +247,48 @@ def create_app(
         )
         if dropped:
             logger.info("Boilerplate filter dropped %d image(s) from %s", dropped, route)
-        return hits
+        return outcome
+
+    def with_filter(body: dict[str, Any], outcome: search_mod.SearchOutcome) -> dict[str, Any]:
+        """``body`` with ``question_filter`` when the question named a period or file type."""
+        if outcome.question_filter is not None:
+            body["question_filter"] = outcome.question_filter
+        return body
 
     async def ask(
         question: str, top_k: int, domains: list[str] | None
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Search and synthesize; returns the answer payload and the hits it numbers [n]."""
+    ) -> tuple[dict[str, Any], search_mod.SearchOutcome]:
+        """Search and synthesize; returns the answer payload and the search it numbers [n]."""
         async with ask_lock:  # LLM calls are serialized
-            hits = await asyncio.to_thread(search_mod.search, question, settings, top_k, domains)
+            outcome = await asyncio.to_thread(
+                search_mod.search_detailed, question, settings, top_k, domains
+            )
             # synthesize() drops boilerplate images from ``hits`` in place, so the hits
             # returned here match the sources it built.
-            result = await asyncio.to_thread(synthesize, question, hits, settings, db)
-        return result, hits
+            result = await asyncio.to_thread(synthesize, question, outcome.hits, settings, db)
+        return result, outcome
 
     @app.post("/search")
     async def search_endpoint(req: SearchRequest) -> dict[str, Any]:
-        return {"hits": await search_hits(req.query, req.top_k, req.domains, "/search")}
+        outcome = await search_hits(req.query, req.top_k, req.domains, "/search")
+        return with_filter({"hits": outcome.hits}, outcome)
 
     @app.post("/v1/search")
     async def search_v1(req: SearchRequestV1) -> dict[str, Any]:
         # ``shards`` has the meaning ``domains`` has: null routes, [] searches every shard.
-        hits = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
-        return {"hits": to_v1_hits(hits)}
+        outcome = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
+        return with_filter({"hits": to_v1_hits(outcome.hits)}, outcome)
 
     @app.post("/ask")
     async def ask_endpoint(req: AskRequest) -> dict[str, Any]:
-        result, _hits = await ask(req.question, req.top_k, req.domains)
-        return result
+        result, outcome = await ask(req.question, req.top_k, req.domains)
+        return with_filter(result, outcome)
 
     @app.post("/v1/ask")
     async def ask_v1(req: AskRequestV1) -> dict[str, Any]:
-        result, hits = await ask(req.question, req.top_k, req.shards)
-        return {"answer": result["answer"], "sources": to_v1_hits(hits)}
+        result, outcome = await ask(req.question, req.top_k, req.shards)
+        body = {"answer": result["answer"], "sources": to_v1_hits(outcome.hits)}
+        return with_filter(body, outcome)
 
     @app.get("/media/{media_id}")
     @app.get("/v1/media/{media_id}")

@@ -106,6 +106,7 @@ Key settings:
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
+| `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
@@ -401,6 +402,40 @@ the same chunks, ranked with BM25 (#296).
 - **Off.** `search.hybrid.enabled: false` searches dense only, exactly as before, and the next
   rebuild writes no keyword index (and removes one left from before). A Python whose SQLite lacks
   FTS5 behaves the same, with one warning in the log.
+
+## Question filters
+
+"The PDFs about the lease from 2024" asks for documents of one period and one file type. Dense
+and keyword search rank a 2019 Word file just as high when its text matches, so the agent reads
+the period and file type from the question and searches only the documents that match (#437).
+The rules are in `rag/question_filter.py`: no model call, English and Dutch.
+
+- **Periods.** Years (`2025`, `in 2024`, `van 2023`; several years span from the first to the
+  last), months with or without a year (`March 2025`, `maart`: the latest March up to today),
+  quarters (`Q3 2025`, `derde kwartaal`), `this year`/`dit jaar`, `last year`/`vorig jaar` (the
+  previous calendar year) and the same for months and quarters. `since`/`sinds`/`vanaf` leave the
+  end open, `before`/`vóór` and `until`/`tot`/`t/m` the start.
+- **File types.** PDF; Excel, spreadsheet, xlsx, xls; Word, docx; text files; Markdown; HTML. The
+  agent indexes no e-mail files, so there is no e-mail type.
+- **Not a filter.** A year inside a code or number (`INV-2024-0042`, `2024/2025`, `2.025`), next
+  to an amount or unit (`2025 euro`, `€ 2025`, `2000 m2`), after a number word
+  (`factuurnummer 2024`) or a product name (`Office 2019`, a capitalized word inside the
+  sentence), and a file type that is a tool or a conversion target (`in Excel`,
+  `convert to PDF`, `opslaan als PDF`). `afgelopen jaar` is ambiguous (the past twelve months or
+  last year) and is not read.
+- **Which date.** A document matches a period when its modification time, its creation date, or a
+  year in its file name or path falls inside it, so `Jaarrekening 2024.pdf` saved in 2025 still
+  counts for 2024.
+- **Both sides, before the cut.** The filter applies to the dense and the keyword side before
+  their candidates are counted, as the ready filter of a project search does.
+- **Never empty because of a filter.** When the filter matches no document, the search runs again
+  without it. The response says so: `/search`, `/ask`, `/v1/search`, and `/v1/ask` carry an
+  optional `question_filter`, `{"applied": true, "date_from": "2024-01-01", "date_to":
+  "2024-12-31", "file_types": ["pdf"]}` (dates inclusive, `null` for an open end), with
+  `applied: false` after a fallback. Without a recognized filter the key is absent. The question
+  and the filter are not logged above debug level.
+- **Off.** `search.question_filters.enabled: false` searches the question as it reads, as before.
+  Project and incognito searches do not read question filters.
 
 ## Endpoints
 
