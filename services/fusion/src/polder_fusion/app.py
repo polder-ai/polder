@@ -775,9 +775,10 @@ async def rewrite(request: RewriteRequest, http_request: Request) -> RewriteResp
     but a 200 with a query, so this endpoint never waits for the model:
 
     * 503 when the inference server is not reachable, or busy with a synthesis (the lock of
-      :mod:`polder_fusion.queue` is held). A synthesis that arrives during a rewrite waits for
-      it, at most ``timeoutMs``.
-    * 504 when the model did not answer within ``timeoutMs``; the call is cancelled.
+      :mod:`polder_fusion.queue` is held, or was not free within ``timeoutMs``). A synthesis
+      that arrives during a rewrite waits for it, at most ``timeoutMs``.
+    * 504 when the model did not answer within ``timeoutMs``, counted from before the wait
+      for the lock; the call is cancelled.
     * 502 when the inference server answered with an error.
     * 200 with ``query`` None when the reply held no query that could be read.
 
@@ -798,30 +799,35 @@ async def rewrite(request: RewriteRequest, http_request: Request) -> RewriteResp
         request.question, [(turn.question, turn.answer) for turn in request.turns]
     )
     started = time.monotonic()
-    async with lock:
-        try:
-            text = await asyncio.wait_for(
-                client.chat_completion(
-                    messages,
-                    max_tokens=rewrite_mod.MAX_TOKENS,
-                    temperature=0.0,
-                    seed=settings.seed,
-                    extra_body=rewrite_mod.EXTRA_BODY,
-                ),
-                timeout=request.timeoutMs / 1000,
+    # One deadline covers the wait for the lock and the model call: a rewrite never queues
+    # behind a synthesis that took the lock after the check above, and never reaches the model
+    # after the gateway stopped waiting for it.
+    acquired = False
+    try:
+        async with asyncio.timeout(request.timeoutMs / 1000), lock:
+            acquired = True
+            text = await client.chat_completion(
+                messages,
+                max_tokens=rewrite_mod.MAX_TOKENS,
+                temperature=0.0,
+                seed=settings.seed,
+                extra_body=rewrite_mod.EXTRA_BODY,
             )
-        except TimeoutError as exc:
-            logger.info(
-                "rewrite_timeout",
-                extra={"request_id": request_id, "timeout_ms": request.timeoutMs},
-            )
-            raise HTTPException(status_code=504, detail="rewrite timed out") from exc
-        except (InferenceError, httpx.HTTPError) as exc:
-            logger.warning(
-                "rewrite_failed",
-                extra={"request_id": request_id, "error_type": type(exc).__name__},
-            )
-            raise HTTPException(status_code=502, detail="rewrite failed") from exc
+    except TimeoutError as exc:
+        if not acquired:
+            logger.info("rewrite_busy", extra={"request_id": request_id})
+            raise HTTPException(status_code=503, detail="inference server busy") from exc
+        logger.info(
+            "rewrite_timeout",
+            extra={"request_id": request_id, "timeout_ms": request.timeoutMs},
+        )
+        raise HTTPException(status_code=504, detail="rewrite timed out") from exc
+    except (InferenceError, httpx.HTTPError) as exc:
+        logger.warning(
+            "rewrite_failed",
+            extra={"request_id": request_id, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(status_code=502, detail="rewrite failed") from exc
 
     query = rewrite_mod.parse_query(text)
     logger.info(

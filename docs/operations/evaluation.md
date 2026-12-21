@@ -335,7 +335,9 @@ measured against this set, before and after, on the same profile.
 Hybrid search (#296) is on by default in the filesystem agent (`search.hybrid.enabled`). Its
 effect is measured on the profile's hardware, with the same corpus and the same set, once with
 `enabled: false` (the dense baseline) and once with `enabled: true`; the agent needs a restart
-in between, no re-embedding. The target from the issue: Recall@10 on `exact-term` questions up by
+in between, no re-embedding. An index rebuild while hybrid search is off writes no keyword
+index; after switching it on, run `polder index` once before measuring, or the first searches
+are dense only while the keyword index builds in the background. The target from the issue: Recall@10 on `exact-term` questions up by
 10 points or more, and down by at most 2 points on every other kind. No result is recorded yet.
 
 ```bash

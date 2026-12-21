@@ -512,7 +512,7 @@ class HybridSearchConfig:
     # value flattens the difference between the first places of each list.
     rrf_k: int = 60
     # At most this many terms of a question go into the keyword query.
-    max_query_terms: int = 64
+    max_query_terms: int = 32
 
 
 @dataclass

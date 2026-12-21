@@ -44,8 +44,10 @@ TOKENIZER = "unicode61 remove_diacritics 2"
 #: Default constant ``k`` of reciprocal rank fusion (Cormack et al., 2009).
 DEFAULT_RRF_K = 60
 
-#: Default cap on the number of terms taken from one question.
-DEFAULT_MAX_TERMS = 64
+#: Default cap on the number of terms taken from one question. Every term of an ``OR`` query
+#: adds its whole posting list to the candidates SQLite ranks, so the cap bounds the cost of a
+#: pasted wall of text.
+DEFAULT_MAX_TERMS = 32
 
 # Letters and digits only: the same characters unicode61 keeps. Underscores and every
 # punctuation mark, FTS5 operators included, separate tokens and never reach the query.
@@ -95,22 +97,25 @@ def build_match_query(text: str, max_terms: int = DEFAULT_MAX_TERMS) -> str | No
     ``max_terms`` terms are kept, in the order of the question. Terms are joined with ``OR``:
     BM25 then rewards the chunks that hold most of the rare ones.
     """
+    cap = max(0, max_terms)
     terms: list[str] = []
     seen: set[str] = set()
 
     def add(term: str) -> None:
-        if term not in seen:
+        if term not in seen and len(terms) < cap:
             seen.add(term)
             terms.append(term)
 
+    # Stop tokenizing once the cap is reached: a pasted document costs no more than its start.
     for word in text.split():
+        if len(terms) >= cap:
+            break
         tokens = [t.lower() for t in _TOKEN_RE.findall(word)]
         if len(tokens) > 1:
             add(" ".join(tokens))
         for token in tokens:
             if len(token) > 1:
                 add(token)
-    terms = terms[: max(0, max_terms)]
     if not terms:
         return None
     return " OR ".join(_quote(t) for t in terms)
@@ -222,14 +227,20 @@ class KeywordIndex:
         match = build_match_query(query, max_terms)
         if match is None:
             return []
+        sql = (
+            f"SELECT rowid, bm25({_TABLE}) FROM {_TABLE} "
+            f"WHERE {_TABLE} MATCH ? ORDER BY bm25({_TABLE})"
+        )
+        params: tuple[str] | tuple[str, int] = (match,)
+        if accept is None:
+            # Without a filter the first ``limit`` rows are the answer: let SQLite stop there
+            # instead of handing over every match.
+            sql += " LIMIT ?"
+            params = (match, limit)
         out: list[tuple[int, float]] = []
         with self._lock:
             try:
-                cursor = self._conn.execute(
-                    f"SELECT rowid, bm25({_TABLE}) FROM {_TABLE} "
-                    f"WHERE {_TABLE} MATCH ? ORDER BY bm25({_TABLE})",
-                    (match,),
-                )
+                cursor = self._conn.execute(sql, params)
                 for rowid, rank in cursor:
                     if accept is not None and not accept(int(rowid)):
                         continue

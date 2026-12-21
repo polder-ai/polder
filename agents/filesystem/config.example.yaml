@@ -363,7 +363,7 @@ search:
     dense_top_k: 20                       # dense candidates in the fusion (at least top_k)
     bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
     rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
-    max_query_terms: 64                   # at most this many terms of a question are matched
+    max_query_terms: 32                   # at most this many terms of a question are matched
 
 # --- Source links in hits -----------------------------------------------------------
 links:

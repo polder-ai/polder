@@ -106,10 +106,13 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
     from polder_agent_filesystem.storage.database import compute_text_hash
 
     max_images = settings.media.max_per_source
+    hybrid = settings.search.hybrid.enabled
 
     def _rebuild() -> tuple[str, int, int, int]:
         all_files = db.get_files_with_text_for_domain(domain)
-        mgr = IndexManager(settings.embeddings, domain=domain, max_images_per_chunk=max_images)
+        mgr = IndexManager(
+            settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
+        )
         if not all_files:
             # Domain emptied out (all moved/deleted): remove the shard files.
             mgr.rebuild_from([])
@@ -136,7 +139,9 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         return _rebuild()
 
     candidates = db.get_files_to_embed_for_domain(domain, EMBEDDING_VERSION)
-    mgr = IndexManager(settings.embeddings, domain=domain, max_images_per_chunk=max_images)
+    mgr = IndexManager(
+        settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
+    )
     if not candidates:
         _backfill_keyword_index(mgr, domain)
         logger.info("[%s] up-to-date (%d vectors), skip", domain, mgr.total_vectors)

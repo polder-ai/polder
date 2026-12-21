@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -103,6 +104,34 @@ def test_busy_model_is_503_without_a_call(
 
         queue_mod.reset_for_tests()
         assert asyncio.run(held()) == 503
+    assert stub.calls == []
+
+
+def test_lock_wait_counts_toward_the_deadline(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock that looks free but is taken first by another waiter: 503 at the deadline, no call."""
+
+    class LateLock:
+        def locked(self) -> bool:
+            return False
+
+        async def __aenter__(self) -> None:
+            await asyncio.sleep(2)
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    monkeypatch.setattr(queue_mod, "get_synthesis_lock", LateLock)
+    stub = stub_cls(text='{"query": "q"}')
+    with make_client(stub) as client:
+        started = time.monotonic()
+        res = client.post("/rewrite", json=_payload(timeoutMs=200))
+        elapsed = time.monotonic() - started
+    assert res.status_code == 503
+    assert elapsed < 1.5
     assert stub.calls == []
 
 

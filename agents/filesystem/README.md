@@ -105,7 +105,7 @@ Key settings:
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
-| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
@@ -383,12 +383,24 @@ the same chunks, ranked with BM25 (#296).
   strict `scoreFloor`.
 - **Question.** The question is data, never query syntax: it is split into words, every word is
   quoted, and the terms are joined with `OR`. A code such as `INV-2024-0042` also counts as one
-  phrase. Case and diacritics are ignored (`unicode61 remove_diacritics 2`).
+  phrase. Case and diacritics are ignored (`unicode61 remove_diacritics 2`). At most
+  `search.hybrid.max_query_terms` terms (default 32) are taken from the start of the question, so
+  a pasted page costs no more than a sentence.
 - **Index.** The rebuild writes the keyword index in the same atomic swap as the shard. It carries
   a fingerprint of the chunks it was built from; a missing or stale file (a shard from before
-  hybrid search) is rebuilt in memory on the first search, with a log line, and written to disk by
-  the next `rebuild-index` run. No re-embedding is needed, in either direction.
-- **Off.** `search.hybrid.enabled: false` searches dense only, exactly as before.
+  hybrid search) is rebuilt in memory on the first search, in a background thread and with a log
+  line, and written to disk by the next `rebuild-index` run. The search never waits for it: until
+  it is ready, that shard is searched dense only. Should the keyword index of a shard fail to
+  build or to search, that shard is searched dense only too, with a warning in the log. No
+  re-embedding is needed, in either direction.
+- **Memory.** Every shard the search process holds in its cache keeps its keyword index in
+  memory as well, next to its vectors and records: about the size of its
+  `<prefix>_kw_<domain>.sqlite` file. Every domain shard stays cached once searched; project and
+  incognito shards are bounded by `projects.shard_cache_size`. With hybrid search off nothing is
+  loaded.
+- **Off.** `search.hybrid.enabled: false` searches dense only, exactly as before, and the next
+  rebuild writes no keyword index (and removes one left from before). A Python whose SQLite lacks
+  FTS5 behaves the same, with one warning in the log.
 
 ## Endpoints
 

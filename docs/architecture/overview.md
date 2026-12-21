@@ -81,8 +81,8 @@
 2. A separate `rebuild-index` process chunks the text (`polder_sdk.chunking`, with optional
    paragraph packing), embeds the chunks (shared embedding server or in-process), and writes one
    FAISS shard plus a metadata sidecar per source unit (domain, space, or project). Vectors of
-   unchanged chunks are reused. The filesystem agent writes a keyword index next to each shard
-   in the same step.
+   unchanged chunks are reused. With hybrid search on, the filesystem agent writes a keyword
+   index next to each shard in the same step.
 
 ### Projects (today)
 

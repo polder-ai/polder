@@ -103,7 +103,7 @@ export class AskService {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
         threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
-        if (this.followupRewrite?.enabled) {
+        if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
           earlierTurns = await this.threads.followupTurns(threadId, REWRITE_MAX_TURNS);
         }
       } else {

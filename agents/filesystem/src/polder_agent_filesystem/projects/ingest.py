@@ -211,6 +211,7 @@ def _index(
         domain=SHARD_DOMAIN,
         max_images_per_chunk=0,  # project images are never served in beta.1
         doc_key_fn=doc_key,
+        hybrid=settings.search.hybrid.enabled,
     )
     if embedder is not None:
         mgr.embedder = embedder

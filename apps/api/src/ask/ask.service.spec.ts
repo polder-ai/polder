@@ -439,6 +439,20 @@ describe('AskService follow-up rewriting (#433)', () => {
     expect((gateway.fanOut as jest.Mock).mock.calls[0][0]).toBe(QUESTION);
   });
 
+  it('loads no earlier turns for an identity question in a thread', async () => {
+    const rewrite = rewriter(true);
+    const { svc, gateway, followupTurns } = setup({ rewrite });
+
+    const res = await svc.ask({ question: 'What is your name?', threadId: 't-1' }, 'req-i', {
+      userId: 'u-1',
+    });
+
+    expect(res.answerCode).toBe('identity');
+    expect(followupTurns).not.toHaveBeenCalled();
+    expect(rewrite.searchQuery).not.toHaveBeenCalled();
+    expect(gateway.fanOut as jest.Mock).not.toHaveBeenCalled();
+  });
+
   it('searches a first question as typed: no earlier turns', async () => {
     const rewrite = rewriter(true);
     const { svc, gateway, followupTurns } = setup({ rewrite });

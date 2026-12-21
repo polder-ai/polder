@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -21,6 +24,7 @@ from polder_agent_filesystem.config import EmbeddingsConfig, Settings, load_conf
 from polder_agent_filesystem.projects.ingest import ingest_project
 from polder_agent_filesystem.projects.search import search_project
 from polder_agent_filesystem.projects.store import SHARD_DOMAIN, ProjectStore, open_project_db
+from polder_agent_filesystem.rag import index_manager as index_manager_mod
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.index_manager import IndexManager, _keyword_path
 from polder_sdk.keyword_index import KeywordIndex
@@ -99,6 +103,13 @@ def _build(settings: Settings, embedder, domain: str, docs: list[dict]) -> Index
     mgr.rebuild_from(docs)
     mgr.save()
     search_mod.invalidate_shard_cache()
+    return mgr
+
+
+def _shard(settings: Settings, domain: str) -> IndexManager:
+    """The shard the search uses (from the search's cache)."""
+    mgr = search_mod._get_shard(settings.embeddings, domain)
+    assert mgr is not None
     return mgr
 
 
@@ -311,6 +322,8 @@ def test_a_shard_without_keyword_index_still_searches_and_is_backfilled(settings
     path.unlink()  # as an install from before hybrid search left it
 
     with caplog.at_level(logging.INFO, logger="filesystem.rag.index"):
+        search_mod.search("invoices for Jansen", settings, k=5, domains=[])
+        assert _shard(settings, "finance").wait_for_keyword_index(timeout=10)
         hits = search_mod.search("invoices for Jansen", settings, k=5, domains=[])
     assert _target_found(hits)
     assert "building the keyword index in memory" in caplog.text
@@ -331,10 +344,170 @@ def test_a_stale_keyword_index_is_never_trusted(settings, embedder):
     # Same number of rows, other text: row numbers would point at the wrong chunks.
     KeywordIndex.build([f"Jansen stale row {i}" for i in range(12)]).write(path)
     search_mod.invalidate_shard_cache()
+    search_mod.search("invoices for Jansen", settings, k=5, domains=[])
+    assert _shard(settings, "finance").wait_for_keyword_index(timeout=10)
     hits = search_mod.search("invoices for Jansen", settings, k=5, domains=[])
     assert _target_found(hits)
     best_keyword = max((h for h in hits if "bm25_score" in h), key=lambda h: h["bm25_score"])
     assert "Jansen" in best_keyword["chunk"]
+
+
+# --- robustness: a keyword problem never fails the dense search -----------------------------
+
+
+def test_a_keyword_hit_without_a_vector_is_skipped(settings, embedder):
+    """A desynced shard, more records than vectors: a keyword match past them is ignored."""
+    mgr = _build(settings, embedder, "finance", _docs())
+    ntotal = mgr.total_vectors
+    mgr._metadata.append({**mgr.record(0), "chunk": "Orphan record for Pietersen"})
+    mgr._set_keyword_index(KeywordIndex.build(index_manager_mod._record_texts(mgr._metadata)))
+
+    assert mgr.keyword_rows("Pietersen", 5) == []
+    q_emb = embedder.embed(["invoices for Pietersen"])
+    assert mgr.similarity(q_emb, ntotal) == 0.0
+    hits = search_mod.hybrid_hits(
+        [mgr], "invoices for Pietersen", q_emb, 5, Settings().search.hybrid
+    )
+    assert len(hits) == 5
+
+
+def test_without_fts5_nothing_is_written_and_search_is_dense(settings, embedder, monkeypatch):
+    monkeypatch.setattr(index_manager_mod, "_has_fts5", lambda: False)
+    path = _keyword_path(settings.embeddings, "finance")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"left from before")
+    _build(settings, embedder, "finance", _docs())
+    assert not path.exists()
+    hits = search_mod.search("invoices for Jansen", settings, k=5, domains=[])
+    assert len(hits) == 5
+    assert all("bm25_score" not in h for h in hits)
+    mgr = IndexManager(settings.embeddings, domain="finance")
+    assert mgr.ensure_keyword_index() == (False, "SQLite has no FTS5")
+
+
+def test_hybrid_off_writes_no_keyword_index(settings, embedder):
+    _build(settings, embedder, "finance", _docs())
+    path = _keyword_path(settings.embeddings, "finance")
+    assert path.is_file()
+    mgr = IndexManager(settings.embeddings, domain="finance", hybrid=False)
+    mgr.embedder = embedder
+    mgr.rebuild_from(_docs())
+    mgr.save()
+    assert not path.exists()  # off: the files on disk are as before #296
+    assert mgr.ensure_keyword_index() == (False, "hybrid search is off")
+
+
+def test_the_rebuild_follows_the_hybrid_setting(settings, monkeypatch):
+    built: list[bool] = []
+
+    class Recorder:
+        def __init__(self, *args, hybrid=True, **kwargs):
+            built.append(hybrid)
+            raise RuntimeError("stop here")
+
+    monkeypatch.setattr(index_manager_mod, "IndexManager", Recorder)
+    settings.search.hybrid.enabled = False
+
+    class Db:
+        def domain_needs_full_rebuild(self, *args):
+            return True
+
+        def get_files_with_text_for_domain(self, domain):
+            return []
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        rebuild_index._process_domain(Db(), "finance", settings, force=True)
+    assert built == [False]
+
+
+def test_a_failing_build_on_save_saves_the_shard_without_keywords(settings, embedder, monkeypatch):
+    def broken(texts):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(KeywordIndex, "build", staticmethod(broken))
+    mgr = _build(settings, embedder, "finance", _docs())
+    assert mgr.index_path.is_file()
+    assert not _keyword_path(settings.embeddings, "finance").exists()
+
+
+def test_a_failing_keyword_search_falls_back_to_dense_for_that_shard(
+    settings, embedder, monkeypatch, caplog
+):
+    _build(settings, embedder, "finance", _docs())
+
+    def broken(self, *args, **kwargs):
+        raise sqlite3.OperationalError("database disk image is malformed")
+
+    monkeypatch.setattr(IndexManager, "keyword_rows", broken)
+    question = "invoices for Jansen"
+    with caplog.at_level(logging.DEBUG):
+        hits = search_mod.search(question, settings, k=5, domains=[])
+    assert len(hits) == 5
+    assert all("bm25_score" not in h for h in hits)
+    assert "dense results only for this shard" in caplog.text
+    assert "Jansen" not in caplog.text
+
+
+def test_a_replaced_keyword_index_is_closed(settings, embedder):
+    mgr = _build(settings, embedder, "finance", _docs())
+    first = mgr._keyword_index
+    assert first is not None
+    mgr.save()
+    with pytest.raises(sqlite3.ProgrammingError):
+        first.search("Jansen", 1)
+
+
+# --- the first search never waits for a keyword build ---------------------------------------
+
+
+def test_the_first_search_does_not_wait_for_the_keyword_build(settings, embedder, monkeypatch):
+    _build(settings, embedder, "finance", _docs())
+    _keyword_path(settings.embeddings, "finance").unlink()  # a shard from before #296
+    search_mod.invalidate_shard_cache()
+
+    release = threading.Event()
+    calls: list[int] = []
+    real_build = KeywordIndex.build
+
+    def slow_build(texts):
+        calls.append(len(texts))
+        assert release.wait(10)
+        return real_build(texts)
+
+    monkeypatch.setattr(KeywordIndex, "build", staticmethod(slow_build))
+    question = "invoices for Jansen"
+    started = time.monotonic()
+    first = search_mod.search(question, settings, k=5, domains=[])
+    second = search_mod.search(question, settings, k=5, domains=[])
+    assert time.monotonic() - started < 5
+    assert len(first) == 5
+    assert len(second) == 5
+    assert all("bm25_score" not in h for h in first + second)  # dense only for now
+    assert not _target_found(first)
+    assert calls == [12]  # one build per shard, however many searches arrive
+
+    release.set()
+    assert _shard(settings, "finance").wait_for_keyword_index(timeout=10)
+    assert _target_found(search_mod.search(question, settings, k=5, domains=[]))
+    assert calls == [12]
+
+
+def test_a_failed_background_build_leaves_the_shard_dense_only(settings, embedder, monkeypatch):
+    _build(settings, embedder, "finance", _docs())
+    _keyword_path(settings.embeddings, "finance").unlink()
+    search_mod.invalidate_shard_cache()
+    calls: list[int] = []
+
+    def no_memory(texts):
+        calls.append(len(texts))
+        raise MemoryError
+
+    monkeypatch.setattr(KeywordIndex, "build", staticmethod(no_memory))
+    search_mod.search("invoices for Jansen", settings, k=5, domains=[])
+    assert not _shard(settings, "finance").wait_for_keyword_index(timeout=10)
+    hits = search_mod.search("invoices for Jansen", settings, k=5, domains=[])
+    assert len(hits) == 5
+    assert calls == [12]  # not retried on every search
 
 
 # --- configuration ---------------------------------------------------------------------------
@@ -344,6 +517,7 @@ def test_hybrid_defaults():
     hybrid = Settings().search.hybrid
     assert hybrid.enabled is True
     assert (hybrid.dense_top_k, hybrid.bm25_top_k, hybrid.rrf_k) == (20, 20, 60)
+    assert hybrid.max_query_terms == 32
 
 
 def test_hybrid_section_is_read(tmp_path):

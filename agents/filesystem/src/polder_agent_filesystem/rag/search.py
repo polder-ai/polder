@@ -15,11 +15,14 @@ side is one ranking over all selected shards: dense by (recency-boosted) score,
 as before; keyword by BM25 score, whose term statistics are per shard (as with
 shard-local IDF in other sharded engines). Every hit keeps a dense ``score``
 (computed from its stored vector for a keyword-only hit), so a score floor
-downstream means what it did; the fused ``rrf_score`` decides the order.
+downstream means what it did; the fused ``rrf_score`` decides the order. A shard
+whose keyword index is still being built, or whose keyword search fails, contributes
+its dense candidates only.
 """
 
 import logging
 import os
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -280,9 +283,17 @@ def hybrid_hits(
     keyword: dict[HitKey, float] = {}
     for s, mgr in enumerate(shards):
         shard_accept = None if accept is None else (lambda row, m=mgr: accept(m, row))
-        for row, bm25 in mgr.keyword_rows(
-            query, n_keyword, shard_accept, max_terms=cfg.max_query_terms
-        ):
+        try:
+            rows = mgr.keyword_rows(query, n_keyword, shard_accept, max_terms=cfg.max_query_terms)
+        except (sqlite3.Error, MemoryError) as exc:
+            # The dense side of this shard still answers. No question text in the log.
+            logger.warning(
+                "[%s] keyword search failed (%s): dense results only for this shard",
+                mgr.domain,
+                type(exc).__name__,
+            )
+            continue
+        for row, bm25 in rows:
             keyword[(s, row)] = bm25
     keyword_ranking = sorted(keyword, key=lambda key: keyword[key], reverse=True)[:n_keyword]
 

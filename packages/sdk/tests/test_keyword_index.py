@@ -6,7 +6,9 @@ import sqlite3
 
 import pytest
 
+from polder_sdk import keyword_index as keyword_index_mod
 from polder_sdk.keyword_index import (
+    DEFAULT_MAX_TERMS,
     KEYWORD_INDEX_FORMAT_VERSION,
     KeywordIndex,
     build_match_query,
@@ -77,6 +79,26 @@ def test_query_keeps_at_most_max_terms_and_drops_duplicates():
     assert build_match_query("one two two three four", max_terms=2) == '"one" OR "two"'
 
 
+def test_default_term_cap_is_32():
+    words = " ".join(f"term{i}" for i in range(100))
+    assert DEFAULT_MAX_TERMS == 32
+    assert build_match_query(words).count(" OR ") == 31
+
+
+def test_query_building_stops_tokenizing_at_the_cap(monkeypatch):
+    real = keyword_index_mod._TOKEN_RE
+    words: list[str] = []
+
+    class Counting:
+        def findall(self, word):
+            words.append(word)
+            return real.findall(word)
+
+    monkeypatch.setattr(keyword_index_mod, "_TOKEN_RE", Counting())
+    build_match_query(" ".join(f"term{i}" for i in range(10_000)), max_terms=4)
+    assert len(words) == 4
+
+
 # --- search --------------------------------------------------------------------------------
 
 
@@ -105,6 +127,17 @@ def test_accept_filters_before_the_limit():
     assert len(index.search("jansen", 1, accept=lambda row: row == 2)) == 1
     assert index.search("jansen", 1, accept=lambda row: row == 2)[0][0] == 2
     assert index.search("jansen", 5, accept=lambda row: False) == []
+
+
+def test_unfiltered_search_lets_sqlite_stop_at_the_limit():
+    index = KeywordIndex.build([f"jansen {i}" for i in range(50)])
+    statements: list[str] = []
+    index._conn.set_trace_callback(statements.append)
+    assert len(index.search("jansen", 3)) == 3
+    assert statements[0].endswith("LIMIT 3")
+    statements.clear()
+    assert len(index.search("jansen", 3, accept=lambda row: row % 2 == 0)) == 3
+    assert "LIMIT" not in statements[0]
 
 
 def test_no_term_or_no_limit_means_no_hits():
