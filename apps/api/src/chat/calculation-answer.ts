@@ -22,7 +22,9 @@
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
  * no figures and no table. When no document gave a value (or too few for a change), the sentence
  * is followed by "Not used: name (reason)." for the documents that had a figure the agent could
- * not use; documents that do not mention the item are not listed.
+ * not use; documents that do not mention the item are not listed. A question that may be about
+ * only some of the periods (`period_unsupported`, also when the model missed the limit, #460)
+ * names the documents a calculation uses and asks to ask again without the limit.
  *
  * Every answer, a refusal too, ends with an italic note that calculations are a first version.
  *
@@ -313,7 +315,16 @@ export function buildCalculationAnswer(
 
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
-    const refusal = fillText(texts.refusals[result.refusal], { item, total: String(total) });
+    const documents = namesOf(
+      targets.map((t) => t.id),
+      names,
+      language,
+    );
+    const refusal = fillText(texts.refusals[result.refusal], {
+      item,
+      total: String(total),
+      documents,
+    });
     const text = `${refusal}${leftOutAfterRefusal(result.refusal, rows, names, language)}\n\n${firstVersionNote(language)}`;
     return { text, snippets: [], citations: [], summary };
   }

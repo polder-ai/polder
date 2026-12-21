@@ -606,6 +606,42 @@ describe('buildCalculationAnswer', () => {
     expect(mixed.text).not.toContain('Not used');
   });
 
+  it('names the documents a calculation uses when the question may narrow it (#460), in en and nl', () => {
+    const { targets } = thirteen();
+    const narrowed = result({
+      refusal: 'period_unsupported',
+      request: null,
+      rows: [],
+      results: [],
+    });
+    const en = buildCalculationAnswer(narrowed, targets, PID, 'en');
+    expect(en.text).toBe(
+      'The question may be about only some of the periods, and a calculation over some of the ' +
+        'periods is not possible yet. A calculation always uses every document in this ' +
+        'project: period-01.xlsx, period-02.xlsx, period-03.xlsx and 10 more. To calculate ' +
+        `over these, ask again without limiting the periods.\n\n${NOTES.en}`,
+    );
+    expect(en.snippets).toEqual([]);
+    expect(en.summary.results).toEqual([]);
+    expect(en.summary.documentsUsed).toBe(0);
+    const two = buildCalculationAnswer(narrowed, targets.slice(0, 2), PID, 'nl');
+    expect(two.text).toBe(
+      'De vraag gaat misschien over een deel van de perioden, en een berekening over een deel ' +
+        'van de perioden kan nog niet. Een berekening gebruikt altijd elk document in dit ' +
+        'project: period-01.xlsx, period-02.xlsx. Stel de vraag opnieuw zonder de perioden te ' +
+        `beperken om over deze documenten te rekenen.\n\n${NOTES.nl}`,
+    );
+    // Display names are data: escaped like everywhere else in the answer.
+    const odd = buildCalculationAnswer(
+      narrowed,
+      [{ id: doc(1), name: 'a|b [prj-0-0].md' }, targets[1]],
+      PID,
+      'en',
+    );
+    expect(odd.text).not.toContain('[prj-0-0]');
+    expect(odd.text).not.toContain('a|b');
+  });
+
   it('asks to name the figure when the question named none (measure_missing), in en and nl', () => {
     const { targets } = thirteen();
     const noMeasure = result({

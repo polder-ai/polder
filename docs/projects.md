@@ -250,7 +250,10 @@ documents it is in), and the change from the first to the last period. A calcula
 covers every document in the project. A question that names them all in other words, such as
 "over all periods" or "over de vier periodes" in a project of four documents, is calculated as
 usual; one that counts fewer periods or lists than the project holds ("over the first three
-periods") is refused. The order of the periods
+periods") is refused. So is a question that may be about only some of the periods, such as "except
+the first", "the latest list" or "in Q3": Polder does not calculate it over every document, but
+names the documents a calculation uses and asks you to ask again without the limit. "From the
+first period to the last" covers every period and is calculated as usual. The order of the periods
 comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
 `periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
 a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
@@ -306,7 +309,8 @@ Polder gives no result, and says why, when:
 - the question does not name the figure ("the average of Example grain A") and the documents hold
   more than one figure for the item, such as a price per kg and a price per ton: name the figure,
   for example "the average price of Example grain A";
-- the question asks about some of the periods only (not possible yet: ask about all documents);
+- the question asks, or may ask, about some of the periods only (not possible yet: the answer
+  names the documents a calculation uses, so you can ask about all of them);
 - only the change was asked, and the documents' names do not give the order of the periods, or
   fewer than two documents have a value;
 - the project holds more documents than one calculation reads (50 by default).

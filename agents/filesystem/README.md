@@ -511,7 +511,10 @@ routes. Calculations are a first version and **on by default**; set
    weeks that equals the number of documents ("over de vier periodes" with four), or "all
    periods" without a year, month or numbered period, covers every document, whatever the model
    said; a count of periods, lists, documents or files that does not is refused, also when the
-   model missed it.
+   model missed it. So is a question with a word that may narrow it ("except the first", "the
+   latest list", "Q3", "behalve", "laatste") over more than one document, when the model saw no
+   limit: it is not computed over every document without saying so (#460). The "first" and
+   "last" of "from the first period to the last", and words of the item's name, narrow nothing.
 2. **Values, without a model.** Only documents with status `ready` are read; the others get
    `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
    (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,

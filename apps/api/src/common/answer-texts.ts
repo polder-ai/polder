@@ -193,7 +193,11 @@ export interface CalculationTexts {
   reasons: Readonly<Record<Exclude<CalculationRowStatus, 'used'>, string>>;
   /** Why an operation was left out, under the figures. */
   notes: Readonly<Record<CalculationNote, string>>;
-  /** Why the calculation gave no result; the whole answer then, before `firstVersion`. */
+  /**
+   * Why the calculation gave no result; the whole answer then, before `firstVersion`.
+   * `{item}`, `{total}` (the number of documents) and `{documents}` (their display names,
+   * at most three and then "and N more") are filled in.
+   */
   refusals: Readonly<Record<CalculationRefusal, string>>;
   /** Under the figures when `{n}` of the `{total}` documents gave no value; `one` for n = 1. */
   incomplete: Readonly<{ one: string; many: string }>;
@@ -250,8 +254,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'which one to calculate. Name the figure, for example: "What is the average price of ' +
         '{item}?"',
       period_unsupported:
-        'A calculation over some of the periods is not possible yet. Ask about all documents ' +
-        'in the project instead.',
+        'The question may be about only some of the periods, and a calculation over some of ' +
+        'the periods is not possible yet. A calculation always uses every document in this ' +
+        'project: {documents}. To calculate over these, ask again without limiting the periods.',
       too_many_documents:
         'This project holds {total} documents, more than one calculation can read. Make a ' +
         'project with fewer documents for the calculation.',
@@ -318,8 +323,10 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'De documenten geven meer dan één getal voor {item}, en de vraag zegt niet welk ik moet ' +
         'berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van {item}?"',
       period_unsupported:
-        'Een berekening over een deel van de perioden kan nog niet. Vraag het over alle ' +
-        'documenten in het project.',
+        'De vraag gaat misschien over een deel van de perioden, en een berekening over een ' +
+        'deel van de perioden kan nog niet. Een berekening gebruikt altijd elk document in dit ' +
+        'project: {documents}. Stel de vraag opnieuw zonder de perioden te beperken om over ' +
+        'deze documenten te rekenen.',
       too_many_documents:
         'Dit project bevat {total} documenten, meer dan één berekening kan lezen. Maak voor de ' +
         'berekening een project met minder documenten.',

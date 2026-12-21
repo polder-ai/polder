@@ -15,7 +15,11 @@ is no opt-in for a remote server here. Neither call ever carries document text:
   also holds a word that may narrow it ("behalve", "first", "Q3", "summer", "periode drie"):
   then the model's ``period_filter`` stands. A count of weeks or months never overrides the
   model. A count of periods or lists that is not every document is a selection, refused even
-  when the model missed it. A wrong figure is worse than a refusal. A measure of only
+  when the model missed it. When the model saw no filter but such a narrowing word is there
+  ("except the first", "the latest list", "Q3"; not the "first" and "last" of "from the first
+  period to the last", nor a word of the item) and there is more than one document, the
+  question is refused as ``period_unsupported`` too, instead of computing over every document
+  without saying so (#460). A wrong figure is worse than a refusal. A measure of only
   calculation words ("het gemiddelde") is no measure.
 * :func:`explain` sends the request and the computed figures, with placeholders such as
   ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
@@ -174,6 +178,23 @@ _RESTRICTING_WORDS: Final = frozenset(
 _RESTRICTING_TOKEN = re.compile(r"q[1-4]|h[12]|\d+(?:st|nd|rd|th|e|de|ste)")
 #: Counts that are no ordinal: "the periods both" names no period.
 _BOTH: Final = frozenset({"both", "beide"})
+#: "From the first period to the last" ("van de eerste periode tot de laatste", "between the
+#: first and the last") spans every period, so its "first" and "last" narrow nothing: the
+#: words of that phrase, in order, each with whether it may be left out (:func:`_span_end`).
+_ARTICLES: Final = frozenset({"the", "de", "het"})
+_SPAN_NOUNS: Final = DOCUMENT_NOUNS | TIME_NOUNS | PERIOD_WORDS
+_FULL_SPAN: Final[tuple[tuple[frozenset[str], bool], ...]] = (
+    (frozenset({"from", "between", "van", "tussen"}), False),
+    (_ARTICLES, True),
+    (frozenset({"first", "eerste"}), False),
+    (_SPAN_NOUNS, True),
+    (frozenset({"to", "till", "until", "through", "and", "tot", "naar", "en"}), False),
+    (frozenset({"en"}), True),  # "tot en met"
+    (frozenset({"met"}), True),
+    (_ARTICLES, True),
+    (frozenset({"last", "latest", "laatste"}), False),
+    (_SPAN_NOUNS, True),
+)
 
 #: Characters and strings an explanation may not contain: links, markdown, markup.
 _FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
@@ -311,6 +332,46 @@ def _may_narrow(found: list[str]) -> bool:
     return any(w in _RESTRICTING_WORDS or _RESTRICTING_TOKEN.fullmatch(w) for w in found)
 
 
+def _question_words(question: str, item: str) -> tuple[str, list[str]]:
+    """``question`` normalized without ``item`` (as whole words), and its words."""
+    text = normalize(question)
+    needle = normalize(item)
+    if needle:  # as whole words: an item "A" leaves "average" alone
+        text = re.sub(rf"(?<![^\W_]){re.escape(needle)}(?![^\W_])", " ", text)
+    return text, words(text)
+
+
+def _span_end(found: list[str], start: int) -> int | None:
+    """The index after a :data:`_FULL_SPAN` phrase that starts at ``start``; None without one."""
+    at = start
+    for options, optional in _FULL_SPAN:
+        if at < len(found) and found[at] in options:
+            at += 1
+        elif not optional:
+            return None
+    return at
+
+
+def may_narrow(question: str, item: str = "") -> bool:
+    """True when ``question`` holds a word that may narrow it to some of the periods.
+
+    The words of :func:`_may_narrow` (:data:`_RESTRICTING_WORDS`, "Q3", "2nd"), read as
+    :func:`period_scope` reads them: without ``item``, so an item "Last Mile" narrows nothing.
+    "From the first period to the last" spans every period and is left out too.
+    """
+    _text, found = _question_words(question, item)
+    kept: list[str] = []
+    at = 0
+    while at < len(found):
+        end = _span_end(found, at)
+        if end is None:
+            kept.append(found[at])
+            at += 1
+        else:
+            at = end
+    return _may_narrow(kept)
+
+
 def period_scope(question: str, documents: int | None, item: str = "") -> str | None:
     """What ``question`` says about the periods it covers, given ``documents`` documents.
 
@@ -327,11 +388,7 @@ def period_scope(question: str, documents: int | None, item: str = "") -> str | 
 
     ``item`` is left out first, so a name such as "Batch 2024" names no period.
     """
-    text = normalize(question)
-    needle = normalize(item)
-    if needle:  # as whole words: an item "A" leaves "average" alone
-        text = re.sub(rf"(?<![^\W_]){re.escape(needle)}(?![^\W_])", " ", text)
-    found = words(text)
+    text, found = _question_words(question, item)
     counts: list[tuple[str, int]] = []
     covers_all = False
     for index, word in enumerate(found):
@@ -383,6 +440,12 @@ def validate_request(
         return REFUSAL_REQUEST_UNCLEAR
     scope = period_scope(question, documents, item)
     if scope == SCOPE_SOME or (data.get("period_filter") is True and scope != SCOPE_ALL):
+        return REFUSAL_PERIOD_UNSUPPORTED
+    # The model saw no filter, but the question holds a word that may narrow it ("except the
+    # first", "the latest list", "Q3"): over more than one document the result could cover
+    # documents the question leaves out, without saying so (#460). Nothing is computed; the
+    # gateway's answer names the documents a calculation uses and asks to ask again.
+    if scope is None and documents is not None and documents > 1 and may_narrow(question, item):
         return REFUSAL_PERIOD_UNSUPPORTED
     # A measure the model gave must hold up: dropping it would read whatever single number a
     # row holds, which may be another measure than the one asked for.

@@ -629,6 +629,93 @@ def test_over_the_four_periods_of_four_documents_is_calculated(settings, client,
     assert _result(events)["refusal"] == "period_unsupported"
 
 
+#: Questions that may narrow the calculation to some periods, with no count or period the code
+#: can check on its own: only the model could see the filter (#460).
+NARROWING = [
+    "What is the average price of Example grain A over all lists except the first?",
+    "What is the average price of Example grain A in the latest list?",
+    "What is the average price of Example grain A in Q3?",
+    "What is the total of Example grain A since the 2nd list?",
+    "Wat is de gemiddelde prijs van Example grain A behalve de eerste lijst?",
+    "Wat is de gemiddelde prijs van Example grain A in de laatste lijst?",
+    "Wat is het totaal van Example grain A in de zomer?",
+    "Wat is de gemiddelde prijs van Example grain A vanaf de 3e lijst?",
+]
+
+
+@pytest.mark.parametrize("question", NARROWING)
+def test_a_narrowing_the_model_missed_is_refused_not_computed_over_every_document(question):
+    # Before #460 the model's "no filter" stood and every document was used without a word.
+    answer = {**FILTERED, "period_filter": False}
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+    # With the filter the model saw, it was and stays refused.
+    assert validate_request({**answer, "period_filter": True}, question, 4) == (
+        REFUSAL_PERIOD_UNSUPPORTED
+    )
+    # One document is every document, whatever the question narrows: nothing to ask.
+    assert isinstance(validate_request(answer, question, 1), CalculationRequest)
+
+
+@pytest.mark.parametrize(
+    ("question", "item"),
+    [
+        # No narrowing word: every document, as before.
+        ("What is the average price of Example grain A?", "Example grain A"),
+        ("Wat is de gemiddelde prijs van Example grain A?", "Example grain A"),
+        # "From the first period to the last" spans every period (docs/projects.md).
+        ("How much did Example grain A rise from the first period to the last?", "Example grain A"),
+        (
+            "What is the change of Example grain A between the first and the last list?",
+            "Example grain A",
+        ),
+        ("Hoeveel steeg Example grain A van de eerste periode tot de laatste?", "Example grain A"),
+        (
+            "Hoeveel steeg Example grain A van de eerste tot en met de laatste lijst?",
+            "Example grain A",
+        ),
+        # A narrowing word in the item's name narrows nothing.
+        ("What is the average price of Last Mile grain?", "Last Mile grain"),
+        ("Wat is de gemiddelde prijs van Eerste Keus graan?", "Eerste Keus graan"),
+    ],
+)
+def test_a_question_without_a_narrowing_word_is_computed_over_every_document(question, item):
+    answer = {**FILTERED, "item": item, "period_filter": False}
+    assert isinstance(validate_request(answer, question, 4), CalculationRequest)
+
+
+def test_the_span_from_the_first_to_the_last_does_not_hide_another_narrowing():
+    answer = {**FILTERED, "period_filter": False}
+    question = "What is the change of Example grain A from the first to the last list, except Q3?"
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+    question = "Wat is de verandering van Example grain A van de eerste tot de derde lijst?"
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [
+        ("What is the average price per kg of Example grain A except the first list?", "en"),
+        ("Wat is de gemiddelde prijs per kg van Example grain A behalve de eerste lijst?", "nl"),
+    ],
+)
+def test_a_missed_narrowing_reads_no_document(settings, client, model, question, language):
+    for n, price in enumerate(PRICES[:4], start=1):
+        add_document(settings, doc_id(n), text_list(price.replace(".", ",")), ext="pdf")
+    model.request = {**REQUEST, "measure": "price per kg", "period_filter": False}
+    events = _events(_post(client, ids=IDS[:4], question=question, language=language))
+    # Refused before any document is read: no request, no progress, no figures.
+    assert [e["type"] for e in events] == ["result"]
+    result = _result(events)
+    assert result["refusal"] == "period_unsupported"
+    assert (result["rows"], result["results"], result["documentsUsed"]) == ([], [], 0)
+    assert result["documentsTotal"] == 4
+    # Without the narrowing word the same documents are computed.
+    plain = question.replace(" except the first list", "").replace(" behalve de eerste lijst", "")
+    result = _result(_events(_post(client, ids=IDS[:4], question=plain, language=language)))
+    assert result["refusal"] is None
+    assert result["documentsUsed"] == 4
+
+
 def test_a_valid_request_is_cleaned_up():
     answer = {
         **REQUEST,
