@@ -78,6 +78,7 @@ files = [
   "tools/model_pin.py",
   "tools/sync-labels.py",
   "tools/third_party_licenses.py",
+  "tools/update_check.py",
 ]
 
 # Ported agent code is type-checked gradually: bodies are checked, but annotations are not yet

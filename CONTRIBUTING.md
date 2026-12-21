@@ -141,6 +141,13 @@ documentation (Markdown and images under `docs/`, `mkdocs.yml`, Markdown files d
 `changelog.d/`, and Markdown files in the repository root) skips the Python and TypeScript jobs;
 the Docs and Public hygiene jobs still run, and `main` always runs everything.
 `tools/ci_changes.py` decides, and the `CI result` job is the check the branch ruleset requires.
+The `Update from the previous release` job checks that the data folder of the newest release tag
+works with your build: the previous release's code writes a data folder (synthetic documents,
+stand-in models, a stored chat thread), and your build opens it. It runs on Linux when the launcher,
+the SDK, the filesystem agent's storage, pipeline or index, the gateway's database or
+configuration, the profiles, or the dependency locks change, on a release pull request, and on
+every push. Run it locally with `python3 tools/update_check.py run` after `uv sync --all-packages`
+and `pnpm install`; it needs the release tags (`git fetch --tags`).
 When a push run on `main` or `release/**` fails only because a job (in practice a macOS one)
 never got a hosted runner, `.github/workflows/ci-retry.yml` reruns the failed jobs once. It never
 retries a real failure or a pull request run; rerun those by hand.

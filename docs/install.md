@@ -540,6 +540,31 @@ The new version uses the same data folder, so your configuration, models, and in
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
 Watch the releases page for new versions.
 
+What an update keeps, and what the new version builds again:
+
+| Part of the data folder | After the update |
+|---|---|
+| `state.json`: the chosen system profile | Kept. |
+| `config/`: `polder.yaml` and the agents' configuration | Kept. A setting the new version adds takes its default until you set it. |
+| `models/` | Kept. A profile that now runs another model asks for it in the setup wizard (see below). |
+| `db/threads.db`: chats, roles, saved settings, projects | Kept. The new version adds what it needs to the database when it starts. |
+| `index/`: the extracted text and the search index | Kept, and searchable at once. The next indexing run reads again only the files whose reader changed, and the index rebuild after it embeds only their text again. |
+
+Indexing after an update to 0.1.0:
+
+- **Word files are read again.** The Word reader now also reads headers, footers, footnotes,
+  comments, and text boxes, so the next indexing run reads every `.docx` file again, and a `.doc`
+  file when it is really a `.docx` or LibreOffice reads it. The log shows them as `resume` in its
+  `Partition:` line. Until that run ends, search uses the text that was indexed before.
+- **The keyword index is added.** Hybrid search needs a keyword index next to each part of the
+  search index. Until it exists, the first search builds it in memory and the log says
+  `building the keyword index in memory`; the next index rebuild writes it to disk (`keyword
+  index written`) without embedding anything again.
+
+A CI job checks this for every change that touches the data folder: the previous release writes a
+data folder, and the new version must open it with the thread, the settings, and the index intact
+([#471](https://github.com/polder-ai/polder/issues/471)).
+
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
 `apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not
 download. Until it is there, Polder runs without its answer model, and the setup wizard offers it
