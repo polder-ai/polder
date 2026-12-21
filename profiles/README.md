@@ -8,7 +8,7 @@ runnable on its own; a profile changes only what it names.
 | Profile | Role | Hardware class |
 |---|---|---|
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
-| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows, Linux, or Intel Mac; llama.cpp on the CPU with Qwen3.5-9B. Not measured yet. |
+| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows or Linux; llama.cpp on the CPU with Qwen3.5-9B. Not measured yet. An Intel Mac needs a self-built llama-server (`llama.dir` or PATH, built from tag b13581 and not verified by Polder), because llama.cpp no longer publishes one. |
 | [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Not measured yet. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
 | [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
@@ -278,11 +278,11 @@ shows the flag where it applies.
 how many answers it computes at the same time. `tools/run-all.py` passes it as
 `--parallel <value>` to the services marked `from_profile: inference` only (the embedding server
 keeps llama.cpp's own slots), unless their `extra_args` already pass `-np` or `--parallel`. The
-trade-off, for the pinned llama.cpp build (b11803):
+trade-off, for the pinned llama.cpp build (b13581):
 
 | Setting | Slots | Context of one answer | What happens with two long answers at once |
 |---|---|---|---|
-| unset (shipped) | 4, one shared cache | all of `ctx_size` | They share `ctx_size`; when it runs full, llama.cpp fails every running answer |
+| unset (shipped) | 4, one shared cache | all of `ctx_size` | They share `ctx_size`; when it runs full, llama.cpp pauses the newest answer and recomputes it later |
 | `parallel: 1` | 1 | all of `ctx_size` | The second waits in llama-server's queue until the first is done |
 | `parallel: N` | N, split cache | `ctx_size` / N, rounded up to 256 | Each runs in its own part; one part must hold a whole answer |
 

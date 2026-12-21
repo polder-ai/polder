@@ -2701,7 +2701,7 @@ def test_an_invalid_parallel_value_is_rejected(value):
 @pytest.mark.parametrize(
     ("argv", "slots", "unified", "per_slot"),
     [
-        # b11803 without --parallel: 4 slots over one unified cache, each may use all of it.
+        # b13581 without --parallel: 4 slots over one unified cache, each may use all of it.
         (["--ctx-size", "16384"], 4, True, 16384),
         (["--ctx-size", "16384", "--parallel", "2"], 2, False, 8192),
         (["-c", "32768", "-np", "2"], 2, False, 16384),

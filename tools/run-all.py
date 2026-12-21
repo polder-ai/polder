@@ -1123,12 +1123,12 @@ def gpu_layer_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
     return ["--n-gpu-layers", str(layers)]
 
 
-# The spellings llama-server (b11803) accepts for the slot count and the unified KV cache.
+# The spellings llama-server (b13581) accepts for the slot count and the unified KV cache.
 _PARALLEL_FLAGS = ("-np", "--parallel")
 _KV_UNIFIED_ON = ("-kvu", "--kv-unified")
 _KV_UNIFIED_OFF = ("-no-kvu", "--no-kv-unified")
 _KV_PER_SLOT_FLAG = "--kv-unified-per-slot"
-#: What llama-server (b11803) does without `--parallel`: 4 slots over one unified KV cache.
+#: What llama-server (b13581) does without `--parallel`: 4 slots over one unified KV cache.
 LLAMA_AUTO_SLOTS = 4
 #: llama.cpp rounds the context of one slot up to a multiple of this when the cache is split.
 _LLAMA_CTX_PAD = 256
@@ -1173,10 +1173,12 @@ def parallel_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
 class SlotLayout:
     """How llama-server splits its context over its slots, read from its argv (#464).
 
-    Mirrors llama.cpp b11803: without `--parallel` the server runs 4 slots over one unified KV
-    cache, so one answer may use the whole context but concurrent answers share it, and when it
-    runs full every running answer fails. With `--parallel N` the cache is split (unless
-    `--kv-unified`): every slot gets its own ctx/N tokens, rounded up to a multiple of 256.
+    Mirrors llama.cpp b13581: without `--parallel` the server runs 4 slots over one unified KV
+    cache, so one answer may use the whole context but concurrent answers share it. When the
+    cache runs full the server pauses the newest request and recomputes it later
+    (`--kv-unified-preempt`, on by default) instead of failing the running answers. With
+    `--parallel N` the cache is split (unless `--kv-unified`): every slot gets its own ctx/N
+    tokens, rounded up to a multiple of 256.
     """
 
     slots: int
@@ -1388,7 +1390,7 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
             _warn_once(problem)
     # The API key goes through the environment (LLAMA_API_KEY), never argv. An `--api-key` or
     # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
-    # and this one (b11803), so they cannot lock the platform's own services out.
+    # and this one (b13581), so they cannot lock the platform's own services out.
     return ResolvedCommand(
         cmd=cmd,
         cwd=REPO_ROOT,
