@@ -142,6 +142,15 @@ rerank:
   modelRevision: "1427fd652930e4ba29e8149678df786c240d8825"
   # Number of documents returned when a request carries no topK.
   topKAfterRerank: 5
+  # Score cut after rerank (#449), read by the API gateway: drop a snippet whose score is more
+  # than maxScoreGap below the best one of the question, or below minSnippetScore. A score
+  # difference, because the model above returns raw logits; re-measure both when you change
+  # rerank.modelName. The best minSnippetsKept snippets always stay, so fusion.minRerankScore
+  # sees the same best score; a project's snippets and a chat's own files are never cut. Off
+  # (null) until a gap is measured on hardware (see docs/operations/evaluation.md).
+  # maxScoreGap: null
+  # minSnippetScore: null
+  # minSnippetsKept: 1
   # Maximum tokens per (query, document) pair; lower it to cut latency on CPU.
   maxLength: 512
   # Torch intra-op threads for scoring; 0 = auto (1 on macOS, half the logical cores elsewhere).

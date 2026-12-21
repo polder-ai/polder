@@ -203,6 +203,10 @@ describe('validate()', () => {
         timeoutMs: 5000,
         topKAfterRerank: 5,
         modelName: 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1',
+        // The score cut after rerank (#449) is off until measured.
+        maxScoreGap: null,
+        minSnippetScore: null,
+        minSnippetsKept: 1,
       });
       expect(cfg.documentTools).toEqual({
         endpoint: 'http://127.0.0.1:8007',
@@ -591,6 +595,34 @@ describe('validate()', () => {
         web: { someWebAppSetting: true },
       };
       expect(() => validate(raw, 'dev', ROOT)).not.toThrow();
+    });
+
+    it('reads the score cut after rerank and checks its values (#449)', () => {
+      const cfg = validate(
+        { ...MINIMAL, rerank: { maxScoreGap: 4.5, minSnippetScore: -8, minSnippetsKept: 2 } },
+        'dev',
+        ROOT,
+      );
+      expect(cfg.rerank).toMatchObject({
+        maxScoreGap: 4.5,
+        minSnippetScore: -8,
+        minSnippetsKept: 2,
+      });
+      expect(
+        validate({ ...MINIMAL, rerank: { maxScoreGap: null } }, 'dev', ROOT).rerank.maxScoreGap,
+      ).toBeNull();
+      expect(() => validate({ ...MINIMAL, rerank: { maxScoreGap: -1 } }, 'dev', ROOT)).toThrow(
+        'rerank.maxScoreGap must be a number >= 0, got -1',
+      );
+      expect(() => validate({ ...MINIMAL, rerank: { minSnippetsKept: 0 } }, 'dev', ROOT)).toThrow(
+        'rerank.minSnippetsKept must be a positive integer, got 0',
+      );
+      expect(() =>
+        validate({ ...MINIMAL, rerank: { minSnippetScore: 'low' } }, 'dev', ROOT),
+      ).toThrow('rerank.minSnippetScore must be a finite number, got "low"');
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, { POLDER_RERANK_MAX_SCORE_GAP: '3.5' });
+      expect(raw).toEqual({ rerank: { maxScoreGap: 3.5 } });
     });
 
     it('still checks the type of the keys it reads', () => {

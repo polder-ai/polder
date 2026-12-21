@@ -371,7 +371,42 @@ on the 4B model (finding 27). Paste the Overall table and the coherence line int
 pull request, and compare them with the previous release. The step is part of
 [Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
 
+## Score cut after rerank
+
+`rerank.maxScoreGap` and `rerank.minSnippetScore`
+([#449](https://github.com/polder-ai/polder/issues/449)) let the gateway drop the snippets that
+score far below the best one of a question before they reach fusion (see
+[the rerank service](https://github.com/polder-ai/polder/blob/main/services/rerank/README.md#configuration)).
+Both ship off. `polder.example.yaml` gets a value only after it is measured on
+`apple-silicon-32gb` (the baseline of [#282](https://github.com/polder-ai/polder/issues/282)) and
+`cpu-16gb`; no numbers are recorded yet.
+
+None of the evaluations exercises the cut on its own, so measure it in three parts on the same
+profile:
+
+1. **What may not be lost.** `tools/eval_retrieval.py --set large` asks `/search` without a
+   reranker, so it cannot see the cut. Run it first: it says which relevant documents retrieval
+   brings in at all. The cut can only lose those.
+2. **Choosing a gap.** With the cut off, ask the questions of the large set and of the release
+   set of the citation check through the gateway's `POST /api/ask`. Every snippet in the response
+   carries its cross-encoder score in `metadata.rerankScore`; these are the snippets the cut
+   would judge. Compare them with the judged documents of each question. A gap must stay above
+   the distance between the best score and the score of the lowest relevant snippet of every
+   question, with a margin. At `api.logLevel: debug` the gateway also logs
+   `rerank scores of N snippets: ...` per question (numbers only, never text). Scores depend on
+   the rerank model: choose again when `rerank.modelName` changes.
+3. **The answers.** Run the [citation check](#citation-check-before-a-release) with the cut off
+   (the baseline, see [#448](https://github.com/polder-ai/polder/issues/448)) and with the gap,
+   on the same profile. Multi-source coherence and the abstain rate must not drop. With the cut
+   on, the gateway logs `rerank score cut dropped N of M snippets (best ..., dropped ...)` at info
+   level. The fusion evaluation (`services/fusion/eval/`) sends fixed snippets straight to fusion,
+   past the gateway, so the cut does not change it.
+
 ## Known gaps
+
+- **No context precision or recall yet.** The share of snippets that reach fusion and are relevant,
+  and the relevant snippets the cut loses (#449), need a rerank step in the retrieval evaluation.
+  Until it has one, `POST /api/ask` and the score log of step 2 above stand in for them.
 
 - **Decline detection (finding 13).** The citation check counts an answer as abstained only on
   `answerCode: no_results` or the exact abstain answer, and the fusion evaluation adds plain-text

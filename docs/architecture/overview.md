@@ -66,7 +66,9 @@
    (off by default), a follow-up question is first rewritten
    into a standalone search query by fusion `POST /rewrite`, within `timeoutMs`; the agents and
    rerank get that query, fusion gets the question as typed.
-3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
+3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order. With
+   `rerank.maxScoreGap` or `rerank.minSnippetScore` set (off by default), the gateway then drops
+   the hits that score far below the best one.
 4. The top hits go to fusion `POST /synthesize/stream`. Fusion escapes every snippet, the
    question, and the previous answer before they reach the prompt, streams tokens from the
    inference server, and validates that every `[id]` citation refers to a retrieved hit.

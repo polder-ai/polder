@@ -7,6 +7,7 @@
 
 import { resolve } from 'node:path';
 
+import { Logger } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Snippet } from '@polder-ai/shared-types';
@@ -36,6 +37,9 @@ const enabledCfg: RerankConfig = {
   timeoutMs: 1000,
   topKAfterRerank: 5,
   modelName: 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1',
+  maxScoreGap: null,
+  minSnippetScore: null,
+  minSnippetsKept: 1,
 };
 
 const disabledCfg: RerankConfig = { ...enabledCfg, enabled: false };
@@ -162,6 +166,53 @@ describe('RerankService', () => {
     const out = await svc.rerank('q', snippets);
     expect(out.applied).toBe(true);
     expect(out.snippets.map((s) => s.id)).toEqual(['a']);
+  });
+
+  describe('score cut after rerank (#449)', () => {
+    const ranked = {
+      ranked: [
+        { id: 'c', score: 7.5 },
+        { id: 'a', score: 4 },
+        { id: 'b', score: -2 },
+      ],
+    };
+
+    it('drops the snippets far below the best and logs only counts and scores', async () => {
+      const client = { rerank: jest.fn().mockResolvedValue(ranked) } as unknown as RerankClient;
+      const svc = new RerankService(client, { ...enabledCfg, maxScoreGap: 5 });
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      try {
+        const out = await svc.rerank('secret question', [snippet('a'), snippet('b'), snippet('c')]);
+        expect(out.applied).toBe(true);
+        expect(out.snippets.map((s) => s.id)).toEqual(['c', 'a']);
+        const lines = log.mock.calls.map((c) => String(c[0]));
+        expect(lines).toEqual(['rerank score cut dropped 1 of 3 snippets (best 7.5, dropped -2)']);
+        expect(lines.join('\n')).not.toMatch(/secret question|text-/);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('keeps the ranking as it came while the cut is off', async () => {
+      const client = { rerank: jest.fn().mockResolvedValue(ranked) } as unknown as RerankClient;
+      const out = await new RerankService(client, enabledCfg).rerank('q', [
+        snippet('a'),
+        snippet('b'),
+        snippet('c'),
+      ]);
+      expect(out.snippets.map((s) => s.id)).toEqual(['c', 'a', 'b']);
+    });
+
+    it('cuts nothing when rerank falls back', async () => {
+      const client = {
+        rerank: jest.fn().mockRejectedValue(new Error('connection refused')),
+      } as unknown as RerankClient;
+      const svc = new RerankService(client, { ...enabledCfg, maxScoreGap: 0, minSnippetScore: 99 });
+      const snippets = [snippet('a'), snippet('b')];
+      const out = await svc.rerank('q', snippets);
+      expect(out.applied).toBe(false);
+      expect(out.snippets).toEqual(snippets);
+    });
   });
 
   it('falls back to raw fan-out when the reranker returns zero matching ids', async () => {

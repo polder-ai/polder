@@ -299,6 +299,12 @@ probability model and must be replaced, not kept. To choose a value:
 When the gate fires, the service logs `synthesize_relevance_gate` with the best score and the
 threshold.
 
+The gate looks at the best score only: once it clears, every snippet the request carries reaches
+the model. The API gateway can drop the weak ones before the request is sent, with
+`rerank.maxScoreGap` and `rerank.minSnippetScore` (#449, off by default; see
+[the rerank service](../rerank/README.md#configuration)). That cut always keeps the best snippet,
+so the gate sees the same best score with or without it.
+
 A question about a project's documents as a whole, such as "Geef een lijst van alle documenten
 met één zin per document", scores low against every chunk, because no chunk is about "all
 documents" (#455: best score -6.91, in the range of unanswerable questions). Lowering the

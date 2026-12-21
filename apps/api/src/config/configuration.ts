@@ -160,6 +160,16 @@ export interface RerankConfig {
   timeoutMs: number;
   topKAfterRerank: number;
   modelName: string;
+  /**
+   * After rerank, drop a snippet whose score is more than this below the best score of the
+   * question (#449); null (the default) cuts nothing. A score difference, because the default
+   * cross-encoder returns raw logits. The chat's own files and a project's snippets are never cut.
+   */
+  maxScoreGap: number | null;
+  /** After rerank, also drop a snippet scoring below this; null (the default) cuts nothing. */
+  minSnippetScore: number | null;
+  /** The best this many snippets always pass the two cuts above (default 1). */
+  minSnippetsKept: number;
 }
 
 export interface ThreadsConfig {
@@ -695,6 +705,9 @@ export const SHARED_READS: Readonly<Record<string, Branch>> = {
     port: 'number',
     topKAfterRerank: 'number',
     modelName: 'string',
+    maxScoreGap: 'number',
+    minSnippetScore: 'number',
+    minSnippetsKept: 'number',
   },
   documentTools: {
     host: 'string',
@@ -1514,6 +1527,11 @@ export function validate(
     timeoutMs: services.sub('rerank').num('timeoutMs', 5000, POSITIVE),
     topKAfterRerank: rerankRaw.num('topKAfterRerank', 5, POSITIVE_INT),
     modelName: rerankRaw.str('modelName', 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1'),
+    maxScoreGap: rerankRaw.has('maxScoreGap')
+      ? rerankRaw.num('maxScoreGap', 0, NON_NEGATIVE)
+      : null,
+    minSnippetScore: rerankRaw.has('minSnippetScore') ? rerankRaw.num('minSnippetScore', 0) : null,
+    minSnippetsKept: rerankRaw.num('minSnippetsKept', 1, POSITIVE_INT),
   };
 
   const docRaw = new Section('documentTools', cfg['documentTools']);

@@ -80,6 +80,25 @@ over the file. See [`polder.example.yaml`](../../polder.example.yaml) in the rep
 fan-out order goes straight to fusion. It is useful for debugging and when you do not want every
 request to try an unreachable service.
 
+The gateway also reads the score cut after rerank (#449). The service itself returns the top
+`topKAfterRerank` by score; the gateway then drops the snippets that score far below the best one,
+before fusion:
+
+| YAML key | Environment variable | Default | Purpose |
+|---|---|---|---|
+| `maxScoreGap` | `POLDER_RERANK_MAX_SCORE_GAP` | none (off) | Drop a snippet more than this below the best score of the question (a number >= 0) |
+| `minSnippetScore` | `POLDER_RERANK_MIN_SNIPPET_SCORE` | none (off) | Drop a snippet scoring below this |
+| `minSnippetsKept` | `POLDER_RERANK_MIN_SNIPPETS_KEPT` | `1` | The best this many snippets always stay |
+
+The cut is a score difference, not a ratio: the default cross-encoder returns raw logits, which
+can be negative, and a fixed logit difference means the same odds ratio anywhere on the scale.
+The best snippet always stays, so the relevance gate of fusion (`fusion.minRerankScore`) sees the
+same best score. The snippets of a project question and the chat's own files are never cut, and
+nothing is cut when rerank fell back to the fan-out order (no scores). When the cut drops
+snippets, the gateway logs their number and scores, never their text or the question. Both
+thresholds ship off until a value is measured on hardware: see
+[Evaluation](../../docs/operations/evaluation.md#score-cut-after-rerank).
+
 On a memory-constrained host, switch to a smaller cross-encoder with `modelName`.
 
 ## Model and licenses

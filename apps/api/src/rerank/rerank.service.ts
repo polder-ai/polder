@@ -11,6 +11,11 @@
  *     logs a WARN and returns snippets unchanged (raw fan-out fallback). The
  *     fusion call must never fail because the reranker is degraded.
  *
+ *   - When the ranking was applied and `rerank.maxScoreGap` or
+ *     `rerank.minSnippetScore` is set → also drops the snippets that score far
+ *     below the best one (scoreCut, #449). Both are null by default, which
+ *     leaves the ranking as the service returned it.
+ *
  * The snippets keep every field (only their order/length changes) so all
  * downstream consumers — citations, web app rendering, persistence — keep
  * working without contract changes. A reranked snippet is a copy whose
@@ -26,9 +31,9 @@ import { errorSummary } from '../media/error-summary';
 
 import { RerankClient } from './rerank.client';
 import { RERANK_CONFIG } from './rerank.tokens';
+import { RERANK_SCORE_KEY, rerankScoreOf, scoreCut } from './score-cut';
 
-/** Snippet metadata key for the cross-encoder score; read by the fusion relevance gate. */
-export const RERANK_SCORE_KEY = 'rerankScore';
+export { RERANK_SCORE_KEY } from './score-cut';
 
 export interface RerankInvocationOptions {
   requestId?: string;
@@ -125,7 +130,7 @@ export class RerankService {
           fallbackReason: 'empty-ranking',
         };
       }
-      return { snippets: reordered, applied: true, latencyMs };
+      return { snippets: this.cut(reordered), applied: true, latencyMs };
     } catch (err: unknown) {
       // The summary, never the whole message: it can carry upstream text (#397).
       const reason = errorSummary(err);
@@ -137,5 +142,27 @@ export class RerankService {
         fallbackReason: reason,
       };
     }
+  }
+
+  /**
+   * `reordered` after the score cut of `rerank.maxScoreGap` and `rerank.minSnippetScore`
+   * (scoreCut): unchanged while both are null. Logs only counts and scores, never snippet text
+   * or the question: every ranking at debug level (to choose a gap), a cut at info level.
+   */
+  private cut(reordered: Snippet[]): Snippet[] {
+    const scores = reordered.map(rerankScoreOf).filter((v) => v !== undefined);
+    this.logger.debug(`rerank scores of ${reordered.length} snippets: ${scores.join(', ')}`);
+    const { kept, droppedScores, bestScore } = scoreCut(reordered, {
+      maxScoreGap: this.cfg.maxScoreGap ?? null,
+      minSnippetScore: this.cfg.minSnippetScore ?? null,
+      minKept: this.cfg.minSnippetsKept ?? 1,
+    });
+    if (droppedScores.length > 0) {
+      this.logger.log(
+        `rerank score cut dropped ${droppedScores.length} of ${reordered.length} snippets ` +
+          `(best ${bestScore}, dropped ${droppedScores.join(', ')})`,
+      );
+    }
+    return kept;
   }
 }

@@ -60,6 +60,9 @@ const rerankCfg: RerankConfig = {
   timeoutMs: 2000,
   topKAfterRerank: 5,
   modelName: 'test-reranker',
+  maxScoreGap: null,
+  minSnippetScore: null,
+  minSnippetsKept: 1,
 };
 const fusionCfg: FusionConfig = {
   host: '127.0.0.1',
