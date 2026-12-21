@@ -805,6 +805,10 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
     const retryable: IndexStatus = { ...full, filesToRetry: 4 };
     expect(retryable.filesToRetry).toBe(4);
     expect(full.filesToRetry).toBeUndefined();
+    // Additive (issue #401): the files that wait for the classifier.
+    const waiting: IndexStatus = { ...full, filesUnclassified: 6 };
+    expect(waiting.filesUnclassified).toBe(6);
+    expect(full.filesUnclassified).toBeUndefined();
     const retryRequest: SetupIndexRequest = { retryFailed: true };
     const retryAnswer: SetupIndexResponse = { index: 'started', filesToRetry: 4 };
     const plainAnswer: SetupIndexResponse = { index: 'already-running' };

@@ -160,6 +160,7 @@ def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
         "roots": [],
         "run": None,
         "files_to_retry": 0,
+        "files_unclassified": 0,
         "uploads_folder": None,
     }
 

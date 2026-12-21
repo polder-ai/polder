@@ -327,6 +327,8 @@ def validate_status_response(body: object) -> Mapping[str, Any]:
         _optional_string(index["uploads_folder"], "status.index.uploads_folder")
     if "files_to_retry" in index:
         _count(index["files_to_retry"], "status.index.files_to_retry")
+    if "files_unclassified" in index:
+        _count(index["files_unclassified"], "status.index.files_unclassified")
     return index
 
 

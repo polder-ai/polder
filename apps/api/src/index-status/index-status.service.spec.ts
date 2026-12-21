@@ -152,6 +152,22 @@ describe('IndexStatusService', () => {
       }
     });
 
+    it('passes on the files waiting for the classifier (issue #401), and leaves it out when absent', async () => {
+      answer(agentStatus({ roots: ROOTS, run: null, files_unclassified: 5 }));
+      expect((await service.status()).status).toHaveProperty('filesUnclassified', 5);
+
+      answer(agentStatus({ roots: ROOTS, run: null, files_unclassified: 0 }));
+      expect((await service.status()).status).toHaveProperty('filesUnclassified', 0);
+
+      answer(agentStatus({ roots: ROOTS, run: null }));
+      expect((await service.status()).status).not.toHaveProperty('filesUnclassified');
+
+      for (const bad of [-1, 1.5, '3', null, true]) {
+        answer(agentStatus({ roots: ROOTS, run: null, files_unclassified: bad }));
+        expect(await service.status()).toStrictEqual({ agent: 'error', status: null });
+      }
+    });
+
     it('keeps null counters of a phase without them (embed)', async () => {
       answer(
         agentStatus({

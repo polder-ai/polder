@@ -213,6 +213,14 @@ def test_the_files_to_retry_are_a_count_in_status_and_in_an_admin_result() -> No
             validate_admin_result({"status": "started", "files_to_retry": bad})
 
 
+def test_the_files_unclassified_are_a_count_in_status() -> None:
+    validate_status_response({"index": {"run": None, "files_unclassified": 0}})
+    validate_status_response({"index": {"run": None, "files_unclassified": 12}})
+    for bad in (-1, 1.5, "3", True, None):
+        with pytest.raises(ContractViolation, match="files_unclassified"):
+            validate_status_response({"index": {"run": None, "files_unclassified": bad}})
+
+
 def test_errors_carry_detail() -> None:
     assert validate_error({"detail": "Unknown media id"}) == "Unknown media id"
     with pytest.raises(ContractViolation, match="detail"):

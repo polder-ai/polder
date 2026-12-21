@@ -734,13 +734,19 @@ class Database:
     ) -> None:
         """Store parse output; nulls the embed sentinel so re-embed triggers.
 
-        New text starts with no failed classification attempts.
+        New text starts with no failed classification attempts, and with no classification
+        version (issue #400): the new hash and the reset are one UPDATE, so a run that ends
+        between parse and classify (a crash, a stop) cannot leave the new hash next to the old
+        classification, which would make the next run skip the file with its old domain. The
+        next run classifies it again (``needs_reclassify``). The domain stays until then (its
+        shard keeps serving the file), and so does the input hash: the classifier's cache
+        answers without a model call when the text the classifier sees did not change.
         """
         self._execute(
             "UPDATE files SET full_text = ?, text_hash = ?, parser_version = ?, "
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
-            "classification_attempts = NULL, "
+            "classification_attempts = NULL, classification_version = NULL, "
             "last_seen_at = ? WHERE id = ?",
             (
                 full_text,
@@ -1280,6 +1286,20 @@ class Database:
     def count_failed_files(self) -> int:
         """Files whose last parse failed: what ``--retry-failed`` parses again (issue #402)."""
         rows = self._query("SELECT COUNT(*) AS n FROM files WHERE status = 'error'")
+        return int(rows[0]["n"]) if rows else 0
+
+    def count_unclassified_files(self) -> int:
+        """Files with text that wait for the classifier (issue #401).
+
+        Active files without a classification version: the classifier could not be reached or
+        failed on them (mark_classification_pending), or a run ended between their parse and
+        their classification. The next run classifies them; meanwhile they sit in the domain
+        they had, or in the fallback domain.
+        """
+        rows = self._query(
+            "SELECT COUNT(*) AS n FROM files WHERE status = 'active' "
+            "AND full_text IS NOT NULL AND classification_version IS NULL"
+        )
         return int(rows[0]["n"]) if rows else 0
 
     def get_stats(self) -> dict:

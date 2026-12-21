@@ -87,6 +87,7 @@ def test_no_runs_yet_gives_the_roots_and_no_run(db, settings, tmp_path):
         ],
         "run": None,
         "files_to_retry": 0,
+        "files_unclassified": 0,
     }
 
 
@@ -104,6 +105,45 @@ def test_the_block_counts_the_files_a_retry_would_parse_again(db, settings):
     db.mark_error(fid, "parse failed", 6, 321, 2000.0, "hash-1")
 
     assert index_status(db, settings, NOBODY)["files_to_retry"] == 1
+
+
+def test_the_block_counts_the_files_waiting_for_the_classifier(db, settings):
+    """``files_unclassified`` (issue #401): active files with text and no classification."""
+
+    def parsed(name: str, root_key: str = "docs") -> int:
+        sf = ScannedFile(
+            root_key=root_key,
+            abspath=f"/srv/share/{name}",
+            relpath=name,
+            extension="txt",
+            size_bytes=10,
+            mtime=1.0,
+        )
+        fid = db.insert_file(sf, f"hash-{name}")
+        db.update_after_parse(fid, "synthetic text", 1, 10, 1.0, f"hash-{name}")
+        return fid
+
+    classified = parsed("classified.txt")
+    db.update_after_classify(classified, ClassificationResult(domain="FINANCE", confidence=0.9), 1)
+    pending = parsed("pending.txt")
+    db.mark_classification_pending(pending, "GENERAL")
+    parsed("parsed-only.txt")  # a run that ended between parse and classify
+    parsed("gone.txt", root_key="old")
+    db.mark_missing("old", set())  # no longer on disk
+    failed = db.insert_file(
+        ScannedFile(
+            root_key="docs",
+            abspath="/srv/share/broken.docx",
+            relpath="broken.docx",
+            extension="docx",
+            size_bytes=321,
+            mtime=2000.0,
+        ),
+        "hash-1",
+    )
+    db.mark_error(failed, "parse failed", 6, 321, 2000.0, "hash-1")
+
+    assert index_status(db, settings, NOBODY)["files_unclassified"] == 2
 
 
 def test_a_running_run_with_a_live_process_reports_its_phase_and_counters(db, settings):

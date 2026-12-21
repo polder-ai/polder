@@ -584,6 +584,31 @@ def test_a_classify_failure_ends_the_run_as_failed_and_is_raised(env):
     assert "RuntimeError" in row["error_message"]
 
 
+def test_a_changed_file_whose_classification_did_not_complete_is_classified_again(env):
+    """Issue #400: a crash between parse and classify of a changed file must not leave the new
+    content hash next to the old classification, or the next run skips the file and its new
+    text keeps the old domain."""
+    settings, db, root = env
+    PipelineOrchestrator(settings, db, classifier=StubClassifier("FINANCE")).run()
+
+    time.sleep(0.02)  # a different mtime
+    _make_docx(root / "a.docx", "Now about employment contracts.")
+    # The classifier raising stands in for the process dying after the parse was stored.
+    with pytest.raises(RuntimeError):
+        PipelineOrchestrator(settings, db, classifier=_BrokenClassifier()).run()
+
+    after = StubClassifier("GENERAL")
+    result = PipelineOrchestrator(settings, db, classifier=after).run()
+
+    assert after.calls == 1  # the changed file only; the other one is unchanged
+    assert result.files_skipped == 1
+    idx = db.get_files_index()
+    row = next(r for p, r in idx.items() if p.lower().endswith("a.docx"))
+    assert row["domain"] == "GENERAL"
+    assert row["classification_version"] == versioning.CLASSIFICATION_VERSION
+    assert "employment contracts" in db.get_full_text(row["id"])
+
+
 def test_a_parse_phase_failure_ends_the_run_as_failed_and_is_raised(env, monkeypatch):
     settings, db, _root = env
 

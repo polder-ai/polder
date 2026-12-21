@@ -167,6 +167,10 @@ def test_mark_unsupported_deletes_the_archived_generations(db):
     fid = _insert_processed(db)
     db.archive_generation(fid, keep=3)
     db.update_after_parse(fid, "text v2", 1, 100, 1000.0, "hash-2")
+    # New text is a generation once classified (issue #400 resets the version on a parse).
+    db.update_after_classify(
+        fid, ClassificationResult(domain="finance", confidence=0.9, input_hash="ih-2"), 1
+    )
     db.archive_generation(fid, keep=3)
     other = _insert_processed(db, abspath=f"{_ROOT}other.docx")
     db.archive_generation(other, keep=3)

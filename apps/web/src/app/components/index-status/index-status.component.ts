@@ -16,6 +16,9 @@
  * not appear to start, and stops. `undefined` (the default) does not wait for a run. A new value
  * starts a new wait.
  *
+ * Below the state it counts the files that could not be processed and, while nothing runs, the
+ * files that wait for the classifier (`filesUnclassified`, issue #401).
+ *
  * Accessibility: the sentence about the state sits in a polite live region; the moving counter
  * and the progress bar stay outside it, so a screen reader does not read them out every 2 s.
  * Every text from the server (a failure's reason, a folder path) is shown with interpolation,
@@ -92,6 +95,11 @@ function sentenceOf(key: string, params: Record<string, string | number>): Sente
           @if (st.failed > 0) {
             <p class="numbers" data-testid="index-failed-files">
               {{ KEY + 'failedFiles' | transloco: { count: st.failed } }}
+            </p>
+          }
+          @if (unclassified() > 0) {
+            <p class="numbers" data-testid="index-unclassified-files">
+              {{ KEY + 'unclassifiedFiles' | transloco: { count: unclassified() } }}
             </p>
           }
           <p class="muted" data-testid="index-no-ocr">{{ KEY + 'noOcr' | transloco }}</p>
@@ -185,6 +193,13 @@ export class IndexStatusComponent {
   protected readonly status = computed<IndexStatus | null>(() => this.response()?.status ?? null);
   protected readonly roots = computed<IndexRoot[]>(() => this.status()?.roots ?? []);
   protected readonly running = computed(() => this.status()?.lastRun?.state === 'running');
+  /**
+   * Files that wait for the classifier (issue #401), shown when no run is going: during a run the
+   * files parsed but not yet classified would count too.
+   */
+  protected readonly unclassified = computed(() =>
+    this.running() ? 0 : (this.status()?.filesUnclassified ?? 0),
+  );
 
   /** Still waiting for the run the caller asked for: the latest run has not changed yet. */
   private readonly awaiting = computed(() => {

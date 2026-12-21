@@ -591,6 +591,13 @@ components:
             again. Absent from an agent that has no such files.
           type: integer
           minimum: 0
+        files_unclassified:
+          description: >-
+            Files with text that wait for the classifier: it could not be reached or failed on
+            them, or a run ended between their parse and their classification. The next run
+            classifies them. Absent from an agent that does not classify.
+          type: integer
+          minimum: 0
     StatusResponse:
       type: object
       required: [index]
