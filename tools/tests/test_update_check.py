@@ -93,6 +93,14 @@ def test_previous_release_folder_passes(folder, caplog) -> None:
     assert "threads.db keeps the thread" in notes
 
 
+def test_only_a_backfill_line_counts_as_a_keyword_index_backfill() -> None:
+    saved = "[finance] Saved shard (3 vectors); keyword index written (3 chunks)"
+    backfill = "[finance] Old shard: keyword index written (3 chunks)"
+    assert not uc._has_backfill_line(saved)
+    assert uc._has_backfill_line(backfill)
+    assert uc._has_backfill_line(f"{saved}\n{backfill}\n")
+
+
 def test_a_migration_that_empties_the_agent_database_fails(folder, monkeypatch) -> None:
     from polder_agent_filesystem.storage.database import Database
 

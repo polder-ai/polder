@@ -53,13 +53,19 @@ is sent anywhere.
 
 1. **Download.** Open the [Polder releases page](https://github.com/polder-ai/polder/releases) in
    your browser. Pick the newest release. Under **Assets**, download two files for your system:
-   the ZIP, and the `.sha256` file next to it. The names look like this, where `<release>` is the
-   version, for example `0.1.0-rc.1`:
+   the ZIP, and the `.sha256` file next to it. The **Assets** list is at the very bottom of the
+   release, below the notes, and can take a moment to load. The ZIP names also appear earlier in
+   the notes text: download from the **Assets** list. The names look like this, where `<release>`
+   is the version, for example `0.1.0-rc.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
     | Windows | `polder-<release>-windows-x86_64.zip` | `polder-<release>-windows-x86_64.zip.sha256` |
     | macOS | `polder-<release>-macos-arm64.zip` | `polder-<release>-macos-arm64.zip.sha256` |
+
+    On macOS with Safari, turn off **Open "safe" files after downloading** before you download.
+    Open Safari's **Settings**, then **General**. Otherwise Safari can unzip the download and
+    delete the ZIP before you check it, and the check in the next step then fails.
 
 2. **Check the download.** **Needs a pasted line.** The checksum shows that the file arrived
    whole and was not changed on the way. It does not show who built it: the beta is unsigned, and
@@ -92,10 +98,6 @@ is sent anywhere.
 
         The line ends with `OK` when the file is whole. Any other result means the download is
         broken: delete both files, download them again, and do not open the ZIP.
-
-        Safari can unzip the download and delete the ZIP before you check it, so the check then
-        fails. Turn off **Open "safe" files after downloading** in Safari's **Settings**, under
-        **General**, and download the files again.
 
     If the numbers differ, delete the download and fetch it again. Do not open it. The install
     guide also describes a [second check](install.md#download-and-verify) for people who use
@@ -199,6 +201,11 @@ is sent anywhere.
 
     Do not move `Polder.app` out of the install folder on its own. To keep Polder in
     `Applications`, move the whole install folder, with Polder stopped.
+
+The window may print lines such as "stop Polder with `./Polder.command stop`" or "Index your
+documents with `./Polder.command index`" (`.\Polder.cmd` on Windows). They are for people who use
+a terminal. You can ignore them: the icon's menu does the same (**Stop**, **Index the
+documents**).
 
 Polder keeps running when you close the window or the browser tab. To open it again, start it the
 same way: it opens the browser and does not start a second copy.

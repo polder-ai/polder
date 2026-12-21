@@ -337,7 +337,15 @@ class IndexManager:
                 tmp.unlink(missing_ok=True)
         self._set_keyword_index(keyword_index)
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
-        logger.info("[%s] Saved shard (%d vectors)", self.domain, self._index.ntotal)
+        if keyword_index is not None:
+            logger.info(
+                "[%s] Saved shard (%d vectors); keyword index written (%d chunks)",
+                self.domain,
+                self._index.ntotal,
+                keyword_index.rows,
+            )
+        else:
+            logger.info("[%s] Saved shard (%d vectors)", self.domain, self._index.ntotal)
 
     def _build_keyword_index_for_save(self) -> KeywordIndex | None:
         """The keyword index ``save()`` writes, or None: hybrid off, no FTS5, or it failed."""
