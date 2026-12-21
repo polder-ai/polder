@@ -388,6 +388,8 @@ export class CalculationStreamService {
     if (req.threadId) {
       await this.threads.getOwned(userId, req.threadId);
       threadId = req.threadId;
+      // A retry of a failed question replaces that turn instead of storing it twice (#458).
+      await this.threads.dropFailedTurn(threadId, req.question);
     } else {
       threadId = (await this.threads.create(userId, this.threads.deriveTitle(req.question))).id;
     }

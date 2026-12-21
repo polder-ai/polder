@@ -518,6 +518,50 @@ describe('ChatStreamService threads integration', () => {
       ]);
     });
 
+    it('a retry of the failed question replaces the failed turn instead of storing it twice (#458)', async () => {
+      const threads = buildThreadsSvc(ds);
+      const thread = await threads.create('user-a');
+      await threads.persistMessage({
+        threadId: thread.id,
+        role: 'user',
+        content: 'Which secret question?',
+      });
+      await new Promise((r) => setTimeout(r, 3));
+      await threads.persistMessage({
+        threadId: thread.id,
+        role: 'error',
+        content: 'fusion_unavailable',
+      });
+      await new Promise((r) => setTimeout(r, 3));
+
+      const fanOut$ = new Subject<FanOutEvent>();
+      const gateway = {
+        fanOutObservable: jest.fn().mockReturnValue(fanOut$.asObservable()),
+      } as unknown as GatewayService;
+      const fusion = { synthesizeStream: jest.fn() } as unknown as FusionService;
+      const svc = new ChatStreamService(
+        gateway,
+        fusion,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+      );
+      const finished = new Promise<void>((resolve, reject) =>
+        svc
+          .stream({ question: 'Which secret question?', threadId: thread.id }, 'req-r', {
+            userId: 'user-a',
+          })
+          .subscribe({ complete: resolve, error: reject }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      fanOut$.complete();
+      await finished;
+
+      const detail = await threads.detail('user-a', thread.id);
+      expect(detail.messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+      expect(detail.thread.messageCount).toBe(2);
+    });
+
     it('a stop before the first token stores nothing but the question', async () => {
       const h = harness();
       await h.retrieve();

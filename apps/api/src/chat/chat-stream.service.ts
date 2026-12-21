@@ -51,7 +51,9 @@
  * right after the error finds it. The web app shows the failure block on a
  * reload only for that row; a question without an answer and without that row
  * (stopped before the first token, still answering elsewhere, a slow store)
- * shows none. Thread summaries leave these rows out.
+ * shows none. Thread summaries leave these rows out. Asking the same question again in that
+ * thread replaces the failed turn (the question and the `error` row) instead of storing the
+ * question twice (#458); the calculation stream and POST /api/ask do the same.
  *
  * A fusion failure AFTER tokens arrived (timeout, stalled model, fusion-side
  * exception) is not fatal: the partial answer is persisted with
@@ -264,6 +266,8 @@ export class ChatStreamService {
         if (req.threadId) {
           const thread = await this.threads.getOwned(userId, req.threadId);
           resolvedThreadId = req.threadId;
+          // A retry of a failed question replaces that turn instead of storing it twice (#458).
+          await this.threads.dropFailedTurn(resolvedThreadId, req.question);
           threadSummary = await this.threads.buildThreadSummary(resolvedThreadId, req.question);
           if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
             earlierTurns = await this.threads.followupTurns(resolvedThreadId, REWRITE_MAX_TURNS);

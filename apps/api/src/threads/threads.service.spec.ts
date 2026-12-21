@@ -302,6 +302,86 @@ describe('ThreadsService', () => {
     expect(summary).not.toContain('fusion_unavailable');
   });
 
+  describe('dropFailedTurn (#458)', () => {
+    const tick = () => new Promise((r) => setTimeout(r, 2));
+
+    async function failedThread(svc: ThreadsService, question = 'What is the notice period?') {
+      const t = await svc.create('user-a');
+      await svc.persistMessage({ threadId: t.id, role: 'user', content: 'first question' });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'first answer' });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'user', content: question });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'error', content: 'fusion_unavailable' });
+      await tick();
+      return t;
+    }
+
+    it('removes the failed question and its error row, so a retry stores the question once', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await failedThread(svc);
+
+      expect(await svc.dropFailedTurn(t.id, 'What is the notice period?')).toBe(true);
+      await svc.persistMessage({
+        threadId: t.id,
+        role: 'user',
+        content: 'What is the notice period?',
+      });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'Six months.' });
+
+      const { thread, messages } = await svc.detail('user-a', t.id);
+      expect(messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'first question'],
+        ['assistant', 'first answer'],
+        ['user', 'What is the notice period?'],
+        ['assistant', 'Six months.'],
+      ]);
+      expect(thread.messageCount).toBe(4);
+    });
+
+    it('keeps the counter right when the retry fails again', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await failedThread(svc);
+      await svc.dropFailedTurn(t.id, 'What is the notice period?');
+      await svc.persistMessage({
+        threadId: t.id,
+        role: 'user',
+        content: 'What is the notice period?',
+      });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'error', content: 'stream_failed' });
+      const { thread, messages } = await svc.detail('user-a', t.id);
+      expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'error']);
+      expect(messages.at(-1)?.content).toBe('stream_failed');
+      expect(thread.messageCount).toBe(4);
+    });
+
+    it('leaves the thread alone for another question', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await failedThread(svc);
+      expect(await svc.dropFailedTurn(t.id, 'Something else entirely?')).toBe(false);
+      expect((await svc.detail('user-a', t.id)).messages).toHaveLength(4);
+    });
+
+    it('leaves the thread alone when it does not end in a recorded failure', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a');
+      await svc.persistMessage({ threadId: t.id, role: 'user', content: 'Same question here?' });
+      await tick();
+      await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'An answer.' });
+      expect(await svc.dropFailedTurn(t.id, 'Same question here?')).toBe(false);
+      expect((await svc.detail('user-a', t.id)).messages).toHaveLength(2);
+    });
+
+    it('does nothing in an empty thread', async () => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a');
+      expect(await svc.dropFailedTurn(t.id, 'Any question?')).toBe(false);
+    });
+  });
+
   describe('purgeProjectSnippets', () => {
     const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const OTHER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

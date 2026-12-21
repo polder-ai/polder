@@ -6,6 +6,8 @@
 
 import type { Snippet } from '@polder-ai/shared-types';
 
+import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+
 import { AskService } from './ask.service';
 import { GatewayService } from '../gateway/gateway.service';
 import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
@@ -31,6 +33,7 @@ const noopThreads = {
   create: jest.fn(),
   persistMessage: jest.fn().mockResolvedValue({ id: 'm-1' }),
   deriveTitle: jest.fn().mockReturnValue('t'),
+  dropFailedTurn: jest.fn().mockResolvedValue(false),
 } as unknown as ThreadsService;
 
 function snippet(id: string): Snippet {
@@ -462,5 +465,108 @@ describe('AskService follow-up rewriting (#433)', () => {
     expect(followupTurns).not.toHaveBeenCalled();
     expect(rewrite.searchQuery).not.toHaveBeenCalled();
     expect((gateway.fanOut as jest.Mock).mock.calls[0][0]).toBe(QUESTION);
+  });
+});
+
+describe('AskService failed answers (#458)', () => {
+  function setup(opts: { fanOut?: jest.Mock; synthesize?: jest.Mock } = {}) {
+    const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+    const dropFailedTurn = jest.fn().mockResolvedValue(true);
+    const threads = {
+      ...noopThreads,
+      getOwned: jest.fn().mockResolvedValue({ id: 't-1' }),
+      create: jest.fn().mockResolvedValue({ id: 't-new' }),
+      persistMessage,
+      dropFailedTurn,
+    } as unknown as ThreadsService;
+    const gateway = {
+      fanOut:
+        opts.fanOut ??
+        jest.fn().mockResolvedValue({ snippets: [snippet('conf-1')], latencies: {}, errors: {} }),
+    } as unknown as GatewayService;
+    const fusion = {
+      synthesize: opts.synthesize ?? jest.fn(),
+    } as unknown as FusionService;
+    const svc = new AskService(gateway, fusion, passthroughRerank, threads);
+    return { svc, persistMessage, dropFailedTurn };
+  }
+
+  it.each([
+    [new FusionUnavailableError('down'), 'fusion_unavailable'],
+    [new FusionFailedError('too long', 'context_overflow'), 'fusion_context_overflow'],
+    [new FusionFailedError('model failed', 'inference_failed'), 'fusion_error'],
+    [new Error('boom'), 'stream_failed'],
+  ])('stores %s as an error row with the stream code and rethrows', async (err, code) => {
+    const { svc, persistMessage } = setup({ synthesize: jest.fn().mockRejectedValue(err) });
+    await expect(svc.ask({ question: 'q', threadId: 't-1' }, 'r', { userId: 'u-1' })).rejects.toBe(
+      err,
+    );
+    expect(persistMessage).toHaveBeenNthCalledWith(1, {
+      threadId: 't-1',
+      role: 'user',
+      content: 'q',
+    });
+    expect(persistMessage).toHaveBeenLastCalledWith({
+      threadId: 't-1',
+      role: 'error',
+      content: code,
+    });
+    expect(persistMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('records a failed fan-out in the thread it created', async () => {
+    const { svc, persistMessage } = setup({
+      fanOut: jest.fn().mockRejectedValue(new Error('gateway down')),
+    });
+    await expect(svc.ask({ question: 'q' }, 'r', { userId: 'u-1' })).rejects.toThrow(
+      'gateway down',
+    );
+    expect(persistMessage).toHaveBeenLastCalledWith({
+      threadId: 't-new',
+      role: 'error',
+      content: 'stream_failed',
+    });
+  });
+
+  it('still throws the original error when the failure cannot be stored', async () => {
+    const err = new FusionUnavailableError('down');
+    const { svc, persistMessage } = setup({ synthesize: jest.fn().mockRejectedValue(err) });
+    persistMessage.mockResolvedValueOnce({ id: 'm-user' }).mockRejectedValueOnce(new Error('db'));
+    await expect(svc.ask({ question: 'q', threadId: 't-1' }, 'r', { userId: 'u-1' })).rejects.toBe(
+      err,
+    );
+  });
+
+  it('stores nothing without a user (no thread)', async () => {
+    const { svc, persistMessage } = setup({
+      synthesize: jest.fn().mockRejectedValue(new Error('boom')),
+    });
+    await expect(svc.ask({ question: 'q' }, 'r')).rejects.toThrow('boom');
+    expect(persistMessage).not.toHaveBeenCalled();
+  });
+
+  it('does not store a failure for a thread the user does not own', async () => {
+    const { svc, persistMessage } = setup();
+    const getOwned = (svc as unknown as { threads: { getOwned: jest.Mock } }).threads.getOwned;
+    getOwned.mockRejectedValue(new Error('not found'));
+    await expect(
+      svc.ask({ question: 'q', threadId: 't-9' }, 'r', { userId: 'u-1' }),
+    ).rejects.toThrow();
+    expect(persistMessage).not.toHaveBeenCalled();
+  });
+
+  it('replaces the failed turn of the same question before storing the retry', async () => {
+    const { svc, persistMessage, dropFailedTurn } = setup({
+      fanOut: jest.fn().mockResolvedValue({ snippets: [], latencies: {}, errors: {} }),
+    });
+    const order: string[] = [];
+    dropFailedTurn.mockImplementation(async () => void order.push('drop'));
+    persistMessage.mockImplementation(async (m: { role: string }) => {
+      order.push(m.role);
+      return { id: 'm' };
+    });
+    await svc.ask({ question: 'q', threadId: 't-1' }, 'r', { userId: 'u-1' });
+    expect(dropFailedTurn).toHaveBeenCalledWith('t-1', 'q');
+    expect(order).toEqual(['drop', 'user', 'assistant']);
   });
 });

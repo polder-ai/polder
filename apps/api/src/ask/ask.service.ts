@@ -26,14 +26,25 @@
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
+ *   6a. an error that ends the answer (fusion unavailable or failed, anything else) is
+ *      recorded in the thread as a role `error` row with the stream route's code, as the
+ *      chat stream does (#389, #458), and then still thrown; asking the same question again
+ *      in that thread replaces the failed turn (ThreadsService.dropFailedTurn) instead of
+ *      storing the question twice
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source
  *
  * A `no_results` or `identity` answer is the gateway's own and is never uncited.
  */
 
-import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type {
+  AnswerCode,
+  AskRequest,
+  AskResponse,
+  Snippet,
+  StreamErrorCode,
+} from '@polder-ai/shared-types';
 
 import {
   answerText,
@@ -49,7 +60,9 @@ import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
+import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
+import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
@@ -70,8 +83,19 @@ export interface AskInvocationContext {
   userId?: string;
 }
 
+/** The failure code stored for an error that ended the answer, as the stream route names it. */
+function failureCode(err: unknown): StreamErrorCode {
+  if (err instanceof FusionUnavailableError) return 'fusion_unavailable';
+  if (err instanceof FusionFailedError) {
+    return err.code === 'context_overflow' ? 'fusion_context_overflow' : 'fusion_error';
+  }
+  return 'stream_failed';
+}
+
 @Injectable()
 export class AskService {
+  private readonly logger = new Logger(AskService.name);
+
   constructor(
     private readonly gateway: GatewayService,
     private readonly fusion: FusionService,
@@ -102,6 +126,8 @@ export class AskService {
       if (req.threadId) {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
+        // A retry of a failed question replaces that turn instead of storing it twice (#458).
+        await this.threads.dropFailedTurn(threadId, req.question);
         threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
         if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
           earlierTurns = await this.threads.followupTurns(threadId, REWRITE_MAX_TURNS);
@@ -120,6 +146,25 @@ export class AskService {
       });
     }
 
+    try {
+      return await this.respond(req, requestId, ctx, start, threadId, threadSummary, earlierTurns);
+    } catch (err) {
+      // A failed answer is recorded like the stream route does (#458); the error still ends the request.
+      if (threadId) await this.recordFailure(threadId, err);
+      throw err;
+    }
+  }
+
+  /** Steps 2a to 7 of the file comment, once the question is stored. */
+  private async respond(
+    req: AskRequest,
+    requestId: string,
+    ctx: AskInvocationContext,
+    start: number,
+    threadId: string | undefined,
+    threadSummary: string | undefined,
+    earlierTurns: { question: string; answer: string }[],
+  ): Promise<AskResponse> {
     if (isAssistantIdentityQuestion(req.question)) {
       const identity = answerText(IDENTITY_ANSWER_CODE, readSetting(this.language), {
         name: readSetting(this.assistant).name,
@@ -242,6 +287,19 @@ export class AskService {
       Date.now() - start,
     );
     return uncited ? { ...res, uncited: true } : res;
+  }
+
+  /** Records in the thread that the answer failed (#389, #458): a role `error` row; never throws. */
+  private async recordFailure(threadId: string, err: unknown): Promise<void> {
+    try {
+      await this.threads.persistMessage({
+        threadId,
+        role: 'error',
+        content: failureCode(err),
+      });
+    } catch (recordErr) {
+      this.logger.warn(`failed to record the failed answer: ${errorSummary(recordErr)}`);
+    }
   }
 
   private assemble(
