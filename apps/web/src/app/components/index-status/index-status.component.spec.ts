@@ -167,6 +167,21 @@ describe('IndexStatusComponent', () => {
     expect(paths).toEqual(['/srv/example/docs', '/srv/example/archive']);
   });
 
+  it('hands every answer, and a failed request as null, to the page around it (#402)', async () => {
+    const seen: (IndexStatusResponse | null)[] = [];
+    service.answer = ok({ filesToRetry: 3 });
+    fixture = TestBed.createComponent(IndexStatusComponent);
+    fixture.componentInstance.statusChange.subscribe((r) => seen.push(r));
+    fixture.componentRef.setInput('watch', true);
+    fixture.detectChanges();
+    await advance(0);
+    expect(seen).toEqual([ok({ filesToRetry: 3 })]);
+
+    service.answer = new IndexStatusError(0, i18nText('errors.network'));
+    await advance(10_000);
+    expect(seen[1]).toBeNull();
+  });
+
   it('names every phase', async () => {
     const texts: [IndexPhase, string][] = [
       ['scan', 'Indexing: looking for files'],

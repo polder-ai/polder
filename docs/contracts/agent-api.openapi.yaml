@@ -196,6 +196,16 @@ paths:
         - adminKey: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
+        - name: retry_failed
+          in: query
+          required: false
+          description: >-
+            Also parse the unchanged files whose last parse failed (an agent that has no such
+            files ignores it). Only for a run that starts; a run that already runs is not
+            changed. The answer then has `files_to_retry`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Started, or a run was already running.
@@ -575,6 +585,12 @@ components:
         uploads_folder:
           description: Where administrators' uploads go (ADR 0020); null when not writable.
           type: [string, "null"]
+        files_to_retry:
+          description: >-
+            Files whose last parse failed, which a run started with `retry_failed` parses
+            again. Absent from an agent that has no such files.
+          type: integer
+          minimum: 0
     StatusResponse:
       type: object
       required: [index]
@@ -588,6 +604,10 @@ components:
         status:
           type: string
           enum: [started, already-running]
+        files_to_retry:
+          description: "Set on a run started with `retry_failed`: how many files it parses again."
+          type: integer
+          minimum: 0
     Error:
       type: object
       required: [detail]

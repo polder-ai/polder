@@ -1237,6 +1237,11 @@ class Database:
         rows = self._query("SELECT * FROM pipeline_runs ORDER BY id DESC LIMIT 1")
         return dict(rows[0]) if rows else None
 
+    def count_failed_files(self) -> int:
+        """Files whose last parse failed: what ``--retry-failed`` parses again (issue #402)."""
+        rows = self._query("SELECT COUNT(*) AS n FROM files WHERE status = 'error'")
+        return int(rows[0]["n"]) if rows else 0
+
     def get_stats(self) -> dict:
         by_domain = self._query(
             "SELECT domain, COUNT(*) AS files FROM files "

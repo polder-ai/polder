@@ -1,7 +1,8 @@
 /**
  * IndexStatusComponent (issue #225): how far the indexing run is and which folders the shared
  * index covers, from `GET /api/index/status` (admins only). It sits on the setup wizard and on
- * Administration → Indexing, both admin pages; it has no start button.
+ * Administration → Indexing, both admin pages; it has no start button (the pages around it
+ * have: they get each answer from `statusChange`).
  *
  * Polling is a `setTimeout` chain of 2 s: the next timer starts only after the previous answer
  * is in, so requests never overlap. It pauses while the tab is hidden (and fetches again when
@@ -29,6 +30,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -166,6 +168,12 @@ export class IndexStatusComponent {
   /** Keep checking, every 10 s, while nothing runs (a page that is only about indexing). */
   readonly watch = input(false);
 
+  /**
+   * Each answer of the status route, as it comes in: null after a failed request. For a page
+   * that acts on it (Administration → Indexing offers "Retry failed files").
+   */
+  readonly statusChange = output<IndexStatusResponse | null>();
+
   protected readonly KEY = KEY;
 
   /** The latest answer; null before the first one and after a failed request. */
@@ -288,6 +296,7 @@ export class IndexStatusComponent {
       this.forbidden.set(false);
       this.failed.set(false);
       this.response.set(response);
+      this.statusChange.emit(response);
       this.wasRunning = response.status?.lastRun?.state === 'running';
       if (this.awaiting() && Date.now() - this.waitStartedAt >= START_WAIT_MS) {
         this.gaveUp.set(true);
@@ -295,6 +304,7 @@ export class IndexStatusComponent {
     } catch (err) {
       if (this.destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
       this.response.set(null);
+      this.statusChange.emit(null);
       if (err instanceof IndexStatusError && err.forbidden) {
         this.forbidden.set(true);
       } else {

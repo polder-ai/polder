@@ -27,7 +27,11 @@ from polder_agent_filesystem.pipeline.progress import (
     record_rebuild_exit,
 )
 from polder_agent_filesystem.storage.database import INTERRUPTED_REASON, Database
-from polder_agent_filesystem.storage.models import ClassificationResult, PipelineRunResult
+from polder_agent_filesystem.storage.models import (
+    ClassificationResult,
+    PipelineRunResult,
+    ScannedFile,
+)
 
 PIPELINE_PID = 4242
 REBUILD_PID = 4343
@@ -82,7 +86,24 @@ def test_no_runs_yet_gives_the_roots_and_no_run(db, settings, tmp_path):
             {"key": "root-3", "path": str(tmp_path / "unnamed")},
         ],
         "run": None,
+        "files_to_retry": 0,
     }
+
+
+def test_the_block_counts_the_files_a_retry_would_parse_again(db, settings):
+    """``files_to_retry``: the files whose last parse failed (issue #402)."""
+    scanned = ScannedFile(
+        root_key="docs",
+        abspath="/srv/share/broken.docx",
+        relpath="broken.docx",
+        extension="docx",
+        size_bytes=321,
+        mtime=2000.0,
+    )
+    fid = db.insert_file(scanned, "hash-1")
+    db.mark_error(fid, "parse failed", 6, 321, 2000.0, "hash-1")
+
+    assert index_status(db, settings, NOBODY)["files_to_retry"] == 1
 
 
 def test_a_running_run_with_a_live_process_reports_its_phase_and_counters(db, settings):

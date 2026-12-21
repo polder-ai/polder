@@ -18,6 +18,7 @@ import {
   SETUP_ERROR_CODES,
   type SetupErrorCode,
   type SetupFinishResponse,
+  type SetupIndexRequest,
   type SetupIndexResponse,
   type SetupJob,
   type SetupJobRef,
@@ -149,10 +150,16 @@ export class SetupApiService {
     return this.json<SetupFinishResponse>('POST', '/finish', undefined, signal);
   }
 
-  async index(signal?: AbortSignal): Promise<SetupIndexAnswer> {
-    const res = await this.send('POST', '/index', undefined, signal);
-    const body = (await res.json()) as SetupIndexResponse;
-    return { ...body, status: res.status };
+  /**
+   * Starts indexing. With `retryFailed` the run also parses the files that failed before
+   * (issue #402); the answer's `filesToRetry` says how many, when known. A plain run sends no
+   * body, as before.
+   */
+  async index(signal?: AbortSignal, options: SetupIndexRequest = {}): Promise<SetupIndexAnswer> {
+    const body = options.retryFailed === true ? { retryFailed: true } : undefined;
+    const res = await this.send('POST', '/index', body, signal);
+    const answer = (await res.json()) as SetupIndexResponse;
+    return { ...answer, status: res.status };
   }
 
   private async json<T>(

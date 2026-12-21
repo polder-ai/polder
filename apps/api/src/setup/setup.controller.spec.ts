@@ -1287,6 +1287,94 @@ describe('setup HTTP API', () => {
       expect(authorized(channel).map((r) => r.path)).toEqual(['/index']);
     });
 
+    it('sends run-all no body for a plain run, also with an empty JSON body', async () => {
+      channel.routes.set('POST /index', () => ({ status: 202, body: { results: [] } }));
+      await start();
+      await asAdmin(request(server()).post('/api/setup/index'));
+      await asAdmin(request(server()).post('/api/setup/index').send({}));
+      await asAdmin(request(server()).post('/api/setup/index').send({ retryFailed: false }));
+      expect(authorized(channel).map((r) => r.body)).toEqual([undefined, undefined, undefined]);
+    });
+
+    it('asks run-all to retry the failed files and passes on how many (issue #402)', async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 202,
+        body: {
+          retry_failed: true,
+          results: [
+            { service: 'filesystem-agent', status: 'started', via: 'agent', files_to_retry: 3 },
+            { service: 'notes-agent', status: 'started', via: 'agent', files_to_retry: 2 },
+            { service: 'other', status: 'started', via: 'pipeline' },
+          ],
+        },
+      }));
+      await start();
+      const res = await asAdmin(
+        request(server()).post('/api/setup/index').send({ retryFailed: true }),
+      );
+      expect(res.status).toBe(202);
+      expect(res.body).toEqual({ index: 'started', filesToRetry: 5 });
+      expect(authorized(channel).map((r) => r.body)).toEqual([{ retry_failed: true }]);
+    });
+
+    it('leaves the count out when run-all does not give one (a pipeline run)', async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 200,
+        body: {
+          retry_failed: true,
+          results: [{ service: 'filesystem-agent', status: 'already-running' }],
+        },
+      }));
+      await start();
+      const res = await asAdmin(
+        request(server()).post('/api/setup/index').send({ retryFailed: true }),
+      );
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ index: 'already-running' });
+    });
+
+    it('does not claim a retry when an older run-all ignored the request', async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 202,
+        body: { results: [{ service: 'a', status: 'started', files_to_retry: 9 }] },
+      }));
+      await start();
+      const res = await asAdmin(
+        request(server()).post('/api/setup/index').send({ retryFailed: true }),
+      );
+      expect(res.body).toEqual({ index: 'started' });
+    });
+
+    it("refuses a retry no agent can do with run-all's text", async () => {
+      channel.routes.set('POST /index', () => ({
+        status: 409,
+        body: { error: 'no agent could start indexing: x: it cannot retry failed files' },
+      }));
+      await start();
+      const res = await asAdmin(
+        request(server()).post('/api/setup/index').send({ retryFailed: true }),
+      );
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({
+        code: 'not_ready',
+        message: 'no agent could start indexing: x: it cannot retry failed files',
+      });
+    });
+
+    it.each([
+      [{ retryFailed: 'yes' }, 'retryFailed'],
+      [{ retryFailed: 1 }, 'retryFailed'],
+      [{ retry: true }, 'retry'],
+      [[true], 'body'],
+    ])('refuses a body that is not {retryFailed: boolean}: %j', async (body, field) => {
+      await start();
+      const res = await asAdmin(request(server()).post('/api/setup/index').send(body));
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid');
+      expect(Object.keys(res.body.fieldErrors ?? {})).toContain(field);
+      expect(authorized(channel)).toHaveLength(0);
+    });
+
     it("maps run-all's 409 to `not_ready` with its text, not `busy`", async () => {
       channel.routes.set('POST /index', () => ({
         status: 409,

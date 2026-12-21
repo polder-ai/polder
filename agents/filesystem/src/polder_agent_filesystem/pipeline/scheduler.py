@@ -156,8 +156,13 @@ class PipelineScheduler:
         self.spawn(self.run_pipeline_job())
         return "started"
 
-    async def run_pipeline_job(self) -> None:
-        """Run the pipeline off-thread, then rebuild dirty shards in a subprocess."""
+    async def run_pipeline_job(self, retry_failed: bool = False) -> None:
+        """Run the pipeline off-thread, then rebuild dirty shards in a subprocess.
+
+        ``retry_failed``: also parse the unchanged files whose last parse failed again (issue
+        #402; ``polder-filesystem-pipeline --retry-failed``). A scheduled or follow-up run does
+        not.
+        """
         if self._stop.is_set():
             logger.debug("The agent is stopping; no pipeline run starts")
             return
@@ -168,7 +173,9 @@ class PipelineScheduler:
         rebuild_follows = self.settings.research.auto_rebuild_index_after_pipeline
         self._idle.clear()
         try:
-            result, rebuild = await asyncio.to_thread(self._run_in_thread, rebuild_follows)
+            result, rebuild = await asyncio.to_thread(
+                self._run_in_thread, rebuild_follows, retry_failed
+            )
             logger.info("Scheduled run finished: %s (%s)", result.status, result.partition_line())
             if rebuild and self._stop.is_set():
                 # Stopped after the run's thread decided: the shutdown waits for that thread
@@ -185,14 +192,18 @@ class PipelineScheduler:
                 logger.info("Starting the follow-up pipeline run an upload asked for")
                 self.spawn(self.run_pipeline_job())
 
-    def _run_in_thread(self, rebuild_follows: bool) -> tuple[PipelineRunResult, bool]:
+    def _run_in_thread(
+        self, rebuild_follows: bool, retry_failed: bool = False
+    ) -> tuple[PipelineRunResult, bool]:
         """One pipeline run, in a worker thread; marks the scheduler idle when it returns.
 
         Also returns whether the index rebuild is to follow: not once the agent is stopping,
         and the run's row then says so (here, before the shutdown may close the database).
         """
         try:
-            result = self._orchestrator.run(rebuild_follows=rebuild_follows, stop=self._stop)
+            result = self._orchestrator.run(
+                rebuild_follows=rebuild_follows, retry_failed=retry_failed, stop=self._stop
+            )
             rebuild = result.status == "done" and rebuild_follows
             if rebuild and self._stop.is_set():
                 self._skip_rebuild(result.run_id)

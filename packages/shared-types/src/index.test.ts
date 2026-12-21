@@ -66,6 +66,8 @@ import {
   type IncognitoAskRequest,
   type IncognitoSessionResponse,
   type IndexStatus,
+  type SetupIndexRequest,
+  type SetupIndexResponse,
   type DocumentTool,
   type DocumentToolResult,
   type RetrievalSource,
@@ -795,6 +797,18 @@ describe('upload targets and incognito sessions (ADR 0020)', () => {
       lastRun: null,
       uploadsFolder: '/srv/docs/Polder uploads',
     };
+    // Additive (issue #402): the files a retry of the failed ones parses again.
+    const retryable: IndexStatus = { ...full, filesToRetry: 4 };
+    expect(retryable.filesToRetry).toBe(4);
+    expect(full.filesToRetry).toBeUndefined();
+    const retryRequest: SetupIndexRequest = { retryFailed: true };
+    const retryAnswer: SetupIndexResponse = { index: 'started', filesToRetry: 4 };
+    const plainAnswer: SetupIndexResponse = { index: 'already-running' };
+    expect([retryRequest.retryFailed, retryAnswer.filesToRetry, plainAnswer.filesToRetry]).toEqual([
+      true,
+      4,
+      undefined,
+    ]);
     const polled: GetUploadResponse = {
       upload: { ...upload, status: 'indexing' },
       index: { phase: full.phase, filesDone: full.filesDone, filesTotal: full.filesTotal },

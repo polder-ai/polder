@@ -49,6 +49,15 @@ def test_insert_and_index(db):
     assert index[_DOC]["parser_version"] is None
 
 
+def test_count_failed_files_counts_only_files_whose_parse_failed(db):
+    """What ``--retry-failed`` parses again (issue #402): status ``error``, nothing else."""
+    assert db.count_failed_files() == 0
+    failed = _insert_processed(db, abspath="/srv/share/a.docx")
+    _insert_processed(db, abspath="/srv/share/b.docx")
+    _mark_error(db, failed)
+    assert db.count_failed_files() == 1
+
+
 def test_parse_nulls_embed_sentinel(db):
     fid = _insert_processed(db)
     db.mark_embedded(fid, 1, compute_text_hash("text v1"))

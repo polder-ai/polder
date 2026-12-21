@@ -7,12 +7,14 @@
  *   index: { roots: [{ key, path }],
  *            run: null | { id, state, phase, files_done, files_total, files_failed,
  *                          started_at, ended_at, error },
- *            uploads_folder?: string | null }
+ *            uploads_folder?: string | null,
+ *            files_to_retry?: number }
  *
  * Mapping: `phase`, `filesDone` and `filesTotal` are the run's values while it is `running`,
  * else null; `failed` is the run's `files_failed` (0 without a run); `lastRun` the run with a
  * string id; `uploadsFolder` the agent's `uploads_folder` (ADR 0020), cleaned like a root path,
- * and left out when an older agent does not send it. Every other key of `/v1/status`
+ * and left out when an older agent does not send it; `filesToRetry` the agent's `files_to_retry`
+ * (issue #402), left out in the same way. Every other key of `/v1/status`
  * (`last_run`, `stats`, ...) and of the block is dropped. The run's `error` is a plain text:
  * control and bidi characters become spaces, and it is cut to ERROR_MAX_CHARS characters.
  *
@@ -166,13 +168,19 @@ function parseUploadsFolder(index: Record<string, unknown>): Pick<IndexStatus, '
   return { uploadsFolder: cleanRootText(nonEmptyString(folder, 'index.uploads_folder')) };
 }
 
+/** `filesToRetry` of IndexStatus: absent from an agent that does not count the failed files. */
+function parseFilesToRetry(index: Record<string, unknown>): Pick<IndexStatus, 'filesToRetry'> {
+  if (!('files_to_retry' in index)) return {};
+  return { filesToRetry: count(index['files_to_retry'], 'index.files_to_retry') };
+}
+
 /** The agent's `GET /v1/status` body as IndexStatus; MalformedStatusError on any other shape. */
 export function parseIndexStatus(body: unknown): IndexStatus {
   if (!isRecord(body)) throw new MalformedStatusError('the body');
   const index = body['index'];
   if (!isRecord(index)) throw new MalformedStatusError('index');
   const roots = parseRoots(index['roots']);
-  const uploads = parseUploadsFolder(index);
+  const uploads = { ...parseUploadsFolder(index), ...parseFilesToRetry(index) };
   const run = index['run'];
   if (run === null) {
     return {

@@ -114,6 +114,22 @@ describe('SetupApiService', () => {
     expect(await service().index()).toEqual({ index, status });
   });
 
+  it('sends no body for a plain index, and {retryFailed: true} to retry the failed files', async () => {
+    answer(202, { index: 'started', filesToRetry: 4 });
+    const api = service();
+
+    await api.index();
+    await api.index(undefined, { retryFailed: false });
+    const retried = await api.index(undefined, { retryFailed: true });
+
+    expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
+      ['POST', '/api/setup/index', undefined],
+      ['POST', '/api/setup/index', undefined],
+      ['POST', '/api/setup/index', { retryFailed: true }],
+    ]);
+    expect(retried).toEqual({ index: 'started', filesToRetry: 4, status: 202 });
+  });
+
   it('reads a 404 without a setup code as sign-in mode', async () => {
     answer(404, { statusCode: 404, message: 'Not Found' });
 

@@ -307,7 +307,14 @@
   },
   "indexing": {
     "title": "Indexing",
-    "intro": "How far indexing is, and which folders the shared index covers. This page follows the run that is going on."
+    "intro": "How far indexing is, and which folders the shared index covers. This page follows the run that is going on.",
+    "retryHint": "Some files could not be read the last time. They are skipped until they change. After you set up OCR or LibreOffice, or raised a limit, read them again.",
+    "retryButton": "Retry failed files ({{ count }})",
+    "retryRunning": "Indexing is running. You can retry the failed files when it is done.",
+    "retryStarted": "Indexing started: the failed files are read again.",
+    "retryStartedCount": "Indexing started: {{ count }} failed files are read again.",
+    "retryAlreadyRunning": "Indexing is already running. Retry the failed files when it is done.",
+    "retryNeedsCommand": "Retrying from this page needs the single-user setup. Run “polder index --retry-failed” instead."
   },
   "indexStatus": {
     "adminsOnly": "Only administrators can see the indexing status.",

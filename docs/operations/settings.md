@@ -180,7 +180,7 @@ the built-in readers always read them.
 
 A change applies to files read from now on. Files that earlier index runs stored, or could not
 read, are not read again until they change (or, for failed files, until you index with
-`--retry-failed`); see the
+`--retry-failed`, or **Retry failed files** on **Administration > Indexing**); see the
 [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
 When LibreOffice cannot read a file, the built-in reader tries it.
 

@@ -136,6 +136,22 @@ describe('IndexStatusService', () => {
       }
     });
 
+    it('passes on the number of files to retry (issue #402), and leaves it out when absent', async () => {
+      answer(agentStatus({ roots: ROOTS, run: null, files_to_retry: 7 }));
+      expect((await service.status()).status).toHaveProperty('filesToRetry', 7);
+
+      answer(agentStatus({ roots: ROOTS, run: null, files_to_retry: 0 }));
+      expect((await service.status()).status).toHaveProperty('filesToRetry', 0);
+
+      answer(agentStatus({ roots: ROOTS, run: null }));
+      expect((await service.status()).status).not.toHaveProperty('filesToRetry');
+
+      for (const bad of [-1, 1.5, '3', null, true]) {
+        answer(agentStatus({ roots: ROOTS, run: null, files_to_retry: bad }));
+        expect(await service.status()).toStrictEqual({ agent: 'error', status: null });
+      }
+    });
+
     it('keeps null counters of a phase without them (embed)', async () => {
       answer(
         agentStatus({

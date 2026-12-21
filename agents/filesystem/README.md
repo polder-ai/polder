@@ -184,7 +184,8 @@ it changed or because a new parser version reads it, its text, its image referen
 chunks in the index go. Its last text is kept as an earlier version first, so `--rollback` brings
 it back into search. A rolled-back file is parsed again on the next run when the parser version
 changed. To parse all failed files again, for example after you raise a limit or set up OCR, run
-`polder-filesystem-pipeline --retry-failed` once.
+`polder-filesystem-pipeline --retry-failed` once. Without a terminal, use **Retry failed files** on
+**Administration > Indexing** in the web app, or run `polder index --retry-failed`.
 
 **Upgrading.** Files that failed before this version are parsed once more on the next run, and
 from then on only when they change.
@@ -447,7 +448,7 @@ The rules are in `rag/question_filter.py`: no model call, English and Dutch.
 | `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 | `GET /healthz` | Liveness and shard inventory |
 | `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
-| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
+| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, search, and calculate over the documents of one project; for the API gateway only (bearer token; see [Projects](#projects) and [Calculations](#calculations)) |
 | `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
@@ -462,7 +463,8 @@ The rules are in `rag/question_filter.py`: no model call, English and Dutch.
   "roots": [{"key": "docs", "path": "/srv/docs"}],
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
           "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
-  "uploads_folder": "/srv/docs/Polder uploads"
+  "uploads_folder": "/srv/docs/Polder uploads",
+  "files_to_retry": 3
 }
 ```
 
@@ -482,6 +484,9 @@ The rules are in `rag/question_filter.py`: no model call, English and Dutch.
   there now; `null` otherwise (see
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
   nothing.
+- `files_to_retry`: how many files failed their last parse, and so are parsed again by a run that
+  retries failed files (below). It is a count of the files in that state now, not of the last
+  run's failures.
 
 The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
 ([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),

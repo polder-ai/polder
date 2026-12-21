@@ -307,7 +307,14 @@
   },
   "indexing": {
     "title": "Indexeren",
-    "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering."
+    "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering.",
+    "retryHint": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je OCR of LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
+    "retryButton": "Mislukte bestanden opnieuw proberen ({{ count }})",
+    "retryRunning": "Het indexeren loopt. Je kunt de mislukte bestanden opnieuw proberen als het klaar is.",
+    "retryStarted": "Het indexeren is gestart: de mislukte bestanden worden opnieuw gelezen.",
+    "retryStartedCount": "Het indexeren is gestart: {{ count }} mislukte bestanden worden opnieuw gelezen.",
+    "retryAlreadyRunning": "Het indexeren loopt al. Probeer de mislukte bestanden opnieuw als het klaar is.",
+    "retryNeedsCommand": "Opnieuw proberen vanaf deze pagina werkt alleen met de enkelgebruikersinstelling. Voer in plaats daarvan “polder index --retry-failed” uit."
   },
   "indexStatus": {
     "adminsOnly": "Alleen beheerders kunnen de indexeerstatus zien.",

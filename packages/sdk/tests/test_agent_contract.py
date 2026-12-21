@@ -21,6 +21,7 @@ from polder_sdk.agent_contract import (
     ContractViolation,
     check_agent_contract,
     manifest_capabilities,
+    validate_admin_result,
     validate_ask_response,
     validate_error,
     validate_health,
@@ -199,6 +200,17 @@ def test_status_checks_the_index_block() -> None:
         validate_status_response({"last_run": None})  # the unversioned /status shape
     with pytest.raises(ContractViolation, match="roots"):
         validate_status_response({"index": {"run": None, "roots": [{"key": "docs"}]}})
+
+
+def test_the_files_to_retry_are_a_count_in_status_and_in_an_admin_result() -> None:
+    validate_status_response({"index": {"run": None, "files_to_retry": 3}})
+    validate_admin_result({"status": "started", "files_to_retry": 0})
+    validate_admin_result({"status": "started"})
+    for bad in (-1, 1.5, "3", True, None):
+        with pytest.raises(ContractViolation, match="files_to_retry"):
+            validate_status_response({"index": {"run": None, "files_to_retry": bad}})
+        with pytest.raises(ContractViolation, match="files_to_retry"):
+            validate_admin_result({"status": "started", "files_to_retry": bad})
 
 
 def test_errors_carry_detail() -> None:

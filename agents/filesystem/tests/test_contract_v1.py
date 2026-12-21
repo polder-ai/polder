@@ -150,7 +150,7 @@ def _build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_key: str = "") -
     monkeypatch.setattr("polder_agent_filesystem.rag.search.search_detailed", fake_search)
     monkeypatch.setattr("polder_agent_filesystem.rag.synthesize.InferenceClient", _StubInference)
 
-    async def job() -> None:
+    async def job(retry_failed: bool = False) -> None:
         return None
 
     scheduler = SimpleNamespace(

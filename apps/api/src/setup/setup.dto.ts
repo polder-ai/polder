@@ -27,6 +27,7 @@ import {
   SETUP_MAX_PATH_LENGTH,
   SETUP_PROFILE_ID_PATTERN,
   type SetupFolderRequest,
+  type SetupIndexRequest,
   type SetupLibreOfficeRequest,
   type SetupModelsDownloadRequest,
   type SetupModelsImportRequest,
@@ -165,6 +166,19 @@ export function parseLibreOfficeRequest(body: unknown): SetupLibreOfficeRequest 
   }
   if (Object.keys(errors).length > 0) throw SetupException.invalid(errors);
   return enabled === true ? { enabled: true, path: record['path'] as string } : { enabled: false };
+}
+
+/**
+ * Body of POST /api/setup/index (issue #402): none (a plain run), `{}`, or `{retryFailed}` with a
+ * boolean; anything else is a 400.
+ */
+export function parseIndexRequest(body: unknown): SetupIndexRequest {
+  const record = objectBody(body ?? {}, ['retryFailed']);
+  const retryFailed = record['retryFailed'];
+  if (retryFailed !== undefined && typeof retryFailed !== 'boolean') {
+    throw SetupException.invalid({ retryFailed: 'must be true or false' });
+  }
+  return retryFailed === true ? { retryFailed: true } : {};
 }
 
 export function parseJobId(value: unknown): string {

@@ -339,14 +339,19 @@ def create_app(
 
     @app.post("/api/run")
     @app.post("/v1/admin/run")
-    async def run_pipeline(request: Request) -> dict[str, str]:
+    async def run_pipeline(request: Request, retry_failed: bool = False) -> dict[str, Any]:
         _check_api_key(request)
         if scheduler is None:
             raise HTTPException(status_code=503, detail="Scheduler not initialized")
         if scheduler.is_running:
             return {"status": "already-running"}
-        scheduler.spawn(scheduler.run_pipeline_job())
-        return {"status": "started"}
+        # ``retry_failed`` (issue #402): also parse the unchanged files whose last parse failed,
+        # as ``polder-filesystem-pipeline --retry-failed`` does. The answer says how many.
+        answer: dict[str, Any] = {"status": "started"}
+        if retry_failed:
+            answer["files_to_retry"] = await asyncio.to_thread(db.count_failed_files)
+        scheduler.spawn(scheduler.run_pipeline_job(retry_failed=retry_failed))
+        return answer
 
     @app.post("/api/rebuild-index")
     @app.post("/v1/admin/rebuild-index")

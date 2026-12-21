@@ -171,6 +171,11 @@ def _optional_int(value: object, where: str, minimum: int) -> None:
         raise _fail(where, f"must be an integer >= {minimum} or null")
 
 
+def _count(value: object, where: str) -> None:
+    if not _is_int(value) or value < 0:  # type: ignore[operator]
+        raise _fail(where, "must be an integer >= 0")
+
+
 def _list(value: object, where: str) -> list[Any]:
     if not isinstance(value, list):
         raise _fail(where, f"must be an array, not {type(value).__name__}")
@@ -320,6 +325,8 @@ def validate_status_response(body: object) -> Mapping[str, Any]:
             _string(root_obj["path"], f"{where}.path")
     if "uploads_folder" in index:
         _optional_string(index["uploads_folder"], "status.index.uploads_folder")
+    if "files_to_retry" in index:
+        _count(index["files_to_retry"], "status.index.files_to_retry")
     return index
 
 
@@ -329,6 +336,8 @@ def validate_admin_result(body: object) -> None:
     _require(result, ("status",), "admin")
     if result["status"] not in _ADMIN_STATUSES:
         raise _fail("admin.status", f"must be one of {', '.join(_ADMIN_STATUSES)}")
+    if "files_to_retry" in result:
+        _count(result["files_to_retry"], "admin.files_to_retry")
 
 
 def validate_error(body: object) -> str:

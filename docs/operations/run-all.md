@@ -20,7 +20,7 @@ Polder folder:
 |---|---|
 | `uv run polder start` | checks the ports, starts `tools/run-all.py --detached`, waits until the gateway answers, and opens <http://127.0.0.1:3000/> |
 | `uv run polder status` | the supervisor, each service's state and whether its port answers, skipped services, index runs |
-| `uv run polder index` | starts indexing the documents, without a second terminal |
+| `uv run polder index [--retry-failed]` | starts indexing the documents, without a second terminal; `--retry-failed` also parses the files that failed before (after setting up OCR or LibreOffice) |
 | `uv run polder logs [--follow] [-n N]` | the end of the newest daily log, and with `--follow` the new lines as they come |
 | `uv run polder stop` | stops cleanly (see [Stopping](#stopping)) and reports which services stopped cleanly and which had to be killed |
 | `uv run polder doctor` | checks uv, Node.js, pnpm, the profile (and whether its models fit in memory), the data directory, the run file, and per service the configuration, the models and llama.cpp, and the ports, and says how to fix each problem |
@@ -395,12 +395,19 @@ fallback; `--list` names the values that came from the profile. Every type also 
   without a port, stops run-all before anything starts. With `restart: "no"` a service that
   fails shows as `stopped`, and `polder start` waits for it until `--timeout`. Setup mode waits
   for the gateway only.
-- `index: {run_path, api_key_env, pipeline}`: `polder index` starts this agent's pipeline while
+- `index: {run_path, api_key_env, pipeline, retry_query, retry_arg}`: `polder index` starts this agent's pipeline while
   the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls
   the agent's `run_path` (`POST /api/run`) with it as `X-API-Key`; otherwise, or when the agent
   refuses, it runs `uv run --no-sync <pipeline>` itself as a one-off child with the service's
   `env`, with its output in the log as `[<service>-index]`. The shipped `filesystem-agent` has
-  this block.
+  this block. `retry_query` (one `key=value`, added to `run_path`) and `retry_arg` (one option,
+  added to the `pipeline` command) are how `polder index --retry-failed` and the web app's
+  **Retry failed files** (#402) ask for the same run to also parse the files that failed before;
+  the shipped block has `retry_failed=true` and `--retry-failed`. A block without them does not
+  start for such a request, because a plain run is not what was asked for. The control channel's
+  `POST /index` takes an optional JSON body `{"retry_failed": true}` and answers
+  `"retry_failed": true` when it honored it; a run that started through the agent also reports
+  `files_to_retry` per agent.
 
 The order of the services in the file matters for a stop through the control channel:
 dependencies come first, and a stop goes the other way, so the gateway stops taking requests

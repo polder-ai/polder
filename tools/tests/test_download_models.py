@@ -1724,7 +1724,13 @@ def test_space_problems_names_the_folder_and_both_figures(tmp_path, monkeypatch)
 
 
 def test_the_space_check_counts_only_what_is_still_missing(tmp_path, monkeypatch):
-    present = _gguf(tmp_path, name="present", target_path="models/present.gguf", size=8)
+    present = _gguf(
+        tmp_path,
+        name="present",
+        target_path="models/present.gguf",
+        size=8,
+        sha256=hashlib.sha256(b"12345678").hexdigest(),
+    )
     present.target_path.parent.mkdir(parents=True)
     present.target_path.write_bytes(b"12345678")
     resumed = _gguf(tmp_path, name="resumed", target_path="models/resumed.gguf", size=100)
@@ -1743,13 +1749,61 @@ def test_the_space_check_skips_entries_without_a_size(tmp_path, monkeypatch):
     assert dm.space_problems([_gguf(tmp_path)]) == []
 
 
-def test_the_space_check_counts_a_pinned_right_size_file_as_present(tmp_path, monkeypatch):
-    entry = _gguf(tmp_path, size=100)
+def test_the_space_check_counts_a_pinned_file_that_passes_its_hash_as_present(
+    tmp_path, monkeypatch
+):
+    entry = _gguf(tmp_path, size=len(PAYLOAD))
     entry.target_path.parent.mkdir(parents=True)
-    entry.target_path.write_bytes(b"x" * 100)
+    entry.target_path.write_bytes(PAYLOAD)
     monkeypatch.setattr(dm.shutil, "disk_usage", _usage(0))
 
     assert dm.space_problems([entry]) == []
+
+
+def test_the_space_check_counts_a_file_of_the_right_size_with_another_hash_in_full(
+    tmp_path, monkeypatch
+):
+    """#405: the download fetches it again, and keeps the old file until the new one verifies."""
+    entry = _gguf(tmp_path, size=len(PAYLOAD))
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"y" * len(PAYLOAD))
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(len(PAYLOAD)))
+    assert dm.space_problems([entry]) == []
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(len(PAYLOAD) - 1))
+    assert len(dm.space_problems([entry])) == 1
+
+
+def test_the_space_check_does_not_count_a_part_file_twice_for_a_wrong_hash_file(
+    tmp_path, monkeypatch
+):
+    entry = _gguf(tmp_path, size=100)
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"y" * 100)
+    _part(entry).write_bytes(b"z" * 60)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(40))
+
+    assert dm.space_problems([entry]) == []
+
+
+def test_the_space_check_does_not_hash_a_file_of_another_size(tmp_path, monkeypatch):
+    entry = _gguf(tmp_path, size=100)
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"y" * 30)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(100))
+    monkeypatch.setattr(dm, "sha256_of", lambda _path: pytest.fail("a file of another size"))
+
+    assert dm.space_problems([entry]) == []
+
+
+def test_the_space_check_leaves_out_an_entry_the_download_refuses_for_lack_of_a_pin(
+    tmp_path, monkeypatch
+):
+    entry = _gguf(tmp_path, size=5_000_000_000, sha256=None)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(1))
+
+    assert len(dm.space_problems([entry])) == 1, "counted when unpinned entries are allowed"
+    assert dm.space_problems([entry], allow_unpinned=False) == []
 
 
 @pytest.mark.parametrize(("pin", "on_disk"), [(None, 100), (PAYLOAD_SHA, 30)])
@@ -1774,3 +1828,158 @@ def test_an_existing_file_survives_a_failed_fetch(tmp_path, monkeypatch):
 
     assert not dm.download_gguf(entry, allow_unpinned=False, downloader=dm.Downloader())
     assert entry.target_path.read_bytes() == b"x" * len(PAYLOAD)
+
+
+# ---------------------------------------------------------------------------
+# Free disk space: Hugging Face snapshots and files fetched again (#405)
+# ---------------------------------------------------------------------------
+
+TOKENIZER_SHA = hashlib.sha256(TOKENIZER).hexdigest()
+CONFIG_SHA = hashlib.sha256(CONFIG).hexdigest()
+LISTING_PATH = f"/api/models/example/model/revision/{REVISION}?blobs=true"
+
+
+def _serve_listing(hub, sizes):
+    """The Hub's file listing, with these (name, size) pairs."""
+    listing = _listing(*((name, size, None) for name, size in sizes))
+    hub.serve(LISTING_PATH, json.dumps(listing).encode(), content_type="application/json")
+
+
+def _pinned_hf(**overrides):
+    files = [("tokenizer.json", TOKENIZER_SHA), ("config.json", CONFIG_SHA)]
+    return _hf(**{"files": [{"path": p, "sha256": d} for p, d in files], **overrides})
+
+
+def _cache_file(tmp_path, path, content):
+    target = _snapshot(tmp_path) / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(content)
+    return target
+
+
+def test_the_space_check_counts_the_files_of_a_snapshot_from_its_listing(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", 600), ("config.json", 400), ("other.bin", 10**9)])
+    dl, _ = _downloader(fake_hub)
+    entry = _pinned_hf()
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(1000))
+    assert dm.space_problems([entry], dl) == []
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(999))
+    [shortfall] = dm.space_shortfalls([entry], dl)
+    assert shortfall[1:] == (1000, 999)
+    assert fake_hub.paths() == [LISTING_PATH, LISTING_PATH], "listing only, never a file"
+
+
+def test_the_space_check_skips_snapshot_files_that_pass_their_pin(tmp_path, monkeypatch, fake_hub):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", len(TOKENIZER)), ("config.json", 400)])
+    _cache_file(tmp_path, "tokenizer.json", TOKENIZER)
+    dl, _ = _downloader(fake_hub)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(400))
+
+    assert dm.space_problems([_pinned_hf()], dl) == []
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(399))
+    assert len(dm.space_problems([_pinned_hf()], dl)) == 1
+
+
+def test_the_space_check_counts_a_cached_file_that_fails_its_pin_in_full(
+    tmp_path, monkeypatch, fake_hub
+):
+    """#405: the download hashes the cached file, finds another hash, and fetches it again."""
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", len(TOKENIZER)), ("config.json", len(CONFIG))])
+    _cache_file(tmp_path, "tokenizer.json", b"X" * len(TOKENIZER))  # right size, wrong hash
+    _cache_file(tmp_path, "config.json", CONFIG)
+    dl, _ = _downloader(fake_hub)
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(len(TOKENIZER)))
+    assert dm.space_problems([_pinned_hf()], dl) == []
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(len(TOKENIZER) - 1))
+    assert len(dm.space_problems([_pinned_hf()], dl)) == 1
+
+
+def test_the_space_check_does_not_count_a_snapshot_part_file_twice(tmp_path, monkeypatch, fake_hub):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", 600), ("config.json", 400)])
+    entry = _pinned_hf()
+    part = dm.hf_part_path(entry, "tokenizer.json")
+    part.parent.mkdir(parents=True)
+    part.write_bytes(b"x" * 500)
+    dl, _ = _downloader(fake_hub)
+
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(500))
+    assert dm.space_problems([entry], dl) == []
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(499))
+    assert len(dm.space_problems([entry], dl)) == 1
+
+
+def test_the_space_check_counts_an_unpinned_snapshot_only_where_files_are_missing(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", 600), ("config.json", 400)])
+    _cache_file(tmp_path, "config.json", b"any content: nothing is pinned")
+    dl, _ = _downloader(fake_hub)
+    entry = _hf()
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(600))
+
+    assert dm.space_problems([entry], dl) == []
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(599))
+    assert len(dm.space_problems([entry], dl)) == 1
+
+
+def test_the_space_check_leaves_out_a_snapshot_the_download_refuses(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    dl, _ = _downloader(fake_hub)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(0))
+
+    assert dm.space_problems([_hf()], dl, allow_unpinned=False) == []
+    assert fake_hub.paths() == [], "no request for an entry that writes nothing"
+
+
+def test_the_space_check_leaves_the_failure_of_an_unreadable_listing_to_the_download(
+    tmp_path, monkeypatch, fake_hub
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    fake_hub.serve(LISTING_PATH, b"not json", content_type="application/json")
+    dl, _ = _downloader(fake_hub)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(0))
+
+    assert dm.space_problems([_pinned_hf()], dl) == []
+
+
+def test_a_snapshot_that_does_not_fit_stops_the_download_before_a_file_is_fetched(
+    tmp_path, monkeypatch, fake_hub, capsys
+):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    _serve_listing(fake_hub, [("tokenizer.json", 600), ("config.json", 400)])
+    _serve_snapshot(fake_hub)
+    dl, _ = _downloader(fake_hub)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(10))
+
+    rc = dm.cmd_download([_pinned_hf()], accepted=[], allow_unpinned=False, downloader=dl)
+
+    assert rc == 2
+    assert "not enough free disk space" in capsys.readouterr().err
+    assert fake_hub.paths() == [LISTING_PATH], "the listing, and no file"
+    assert not _snapshot(tmp_path).exists()
+
+
+def test_the_download_counts_a_gguf_of_the_right_size_with_another_hash(
+    tmp_path, monkeypatch, capsys
+):
+    entry = _gguf(tmp_path, size=len(PAYLOAD))
+    entry.target_path.parent.mkdir(parents=True)
+    entry.target_path.write_bytes(b"y" * len(PAYLOAD))
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(len(PAYLOAD) - 1))
+    monkeypatch.setattr(dm, "download_gguf", lambda *_a, **_k: pytest.fail("no room"))
+
+    assert dm.cmd_download([entry], accepted=[], allow_unpinned=False) == 2
+    assert "not enough free disk space" in capsys.readouterr().err

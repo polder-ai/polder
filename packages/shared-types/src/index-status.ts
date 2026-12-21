@@ -61,6 +61,12 @@ export interface IndexStatus {
    * explicit, admin-only exception to ADR 0017's rule that no local path reaches the web app.
    */
   uploadsFolder?: string | null;
+  /**
+   * Files whose last parse failed, which "retry failed files" (`POST /api/setup/index` with
+   * `retryFailed: true`, issue #402) parses again. Absent from an agent or gateway that predates
+   * it; 0 when none failed.
+   */
+  filesToRetry?: number;
 }
 
 /**

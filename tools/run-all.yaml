@@ -106,6 +106,10 @@
 #                 environment (shell or .env), through the agent's `run_path` endpoint with
 #                 that key as X-API-Key; otherwise, or when the endpoint refuses, as a one-off
 #                 `uv run --no-sync <pipeline>` under run-all, with the service's env.
+#                 `retry_query` (one `key=value`, added to `run_path`) and `retry_arg` (one
+#                 option, added to `pipeline`) say how to start the same run so that it also
+#                 retries the files that failed (`polder index --retry-failed`); an agent
+#                 without them does not start for such a request.
 #
 # Restart policy per service (optional; absent means "no"):
 #   restart: "no" | "on-failure"   # on-failure: restart on rc != 0, never on rc 0 and
@@ -372,6 +376,10 @@ services:
       run_path: /api/run
       api_key_env: POLDER_FILESYSTEM_API_KEY
       pipeline: polder-filesystem-pipeline
+      # `polder index --retry-failed` and the web app's "Retry failed files" (#402): the same
+      # run, also parsing the files whose last parse failed.
+      retry_query: retry_failed=true
+      retry_arg: --retry-failed
 
   confluence-agent:
     enabled: true

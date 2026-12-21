@@ -395,7 +395,8 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
 |---|---|
 | Change the name, colors, logo, or answer language | In the web app, open **Administration**, then **Settings** ([Settings](operations/settings.md)). |
 | Choose another documents folder | **Administration**, then **Documents folder**. Polder saves the folder and restarts its documents agent. Then click **Index the documents** on the same page. |
-| Index the documents again | **Administration**, then **Documents folder**, then **Index the documents**. Or the icon's **Index the documents**. **Administration**, then **Indexing**, only shows how far indexing is. |
+| Index the documents again | **Administration**, then **Documents folder**, then **Index the documents**. Or the icon's **Index the documents**. |
+| Read the files that failed again, for example after you set up OCR or LibreOffice | **Administration**, then **Indexing**, then **Retry failed files**. The button shows how many files it will read again and appears only when some failed. Polder skips a failed file until it changes, so a plain **Index the documents** does not read it again. |
 | See how far indexing is | **Administration**, then **Indexing**. |
 | Restart Polder | The icon's **Stop**, then **Start**. |
 | Run the wizard again, to change the hardware profile or the models | Stop Polder. Open the data folder (see [Update](#update-polder), step 2) and delete the file `state.json` in it. Start Polder: the wizard opens. Models that are already there are not downloaded again. |

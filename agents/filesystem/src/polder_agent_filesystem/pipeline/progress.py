@@ -163,7 +163,8 @@ def _run_state(row: dict[str, Any], pid_alive: Callable[[int], bool]) -> tuple[s
 def index_status(
     db: Database, settings: Settings, pid_alive: Callable[[int], bool]
 ) -> dict[str, Any]:
-    """The ``index`` block of GET /status: the configured roots and the current or last run.
+    """The ``index`` block of GET /status: the configured roots, the current or last run, and
+    ``files_to_retry``, the number of files a run with ``--retry-failed`` would parse again.
 
     State rules for ``run.state``:
 
@@ -203,4 +204,9 @@ def index_status(
             "ended_at": None if state == "running" else row.get("finished_at"),
             "error": error if state in ("failed", "interrupted") else None,
         }
-    return {"roots": _roots(settings), "run": run}
+    return {
+        "roots": _roots(settings),
+        "run": run,
+        # What a run started with ``--retry-failed`` would parse again (issue #402).
+        "files_to_retry": db.count_failed_files(),
+    }

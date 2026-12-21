@@ -3579,7 +3579,12 @@ def preflight_report(
     }
 
 
-INDEX_KEYS = ("run_path", "api_key_env", "pipeline")
+INDEX_KEYS = ("run_path", "api_key_env", "pipeline", "retry_query", "retry_arg")
+# `retry_query` is appended to `run_path`, `retry_arg` to the `pipeline` command, when the
+# request asks to retry the files that failed (#402). Both are fixed text from the inventory;
+# these patterns keep a typo from becoming more than one query parameter or one option.
+_RETRY_QUERY = re.compile(r"[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+")
+_RETRY_ARG = re.compile(r"--[a-z0-9][a-z0-9-]*")
 
 
 def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
@@ -3600,6 +3605,10 @@ def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
         raise ValueError(f"{name}: `index:` needs a `pipeline` or a `run_path`")
     if block["run_path"] and not block["run_path"].startswith("/"):
         raise ValueError(f"{name}: index.run_path must start with /")
+    if block["retry_query"] and not _RETRY_QUERY.fullmatch(block["retry_query"]):
+        raise ValueError(f"{name}: index.retry_query must be one `key=value` pair")
+    if block["retry_arg"] and not _RETRY_ARG.fullmatch(block["retry_arg"]):
+        raise ValueError(f"{name}: index.retry_arg must be one option such as --retry-failed")
     return block
 
 
@@ -4462,7 +4471,15 @@ class SupervisorControl:
             return 202, {"status": "stopping"}
         return 200, {"status": "stopped", "report": self._report.to_dict()}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
+        """Start an index run in every agent that can index.
+
+        ``retry_failed`` (#402): the run also parses the files whose last parse failed. An
+        agent whose `index:` block has no `retry_query` or `retry_arg` for the way it is
+        started does not start (a plain run would not be what was asked for). The answer
+        carries ``"retry_failed": true`` so a client can tell a supervisor that ignores the
+        request (an older one) from one that honored it.
+        """
         if self._stopping:
             return 409, {"error": "Polder is stopping"}
         with self._lock:
@@ -4494,7 +4511,7 @@ class SupervisorControl:
                     {"service": name, "status": "not-running", "error": f"{name} is not running"}
                 )
             else:
-                results.append(self._trigger(name, spec))
+                results.append(self._trigger(name, spec, retry_failed))
         statuses = {r["status"] for r in results}
         if "started" in statuses:
             code = 202
@@ -4503,31 +4520,53 @@ class SupervisorControl:
         else:
             return 409, {"error": refused_index_summary(results), "results": results}
         record_index_started()  # outside the lock: a random temporary name per write
-        return code, {"results": results}
+        return code, {"results": results, **({"retry_failed": True} if retry_failed else {})}
 
-    def _trigger(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+    def _trigger(
+        self, name: str, spec: dict[str, Any], retry_failed: bool = False
+    ) -> dict[str, Any]:
         block = index_block(name, spec) or {}
         port = service_port(spec)
         env = {**os.environ, **(spec.get("env") or {})}
         key = str(env.get(block.get("api_key_env") or "", "")).strip()
-        if key and port and block.get("run_path"):
-            url = f"http://127.0.0.1:{port}{block['run_path']}"
+        run_path = block.get("run_path") or ""
+        if retry_failed and run_path and not block.get("retry_query"):
+            run_path = ""  # no way to ask this agent to retry: the pipeline decides below
+        elif retry_failed and run_path:
+            run_path = f"{run_path}?{block['retry_query']}"
+        if key and port and run_path:
+            url = f"http://127.0.0.1:{port}{run_path}"
+            shown = run_path.split("?", 1)[0]
             try:
                 status, body = _post_loopback(url, {"X-API-Key": key})
             except OSError as exc:
-                warn(f"{name}: {block['run_path']} did not answer ({type(exc).__name__})")
+                warn(f"{name}: {shown} did not answer ({type(exc).__name__})")
             else:
                 if 200 <= status < 300:
                     answer = str(body.get("status") or "started")
                     self._index_via_agent[name] = (
                         datetime.now().astimezone().isoformat(timespec="seconds")
                     )
-                    info(f"index: {name} answered {answer} ({block['run_path']})")
-                    return {"service": name, "status": answer, "via": "agent"}
-                warn(f"{name}: {block['run_path']} answered HTTP {status}")
+                    info(f"index: {name} answered {answer} ({shown})")
+                    result: dict[str, Any] = {"service": name, "status": answer, "via": "agent"}
+                    retrying = body.get("files_to_retry")
+                    if (
+                        isinstance(retrying, int)
+                        and not isinstance(retrying, bool)
+                        and retrying >= 0
+                    ):
+                        result["files_to_retry"] = retrying
+                    return result
+                warn(f"{name}: {shown} answered HTTP {status}")
         pipeline = block.get("pipeline") or ""
         if not pipeline:
             return {"service": name, "status": "failed", "error": "no pipeline configured"}
+        if retry_failed and not block.get("retry_arg"):
+            return {
+                "service": name,
+                "status": "failed",
+                "error": "it cannot retry failed files",
+            }
         with self._lock:
             if self._stopping:
                 return {"service": name, "status": "not-running", "error": "Polder is stopping"}
@@ -4535,14 +4574,22 @@ class SupervisorControl:
             if current is not None and current.running:
                 return {"service": name, "status": "already-running", "via": "pipeline"}
             try:
-                resolved = _resolve_uv(f"{name}-index", {"command": pipeline, "env": env_of(spec)})
+                resolved = _resolve_uv(
+                    f"{name}-index",
+                    {
+                        "command": pipeline,
+                        "args": [block["retry_arg"]] if retry_failed else [],
+                        "env": env_of(spec),
+                    },
+                )
             except (FileNotFoundError, ValueError) as exc:
                 return {"service": name, "status": "failed", "error": str(exc)}
             run = Service(f"{name}-index", resolved, new_group=self.options.detached)
             if not run.start():
                 return {"service": name, "status": "failed", "error": "could not start"}
             self.index_runs[name] = run
-        info(f"index: started {pipeline} for {name}")
+        retrying = " (retrying failed files)" if retry_failed else ""
+        info(f"index: started {pipeline} for {name}{retrying}")
         return {"service": name, "status": "started", "via": "pipeline"}
 
 
