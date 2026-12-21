@@ -168,6 +168,12 @@ def test_a_contradiction_is_no_period() -> None:
         ("markdown notes", ["md"]),
         ("html pages", ["htm", "html"]),
         ("PDF or Excel", ["pdf", "xls", "xlsx"]),
+        ("the JSON price list", ["json"]),
+        ("JSON files from 2025", ["json"]),
+        ("prices.json", ["json"]),
+        ("de XML-bestanden van de inkooporders", ["xml"]),
+        ("the XML invoice workflow", ["xml"]),
+        ("JSON or XML", ["json", "xml"]),
     ],
 )
 def test_file_types(question: str, types: list[str]) -> None:
@@ -181,6 +187,9 @@ def test_file_types(question: str, types: list[str]) -> None:
         "werken met Excel",
         "convert the scan to PDF",
         "opslaan als PDF",
+        "convert the report to JSON",
+        "opslaan als XML",
+        "export the data as JSON",
         "export the report to Word",
         "hoe zet ik een PDF om naar Word?",
         "Word ik betaald in december?",  # Dutch verb form, first in the sentence

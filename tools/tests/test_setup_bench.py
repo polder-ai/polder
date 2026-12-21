@@ -503,6 +503,37 @@ def test_a_free_inference_port_lets_the_test_start_its_own_server(bench, fake):
     assert proc.poll() is not None
 
 
+def test_a_started_server_ignores_inherited_llama_arg_variables(
+    bench, fake, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("LLAMA_ARG_CACHE_DISK", "1")
+    monkeypatch.setenv("llama_arg_tools", "all")
+    seen: list[dict[str, str]] = []
+    recorder = Recorder()
+
+    def popen(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        seen.append(dict(kwargs["env"]))
+        return recorder(*args, **kwargs)
+
+    setup_bench.run_benchmark(
+        bench=bench,
+        config=CONFIG,
+        profile_id="small",
+        command=_command(fake),
+        model_name="fake-model.gguf",
+        running_url=None,
+        progress=lambda phase: None,
+        server_env={"LLAMA_ARG_THREADS": "4"},
+        key_env="LLAMA_API_KEY",
+        popen=popen,
+    )
+
+    (env,) = seen
+    assert env["LLAMA_ARG_THREADS"] == "4"
+    assert "LLAMA_ARG_CACHE_DISK" not in env
+    assert "llama_arg_tools" not in env
+
+
 def test_a_server_that_exits_while_loading_fails_at_once(bench, tmp_path):
     quitter = tmp_path / "quitter.py"
     quitter.write_text("raise SystemExit(3)\n", encoding="utf-8")

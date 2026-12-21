@@ -17,6 +17,7 @@ from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.storage.database import Database
 from polder_sdk.inference_client import InferenceClient, InferenceError
 from polder_sdk.locale import Catalog, load_catalog
+from polder_sdk.prompt_text import escape_angle_brackets
 
 logger = logging.getLogger("filesystem.rag.synthesize")
 
@@ -32,14 +33,19 @@ def _catalog(language: str) -> Catalog:
 def build_prompt(
     question: str, hits: list[dict], chunk_char_limit: int, language: str = "en"
 ) -> str:
-    """Number the hits as sources and append the question, in ``language``."""
+    """Number the hits as sources and append the question, in ``language``.
+
+    Text that comes from a document (chunk, title, domain, modified date) goes through
+    :func:`polder_sdk.prompt_text.escape_angle_brackets`; the question and the catalog labels
+    stay as they are.
+    """
     messages = _catalog(language)
     parts = [messages.get("rag.synthesize.sources_header")]
     for i, h in enumerate(hits, start=1):
-        chunk = (h.get("chunk") or "")[:chunk_char_limit]
-        title = h.get("title", "")
-        domain = h.get("domain", "")
-        modified = h.get("modified_at", "")
+        chunk = escape_angle_brackets((h.get("chunk") or "")[:chunk_char_limit])
+        title = escape_angle_brackets(str(h.get("title") or ""))
+        domain = escape_angle_brackets(str(h.get("domain") or ""))
+        modified = escape_angle_brackets(str(h.get("modified_at") or ""))
         date_note = (
             messages.get("rag.synthesize.modified_note", modified=modified) if modified else ""
         )

@@ -30,6 +30,7 @@ from polder_agent_confluence.config import (
     message_catalog,
 )
 from polder_sdk.locale import Catalog
+from polder_sdk.prompt_text import escape_angle_brackets
 
 # ---------------------------------------------------------------------------
 # Cancellation support
@@ -512,13 +513,17 @@ def _build_prompt(
     deeplink_base: str = "",
     language: str = DEFAULT_LANGUAGE,
 ) -> str:
-    """Build the full prompt: system prompt + numbered Confluence sources + question."""
+    """Build the full prompt: system prompt + numbered Confluence sources + question.
+
+    The page text and its fields (title, space, page id, URL) go through
+    :func:`polder_sdk.prompt_text.escape_angle_brackets`; the question stays as it is.
+    """
     lines = [_text(language, "system_prompt"), ""]
     for idx, c in enumerate(chunks, start=1):
-        title = c.get("title") or _text(language, "untitled")
-        space_key = c.get("space_key") or c.get("space") or ""
-        page_id = c.get("page_id") or ""
-        url = resolve_page_url(c, deeplink_base)
+        title = escape_angle_brackets(str(c.get("title") or _text(language, "untitled")))
+        space_key = escape_angle_brackets(str(c.get("space_key") or c.get("space") or ""))
+        page_id = escape_angle_brackets(str(c.get("page_id") or ""))
+        url = escape_angle_brackets(resolve_page_url(c, deeplink_base))
         chunk_text = (c.get("chunk") or "")[:char_limit]
 
         # Strip the "### Title\n\n" prefix that index_manager adds, to save space
@@ -526,6 +531,7 @@ def _build_prompt(
             nl = chunk_text.find("\n\n")
             if nl != -1:
                 chunk_text = chunk_text[nl + 2 :]
+        chunk_text = escape_angle_brackets(chunk_text)
 
         lines.append(_text(language, "source_label", idx=idx))
         lines.append(_text(language, "title_label", title=title))
@@ -934,20 +940,22 @@ def _build_followup_prompt(
     """Build the prompt of a follow-up question with the sources + conversation history.
 
     Token budget through a sliding window:
-    - sources always in full
+    - sources always in full (their text and fields escaped with escape_angle_brackets, the
+      question and the history as they are)
     - the original question + answer (history[0:2]) always included
     - recent follow-up turns: as many as fit, the oldest drop out first
     """
     source_lines = []
     for s in sources:
         chunk_text = s.get("chunk") or s.get("snippet") or ""
+        title = escape_angle_brackets(str(s.get("title", _text(language, "untitled"))))
         source_lines.append(_text(language, "source_label", idx=s["idx"]))
-        source_lines.append(
-            _text(language, "title_label", title=s.get("title", _text(language, "untitled")))
-        )
+        source_lines.append(_text(language, "title_label", title=title))
         if s.get("space_key"):
-            source_lines.append(_text(language, "space_label", space=s["space_key"]))
-        source_lines.append(_text(language, "fragment_label", fragment=chunk_text[:char_limit]))
+            space = escape_angle_brackets(str(s["space_key"]))
+            source_lines.append(_text(language, "space_label", space=space))
+        fragment = escape_angle_brackets(chunk_text[:char_limit])
+        source_lines.append(_text(language, "fragment_label", fragment=fragment))
         source_lines.append("")
     source_block = "\n".join(source_lines)
 

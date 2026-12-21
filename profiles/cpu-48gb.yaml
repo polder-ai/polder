@@ -1,7 +1,8 @@
 # cpu-48gb: a computer with 48 GB or more of memory and no graphics path Polder uses, as one serving
-# machine on Windows, Linux, or an Intel Mac. NOT MEASURED yet: the settings follow the sibling
+# machine on Windows or Linux. NOT MEASURED yet: the settings follow the sibling
 # profiles and the memory estimate; speed and answer quality on this hardware class are still to
-# measure (issue #429).
+# measure (issue #429). An Intel Mac needs a self-built llama-server (`llama.dir` or PATH):
+# llama.cpp no longer publishes a build for it. Build it from tag b13581; Polder does not verify it.
 #
 # Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
 # gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
@@ -40,7 +41,7 @@
 profile:
   id: cpu-48gb
   role: serving
-  description: "CPU only, 48 GB RAM or more, no GPU path needed, Windows, Linux, or Intel Mac"
+  description: "CPU only, 48 GB RAM or more, no GPU path needed, Windows or Linux"
   # The end of the recommendation sentence: "This computer has ..., so <reason>".
   reason: "it runs a large language model on the processor, which the memory of this computer allows."
   match:
