@@ -242,6 +242,42 @@ def test_the_gateway_keeps_its_key_variable_when_it_gets_the_control_channel(
         control.finish(run_all.StopReport())
 
 
+def test_a_llama_server_child_ignores_inherited_llama_arg_variables(
+    binaries, started, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLAMA_ARG_CACHE_DISK", "1")
+    monkeypatch.setenv("llama_arg_tools", "all")
+    monkeypatch.setenv("LLAMA_ARGUMENT_OTHER", "kept")
+
+    env = _start("inference", _llama(), started)
+
+    assert not [name for name in env if name.upper().startswith("LLAMA_ARG_")]
+    assert env["LLAMA_ARGUMENT_OTHER"] == "kept"
+    assert env[SERVER_VAR] == run_all.llama_api_key()
+
+
+def test_a_llama_arg_variable_in_the_service_env_reaches_the_llama_server(
+    binaries, started, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LLAMA_ARG_CACHE_DISK", "1")
+
+    env = _start("inference", _llama(env={"LLAMA_ARG_THREADS": "4"}), started)
+
+    assert env["LLAMA_ARG_THREADS"] == "4"
+    assert "LLAMA_ARG_CACHE_DISK" not in env
+
+
+@pytest.mark.parametrize("name", ["fusion", "api", "ollama", "custom"])
+def test_other_services_still_inherit_llama_arg_variables(
+    binaries, started, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setenv("LLAMA_ARG_CACHE_DISK", "1")
+
+    env = _start(name, SPECS[name], started)
+
+    assert env["LLAMA_ARG_CACHE_DISK"] == "1"
+
+
 # --- never logged; on disk only in the owner-only run file -------------------------------
 
 

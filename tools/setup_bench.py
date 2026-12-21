@@ -44,7 +44,7 @@ from typing import Any
 import yaml
 
 import win_supervision
-from polder_sdk.net import ENV_LLAMA_API_KEY, is_loopback_url
+from polder_sdk.net import ENV_LLAMA_API_KEY, is_loopback_url, without_llama_arg_env
 from polder_sdk.profile import Profile, memory_floor
 
 #: The block of tools/run-all.yaml this step reads (under ``setup_jobs``).
@@ -494,7 +494,9 @@ def run_benchmark(
     if command is None:
         raise BenchStepError("no llama-server to start", "benchmark_no_server")
     key = secrets.token_urlsafe(24)
-    env = {**os.environ, **(server_env or {}), key_env: key}
+    # Like run-all's llama-server children: LLAMA_ARG_* from the shell is ignored, the profile's
+    # own `env` is not.
+    env = {**without_llama_arg_env(os.environ), **(server_env or {}), key_env: key}
     progress("loading")
     for attempt in range(1, START_ATTEMPTS + 1):
         _host, port = _bind_args(command)

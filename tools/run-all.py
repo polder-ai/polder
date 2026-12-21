@@ -202,7 +202,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
 from polder_sdk.env import resolve_env_refs  # noqa: E402
 from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
-from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
+from polder_sdk.net import ENV_LLAMA_API_KEY, without_llama_arg_env  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     DataDirError,
     config_dir,
@@ -1838,8 +1838,13 @@ def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     ``resolved.python_env`` (all last, so a service's `env` cannot replace them). The path is
     absolute but not resolved: a virtual environment's python is a link whose target lacks
     polder_sdk. For an agent that is not built in (``resolved.agent_env``) run-all's own
-    environment is first narrowed to what agent_env_allowed lets through."""
+    environment is first narrowed to what agent_env_allowed lets through. A llama-server
+    (``resolved.llama_key_env`` is LLAMA_SERVER_KEY_ENV) ignores the ``LLAMA_ARG_*`` variables of
+    run-all's own environment, which would change how it runs; the ones in the service's `env`
+    still reach it."""
     inherited: dict[str, str] = dict(os.environ)
+    if resolved.llama_key_env == LLAMA_SERVER_KEY_ENV:
+        inherited = without_llama_arg_env(inherited)
     if resolved.agent_env:
         inherited = {
             key: value
