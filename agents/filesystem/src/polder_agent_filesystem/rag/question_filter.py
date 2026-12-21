@@ -19,8 +19,8 @@ What is recognized:
 - **Open ends**: ``since``/``sinds``/``vanaf``/``after``/``na`` make a period open-ended;
   ``before``/``vóór`` end before it, ``until``/``tot``/``t/m`` end after it.
 - **File types**: PDF; Excel, spreadsheet, xlsx, xls; Word (``Word``, ``Word file``,
-  ``worddocument``), docx; text files (txt); Markdown; HTML. There is no e-mail type: the agent
-  indexes no mail files.
+  ``worddocument``), docx; text files (txt); Markdown; HTML; JSON; XML. There is no e-mail type:
+  the agent indexes no mail files.
 
 What is deliberately not recognized, so a misparse never narrows a search: a year glued to other
 characters (``INV-2024-0042``, ``2024/2025``, ``2.025``), a year next to an amount or unit
@@ -372,6 +372,8 @@ _TYPE_RULES: tuple[tuple[re.Pattern[str], frozenset[str], bool], ...] = (
     ),
     (re.compile(_B + r"markdown" + _E, re.I), frozenset({"md"}), False),
     (re.compile(_B + r"\.?html?" + _E, re.I), frozenset({"html", "htm"}), False),
+    (re.compile(_B + r"\.?json" + _FILE_NOUN + "?" + _E, re.I), frozenset({"json"}), False),
+    (re.compile(_B + r"\.?xml" + _FILE_NOUN + "?" + _E, re.I), frozenset({"xml"}), False),
 )
 #: A file type right after one of these is a target or a tool, not a filter ("convert to PDF").
 _TYPE_TARGET_RE = re.compile(r"(?:^|\s)(?:to|naar|into|as|als)\s+$", re.I)

@@ -420,8 +420,8 @@ The rules are in `rag/question_filter.py`: no model call, English and Dutch.
   quarters (`Q3 2025`, `derde kwartaal`), `this year`/`dit jaar`, `last year`/`vorig jaar` (the
   previous calendar year) and the same for months and quarters. `since`/`sinds`/`vanaf` leave the
   end open, `before`/`vóór` and `until`/`tot`/`t/m` the start.
-- **File types.** PDF; Excel, spreadsheet, xlsx, xls; Word, docx; text files; Markdown; HTML. The
-  agent indexes no e-mail files, so there is no e-mail type.
+- **File types.** PDF; Excel, spreadsheet, xlsx, xls; Word, docx; text files; Markdown; HTML;
+  JSON; XML. The agent indexes no e-mail files, so there is no e-mail type.
 - **Not a filter.** A year inside a code or number (`INV-2024-0042`, `2024/2025`, `2.025`), next
   to an amount or unit (`2025 euro`, `€ 2025`, `2000 m2`), after a number word
   (`factuurnummer 2024`) or a product name (`Office 2019`, a capitalized word inside the
