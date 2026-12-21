@@ -16,7 +16,9 @@
  *     to the agent → replaced documents deleted → limits again when a replaced document
  *     stayed. A refused or failed store removes the row again. A replace never leaves the
  *     project with less than it held (#384): the new document is only removed again while
- *     every old version is known to have stayed (see replaceOld).
+ *     the agent refused every old version's delete, so none of them can still go; a delete
+ *     that timed out is sent once more and never counts as refused, even when the old
+ *     version is still listed (#456, see replaceOld).
  *   - Duplicates (#314), within one project only: an upload whose sha256 a document of the
  *     project already has is not stored again (outcome `duplicate`), unless every such
  *     document has failed: then it is stored and replaces them. One with the name of a
@@ -727,8 +729,9 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
    * A document that cannot be deleted stays and is listed in `notReplacedDocumentIds`. The
    * limits were checked as if the replaced documents were gone; when one stayed and the
    * project or the user is now above a limit, the new document is removed again and the
-   * limit's 409 is the answer, but only when every replaced document is known to have stayed:
-   * when some were deleted, or whether they were is unknown (replaceOld), removing the new
+   * limit's 409 is the answer, but only when every replaced document is known to have stayed
+   * (the agent refused its delete): when some were deleted, or whether they were is unknown
+   * (a timeout, even with the old version still listed: #456, replaceOld), removing the new
    * version could leave the project with less than before (#384), so it stays, the answer lists
    * what stayed in `notReplacedDocumentIds` (outcome `replaced` when one was deleted), and the
    * project or the user is above the limit (no more uploads fit) until they delete what stayed.
@@ -1033,10 +1036,17 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
    *     is retried once, then logged: the row then shows the document as `file_missing` and
    *     the user can delete it, but the old version is gone either way;
    *   - not replaced when the agent definitely did not delete it (agentRefused);
-   *   - after a timeout or another failure that leaves it open, the agent's document list
-   *     decides: one missing there, or listed as `file_missing`, is gone and counts as replaced;
-   *     one listed otherwise stayed. When the list cannot be read either, the document counts
-   *     as not replaced and `unsure` is true, so the caller keeps the new version.
+   *   - after a timeout or another failure that leaves it open, the delete is sent once more
+   *     (#456). The agent runs one project's changes one at a time and answers a delete of an
+   *     unknown document as done, so a success means the old version is gone, whether the first
+   *     delete got there or not. When that fails too, the agent's document list decides: one
+   *     missing there, or listed as `file_missing`, is gone and counts as replaced. One listed
+   *     otherwise counts as not replaced, but `unsure` is true: the first delete may still be
+   *     running, or not have arrived yet, and remove it after this answer, so the caller keeps
+   *     the new version. The same when the list cannot be read either.
+   *
+   * `unsure` false thus means every document in `notReplaced` was refused by the agent and
+   * stays: only then may the caller remove the new version again.
    */
   private async replaceOld(
     userId: string,
@@ -1052,7 +1062,7 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
         await this.agent.deleteDocument(projectId, old.id, options);
       } catch (err) {
         // The new version is stored; the old one may stay and the user can delete it.
-        (agentRefused(err) ? notReplaced : undecided).push(old.id);
+        const refused = agentRefused(err);
         this.logger.warn({
           msg: 'project upload: a replaced document could not be deleted',
           userId,
@@ -1060,7 +1070,10 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
           documentId: old.id,
           outcome: err instanceof Error ? err.name : 'unknown',
         });
-        continue;
+        if (refused || !(await this.deleteAgain(userId, projectId, old.id, options))) {
+          (refused ? notReplaced : undecided).push(old.id);
+          continue;
+        }
       }
       replaced.push(old.id);
       await this.dropRowAfterAgentDelete(userId, projectId, old.id);
@@ -1079,16 +1092,54 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
       });
       return { replaced, notReplaced: [...notReplaced, ...undecided], unsure: true };
     }
+    let unsure = false;
     for (const id of undecided) {
       const doc = live.get(id);
       if (doc === undefined || doc.errorCode === 'file_missing') {
         replaced.push(id);
         await this.dropRowAfterAgentDelete(userId, projectId, id);
       } else {
+        // Still listed, yet a delete of it may still land (#456): never proof that it stays.
         notReplaced.push(id);
+        unsure = true;
       }
     }
-    return { replaced, notReplaced, unsure: false };
+    if (unsure) {
+      this.logger.warn({
+        msg: 'project upload: whether a replaced document is gone is unknown, the new one stays',
+        userId,
+        projectId,
+        undecided: undecided.length,
+        outcome: 'still listed',
+      });
+    }
+    return { replaced, notReplaced, unsure };
+  }
+
+  /**
+   * The second delete of an old version whose first one ended open (#456): true once the agent
+   * answered it, which proves the document gone. Any failure is false; the caller then cannot
+   * tell whether the first delete still lands.
+   */
+  private async deleteAgain(
+    userId: string,
+    projectId: string,
+    documentId: string,
+    options: ProjectsCallOptions,
+  ): Promise<boolean> {
+    try {
+      await this.agent.deleteDocument(projectId, documentId, options);
+      return true;
+    } catch (err) {
+      this.logger.warn({
+        msg: 'project upload: a replaced document could not be deleted on the second try',
+        userId,
+        projectId,
+        documentId,
+        outcome: err instanceof Error ? err.name : 'unknown',
+      });
+      return false;
+    }
   }
 
   /** dropRow for a document the agent no longer has: retried once, then logged, never thrown. */

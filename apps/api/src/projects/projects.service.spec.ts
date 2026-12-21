@@ -710,7 +710,7 @@ describe('ProjectsService', () => {
       const svc = service();
       const p = await svc.create('user-a', 'Docs');
       const old = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
-      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('HTTP 503'));
       const res = await svc.upload(
         'user-a',
         p.id,
@@ -837,9 +837,7 @@ describe('ProjectsService', () => {
           status: 'failed',
           errorCode: 'index_failed',
         });
-        agent.deleteDocument.mockRejectedValueOnce(
-          new ProjectsAgentUnavailableError('unreachable'),
-        );
+        agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('HTTP 503'));
         const res = await svc.upload('user-a', p.id, upload('a.pdf', bytes));
         expect(res).toMatchObject({
           outcome: 'added',
@@ -978,9 +976,7 @@ describe('ProjectsService', () => {
         const p = await svc.create('user-a', 'Docs');
         const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
         const b = await svc.upload('user-a', p.id, upload('b.pdf', syntheticFile('pdf', 2)));
-        agent.deleteDocument.mockRejectedValueOnce(
-          new ProjectsAgentUnavailableError('unreachable'),
-        );
+        agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('HTTP 503'));
 
         expect(
           await errorOf(
@@ -1018,9 +1014,7 @@ describe('ProjectsService', () => {
         const svc = service({ maxBytesPerUser: old.length + next.length - 1 });
         const p = await svc.create('user-a', 'Docs');
         const first = await svc.upload('user-a', p.id, upload('a.pdf', old));
-        agent.deleteDocument.mockRejectedValueOnce(
-          new ProjectsAgentUnavailableError('unreachable'),
-        );
+        agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('HTTP 503'));
         expect(
           await errorOf(svc.upload('user-a', p.id, upload('a.pdf', next), {}, 'replace')),
         ).toMatchObject({ status: 409, code: 'project_storage_limit_reached' });
@@ -1086,10 +1080,12 @@ describe('ProjectsService', () => {
 
         it('a timeout after the agent deleted the old version: it counts as replaced', async () => {
           const { svc, pid, oldId, next } = await setUp();
-          agent.deleteDocument.mockImplementationOnce(async (_pid: string, did: string) => {
-            held.delete(did);
-            throw new ProjectsAgentUnavailableError('unreachable');
-          });
+          agent.deleteDocument
+            .mockImplementationOnce(async (_pid: string, did: string) => {
+              held.delete(did);
+              throw new ProjectsAgentUnavailableError('unreachable');
+            })
+            .mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
 
           const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
 
@@ -1106,10 +1102,12 @@ describe('ProjectsService', () => {
 
         it('an old version the agent lists as file_missing after a timeout is gone', async () => {
           const { svc, pid, oldId, next } = await setUp();
-          agent.deleteDocument.mockImplementationOnce(async (_pid: string, did: string) => {
-            held.set(did, { id: did, status: 'failed', errorCode: 'file_missing' });
-            throw new ProjectsAgentHttpError(500, '');
-          });
+          agent.deleteDocument
+            .mockImplementationOnce(async (_pid: string, did: string) => {
+              held.set(did, { id: did, status: 'failed', errorCode: 'file_missing' });
+              throw new ProjectsAgentHttpError(500, '');
+            })
+            .mockRejectedValueOnce(new ProjectsAgentHttpError(500, ''));
 
           const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
 
@@ -1119,9 +1117,9 @@ describe('ProjectsService', () => {
 
         it('a timeout and the list cannot be read: the new version stays', async () => {
           const { svc, pid, oldId, next } = await setUp();
-          agent.deleteDocument.mockRejectedValueOnce(
-            new ProjectsAgentUnavailableError('unreachable'),
-          );
+          agent.deleteDocument
+            .mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'))
+            .mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
           agent.listDocuments.mockRejectedValueOnce(
             new ProjectsAgentUnavailableError('unreachable'),
           );
@@ -1144,6 +1142,61 @@ describe('ProjectsService', () => {
           expect(agent.listDocuments).not.toHaveBeenCalled();
           expect(await rowIds(pid)).toEqual([oldId]);
           expect([...held.keys()]).toEqual([oldId]);
+        });
+
+        it('#456: a delete that outlives the timeout: the second one waits for it, replaced', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          // The agent runs a project's deletes one at a time (its project lock). The first
+          // delete times out at the gateway but keeps running until `finish`; every later
+          // delete queues behind it, and the list (no lock) still shows the old version.
+          let finish: () => void = () => undefined;
+          const slow = new Promise<void>((resolve) => (finish = resolve));
+          let queue: Promise<unknown> = slow;
+          let calls = 0;
+          agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+            calls += 1;
+            const first = calls === 1;
+            const done = queue.then(() => held.delete(did));
+            queue = done;
+            if (first) throw new ProjectsAgentUnavailableError('unreachable');
+            finish();
+            return done;
+          });
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+          await queue;
+
+          expect(agent.deleteDocument).toHaveBeenCalledTimes(2);
+          expect(agent.deleteDocument).not.toHaveBeenCalledWith(
+            pid,
+            res.document.id,
+            expect.anything(),
+          );
+          expect(res).toMatchObject({ outcome: 'replaced', replacedDocumentIds: [oldId] });
+          expect([...held.keys()]).toEqual([res.document.id]);
+          expect(await rowIds(pid)).toEqual([res.document.id]);
+        });
+
+        it('#456: an old version still listed after two open deletes: the new one stays', async () => {
+          const { svc, pid, oldId, next } = await setUp();
+          // Both deletes of the old version time out at the gateway; the agent carries them
+          // out only after the upload answered. A delete of any other document is immediate.
+          const late: (() => void)[] = [];
+          agent.deleteDocument.mockImplementation(async (_pid: string, did: string) => {
+            if (did !== oldId) return held.delete(did);
+            late.push(() => held.delete(did));
+            throw new ProjectsAgentUnavailableError('unreachable');
+          });
+
+          const res = await svc.upload('user-a', pid, upload('a.pdf', next), {}, 'replace');
+          for (const run of late) run();
+
+          // Above the limit for now, but never with both versions gone.
+          expect(res).toMatchObject({ outcome: 'added', notReplacedDocumentIds: [oldId] });
+          expect(agent.listDocuments).toHaveBeenCalledTimes(1);
+          expect([...held.keys()]).toEqual([res.document.id]);
+          expect(await rowIds(pid)).toEqual([oldId, res.document.id].sort());
+          expect(logged()).toContain('whether a replaced document is gone is unknown');
         });
 
         it('a database error after the agent deleted the old version: replaced, row logged', async () => {
@@ -1171,7 +1224,7 @@ describe('ProjectsService', () => {
         const svc = service({ maxDocumentsPerProject: 1 });
         const p = await svc.create('user-a', 'Docs');
         const a = await svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 1)));
-        agent.deleteDocument.mockRejectedValue(new ProjectsAgentUnavailableError('unreachable'));
+        agent.deleteDocument.mockRejectedValue(new ProjectsAgentUnavailableError('HTTP 503'));
         expect(
           await errorOf(
             svc.upload('user-a', p.id, upload('a.pdf', syntheticFile('pdf', 2)), {}, 'replace'),
@@ -1204,7 +1257,7 @@ describe('ProjectsService', () => {
       const p = await svc.create('user-a', 'Docs');
       await svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 1)));
       await errorOf(svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 2))));
-      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('unreachable'));
+      agent.deleteDocument.mockRejectedValueOnce(new ProjectsAgentUnavailableError('HTTP 503'));
       await errorOf(
         svc.upload('user-a', p.id, upload(SECRET_NAME, syntheticFile('pdf', 3)), {}, 'replace'),
       );
