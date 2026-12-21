@@ -230,9 +230,28 @@ describe('validate()', () => {
       );
     });
 
-    it('is independent of fusion.language, which belongs to the fusion service', () => {
-      const cfg = validate({ ...MINIMAL, fusion: { language: 'en' }, language: 'nl' }, 'dev', ROOT);
+    it('accepts a fusion.language that names the same language (#461)', () => {
+      const cfg = validate({ ...MINIMAL, fusion: { language: 'nl' }, language: 'nl' }, 'dev', ROOT);
       expect(cfg.language).toBe('nl');
+      expect(validate({ ...MINIMAL, fusion: { language: 'en' } }, 'dev', ROOT).language).toBe('en');
+    });
+
+    it('refuses a fusion.language that differs, so the answer never mixes two languages (#461)', () => {
+      expect(() =>
+        validate({ ...MINIMAL, fusion: { language: 'en' }, language: 'nl' }, 'dev', ROOT),
+      ).toThrow(
+        'fusion.language ("en") differs from language ("nl"): the gateway and fusion would answer in different languages.',
+      );
+      // Unset, the top-level language is the default `en`: fusion.language nl still differs.
+      expect(() => validate({ ...MINIMAL, fusion: { language: 'nl' } }, 'dev', ROOT)).toThrow(
+        'differs from language ("en")',
+      );
+    });
+
+    it('leaves a fusion section without a language alone', () => {
+      expect(
+        validate({ ...MINIMAL, fusion: { port: 8001 }, language: 'nl' }, 'dev', ROOT).language,
+      ).toBe('nl');
     });
   });
 
@@ -1794,6 +1813,25 @@ describe('loadConfig()', () => {
     expect(
       loadConfig({ env: { POLDER_API_WEB_ROOT: elsewhere }, cwd: dir, warn: quiet }).api.webRoot,
     ).toBe(elsewhere);
+  });
+
+  it('refuses a fusion.language, from the file or POLDER_FUSION_LANGUAGE, that differs from language (#461)', () => {
+    write(
+      'polder.yaml',
+      'language: nl\nfusion: {language: en}\nidentity: {allowAnonymousIdentity: true}\n',
+    );
+    expect(() => loadConfig({ env: {}, cwd: dir, warn: quiet })).toThrow(
+      'fusion.language ("en") differs from language ("nl")',
+    );
+    // The environment variable fusion reads is read here too, and can fix the file...
+    expect(
+      loadConfig({ env: { POLDER_FUSION_LANGUAGE: 'nl' }, cwd: dir, warn: quiet }).language,
+    ).toBe('nl');
+    // ...or break it.
+    write('polder.yaml', 'language: nl\nidentity: {allowAnonymousIdentity: true}\n');
+    expect(() =>
+      loadConfig({ env: { POLDER_FUSION_LANGUAGE: 'en' }, cwd: dir, warn: quiet }),
+    ).toThrow('fusion.language ("en") differs from language ("nl")');
   });
 
   it('reads the top-level language, resolving ${VAR}; POLDER_LANGUAGE wins', () => {

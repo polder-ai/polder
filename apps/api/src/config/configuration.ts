@@ -12,8 +12,9 @@
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
  *   read are left alone.
  * - It reads one platform-wide top-level key: `language` (`en` or `nl`, default `en`), the
- *   language of the answers the gateway writes itself. Fusion follows it too unless
- *   `fusion.language` is set; a language an admin saved reaches fusion per request.
+ *   language of the answers the gateway writes itself. Fusion follows it too; a
+ *   `fusion.language` (or `POLDER_FUSION_LANGUAGE`) that names another language stops the boot,
+ *   so the two never disagree (#461). A language an admin saved reaches fusion per request.
  * - It reads the platform-wide `assistant` section (`name`, default "Berta"; `gender`, `female`,
  *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
  *   with the API's sections: an unknown key or an invalid value stops the boot (see
@@ -687,7 +688,7 @@ export const TOP_LEVEL_KEYS: Readonly<Branch> = { language: 'string' };
 /** Keys the API reads from sections other components own; the rest of those sections is theirs. */
 export const SHARED_READS: Readonly<Record<string, Branch>> = {
   web: { host: 'string', port: 'number' },
-  fusion: { host: 'string', port: 'number', tokenBudgetPerSource: 'number' },
+  fusion: { host: 'string', port: 'number', tokenBudgetPerSource: 'number', language: 'string' },
   rerank: {
     enabled: 'boolean',
     host: 'string',
@@ -1426,6 +1427,18 @@ export function validate(
     );
   }
   const language: Language = languageRaw;
+  // fusion.language (or POLDER_FUSION_LANGUAGE) is the fusion service's own setting; when it
+  // names another language the gateway's fixed texts and fusion's would be in two languages in
+  // one answer (#461). One setting decides: the check refuses a mismatch.
+  const fusionLanguage = isMapping(cfg['fusion']) ? cfg['fusion']['language'] : undefined;
+  if (fusionLanguage !== undefined && fusionLanguage !== null && fusionLanguage !== language) {
+    throw new Error(
+      `fusion.language (${JSON.stringify(fusionLanguage)}) differs from language ` +
+        `(${JSON.stringify(language)}): the gateway and fusion would answer in different ` +
+        'languages. Remove fusion.language (fusion then follows language), or set both to the ' +
+        'same value.',
+    );
+  }
 
   // ---- assistant (top-level section, shared with fusion) ----
   const assistant = validateAssistant(cfg['assistant']);

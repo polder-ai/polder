@@ -1788,6 +1788,23 @@ def _libreoffice_available(parsers: ParsersConfig, ext: str) -> bool:
     return False
 
 
+def legacy_route(parsers: ParsersConfig, ext: str) -> str:
+    """How a ``.doc``/``.xls`` file is read right now: ``"libreoffice"`` or ``"builtin"``.
+
+    ``"libreoffice"`` only when ``parsers.extensions.<ext>.method`` says so AND the program
+    passes the checks AND this computer can block its network access, the same conditions
+    :func:`_libreoffice_available` applies before a conversion, but silent and without starting
+    anything. The pipeline stores it to find out that the setting was switched (issue #356).
+    """
+    cfg = parsers.extensions.get(ext)
+    if cfg is None or cfg.method != "libreoffice":
+        return "builtin"
+    binary, _problem = _libreoffice_binary(parsers)
+    if binary is None or not libreoffice.confinement_status().enforced:
+        return "builtin"
+    return "libreoffice"
+
+
 def _legacy_failure(kind: str, error: Exception) -> ParseError:
     """Map a legacy reader's error to the registry's: unsupported stays distinct."""
     if isinstance(error, legacy_office.LegacyUnsupported):

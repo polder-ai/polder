@@ -93,8 +93,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice
   conversion, which also harvested images, is still available as an opt-in: an installed
   LibreOffice can be found, checked, and switched on under Administration > Settings > Older
-  Office files, or with `python -m polder_sdk.libreoffice` (files that earlier runs stored are not
-  read again when you switch). See the
+  Office files, or with `python -m polder_sdk.libreoffice` (the next indexing run reads the stored
+  `.doc` and `.xls` files again when you switch). See the
   [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files)
   and [ADR 0021](adr/0021-installed-libreoffice-opt-in.md).
 

@@ -226,9 +226,9 @@ In detail:
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [x] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239),
-      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it. What is
-      left, such as reading files again after switching, is in
-      [#356](https://github.com/polder-ai/polder/issues/356)
+      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it, and
+      the next indexing run reads the files again after you switch
+      ([#356](https://github.com/polder-ai/polder/issues/356))
 - [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in

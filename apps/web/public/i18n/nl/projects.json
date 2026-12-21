@@ -19,6 +19,7 @@
     "listLabel": "Je projecten",
     "open": "Openen",
     "openLabel": "Project {{ name }} openen",
+    "openInboxLabel": "Mijn inbox openen",
     "rename": "Hernoemen",
     "renameLabel": "Project {{ name }} hernoemen",
     "renameField": "Nieuwe naam van project {{ name }}",
@@ -26,8 +27,10 @@
     "saveLabel": "De nieuwe naam van project {{ name }} opslaan",
     "delete": "Verwijderen",
     "deleteLabel": "Project {{ name }} verwijderen",
+    "deleteInboxLabel": "Mijn inbox verwijderen",
     "deleteTitle": "Dit project verwijderen?",
     "deleteMessage": "Het project “{{ name }}” en de documenten erin ({{ count }}) worden definitief verwijderd. Antwoorden die je al kreeg houden hun tekst, maar verliezen hun bronnen uit dit project.",
+    "deleteInboxMessage": "Je inbox en de documenten erin ({{ count }}) worden definitief verwijderd. Antwoorden die je al kreeg houden hun tekst, maar verliezen hun bronnen uit je inbox.",
     "deleteConfirm": "Project verwijderen"
   },
   "detail": {

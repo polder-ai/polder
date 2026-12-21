@@ -240,6 +240,11 @@ export function englishText(text: string): I18nText {
   return i18nText('setup.job.errorText', { text });
 }
 
+/** True when `text` is a server's English text shown as it came (no code of this page). */
+export function isEnglishFallback(text: I18nText): boolean {
+  return text.key === 'setup.job.errorText';
+}
+
 /**
  * The values of a code as text parameters: strings stay, numbers are written for `lang` (one in
  * IDENTIFIER_PARAMS without grouping), a boolean or null becomes empty. `product` is the page's

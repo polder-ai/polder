@@ -1106,3 +1106,101 @@ def test_a_parser_bump_that_fails_keeps_the_old_text_for_rollback(env, parse_fak
     assert (row["status"], row["error_message"]) == ("active", None)
     assert "invoice processing" in db.get_full_text(fid)
     assert fid in {f["id"] for f in db.get_files_with_text_for_domain("FINANCE")}
+
+
+# --- Switching the LibreOffice route re-reads .doc/.xls files (issue #356) ------------------------
+
+
+class _Route:
+    """What the orchestrator believes the way to read .doc/.xls is (the LibreOffice switch)."""
+
+    def __init__(self, value: str = "builtin"):
+        self.value = value
+
+    def __call__(self, _parsers, _ext) -> str:
+        return self.value
+
+
+@pytest.fixture
+def route(monkeypatch):
+    fake = _Route()
+    monkeypatch.setattr(orchestrator_module, "legacy_route", fake)
+    return fake
+
+
+def test_switching_libreoffice_on_reads_doc_files_again_but_not_others(env, parse_calls, route):
+    settings, db, root = env
+    _enable_doc(settings)
+    _readable_doc(root / "memo.doc", "An invoice memo.\r")
+    stub = StubClassifier()
+    PipelineOrchestrator(settings, db, classifier=stub).run()
+    parse_calls.clear()
+
+    route.value = "libreoffice"
+    result = PipelineOrchestrator(settings, db, classifier=stub).run()
+
+    assert parse_calls == ["memo.doc"]
+    assert result.files_resumed == 1
+    assert _row(db, "memo.doc")["parser_version"] == versioning.parser_version_for("doc")
+    assert db.get_state("legacy_route.doc") == "libreoffice"
+
+
+def test_an_unchanged_route_reads_nothing_again(env, parse_calls, route):
+    settings, db, root = env
+    _enable_doc(settings)
+    _readable_doc(root / "memo.doc", "An invoice memo.\r")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    route.value = "libreoffice"
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == []
+    assert result.files_resumed == 0
+
+
+def test_switching_libreoffice_off_reads_doc_files_again(env, parse_calls, route):
+    settings, db, root = env
+    _enable_doc(settings)
+    _readable_doc(root / "memo.doc", "An invoice memo.\r")
+    route.value = "libreoffice"
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    parse_calls.clear()
+
+    route.value = "builtin"
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == ["memo.doc"]
+    assert db.get_state("legacy_route.doc") == "builtin"
+
+
+def test_switching_libreoffice_on_retries_a_file_the_builtin_reader_refused(
+    env, parse_calls, route
+):
+    settings, db, root = env
+    _enable_doc(settings)
+    _encrypted_doc(root / "locked.doc")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    assert _row(db, "locked.doc")["status"] == "unsupported"
+    parse_calls.clear()
+
+    route.value = "libreoffice"
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+
+    assert parse_calls == ["locked.doc"]
+
+
+def test_a_dry_run_after_a_switch_counts_the_files_but_stores_nothing(env, route):
+    settings, db, root = env
+    _enable_doc(settings)
+    _readable_doc(root / "memo.doc", "An invoice memo.\r")
+    PipelineOrchestrator(settings, db, classifier=StubClassifier()).run()
+    before = {p: dict(r) for p, r in db.get_files_index().items()}
+
+    route.value = "libreoffice"
+    result = PipelineOrchestrator(settings, db, classifier=StubClassifier()).run(dry_run=True)
+
+    assert result.files_resumed == 1
+    assert {p: dict(r) for p, r in db.get_files_index().items()} == before
+    assert db.get_state("legacy_route.doc") == "builtin"

@@ -94,7 +94,8 @@ with a query, opens the start page instead. The sign-in link is therefore never 
 admin has saved one, the gateway sends it with every fusion request as the optional `language`
 field of `FusionRequest`. Fusion uses that catalog for the system prompt, the abstain answer, and
 the uncited check, for that request only. Without the field, fusion keeps its configured language
-(`fusion.language`, else the top-level `language`, else `en`). A saved language therefore wins over
+(`fusion.language`, else the top-level `language`, else `en`; issue #461: the gateway refuses to
+start when `fusion.language` differs from the top-level `language`). A saved language therefore wins over
 `fusion.language`, as any stored override wins over `polder.yaml`, and a change applies without
 restarting fusion. This holds while `settings.locked` is on as well: a language saved before
 locking keeps reaching fusion until it is reset. The field is a closed set (`en`, `nl`: the catalogs fusion ships), and fusion

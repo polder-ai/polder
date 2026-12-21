@@ -431,6 +431,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [projectUpload]="incognito.active() || projectUploads.offered()"
             [projectName]="projectUploads.target()?.name ?? null"
             [inboxUpload]="projectUploads.inboxDefault()"
+            [projectIsInbox]="projectUploads.targetIsInbox()"
+            [projectPending]="projectUploads.projectPending()"
             [projectAccept]="projectUploads.accept()"
             [sharedUpload]="sharedUploads.offered() && !incognito.active()"
             [sharedConfirmed]="sharedUploads.confirmed()"

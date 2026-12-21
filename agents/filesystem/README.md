@@ -221,7 +221,10 @@ workbook with more than 4096 sheets, or a worksheet with more than 5,000,000 kep
 The text of one document or workbook is cut at 10 million characters.
 
 **An unsupported file is not retried.** The agent stores its parser version, size, modification
-time, and hash, so it tries the file again only when the file or the parser version changes. Before
+time, and hash, so it tries the file again only when the file or the parser version changes, or
+when the LibreOffice switch changes how `.doc` and `.xls` files are read: the agent remembers the
+way it read them (`agent_state`), and when it differs at the start of a run it forgets the parser
+version of those files, so they, the unsupported and failed ones too, are read again in that run. Before
 this, a `.doc` or `.xls` that failed became an error row and was retried, with one warning per
 file, on every run. A file that was indexed and becomes unsupported leaves the index, and its earlier versions (the
 ones `--rollback` can restore) and image references are deleted, so none of its old text or images

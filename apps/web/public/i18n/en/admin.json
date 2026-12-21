@@ -376,7 +376,7 @@
       "offLater": "LibreOffice is off. The documents agent reads the setting when it next starts; restart {{ product }} to apply it now.",
       "restartFailed": "The setting is saved, but the documents agent did not restart. Restart {{ product }} to apply it."
     },
-    "after": "A change applies to files read from now on. Files that were read before, or could not be read, are not read again until they change. When LibreOffice cannot read a file, the built-in reader tries it.",
+    "after": "A change applies at the next indexing run: then the .doc and .xls files are read again, including those that could not be read before. When LibreOffice cannot read a file, the built-in reader tries it.",
     "why": {
       "title": "Why would I use LibreOffice?",
       "body": "{{ product }}'s own readers are fast and need nothing extra. They read the main text of .doc files and the cells of .xls files. An installed LibreOffice reads more:",

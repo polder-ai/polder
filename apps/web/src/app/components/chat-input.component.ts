@@ -217,7 +217,7 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
             class="visually-hidden"
             tabindex="-1"
             data-testid="composer-project-file-input"
-            [attr.aria-label]="'chat.input.projectFileInput' | transloco"
+            [attr.aria-label]="projectInputLabel() | transloco: { name: projectName() ?? '' }"
             [attr.accept]="projectAccept()"
             (change)="onProjectFileChange($event)"
           />
@@ -467,6 +467,10 @@ export class ChatInputComponent {
   readonly projectName = input<string | null>(null);
   /** Without a project, the upload goes to the user's personal inbox (ADR 0020). */
   readonly inboxUpload = input<boolean>(false);
+  /** The chosen project is the personal inbox: the menu and the file picker say so (#404). */
+  readonly projectIsInbox = input<boolean>(false);
+  /** A project is chosen but not available yet (not loaded, or gone): no inbox in its place. */
+  readonly projectPending = input<boolean>(false);
   /** `accept` of the project file input: the extensions a project takes; null accepts any. */
   readonly projectAccept = input<string | null>(null);
   /** The menu offers "Add to shared documents" (an administrator, ADR 0020). */
@@ -508,6 +512,17 @@ export class ChatInputComponent {
     () => this.chatFilesOn() || this.attachEnabled(),
   );
 
+  /** The screen reader name of the hidden project file input: it names the real target. */
+  protected readonly projectInputLabel = computed<string>(() => {
+    if (this.incognito()) {
+      return 'chat.input.incognitoFileInput';
+    }
+    if (this.projectName() === null) {
+      return this.inboxUpload() ? 'chat.input.inboxFileInput' : 'chat.input.projectFileInput';
+    }
+    return this.projectIsInbox() ? 'chat.input.inboxFileInput' : 'chat.input.projectFileInputNamed';
+  });
+
   /** Entries of the "+" menu; the menu is gone when there are none. */
   readonly menuItems = computed<readonly ChatInputMenuItem[]>(() => {
     const items: ChatInputMenuItem[] = [];
@@ -528,28 +543,36 @@ export class ChatInputComponent {
     } else if (this.projectUpload()) {
       const name = this.projectName();
       items.push(
-        name === null && this.inboxUpload()
+        name === null && this.projectPending()
           ? {
               id: ADD_TO_PROJECT_ID,
-              labelKey: 'chat.input.addToInbox',
+              labelKey: 'chat.input.addToProjectPending',
               icon: 'project',
+              disabled: true,
               testId: 'composer-add-to-project',
             }
-          : name === null
+          : (name === null && this.inboxUpload()) || (name !== null && this.projectIsInbox())
             ? {
                 id: ADD_TO_PROJECT_ID,
-                labelKey: 'chat.input.addToProjectNone',
+                labelKey: 'chat.input.addToInbox',
                 icon: 'project',
-                disabled: true,
                 testId: 'composer-add-to-project',
               }
-            : {
-                id: ADD_TO_PROJECT_ID,
-                labelKey: 'chat.input.addToProject',
-                labelParams: { name },
-                icon: 'project',
-                testId: 'composer-add-to-project',
-              },
+            : name === null
+              ? {
+                  id: ADD_TO_PROJECT_ID,
+                  labelKey: 'chat.input.addToProjectNone',
+                  icon: 'project',
+                  disabled: true,
+                  testId: 'composer-add-to-project',
+                }
+              : {
+                  id: ADD_TO_PROJECT_ID,
+                  labelKey: 'chat.input.addToProject',
+                  labelParams: { name },
+                  icon: 'project',
+                  testId: 'composer-add-to-project',
+                },
       );
     }
     if (this.calculateEnabled()) {

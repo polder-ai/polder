@@ -163,6 +163,39 @@ describe('ChatInputComponent controls', () => {
         expect(opened).toBe(1);
       });
 
+      it.each([
+        [{ projectName: 'Contracts' }, 'Choose a file to add to project Contracts'],
+        [{ projectName: null, inboxUpload: true }, 'Choose a file to add to your inbox'],
+        [{ projectName: 'My inbox', projectIsInbox: true }, 'Choose a file to add to your inbox'],
+        [{ projectName: null, incognito: true }, 'Choose a file to add to this incognito chat'],
+      ])(
+        'names the real target of the file picker for a screen reader (#404): %j',
+        async (inputs, expected) => {
+          await build({ projectUpload: true, ...inputs });
+          expect(
+            q<HTMLInputElement>('composer-project-file-input')!.getAttribute('aria-label'),
+          ).toBe(expected);
+        },
+      );
+
+      it('words the menu entry of a chosen inbox as the inbox, not as a project (#404)', async () => {
+        await build({ projectUpload: true, projectName: 'My inbox', projectIsInbox: true });
+        expect(menuTexts()[1]).toBe('Add to my inbox (only you)');
+      });
+
+      it('says a chosen project is not available yet, and is not the inbox then (#404)', async () => {
+        await build({
+          projectUpload: true,
+          projectName: null,
+          inboxUpload: false,
+          projectPending: true,
+        });
+        expect(menuTexts()[1]).toBe(
+          'Add to a project (the project you chose is not available yet)',
+        );
+        expect(q('composer-add-to-project')!.getAttribute('aria-disabled')).toBe('true');
+      });
+
       it('shows the project entry unavailable, with the reason, when no project is selected', async () => {
         await build({ projectUpload: true, projectName: null });
         expect(menuTexts()[1]).toBe('Add to a project (first choose one under the box)');
@@ -193,7 +226,7 @@ describe('ChatInputComponent controls', () => {
         const input = q<HTMLInputElement>('composer-project-file-input')!;
         expect(input.tabIndex).toBe(-1);
         expect(input.getAttribute('accept')).toBe('.pdf,.txt');
-        expect(input.getAttribute('aria-label')).toBe('Choose a file to add to the project');
+        expect(input.getAttribute('aria-label')).toBe('Choose a file to add to project Contracts');
         let opened = 0;
         input.click = () => {
           opened++;

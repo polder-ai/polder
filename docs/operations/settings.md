@@ -18,7 +18,8 @@ Each setting has three sources. The first one that has a value wins:
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
 value from the next request on. It also sends a saved language to the fusion service with each
 question, so fusion's prompt and its "nothing found" answer follow it without a restart. A saved
-language wins over `fusion.language`.
+language wins over `fusion.language`. A `fusion.language` that differs from the top-level
+`language` stops the gateway at startup, so the two never disagree.
 
 ## Branding: product name and colors
 
@@ -178,9 +179,9 @@ the built-in readers always read them.
 - The page then says whether Polder restarted its documents agent, which reads the setting when it
   starts. If the restart failed, the setting is saved and you restart Polder to apply it.
 
-A change applies to files read from now on. Files that earlier index runs stored, or could not
-read, are not read again until they change (or, for failed files, until you index with
-`--retry-failed`, or **Retry failed files** on **Administration > Indexing**); see the
+A change applies at the next indexing run. The documents agent remembers how it read `.doc` and
+`.xls` files; when the way changed, it reads all of them again at that run, also the ones that
+could not be read before. Other files are not touched. See the
 [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
 When LibreOffice cannot read a file, the built-in reader tries it.
 

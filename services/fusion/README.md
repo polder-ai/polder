@@ -256,9 +256,10 @@ or an invalid value stops the service at startup, and so does a non-loopback `ho
 `POLDER_FUSION_STARTUP_PROBE_DELAYS_S='[]'`.
 
 The language is a platform-wide setting: the top-level `language` key of `polder.yaml` (or
-`POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Set
-`fusion.language` (or `POLDER_FUSION_LANGUAGE`) only to give fusion a different language. The
-first of these that is set wins: the request's `language` (the gateway sends the language an
+`POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Leave
+`fusion.language` (or `POLDER_FUSION_LANGUAGE`) unset, or set it to the same language: the API
+gateway refuses to start when it names another one, because an answer would then mix two
+languages. The first of these that is set wins: the request's `language` (the gateway sends the language an
 admin saved in the web app, for that request only), `POLDER_FUSION_LANGUAGE`, `fusion.language`,
 `POLDER_LANGUAGE`, top-level `language`, then `en`.
 

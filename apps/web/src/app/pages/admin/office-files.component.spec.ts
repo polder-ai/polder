@@ -414,6 +414,56 @@ describe('OfficeFilesComponent', () => {
     expect(text(el, 'office-error')).toContain('another setup job runs');
   });
 
+  it("leaves run-all's English out of a refusal on a Dutch page (#356)", async () => {
+    const refuse = () => ({
+      status: 409,
+      body: { statusCode: 409, code: 'busy', message: 'another setup job runs' },
+    });
+    const { fixture, el } = await setup(found(), 'nl');
+    routes.set('POST /api/setup/libreoffice/find', refuse);
+    q<HTMLButtonElement>(el, 'office-search').click();
+    await settle(fixture);
+
+    expect(text(el, 'office-error')).toContain('bezig met een andere installatiestap');
+    expect(text(el, 'office-error')).not.toContain('another setup job runs');
+  });
+
+  it('still shows the Dutch text of a refusal whose code this page knows (#356)', async () => {
+    const { fixture, el } = await setup(found(), 'nl');
+    routes.set('POST /api/setup/libreoffice', () => ({
+      status: 400,
+      body: {
+        statusCode: 400,
+        code: 'invalid',
+        message: 'the LibreOffice program is named soffice',
+        reasonCode: 'libreoffice_wrong_name',
+        reasonParams: { names: 'soffice', name: 'foo' },
+      },
+    }));
+    q<HTMLButtonElement>(el, 'office-use').click();
+    await settle(fixture);
+
+    expect(text(el, 'office-error')).toContain('Het programma moet soffice heten, niet foo.');
+    expect(text(el, 'office-error')).not.toContain('is named');
+  });
+
+  it('drops the error of an earlier step once the search it belonged to succeeds (#356)', async () => {
+    const { fixture, el } = await setup(job('find-libreoffice', { state: 'running' }));
+    routes.set('POST /api/setup/jobs/job-1/cancel', () => ({
+      status: 502,
+      body: { statusCode: 502, code: 'channel_error', message: 'unexpected' },
+    }));
+    q<HTMLButtonElement>(el, 'job-cancel').click();
+    await settle(fixture);
+    expect(q(el, 'office-error')).not.toBeNull();
+
+    routes.set('GET /api/setup/jobs/job-1', () => ({ status: 200, body: found() }));
+    await settle(fixture);
+
+    expect(q(el, 'office-error')).toBeNull();
+    expect(el.querySelectorAll('[data-testid="office-found-item"]')).toHaveLength(2);
+  });
+
   it('says the setting is not known once a search ended without a result', async () => {
     const { el } = await setup(job('find-libreoffice', { state: 'failed', error: 'it broke' }));
 

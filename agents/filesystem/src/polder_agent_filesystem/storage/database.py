@@ -134,6 +134,12 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
                                -- | failed | interrupted
 );
 
+-- Small facts the agent remembers between runs (key -> text), e.g. how .doc/.xls were read.
+CREATE TABLE IF NOT EXISTS agent_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_key);
 CREATE INDEX IF NOT EXISTS idx_files_domain ON files(domain, status);
 CREATE INDEX IF NOT EXISTS idx_files_embed ON files(embedding_version, domain);
@@ -371,6 +377,40 @@ class Database:
             "error_message FROM files"
         )
         return {r["abspath"]: dict(r) for r in rows}
+
+    def get_state(self, key: str) -> str | None:
+        """A remembered fact (``agent_state``), or None when never stored.
+
+        A database opened read-only may predate the table; that reads as "never stored".
+        """
+        try:
+            rows = self._query("SELECT value FROM agent_state WHERE key = ?", (key,))
+        except sqlite3.OperationalError:
+            return None
+        return rows[0]["value"] if rows else None
+
+    def set_state(self, key: str, value: str) -> None:
+        """Remember a fact until the next change."""
+        self._execute(
+            "INSERT INTO agent_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def forget_parser_versions(self, extension: str) -> int:
+        """Make every stored file of one extension count as never parsed (needs_reparse).
+
+        Used when the way a format is read changed without a parser version bump (the
+        LibreOffice switch, issue #356): the next run parses these files again, the unsupported
+        and failed ones too, and archives the text they had as a generation. Returns the number
+        of rows changed.
+        """
+        cur = self._execute(
+            "UPDATE files SET parser_version = NULL "
+            "WHERE extension = ? AND parser_version IS NOT NULL",
+            (extension,),
+        )
+        return cur.rowcount
 
     def reactivate_files(self, files: list[tuple[int, str, str]], *, activate: bool = True) -> None:
         """Re-home 'missing' rows whose file is present again, and set them 'active'.

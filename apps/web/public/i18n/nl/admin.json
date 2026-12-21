@@ -376,7 +376,7 @@
       "offLater": "LibreOffice staat uit. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
       "restartFailed": "De instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw om de instelling toe te passen."
     },
-    "after": "Een wijziging geldt voor bestanden die vanaf nu worden gelezen. Bestanden die eerder zijn gelezen, of niet gelezen konden worden, worden pas opnieuw gelezen als ze veranderen. Kan LibreOffice een bestand niet lezen, dan probeert de ingebouwde lezer het.",
+    "after": "Een wijziging geldt vanaf de volgende indexeerronde: dan worden de .doc- en .xls-bestanden opnieuw gelezen, ook die eerder niet gelezen konden worden. Kan LibreOffice een bestand niet lezen, dan probeert de ingebouwde lezer het.",
     "why": {
       "title": "Waarom zou ik LibreOffice gebruiken?",
       "body": "De eigen lezers van {{ product }} zijn snel en hebben niets extra nodig. Ze lezen de hoofdtekst van .doc-bestanden en de cellen van .xls-bestanden. Een geïnstalleerde LibreOffice leest meer:",
