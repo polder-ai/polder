@@ -33,6 +33,7 @@ uv add "polder-sdk[media]"   # adds Pillow for image extraction and thumbnails
 | `polder_sdk.shard_reuse` | Incremental shard rebuilds that reuse vectors of unchanged documents |
 | `polder_sdk.mediastore` | Content-addressed image store with thumbnails and an OCR cache |
 | `polder_sdk.imageguard` | Decompression-bomb guard for untrusted images |
+| `polder_sdk.docx_text` | All text of a Word `.docx` in reading order: headers, body, footers, notes, comments (needs python-docx) |
 
 ## Environment references
 

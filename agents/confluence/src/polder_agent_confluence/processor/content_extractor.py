@@ -3,7 +3,7 @@
 Supports:
 - HTML/Confluence storage format → markdown text (via markdownify)
 - PDF → plain text (pypdf)
-- DOCX → plain text (python-docx)
+- DOCX → plain text in reading order (python-docx, polder_sdk.docx_text)
 - SVG → text elements (xml.etree)
 - PNG/JPEG → OCR (Tesseract, offline), with an optional reuse cache: callers
   that already hold the bytes in the MediaStore pass an `OcrCache`, so the same
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from polder_sdk import imageguard
+from polder_sdk import docx_text, imageguard
 from polder_sdk.vlm_ocr import VlmOcrError
 
 logger = logging.getLogger("confluence.processor.content_extractor")
@@ -376,24 +376,16 @@ def _ocr_size_allowed(path: str, file_name: str, max_pixels: int | None) -> bool
 
 
 def extract_text_from_docx(path: str) -> str:
-    """Extract text from a DOCX file (paragraphs + tables)."""
+    """Extract text from a DOCX file in reading order.
+
+    Headers, then the body (paragraphs and tables in document order, content controls, tracked
+    insertions, and text boxes included), then footers, footnotes, endnotes, and comments; see
+    polder_sdk.docx_text. One line per paragraph and per table row, cells joined by " | ".
+    """
     try:
         from docx import Document
 
-        doc = Document(path)
-        parts = []
-        for p in doc.paragraphs:
-            t = (p.text or "").strip()
-            if t:
-                parts.append(t)
-        for table in doc.tables:
-            for row in table.rows:
-                cells = [
-                    (cell.text or "").strip() for cell in row.cells if (cell.text or "").strip()
-                ]
-                if cells:
-                    parts.append(" | ".join(cells))
-        return "\n".join(parts)
+        return "\n".join(docx_text.document_blocks(Document(path)))
     except Exception as exc:
         logger.warning("DOCX extract failed | %s | %s", path, exc)
         return ""

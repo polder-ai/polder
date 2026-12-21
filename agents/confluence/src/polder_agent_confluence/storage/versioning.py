@@ -16,7 +16,7 @@ leave full_text unchanged.
 Every bump MUST add a dated entry to the matching history below.
 """
 
-EXTRACTION_VERSION: int = 4
+EXTRACTION_VERSION: int = 5
 EMBEDDING_VERSION: int = 3
 
 EXTRACTION_VERSION_HISTORY: dict[int, str] = {
@@ -55,6 +55,17 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
         "header of an attachment without file name or id reads '(attachment)'; "
         "it is not part of full_text and lands whenever its space shard is "
         "rebuilt. (2026-11-29)"
+    ),
+    5: (
+        "DOCX attachments in reading order with all the text Word shows "
+        "(issues #354, #463), through polder_sdk.docx_text: header parts, "
+        "then the body with paragraphs and tables in document order (they "
+        "were all paragraphs before all tables), then footer parts, "
+        "footnotes, endnotes and comments. Text inside content controls, "
+        "custom XML, tracked insertions, nested tables and text boxes is "
+        "read; tracked deletions are not. A table row keeps its empty cells "
+        "(' | ' between every cell), the same format the filesystem agent "
+        "writes. (2026-12-21)"
     ),
 }
 

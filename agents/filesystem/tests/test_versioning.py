@@ -106,7 +106,22 @@ def test_docx_body_order_bump_covers_docx_and_doc_only():
     from polder_agent_filesystem.pipeline.versioning import _DOCX_BODY_ORDER_BUMP
 
     for ext in ("docx", "doc"):
-        assert PARSER_VERSION_HISTORY[ext][PARSER_VERSIONS[ext]] is _DOCX_BODY_ORDER_BUMP
+        # Later bumps may follow (#354/#463); this one stays at version 7.
+        assert PARSER_VERSION_HISTORY[ext][7] is _DOCX_BODY_ORDER_BUMP
     for ext, history in PARSER_VERSION_HISTORY.items():
         if ext not in ("docx", "doc"):
             assert _DOCX_BODY_ORDER_BUMP not in history.values()
+
+
+def test_docx_all_stories_bump_covers_docx_and_doc_only():
+    """#354/#463: parse_docx reads headers, footers, notes, comments, text boxes, content
+    controls, and tracked insertions, so every .docx re-parses, and .doc with it (the same two
+    routes to parse_docx). No other parser changed."""
+    from polder_agent_filesystem.pipeline.versioning import _DOCX_ALL_STORIES_BUMP
+
+    for ext in ("docx", "doc"):
+        assert PARSER_VERSIONS[ext] == 8
+        assert PARSER_VERSION_HISTORY[ext][8] is _DOCX_ALL_STORIES_BUMP
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        if ext not in ("docx", "doc"):
+            assert _DOCX_ALL_STORIES_BUMP not in history.values()

@@ -145,12 +145,27 @@ _DOCX_BODY_ORDER_BUMP = (
     "reader's output is unchanged."
 )
 
+# Shared history text: .doc reaches parse_docx on the same two routes as in
+# _DOCX_BODY_ORDER_BUMP, so its full_text moves with the .docx reader's again.
+_DOCX_ALL_STORIES_BUMP = (
+    "2026-12-21 — all text a Word reader sees (issues #354, #463): parse_docx reads the "
+    "document through polder_sdk.docx_text. The body now includes text inside content controls "
+    "(w:sdt), custom XML, tracked insertions and moves (the new place; tracked deletions and the "
+    "old place stay out), smart tags, simple fields, nested tables, and text boxes (each text "
+    "box's paragraphs as blocks after the paragraph that anchors it; the mc:Fallback VML copy is "
+    "not read, so a text box counts once). Header parts come before the body and footer parts "
+    "after it, each part once and a block repeated across headers and footers once; then "
+    "footnotes, endnotes and comments (separator notes left out). Every .docx is read again, "
+    "and a .doc when it is really a .docx or parsers.doc.method is 'libreoffice'; the built-in "
+    ".doc reader's output is unchanged."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
     "pdf": 6,
-    "docx": 7,
+    "docx": 8,
     "xlsx": 6,
-    "doc": 7,
+    "doc": 8,
     "xls": 6,
     "json": 3,
     "xml": 3,
@@ -179,6 +194,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         5: _LABELED_REDACTION_BUMP,
         6: _NEUTRAL_MARKERS_BUMP,
         7: _DOCX_BODY_ORDER_BUMP,
+        8: _DOCX_ALL_STORIES_BUMP,
     },
     "xlsx": {
         1: "2026-07-08 — initial openpyxl extractor (read-only, per-sheet rows)",
@@ -196,6 +212,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         5: _NEUTRAL_MARKERS_BUMP,
         6: _NATIVE_LEGACY_BUMP,
         7: _DOCX_BODY_ORDER_BUMP,
+        8: _DOCX_ALL_STORIES_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",

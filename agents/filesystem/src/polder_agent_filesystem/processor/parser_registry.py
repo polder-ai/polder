@@ -81,7 +81,7 @@ from polder_agent_filesystem.processor.ocr import (
 )
 from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.models import MediaCounters
-from polder_sdk import libreoffice
+from polder_sdk import docx_text, libreoffice
 from polder_sdk.imageguard import probe_pixels
 from polder_sdk.mediastore import MediaStore, mime_for_extension
 
@@ -1353,59 +1353,6 @@ def parse_pdf(
     return (_assemble_pdf_text(blocks, markers_by_page), [h.to_meta() for h in harvested])
 
 
-def _docx_table_rows(table) -> list[str]:
-    """One pipe-joined line per table row, resilient to malformed tables.
-
-    python-docx raises ValueError("no tr above topmost tr in w:tbl") when a
-    table's first row carries a vertical-merge *continuation* — structurally
-    invalid, yet Word renders it and LibreOffice emits it when converting
-    legacy .doc files. Losing the whole document over one such table costs
-    every paragraph too, so fall back to that table's raw text runs: the
-    cell grid is gone but the words survive for retrieval.
-    """
-    rows: list[str] = []
-    try:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells]
-            if any(cells):
-                rows.append(" | ".join(cells))
-        return rows
-    except ValueError as e:
-        logger.debug("Unreadable table structure (%s); using raw text runs", e)
-
-    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    runs = [el.text for el in table._tbl.iter(f"{ns}t") if el.text and el.text.strip()]
-    return [" ".join(runs)] if runs else []
-
-
-def _docx_body_blocks(document: Any) -> list[str]:
-    """The body's paragraphs and tables as text blocks, in the order the document has them.
-
-    Each non-empty paragraph is one stripped block and each table one block of
-    :func:`_docx_table_rows` lines, as before; only the order changed. Writing all paragraphs
-    before all tables put every table far from its heading, which cost tables their caption in
-    project calculations and retrieval chunks their context. Only the direct ``w:p`` and
-    ``w:tbl`` children of ``w:body`` count, the same elements ``document.paragraphs`` and
-    ``document.tables`` cover, so no text is added or lost.
-    """
-    from docx.oxml.ns import qn
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-
-    p_tag, tbl_tag = qn("w:p"), qn("w:tbl")
-    blocks: list[str] = []
-    for child in document.element.body.iterchildren():
-        if child.tag == p_tag:
-            text = Paragraph(child, document).text.strip()
-            if text:
-                blocks.append(text)
-        elif child.tag == tbl_tag:
-            rows = _docx_table_rows(Table(child, document))
-            if rows:
-                blocks.append("\n".join(rows))
-    return blocks
-
-
 def _append_media_markers(text: str, harvested: list[_HarvestedImage]) -> str:
     """Append one trailing block per harvested image.
 
@@ -1438,7 +1385,8 @@ def parse_docx(
         path, "word/media/", "docx", media_cfg, ocr_cfg, counters
     )
     document = docx.Document(str(path))
-    text = "\n\n".join(_docx_body_blocks(document))
+    # Headers, body, footers, notes, and comments, in reading order (#354, #463).
+    text = "\n\n".join(docx_text.document_blocks(document))
     if not text and ocr_cfg is not None:
         # Screenshot-only documents: all content lives in word/media images.
         text = _ocr_zip_images(
