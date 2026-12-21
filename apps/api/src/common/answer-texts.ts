@@ -187,6 +187,11 @@ export interface CalculationTexts {
   table: Readonly<{ document: string; value: string; source: string }>;
   /** How many documents gave a value: "Used 12 of 13 documents." */
   coverage: string;
+  /**
+   * The documents a question about some periods selected (#353): `{n}` of the `{total}`
+   * documents in the project, `{documents}` their display names ("and N more").
+   */
+  selection: string;
   /** The documents that gave none: `{list}` is "name (reason), name (reason)". */
   notUsed: string;
   /** Why a document gave no value. */
@@ -221,6 +226,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     moreDocuments: '{list} and {count} more',
     table: { document: 'Document', value: 'Value', source: 'Source' },
     coverage: 'Used {used} of {total} documents.',
+    selection:
+      'Calculated over the periods the question names: {n} of the {total} documents in this ' +
+      'project ({documents}).',
     notUsed: 'Not used: {list}.',
     reasons: {
       not_found: 'no value found',
@@ -233,6 +241,8 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       unreadable: 'could not be read',
       truncated: 'too large to read in full',
       not_ready: 'not processed yet',
+      not_selected: 'not in the periods the question names',
+      period_unknown: 'its name does not tell whether it is in the periods the question names',
     },
     notes: {
       change_order_unclear:
@@ -254,9 +264,14 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'which one to calculate. Name the figure, for example: "What is the average price of ' +
         '{item}?"',
       period_unsupported:
-        'The question may be about only some of the periods, and a calculation over some of ' +
-        'the periods is not possible yet. A calculation always uses every document in this ' +
-        'project: {documents}. To calculate over these, ask again without limiting the periods.',
+        'The question may be about only some of the periods, and I could not tell which. Name ' +
+        'them as months, quarters, years or periods, for example "in March 2026", "in Q3", ' +
+        '"from period 3 to 5" or "in the first six periods", or ask without limiting the ' +
+        'periods to use every document in this project: {documents}.',
+      period_no_match:
+        'None of the documents in this project is from the periods the question names, as far ' +
+        'as their names tell: {documents}. A document counts for a period when its name holds ' +
+        'that period or date, such as "Period 3" or "2026-03".',
       too_many_documents:
         'This project holds {total} documents, more than one calculation can read. Make a ' +
         'project with fewer documents for the calculation.',
@@ -273,8 +288,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     },
     firstVersion:
       'Calculations are a first version and the result can be incomplete: not every layout can ' +
-      'be read yet (for example PDF tables with several numbers on a line), and calculating ' +
-      'over only some of the periods is not possible. Check the figures against the sources.',
+      'be read yet (for example PDF tables with several numbers on a line), and a selection of ' +
+      'periods relies on the periods and dates in the document names. Check the figures ' +
+      'against the sources.',
     unnamedItem: 'the item',
   },
   nl: {
@@ -290,6 +306,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     moreDocuments: '{list} en nog {count}',
     table: { document: 'Document', value: 'Waarde', source: 'Bron' },
     coverage: '{used} van {total} documenten gebruikt.',
+    selection:
+      'Berekend over de perioden die de vraag noemt: {n} van de {total} documenten in dit ' +
+      'project ({documents}).',
     notUsed: 'Niet gebruikt: {list}.',
     reasons: {
       not_found: 'geen waarde gevonden',
@@ -302,6 +321,8 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       unreadable: 'kon niet worden gelezen',
       truncated: 'te groot om helemaal te lezen',
       not_ready: 'nog niet verwerkt',
+      not_selected: 'niet in de perioden die de vraag noemt',
+      period_unknown: 'de naam zegt niet of het in de perioden valt die de vraag noemt',
     },
     notes: {
       change_order_unclear:
@@ -323,10 +344,15 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'De documenten geven meer dan één getal voor {item}, en de vraag zegt niet welk ik moet ' +
         'berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van {item}?"',
       period_unsupported:
-        'De vraag gaat misschien over een deel van de perioden, en een berekening over een ' +
-        'deel van de perioden kan nog niet. Een berekening gebruikt altijd elk document in dit ' +
-        'project: {documents}. Stel de vraag opnieuw zonder de perioden te beperken om over ' +
-        'deze documenten te rekenen.',
+        'De vraag gaat misschien over een deel van de perioden, en ik kon niet opmaken welke. ' +
+        'Noem ze als maanden, kwartalen, jaren of perioden, bijvoorbeeld "in maart 2026", ' +
+        '"in Q3", "van periode 3 t/m 5" of "in de eerste zes periodes", of stel de vraag ' +
+        'zonder de perioden te beperken om elk document in dit project te gebruiken: ' +
+        '{documents}.',
+      period_no_match:
+        'Geen van de documenten in dit project is uit de perioden die de vraag noemt, voor ' +
+        'zover hun namen dat zeggen: {documents}. Een document telt voor een periode als zijn ' +
+        'naam die periode of datum bevat, zoals "Periode 3" of "2026-03".',
       too_many_documents:
         'Dit project bevat {total} documenten, meer dan één berekening kan lezen. Maak voor de ' +
         'berekening een project met minder documenten.',
@@ -345,8 +371,8 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     firstVersion:
       'Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak ' +
       'kan worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en ' +
-      'rekenen over alleen een deel van de periodes kan nog niet. Controleer de getallen in de ' +
-      'bronnen.',
+      'een keuze van perioden gaat uit van de perioden en datums in de namen van de ' +
+      'documenten. Controleer de getallen in de bronnen.',
     unnamedItem: 'het artikel',
   },
 };

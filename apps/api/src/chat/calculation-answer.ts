@@ -19,12 +19,20 @@
  *      only in the snippet, never in the table.
  *   4. "Used 12 of 13 documents. Not used: name (reason)."
  *
+ * A question about some periods (#353, the agent's `documentsSelected`) adds, under the figures,
+ * "Calculated over the periods the question names: 3 of the 13 documents in this project (…)".
+ * The documents outside those periods (`not_selected`) are then left out of the incomplete
+ * warning, the coverage line and the "Not used" list; a document whose period its name does
+ * not tell (`period_unknown`) stays in all three, since it may belong to the periods.
+ *
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
  * no figures and no table. When no document gave a value (or too few for a change), the sentence
  * is followed by "Not used: name (reason)." for the documents that had a figure the agent could
  * not use; documents that do not mention the item are not listed. A question that may be about
  * only some of the periods (`period_unsupported`, also when the model missed the limit, #460)
- * names the documents a calculation uses and asks to ask again without the limit.
+ * names the documents a calculation uses and asks to name the periods more plainly or to ask
+ * without the limit; one whose periods hold no document (`period_no_match`) names the documents
+ * and, after it, those whose name does not tell their period.
  *
  * Every answer, a refusal too, ends with an italic note that calculations are a first version.
  *
@@ -296,6 +304,9 @@ export function buildCalculationAnswer(
   const names = new Map(targets.map((t) => [t.id, t.name]));
   const used = rows.filter((row) => row.status === 'used' && row.value !== null);
   const total = targets.length;
+  // A question about some periods (#353): the documents outside them do not count.
+  const selected = result.documentsSelected ?? null;
+  const considered = rows.filter((row) => row.status !== 'not_selected');
   const rawItem = result.request?.item?.trim();
   const item = rawItem ? markdownText(rawItem) : texts.unnamedItem;
   const operations: CalculationOperation[] = result.request?.operations ?? [];
@@ -312,6 +323,7 @@ export function buildCalculationAnswer(
     notes: [...result.notes],
   };
   if (result.unit !== null && result.unitKind !== undefined) summary.unitKind = result.unitKind;
+  if (selected !== null) summary.documentsSelected = selected;
 
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
@@ -322,10 +334,12 @@ export function buildCalculationAnswer(
     );
     const refusal = fillText(texts.refusals[result.refusal], {
       item,
-      total: String(total),
+      // With a selection of periods only its documents were read ("None of the 3 documents").
+      total: String(selected ? considered.length : total),
       documents,
     });
-    const text = `${refusal}${leftOutAfterRefusal(result.refusal, rows, names, language)}\n\n${firstVersionNote(language)}`;
+    const lead = selected ? `${selectionLine(considered, names, total, language)}\n\n` : '';
+    const text = `${lead}${refusal}${leftOutAfterRefusal(result.refusal, rows, names, language)}\n\n${firstVersionNote(language)}`;
     return { text, snippets: [], citations: [], summary };
   }
 
@@ -356,8 +370,9 @@ export function buildCalculationAnswer(
       ? filledExplanation(result.explanation, result, names, language)
       : null;
   const parts = [templateExplanation(item, result, names, language)];
-  const notCounted = total - used.length;
-  if (notCounted > 0) parts.push(incompleteLine(notCounted, total, language));
+  if (selected !== null) parts.push(selectionLine(considered, names, total, language));
+  const notCounted = considered.length - used.length;
+  if (notCounted > 0) parts.push(incompleteLine(notCounted, considered.length, language));
   if (filled !== null && filled.length > 0) parts.push(filled);
   const notes = result.notes.map((note) => texts.notes[note]);
   if (notes.length > 0) parts.push(notes.join(' '));
@@ -370,7 +385,7 @@ export function buildCalculationAnswer(
       ].join('\n'),
     );
   }
-  parts.push(coverageLine(rows, names, used.length, total, language));
+  parts.push(coverageLine(considered, names, used.length, considered.length, language));
   parts.push(firstVersionNote(language));
   const text = parts.join('\n\n');
 
@@ -379,6 +394,24 @@ export function buildCalculationAnswer(
     positions: positionsOf(text, `[${s.id}]`),
   }));
   return { text, snippets, citations, summary };
+}
+
+/**
+ * "Calculated over the periods the question names: 3 of the 13 documents in this project (…)":
+ * the documents of those periods, without those whose period their name does not tell.
+ */
+function selectionLine(
+  considered: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  total: number,
+  language: Language,
+): string {
+  const ids = considered.filter((row) => row.status !== 'period_unknown').map((r) => r.documentId);
+  return fillText(CALCULATION_TEXTS[language].selection, {
+    n: String(ids.length),
+    total: String(total),
+    documents: namesOf(ids, names, language),
+  });
 }
 
 /** The bold warning that `notCounted` of the `total` documents are not in the figures. */
@@ -430,7 +463,8 @@ function notUsedEntries(
 
 /**
  * After a refusal for lack of values, " Not used: name (reason)." for the documents that had a
- * figure Polder could not use, so "no document gives a value" is not the whole story. A document
+ * figure Polder could not use, so "no document gives a value" is not the whole story; after
+ * `period_no_match`, the documents whose name does not tell their period. A document
  * that does not mention the item (`not_found`) is left out: it has nothing to explain. Empty
  * for other refusals and when every document simply lacks the item.
  */
@@ -440,9 +474,18 @@ function leftOutAfterRefusal(
   names: ReadonlyMap<string, string>,
   language: Language,
 ): string {
-  if (refusal !== 'no_values' && refusal !== 'change_needs_two_values') return '';
+  if (
+    refusal !== 'no_values' &&
+    refusal !== 'change_needs_two_values' &&
+    refusal !== 'period_no_match'
+  ) {
+    return '';
+  }
+  // Outside the periods asked is no reason to explain; a period the name does not tell is.
   const list = notUsedEntries(
-    rows.filter((row) => row.status !== 'used' && row.status !== 'not_found'),
+    rows.filter(
+      (row) => row.status !== 'used' && row.status !== 'not_found' && row.status !== 'not_selected',
+    ),
     names,
     language,
   );

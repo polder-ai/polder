@@ -804,7 +804,13 @@ export function isCalculationOperation(value: unknown): value is CalculationOper
  *     the item's row holds a formula without a saved result;
  *   - `truncated`: the document is larger than one calculation reads (text or
  *     sheet size), so a value in the part not read could be missed;
- *   - `not_ready`: the document is still being read or indexed.
+ *   - `not_ready`: the document is still being read or indexed;
+ *   - `not_selected`: the question asks for some periods (#353) and the
+ *     document's name puts it outside them; it was not read;
+ *   - `period_unknown`: the question asks for some periods and the document's
+ *     name does not tell whether it is in them (no period or date in the name,
+ *     a period that only partly overlaps, or no order of periods for "the
+ *     first six"); it was not read, so the result may be incomplete.
  */
 export const CALCULATION_ROW_STATUSES = [
   'used',
@@ -818,6 +824,8 @@ export const CALCULATION_ROW_STATUSES = [
   'unreadable',
   'truncated',
   'not_ready',
+  'not_selected',
+  'period_unknown',
 ] as const;
 export type CalculationRowStatus = (typeof CALCULATION_ROW_STATUSES)[number];
 
@@ -866,9 +874,12 @@ export function isCalculationUnitKind(value: unknown): value is CalculationUnitK
  *   - `measure_missing`: the question named no measure ("the average of X"),
  *     and documents hold more than one value for the item (a price per kg and
  *     a price per ton), so none could be chosen; the answer asks to name it;
- *   - `period_unsupported`: the question limits the calculation to some
- *     periods, which v1 does not do (a question that counts every document,
- *     "over the four periods" of four, is not such a limit);
+ *   - `period_unsupported`: the question may limit the calculation to some
+ *     periods, and it could not be told which ("since the 2nd list", "the
+ *     summer", "the first six periods" of four); a question that counts
+ *     every document, "over the four periods" of four, is not such a limit;
+ *   - `period_no_match`: the question selects some periods (#353) and no
+ *     document's name puts it in them;
  *   - `too_many_documents`: the project holds more documents than one
  *     calculation reads (the agent's limit);
  *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
@@ -881,6 +892,7 @@ export const CALCULATION_REFUSALS = [
   'no_values',
   'measure_missing',
   'period_unsupported',
+  'period_no_match',
   'too_many_documents',
   'change_order_unclear',
   'change_needs_two_values',
@@ -932,6 +944,11 @@ export interface CalculationSummary {
   unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
+  /**
+   * When the question selects some periods (#353): how many documents are in
+   * them. Absent: every document counts.
+   */
+  documentsSelected?: number;
   rows: CalculationRow[];
   /** Operations left out, and why. */
   notes: CalculationNote[];

@@ -362,6 +362,8 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
       language: 'en',
       documentIds: ordered,
       ordered: true,
+      // Each document's period key from its name, never the name (#353).
+      periods: [1, 2, 10].map((n) => ({ kind: 'period:none', parts: [0, n] })),
     });
     expect(options.signal).toBeInstanceOf(AbortSignal);
 

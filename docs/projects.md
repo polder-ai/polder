@@ -230,8 +230,8 @@ arithmetic that is exactly right. An ordinary answer cannot promise either, so a
 calculations: Polder reads the value from every document and computes the figures in code.
 
 Calculations are a first version, and a result can be incomplete: not every layout can be read yet
-(for example PDF tables with several numbers on a line), and calculating over only some of the
-periods is not possible. Check the figures against the sources.
+(for example PDF tables with several numbers on a line), and a selection of periods relies on the
+periods and dates in the document names. Check the figures against the sources.
 
 1. In the composer, choose your project under "Answer from".
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
@@ -246,14 +246,39 @@ cancels the calculation. The label applies to one question: the next one is an o
 again, unless you choose **Calculate** once more.
 
 Polder can calculate the average, the total, the lowest and the highest value (with the
-documents it is in), and the change from the first to the last period. A calculation always
-covers every document in the project. A question that names them all in other words, such as
-"over all periods" or "over de vier periodes" in a project of four documents, is calculated as
-usual; one that counts fewer periods or lists than the project holds ("over the first three
-periods") is refused. So is a question that may be about only some of the periods, such as "except
-the first", "the latest list" or "in Q3": Polder does not calculate it over every document, but
-names the documents a calculation uses and asks you to ask again without the limit. "From the
-first period to the last" covers every period and is calculated as usual. The order of the periods
+documents it is in), and the change from the first to the last period. A calculation covers every
+document in the project, unless the question names some of the periods. A question that names them
+all in other words, such as "over all periods" or "over de vier periodes" in a project of four
+documents, covers every document; so does "from the first period to the last".
+
+### A selection of periods
+
+A question can limit the calculation to some periods, in English or Dutch:
+
+| You ask | Polder uses |
+|---|---|
+| "in March", "in maart 2026" | the documents of that month |
+| "in Q3", "in het derde kwartaal van 2026", "in 2025" | the documents of that quarter or year |
+| "from March to June", "van maart t/m juni", "between March and June" | March up to and including June |
+| "in March and April" | both months |
+| "in the first six periods", "de laatste twee lijsten", "the latest list" | those documents, in the order of the periods |
+| "except the first", "behalve de eerste twee", "except Q3" | every document but those |
+| "in period 3", "periods 3-5", "week 12" | the documents with that period number in their name |
+
+Polder tells a document's period from its name, the same way it orders them (below). The answer
+says which documents the selection kept: "Calculated over the periods the question names: 3 of the
+13 documents in this project". A document whose name does not tell whether it belongs, such as
+`Supplier A.xlsx` for "in March", `Q1 2026.xlsx` for "in March", or `Period 3.xlsx` (no year) for
+"in 2026", is left out and named with the reason, and the result is marked incomplete. When no
+document is in the periods, Polder says so instead of calculating over all of them.
+
+Polder asks you to name the periods more plainly, and calculates nothing, when it cannot read them
+for sure: "van maart tot juni" (is June included? write "t/m juni"), "since the 2nd list", "the
+summer", "the first half", an abbreviation such as "jan", a date such as "2026-03", or a period and
+an exclusion together ("Q3 except August"). It does the same when the question counts more periods
+than the project holds ("the first six periods" of four).
+
+The order of the periods
 comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
 `periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
 a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
@@ -309,8 +334,9 @@ Polder gives no result, and says why, when:
 - the question does not name the figure ("the average of Example grain A") and the documents hold
   more than one figure for the item, such as a price per kg and a price per ton: name the figure,
   for example "the average price of Example grain A";
-- the question asks, or may ask, about some of the periods only (not possible yet: the answer
-  names the documents a calculation uses, so you can ask about all of them);
+- the question may be about some of the periods, but Polder cannot read which (see
+  [A selection of periods](#a-selection-of-periods));
+- the question names periods, and no document's name puts it in them;
 - only the change was asked, and the documents' names do not give the order of the periods, or
   fewer than two documents have a value;
 - the project holds more documents than one calculation reads (50 by default).

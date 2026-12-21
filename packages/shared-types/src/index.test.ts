@@ -915,6 +915,8 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       'unreadable',
       'truncated',
       'not_ready',
+      'not_selected',
+      'period_unknown',
     ]);
     expect([...CALCULATION_REFUSALS]).toEqual([
       'request_unclear',
@@ -923,6 +925,7 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       'no_values',
       'measure_missing',
       'period_unsupported',
+      'period_no_match',
       'too_many_documents',
       'change_order_unclear',
       'change_needs_two_values',

@@ -578,9 +578,12 @@ routes. Calculations are a first version and **on by default**; set
    question into an item, a measure, and operations, in one schema-constrained call that carries
    only the question. Code checks the answer: the item and any measure must occur in the
    question (a measure that does not is refused as `request_unclear`, never dropped; one of only
-   calculation words, such as "gemiddelde", is no measure), and a question about only some
-   periods is refused (`period_unsupported`), because this version computes over every document
-   it is given. Code also reads the question itself: a count of periods, lists, documents or
+   calculation words, such as "gemiddelde", is no measure). Code reads the periods a question
+   selects by rules, without the model (`projects/calculation/periods.py`, #353): months,
+   quarters, years, ranges, positions ("the first six periods"), period numbers and one
+   exclusion ("except the first"), in English and Dutch; the request then carries the
+   selection. Periods it cannot read for sure ("since the 2nd", "the summer", a bare "tot") are
+   refused as `period_unsupported`. Without a selection, code also reads the question itself: a count of periods, lists, documents or
    weeks that equals the number of documents ("over de vier periodes" with four), or "all
    periods" without a year, month or numbered period, covers every document, whatever the model
    said; a count of periods, lists, documents or files that does not is refused, also when the
@@ -588,7 +591,10 @@ routes. Calculations are a first version and **on by default**; set
    latest list", "Q3", "behalve", "laatste") over more than one document, when the model saw no
    limit: it is not computed over every document without saying so (#460). The "first" and
    "last" of "from the first period to the last", and words of the item's name, narrow nothing.
-2. **Values, without a model.** Only documents with status `ready` are read; the others get
+2. **Values, without a model.** With a selection, each document's period key from the gateway
+   decides: outside it is `not_selected`, a period that cannot be told is `period_unknown`,
+   neither is read, and no document left is the refusal `period_no_match`. Only documents with
+   status `ready` are read; the others get
    `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
    (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,
    column, number format (decimals, percent) and the currency the format names, with merged
@@ -639,11 +645,17 @@ Request body:
 
 ```json
 {"question": "What is the average price per kg of Example grain A?", "language": "en",
- "documentIds": ["<document id>", "..."], "ordered": true}
+ "documentIds": ["<document id>", "..."], "ordered": true,
+ "periods": [{"kind": "date", "parts": [2026, 3, 0]}, null]}
 ```
 
 `question` holds 1 to 4,000 characters, `language` is `en` or `nl`, `documentIds` lists lowercase
 UUIDs without duplicates, and `ordered` (default `false`) says that the ids are in period order.
+`periods` (optional, one per id) is the period or date the gateway read from each document's name:
+`kind` `date` with `[year, month, day or 0]`, or `period`, `week`, `quarter` or `month` with
+`:year` or `:none` and `[year or 0, number]`; `null` for a name without one. It is never the
+name. A question that selects periods compares them; without `periods` no document's period can
+be told.
 Before the stream starts, the route answers 404 for an invalid project or document id or a project
 without a database, 409 `calculation_unavailable` while calculations are off or there is no
 loopback model URL, 422 `invalid_request` for a malformed body, and 429 `calculation_busy` while
@@ -654,7 +666,7 @@ The answer is `application/x-ndjson`, one JSON object per line:
 | Line | When |
 |---|---|
 | `{"type": "request", "request": {"item", "measure", "operations"}}` | The question is understood |
-| `{"type": "progress", "done": 7, "total": 13}` | After each document |
+| `{"type": "progress", "done": 7, "total": 13}` | After each document read (`total`: the documents read, the selected ones with a selection) |
 | `{"type": "result", ...}` | Last line: rows, results, explanation, or a refusal |
 | `{"type": "error", "code": "time_limit"}` | Instead of a result: `time_limit`, `model_unavailable`, or `internal` |
 
@@ -662,7 +674,8 @@ A result holds:
 
 - `rows`: one per document, in the request's order, with `documentId`, `status` (`used`,
   `not_found`, `ambiguous`, `ambiguous_number`, `currency_unknown`, `unit_unknown`, `scaled`,
-  `unsupported_type`, `unreadable`, `truncated`, or `not_ready`), `value` (exact decimal string), `display`,
+  `unsupported_type`, `unreadable`, `truncated`, `not_ready`, `not_selected`, or
+  `period_unknown`), `value` (exact decimal string), `display`,
   `currency`, `unit`, `unitKind`, and `excerpt` (the matched row or line, at most 200 characters,
   for a `used` row only). `unitKind` says what the unit stands for: `per` when the value is on a
   per-unit basis (a price per kg: "per kg" or "/kg" in the header or line, or in the value cell
@@ -682,9 +695,11 @@ A result holds:
   `fromDocumentId`, `toDocumentId`, `percent` and `percentDisplay` against the first value
   (`null` when that is 0).
 - `currency`, `unit`, `unitKind` (the kind of the used rows' unit, or `null` when none says),
-  `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
+  `documentsUsed`, `documentsTotal`, `documentsSelected` (how many documents a selection of
+  periods kept, `null` without one), `explanation`, and `notes`:
   `change_order_unclear` or `change_needs_two_values` when the change was left out.
-- `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
+- `refusal`: `null`, or `request_unclear`, `period_unsupported`, `period_no_match`,
+  `too_many_documents`,
   `no_values`, `measure_missing`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
   `change_needs_two_values` (the last two when only the change was asked). A refusal before the
   documents are read has no rows.

@@ -240,6 +240,27 @@ describe('ProjectsAgentClient.startCalculation', () => {
     expect(event.result.rows).toHaveLength(2);
   });
 
+  it('reads how many documents a selection of periods kept, and does without one (#353)', () => {
+    const selection = {
+      ...RESULT_LINE,
+      rows: [RESULT_LINE.rows[0], { ...RESULT_LINE.rows[1], status: 'not_selected' }],
+      documentsSelected: 1,
+    };
+    const event = parseCalculationLine(JSON.stringify(selection)) as Extract<
+      AgentCalculationEvent,
+      { type: 'result' }
+    >;
+    expect(event.result.documentsSelected).toBe(1);
+    expect(event.result.rows[1].status).toBe('not_selected');
+    const none = parseCalculationLine(
+      JSON.stringify({ ...RESULT_LINE, documentsSelected: null }),
+    ) as Extract<AgentCalculationEvent, { type: 'result' }>;
+    expect(none.result).not.toHaveProperty('documentsSelected');
+    expect(() =>
+      parseCalculationLine(JSON.stringify({ ...RESULT_LINE, documentsSelected: 'all' })),
+    ).toThrow(ProjectsAgentResponseError);
+  });
+
   it('joins lines and characters split across chunks; skips blank lines and unknown types', async () => {
     const progress = JSON.stringify({ type: 'progress', done: 2, total: 2 });
     const result = JSON.stringify({

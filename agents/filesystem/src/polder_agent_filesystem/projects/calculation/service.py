@@ -3,8 +3,13 @@
 The steps, all within ``projects.calculation.time_limit_s`` from the start:
 
 1. turn the question into a request (:func:`model.parse_request`; the question only, checked
-   against the number of documents for a question about some of the periods);
-2. read each document, one at a time, with a ``progress`` event after each (no model):
+   against the number of documents for a question about some of the periods). When it selects
+   some periods (#353), say per document whether it is in them, by the period key the gateway
+   read from its name (:func:`periods.select`): a document outside them is ``not_selected``, one
+   whose period cannot be told ``period_unknown``, and neither is read. A selection that leaves
+   no document is refused (``period_no_match``); one that counts more periods than there are
+   documents is ``period_unsupported``;
+2. read each selected document, one at a time, with a ``progress`` event after each (no model):
 
    - only a ``ready`` document counts: one still in work is ``not_ready``, a failed one
      ``unreadable``;
@@ -73,6 +78,7 @@ from polder_agent_filesystem.projects.calculation.compute import (
     compute,
 )
 from polder_agent_filesystem.projects.calculation.model import (
+    REFUSAL_PERIOD_UNSUPPORTED,
     CalculationRequest,
     ModelUnavailable,
     explain,
@@ -80,6 +86,7 @@ from polder_agent_filesystem.projects.calculation.model import (
     parse_request,
 )
 from polder_agent_filesystem.projects.calculation.numbers import display, exact
+from polder_agent_filesystem.projects.calculation.periods import IN, OUT, PeriodKey, select
 from polder_agent_filesystem.projects.calculation.rows import UNREADABLE, USED, RowMatcher
 from polder_agent_filesystem.projects.calculation.xlsx import (
     TRUNCATED,
@@ -98,12 +105,17 @@ logger = logging.getLogger("filesystem.projects.calculation")
 #: Row statuses the service adds to the matcher's and compute's.
 NOT_READY: Final = "not_ready"
 UNSUPPORTED_TYPE: Final = "unsupported_type"
+#: A selection of periods (#353): the document is outside it, or its period cannot be told.
+NOT_SELECTED: Final = "not_selected"
+PERIOD_UNKNOWN: Final = "period_unknown"
 
 #: Types read from their extracted text; ``xlsx`` is read from its file.
 TEXT_EXTENSIONS: Final = frozenset({"pdf", "docx", "txt", "md"})
 XLSX: Final = "xlsx"
 
 REFUSAL_TOO_MANY_DOCUMENTS: Final = "too_many_documents"
+#: The question selects periods, and no document is in them (as far as their keys tell).
+REFUSAL_PERIOD_NO_MATCH: Final = "period_no_match"
 ERROR_TIME_LIMIT: Final = "time_limit"
 ERROR_MODEL_UNAVAILABLE: Final = "model_unavailable"
 ERROR_INTERNAL: Final = "internal"
@@ -284,8 +296,12 @@ def result_event(
     explanation: str | None,
     language: str,
     display_decimals: int,
+    selected: int | None = None,
 ) -> Event:
-    """The ``result`` event (see the route's contract)."""
+    """The ``result`` event (see the route's contract).
+
+    ``selected``: how many documents a selection of periods kept (#353); None without one.
+    """
     rows = outcome.rows if outcome is not None else []
     decimals = (
         outcome.decimals
@@ -329,6 +345,7 @@ def result_event(
         "notes": list(outcome.notes) if outcome is not None else [],
         "documentsUsed": outcome.used if outcome is not None and refusal is None else 0,
         "documentsTotal": total,
+        "documentsSelected": selected,
         "explanation": explanation,
         "refusal": refusal,
     }
@@ -409,11 +426,13 @@ class CalculationService:
         is_disconnected: Disconnected,
         *,
         ordered: bool = False,
+        periods: Sequence[PeriodKey | None] | None = None,
     ) -> AsyncIterator[Event]:
         """The events of one calculation (see the module docstring).
 
         ``ordered`` says the documents come in the order of their periods, so ``change`` can
-        go from the first to the last.
+        go from the first to the last. ``periods``: per document, the period or date the
+        gateway read from its name, or None (all None when not given).
         """
         started = time.monotonic()
         deadline = started + self.config.time_limit_s
@@ -458,10 +477,52 @@ class CalculationService:
                 )
                 return
             request = parsed
+            # Which documents the question's periods select (#353); every one without.
+            preset: dict[str, Row] = {}
+            selected: int | None = None
+            if request.selection is not None:
+                keys = list(periods) if periods is not None else [None] * total
+                statuses = select(request.selection, keys, ordered=ordered)
+                if statuses is None:
+                    logger.info("Project %s: calculation refused: period_unsupported", project_id)
+                    yield result_event(
+                        request=None,
+                        outcome=None,
+                        total=total,
+                        refusal=REFUSAL_PERIOD_UNSUPPORTED,
+                        explanation=None,
+                        language=language,
+                        display_decimals=self.config.display_decimals,
+                    )
+                    return
+                for document_id, status in zip(document_ids, statuses, strict=True):
+                    if status != IN:
+                        status = NOT_SELECTED if status == OUT else PERIOD_UNKNOWN
+                        preset[document_id] = Row(document_id, status)
+                selected = total - len(preset)
+                if selected == 0:
+                    logger.info(
+                        "Project %s: calculation refused: period_no_match (%d unknown)",
+                        project_id,
+                        sum(1 for row in preset.values() if row.status == PERIOD_UNKNOWN),
+                    )
+                    yield result_event(
+                        request=request,
+                        outcome=Outcome([preset[d] for d in document_ids]),
+                        total=total,
+                        refusal=REFUSAL_PERIOD_NO_MATCH,
+                        explanation=None,
+                        language=language,
+                        display_decimals=self.config.display_decimals,
+                        selected=0,
+                    )
+                    return
+            to_read = [d for d in document_ids if d not in preset]
             logger.info(
-                "Project %s: calculation of %s over %d document(s)",
+                "Project %s: calculation of %s over %d of %d document(s)",
                 project_id,
                 ", ".join(request.operations),
+                len(to_read),
                 total,
             )
             yield {"type": "request", "request": request.to_json()}
@@ -473,8 +534,9 @@ class CalculationService:
             with self._closing_lock:
                 self._closing.add(closed)
             closed.add_done_callback(self._forget)
-            rows: list[Row] = []
-            for done, document_id in enumerate(document_ids, start=1):
+            read: dict[str, Row] = {}
+            reading = len(to_read)
+            for done, document_id in enumerate(to_read, start=1):
                 if self.stop_event.is_set():
                     raise _Stopped
                 if await is_disconnected():
@@ -482,7 +544,7 @@ class CalculationService:
                         "Project %s: calculation stopped: client gone after %d of %d document(s)",
                         project_id,
                         done - 1,
-                        total,
+                        reading,
                     )
                     return
                 try:
@@ -490,9 +552,13 @@ class CalculationService:
                         row = await loop.run_in_executor(executor, reader.read, document_id)
                 except TimeoutError:
                     raise _TimeLimit from None
-                rows.append(row)
-                yield {"type": "progress", "done": done, "total": total}
+                read[document_id] = row
+                yield {"type": "progress", "done": done, "total": reading}
             remaining()
+            rows = [preset.get(d) or read[d] for d in document_ids]
+            # The documents the figures stand for: the selected ones, and those whose period
+            # could not be told (they may belong to it, so the result is incomplete without).
+            considered = sum(1 for row in rows if row.status != NOT_SELECTED)
 
             outcome = compute(
                 rows,
@@ -510,7 +576,7 @@ class CalculationService:
                         explanation = await explain(
                             request,
                             outcome,
-                            total,
+                            considered,
                             language,
                             self.settings.research,
                             self.config,
@@ -540,6 +606,7 @@ class CalculationService:
                 explanation=explanation,
                 language=language,
                 display_decimals=self.config.display_decimals,
+                selected=selected,
             )
         except _TimeLimit:
             logger.warning(

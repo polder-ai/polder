@@ -133,6 +133,40 @@ out with a reason; when the figures cannot be certain, there is no result.**
   the "+" menu and under every answer. `projects.calculation.enabled: false` in the agent's
   configuration switches it off.
 
+### A selection of periods (#353)
+
+A question may limit the calculation to some periods: "the average price of X in March", "in
+the first six periods", "in Q3", "except the first", "from March to June". From 0.1.0 such a
+question computes over exactly the documents of those periods, instead of being refused.
+
+- **The question, by rules.** Code reads the periods of the question in English and Dutch, without
+  a model (`projects/calculation/periods.py`): month names, quarters, years, ranges ("from March to
+  June", "maart t/m juni"), unions ("March and April"), positions ("the first six periods", "de
+  laatste twee lijsten"), period numbers ("period 3 to 5", "week 12") and one exclusion ("except
+  the first", "behalve Q3"). The item's name and the span "from the first period to the last" are
+  left out first. The model's `period_filter` is only a yes or no, so it cannot name periods; the
+  rules decide. A bare "tot" or "until" (is the end included?), a season, "since", "the first
+  half", an abbreviated month, a digit date such as "2026-03", or a period with an exclusion
+  ("Q3 except August") is not read: the question is refused as `period_unsupported` and the answer
+  asks to name the periods plainly, as #460 did for any narrowing.
+- **A document's period, from its name.** The agent does not know names (ADR 0017), so the gateway
+  sends, per document, the key it already reads from the name for the order of the periods
+  (`periods`: `{"kind": "date", "parts": [2026, 3, 0]}`, `{"kind": "period:year", "parts": [2026,
+  3]}`, or null), never the name itself. A document is in the selection when every month it may
+  cover lies inside it (a date its month, a quarter its three months, a period or week with a year
+  somewhere in that year), out when none does, and otherwise cannot be told: a quarter that only
+  partly overlaps, a name without a year when the question names one, a name without a period.
+  Positions need one clear order of periods (`ordered`).
+- **Left out, with a reason.** A document outside the selection is `not_selected`; one whose period
+  cannot be told is `period_unknown` and makes the result incomplete, since it may belong to the
+  periods. Neither is read. No document in the selection is the refusal `period_no_match`, never a
+  calculation over every document; more positions than documents ("the first six" of four) is
+  `period_unsupported`.
+- **The answer says the selection.** Under the figures: "Calculated over the periods the question
+  names: 3 of the 13 documents in this project (…)". The incomplete warning, the coverage line and
+  "Not used" count the selected documents and those whose period is unknown, not the others.
+  `CalculationSummary.documentsSelected` carries the count.
+
 ## Consequences
 
 - Every figure in an answer comes from code, and every row cites its document. A missing period is
@@ -181,6 +215,6 @@ out with a reason; when the figures cannot be certain, there is no result.**
 ## Deferred
 
 After 0.1.0: model extraction for PDFs, model classification of calculation questions, a period
-filter (refused as `period_unsupported` until then), storing the `CalculationSummary` with the
+read from a document's content rather than its name, storing the `CalculationSummary` with the
 thread, and calculations over `.doc`, `.xls` and `.html` documents (`unsupported_type` until
 then).

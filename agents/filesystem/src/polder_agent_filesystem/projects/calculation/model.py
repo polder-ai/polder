@@ -7,20 +7,23 @@ is no opt-in for a remote server here. Neither call ever carries document text:
 * :func:`parse_request` sends the question only. With ``structured_output`` the
   ``response_format`` is a ``json_schema`` that pins the operations to the contract's enum (the
   pattern of ``classifier.openai_backend``); without it, ``json_object``. Code checks every
-  field afterwards: the item must occur in the question, the operations must be known, and a
-  period filter is refused (``period_unsupported``) because v1 computes over every document.
-  Code also reads what the question says about the periods (:func:`period_scope`): a count
-  of periods, lists or documents that equals the number of documents ("over de vier periodes"
-  with four) or "all periods" is every document, whatever the model said, unless the question
-  also holds a word that may narrow it ("behalve", "first", "Q3", "summer", "periode drie"):
-  then the model's ``period_filter`` stands. A count of weeks or months never overrides the
-  model. A count of periods or lists that is not every document is a selection, refused even
-  when the model missed it. When the model saw no filter but such a narrowing word is there
-  ("except the first", "the latest list", "Q3"; not the "first" and "last" of "from the first
-  period to the last", nor a word of the item) and there is more than one document, the
-  question is refused as ``period_unsupported`` too, instead of computing over every document
-  without saying so (#460). A wrong figure is worse than a refusal. A measure of only
-  calculation words ("het gemiddelde") is no measure.
+  field afterwards: the item must occur in the question and the operations must be known. Code
+  reads the periods a question selects by rules (:func:`selection_of`, :mod:`.periods`, #353):
+  "in March", "Q3 2026", "the first six periods", "except the first"; the request then carries
+  the selection and the service computes over exactly those documents. Periods the rules cannot
+  read for sure ("since the 2nd", "the summer", a bare "tot") are refused as
+  ``period_unsupported``. Without a selection, code also reads what the question says about the
+  periods (:func:`period_scope`): a count of periods, lists or documents that equals the number
+  of documents ("over de vier periodes" with four) or "all periods" is every document, whatever
+  the model said, unless the question also holds a word that may narrow it ("behalve", "first",
+  "Q3", "summer", "periode drie"): then the model's ``period_filter`` stands. A count of weeks
+  or months never overrides the model. A count of periods or lists that is not every document is
+  a selection, refused even when the model missed it. When the model saw no filter but such a
+  narrowing word is there ("except the first", "the latest list", "Q3"; not the "first" and
+  "last" of "from the first period to the last", nor a word of the item) and there is more than
+  one document, the question is refused as ``period_unsupported`` too, instead of computing over
+  every document without saying so (#460). A wrong figure is worse than a refusal. A measure of
+  only calculation words ("het gemiddelde") is no measure.
 * :func:`explain` sends the request and the computed figures, with placeholders such as
   ``{lowest_document}`` where a figure belongs to a document: the agent never knows a
   document's name, the gateway fills them in. The answer is checked
@@ -39,7 +42,7 @@ import functools
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import pairwise
 from typing import Any, Final
@@ -50,6 +53,14 @@ import httpx
 from polder_agent_filesystem.config import ProjectsCalculationConfig, ResearchConfig
 from polder_agent_filesystem.projects.calculation.compute import OPERATIONS, Outcome
 from polder_agent_filesystem.projects.calculation.numbers import COMMA, DOT, find_numbers
+from polder_agent_filesystem.projects.calculation.periods import (
+    KIND_FIRST,
+    KIND_LAST,
+    UNRESOLVED,
+    PeriodSelection,
+    period_selection,
+    question_words,
+)
 from polder_agent_filesystem.projects.calculation.rows import (
     UNIT_PER,
     contains_phrase,
@@ -226,11 +237,16 @@ class ModelUnavailable(Exception):
 
 @dataclass(frozen=True)
 class CalculationRequest:
-    """What to compute: the item, its measure (or None), and the operations in order."""
+    """What to compute: the item, its measure (or None), and the operations in order.
+
+    ``selection``: the periods the question limits the calculation to (#353), read by rules
+    (:mod:`.periods`); None for every document.
+    """
 
     item: str
     measure: str | None
     operations: tuple[str, ...]
+    selection: PeriodSelection | None = field(default=None, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         return {"item": self.item, "measure": self.measure, "operations": list(self.operations)}
@@ -352,14 +368,8 @@ def _span_end(found: list[str], start: int) -> int | None:
     return at
 
 
-def may_narrow(question: str, item: str = "") -> bool:
-    """True when ``question`` holds a word that may narrow it to some of the periods.
-
-    The words of :func:`_may_narrow` (:data:`_RESTRICTING_WORDS`, "Q3", "2nd"), read as
-    :func:`period_scope` reads them: without ``item``, so an item "Last Mile" narrows nothing.
-    "From the first period to the last" spans every period and is left out too.
-    """
-    _text, found = _question_words(question, item)
+def _without_spans(found: list[str]) -> list[str]:
+    """``found`` without the :data:`_FULL_SPAN` phrases ("from the first period to the last")."""
     kept: list[str] = []
     at = 0
     while at < len(found):
@@ -369,7 +379,37 @@ def may_narrow(question: str, item: str = "") -> bool:
             at += 1
         else:
             at = end
-    return _may_narrow(kept)
+    return kept
+
+
+def may_narrow(question: str, item: str = "") -> bool:
+    """True when ``question`` holds a word that may narrow it to some of the periods.
+
+    The words of :func:`_may_narrow` (:data:`_RESTRICTING_WORDS`, "Q3", "2nd"), read as
+    :func:`period_scope` reads them: without ``item``, so an item "Last Mile" narrows nothing.
+    "From the first period to the last" spans every period and is left out too.
+    """
+    _text, found = _question_words(question, item)
+    return _may_narrow(_without_spans(found))
+
+
+def _leftover_narrows(left: list[str]) -> bool:
+    """True when words a selection did not read still name a period or may narrow it."""
+    return _may_narrow(left) or _names_a_period(left, " ".join(left))
+
+
+def selection_of(question: str, item: str = "") -> PeriodSelection | str | None:
+    """The periods ``question`` selects (:func:`.periods.period_selection`), without ``item``.
+
+    None when it names no period; :data:`.periods.UNRESOLVED` when it names periods, or holds
+    a word that may narrow them, in a way the rules do not read for sure.
+    """
+    text, _found = _question_words(question, item)
+    found = question_words(text)
+    return period_selection(
+        _without_spans(found) if found is not None else None,
+        leftover_narrows=_leftover_narrows,
+    )
 
 
 def period_scope(question: str, documents: int | None, item: str = "") -> str | None:
@@ -419,6 +459,18 @@ def period_scope(question: str, documents: int | None, item: str = "") -> str | 
     return None
 
 
+def _period_refused(data: dict[str, Any], question: str, documents: int | None, item: str) -> bool:
+    """True when a question without a selection the rules read may be about some periods."""
+    scope = period_scope(question, documents, item)
+    if scope == SCOPE_SOME or (data.get("period_filter") is True and scope != SCOPE_ALL):
+        return True
+    # The model saw no filter, but the question holds a word that may narrow it ("except the
+    # first", "the latest list", "since the 2nd"): over more than one document the result
+    # could cover documents the question leaves out, without saying so (#460). Nothing is
+    # computed; the gateway's answer names the documents and asks to ask again.
+    return scope is None and documents is not None and documents > 1 and may_narrow(question, item)
+
+
 def validate_request(
     data: dict[str, Any] | None, question: str, documents: int | None = None
 ) -> CalculationRequest | str:
@@ -438,14 +490,21 @@ def validate_request(
         return REFUSAL_REQUEST_UNCLEAR
     if not operations or not all(isinstance(op, str) and op in OPERATIONS for op in operations):
         return REFUSAL_REQUEST_UNCLEAR
-    scope = period_scope(question, documents, item)
-    if scope == SCOPE_SOME or (data.get("period_filter") is True and scope != SCOPE_ALL):
+    # A selection the rules read (#353): "in March", "Q3 2026", "the first six periods",
+    # "except the first". The service computes over exactly the documents of those periods;
+    # the model's period_filter (a yes or no, no periods) has nothing to add.
+    selection = selection_of(question, item)
+    if selection == UNRESOLVED and (documents is None or documents > 1):
         return REFUSAL_PERIOD_UNSUPPORTED
-    # The model saw no filter, but the question holds a word that may narrow it ("except the
-    # first", "the latest list", "Q3"): over more than one document the result could cover
-    # documents the question leaves out, without saying so (#460). Nothing is computed; the
-    # gateway's answer names the documents a calculation uses and asks to ask again.
-    if scope is None and documents is not None and documents > 1 and may_narrow(question, item):
+    if isinstance(selection, PeriodSelection):
+        # "The three periods in 2026" of thirteen: a count of periods next to a selection by
+        # month or number may not match it, and which three is not said. A position carries
+        # its own count ("the first three periods").
+        if selection.kind not in (KIND_FIRST, KIND_LAST) and (
+            period_scope(question, documents, item) == SCOPE_SOME
+        ):
+            return REFUSAL_PERIOD_UNSUPPORTED
+    elif _period_refused(data, question, documents, item):
         return REFUSAL_PERIOD_UNSUPPORTED
     # A measure the model gave must hold up: dropping it would read whatever single number a
     # row holds, which may be another measure than the one asked for.
@@ -466,7 +525,12 @@ def validate_request(
             ):
                 return REFUSAL_REQUEST_UNCLEAR
             clean_measure = measure
-    return CalculationRequest(item, clean_measure, tuple(dict.fromkeys(operations)))
+    return CalculationRequest(
+        item,
+        clean_measure,
+        tuple(dict.fromkeys(operations)),
+        selection if isinstance(selection, PeriodSelection) else None,
+    )
 
 
 async def parse_request(
