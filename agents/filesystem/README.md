@@ -253,9 +253,11 @@ tokens); conversions pass `--headless --norestore --nolockcheck --nodefault --no
 **LibreOffice runs without network.** A document can link to an image or a style sheet on a
 server, and LibreOffice would fetch it. So Polder starts LibreOffice only behind a network block
 from the operating system: `sandbox-exec` on macOS (which also blocks host-name lookups), and
-`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages). Each
-parse process checks once that the block works. Where it doesn't (Windows, Linux without
-bubblewrap), LibreOffice can't be switched on, and a switch that is already on is ignored: the
+`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages; on
+Ubuntu 23.10 and later also allow it in AppArmor, see
+[below](#libreoffice-on-ubuntu-2310-and-later-apparmor)). Each parse process checks once that the
+block works. Where it doesn't (Windows, Linux without bubblewrap or with `bwrap` blocked),
+LibreOffice can't be switched on, and a switch that is already on is ignored: the
 built-in readers run after one warning. Only a real Word 97 or Excel file reaches LibreOffice, as
 a private copy with an explicit import filter. RTF or HTML saved as `.doc` goes to the built-in
 reader. The profile also points every proxy at a closed local port. See
@@ -295,6 +297,72 @@ and the 20 MB cap of the current example, set `method: "native"` and `max_bytes_
 With `native`, files parsed from then on have no image markers. If you never changed
 that `config.yaml`, choosing the documents folder in the setup wizard replaces it with the current
 example and that folder, which sets all of this.
+
+### LibreOffice on Ubuntu 23.10 and later (AppArmor)
+
+On Ubuntu 23.10 and later, installing `bubblewrap` is not enough. AppArmor limits what a program
+may do in a user namespace it creates, so `bwrap --unshare-net` can't set up its private network
+and the check fails. `detect` and the Administration page then say:
+
+```text
+Polder cannot block LibreOffice's network access on this computer (bwrap did not run the check
+(status 1: bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted)) ...
+```
+
+Polder keeps the built-in readers in that case, which is a valid choice. To use LibreOffice, an
+administrator allows `bwrap` its user namespace with an AppArmor profile for that one program.
+Polder never changes AppArmor itself. Read what the profile allows, at the end of this section,
+before you add it.
+
+1. Check that the limit is on. `1` means it is:
+
+   ```bash
+   sysctl kernel.apparmor_restrict_unprivileged_userns
+   ```
+
+2. If your distribution ships its own AppArmor profile for `bwrap`, use that one instead. Ubuntu
+   24.04 does not. Otherwise, create `/etc/apparmor.d/bwrap` with this content. The profile names
+   `/usr/bin/bwrap`, the program Polder runs; leave it as is unless
+   `readlink -f "$(command -v bwrap)"` shows another path under `/usr/bin` or `/bin`:
+
+   ```text
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile bwrap /usr/bin/bwrap flags=(unconfined) {
+     userns,
+
+     include if exists <local/bwrap>
+   }
+   ```
+
+3. Load it. It stays loaded after a reboot:
+
+   ```bash
+   sudo apparmor_parser -r /etc/apparmor.d/bwrap
+   ```
+
+   If you later upgrade to a release that ships its own profile for `bwrap` (such as
+   `bwrap-userns-restrict` in `/etc/apparmor.d/`), unload and remove this one as described below,
+   so that two profiles don't claim the same program.
+
+4. Check the block, then Polder's view of it. The first command prints `ok`. `detect` no longer
+   shows the message above:
+
+   ```bash
+   bwrap --unshare-net --ro-bind / / true && echo ok
+   uv run python -m polder_sdk.libreoffice detect
+   ```
+
+**What this allows.** With this profile, every local account can use `bwrap` to run any program
+in a new user namespace with full capabilities inside it, as on Linux without this limit, not only
+Polder's LibreOffice. Ubuntu added the limit because those capabilities reach kernel code that has
+had privilege-escalation bugs. On a computer that only trusted people log in to, that is a small
+change. On a shared server with accounts you don't trust, weigh it first: without the profile,
+Polder keeps working with the built-in readers. Don't switch the limit off for the whole system
+(`kernel.apparmor_restrict_unprivileged_userns=0`): that gives every program this access. To undo
+the profile, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and remove the file. Verified on
+Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
 
 ## Endpoints
 

@@ -87,7 +87,9 @@ Where the block isn't enforced:
 
 - On a Linux computer without bubblewrap, or where unprivileged user namespaces are switched off,
   LibreOffice can't be used until the administrator installs bubblewrap from the distribution's
-  packages. Polder never installs it.
+  packages. Polder never installs it. On Ubuntu 23.10 and later, AppArmor also keeps `bwrap` from
+  setting up its network until the administrator allows it with a profile for `bwrap`; Polder
+  never changes AppArmor either (#467, see the filesystem agent's README).
 - `sandbox-exec` is marked as deprecated by Apple, but it ships with macOS and works on macOS 27.
   If a later macOS removes it or changes the profile language, the self-test fails and LibreOffice
   falls back to the built-in readers. It never runs unprotected.
@@ -104,9 +106,11 @@ Where the block isn't enforced:
     proxy), each stopped the fetch.
   - The self-test reported enforced.
   - A conversion timeout ended the confined process.
-- **Still to verify live:** the `bwrap` path on Linux with a real LibreOffice, and whether a BIFF5
-  workbook (only a `Book` stream) converts with the `MS Excel 97` filter. If it doesn't, the
-  built-in reader reads it.
+- **Verified live on Linux** (#359): the `bwrap` path with LibreOffice 24.2 in WSL2 (Ubuntu
+  24.04), and on Ubuntu 24.04 in a VM with the AppArmor profile from #467. The self-test reported
+  enforced, and `.doc` files converted under `bwrap --unshare-net --die-with-parent`.
+- **Still to verify live:** whether a BIFF5 workbook (only a `Book` stream) converts with the
+  `MS Excel 97` filter. If it doesn't, the built-in reader reads it.
 
 ## Alternatives considered
 

@@ -528,6 +528,18 @@ uv run polder-filesystem-pipeline
 
 The sample corpus contains only supported files, so you see this line only with your own folder.
 
+### Polder cannot block LibreOffice's network access on this computer (bwrap did not run the check …)
+
+Linux only. Polder starts LibreOffice for `.doc` and `.xls` only behind `bwrap --unshare-net`,
+and the check that the block works failed, so the built-in readers read these files. When the
+reason ends in `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`, `bubblewrap` is
+installed but AppArmor stops it from setting up its private network. This is the default on
+Ubuntu 23.10 and later. An administrator can allow `bwrap` with an AppArmor profile for that one
+program; see
+[LibreOffice on Ubuntu 23.10 and later](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#libreoffice-on-ubuntu-2310-and-later-apparmor).
+When the message says that bubblewrap is not installed, install the `bubblewrap` package from
+your distribution.
+
 ## After an upgrade
 
 ### Classification still uses Ollama
