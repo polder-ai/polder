@@ -226,9 +226,20 @@ def _fusion_example() -> dict[str, Any]:
     return raw["fusion"]
 
 
+def _slot_ctx(header: dict, default_ctx: int) -> int:
+    """The context of one inference slot: ctx_size, split over llama.parallel when set (#464).
+
+    llama-server gives each of N slots ctx_size / N tokens, rounded up to 256 (profiles/README.md);
+    one slot must hold fusion's whole prompt and answer.
+    """
+    ctx = int((header.get("inference") or {}).get("ctx_size", default_ctx))
+    slots = int((header.get("llama") or {}).get("parallel", 1))
+    return -(-(ctx // slots) // 256) * 256
+
+
 @pytest.mark.parametrize("path", PROFILE_FILES, ids=lambda p: p.stem)
 def test_a_larger_context_brings_a_matching_fusion_budget(path):
-    """#381: fusion's budget scales with the context the profile gives the inference server.
+    """#381: fusion's budget scales with the context of one slot of the inference server.
 
     The default (polder.example.yaml) fits the default context (tools/models.yaml): it uses
     6000 of the 8192 - 1024 tokens left after the answer. A profile with another ctx_size uses
@@ -238,7 +249,7 @@ def test_a_larger_context_brings_a_matching_fusion_budget(path):
     default_ctx = yaml.safe_load(MODELS_FILE.read_text(encoding="utf-8"))["memory_fit"][
         "default_ctx_size"
     ]
-    ctx = (header.get("inference") or {}).get("ctx_size", default_ctx)
+    ctx = _slot_ctx(header, default_ctx)
     fusion = _fusion_example()
     answer, default_budget = fusion["maxTokens"], fusion["contextBudgetTokens"]
     budget = (header.get("fusion") or {}).get("context_budget_tokens", default_budget)
@@ -262,7 +273,7 @@ def test_a_profile_prompt_budget_and_answer_limit_fit_its_context(path):
     default_ctx = yaml.safe_load(MODELS_FILE.read_text(encoding="utf-8"))["memory_fit"][
         "default_ctx_size"
     ]
-    ctx = (header.get("inference") or {}).get("ctx_size", default_ctx)
+    ctx = _slot_ctx(header, default_ctx)
     fusion = _fusion_example()
     block = header.get("fusion") or {}
     answer = block.get("max_tokens", fusion["maxTokens"])
