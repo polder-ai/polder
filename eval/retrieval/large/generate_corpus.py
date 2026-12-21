@@ -1915,6 +1915,42 @@ def file_type_questions(world: World) -> list[Q]:
         found += 1
         if found == 4:
             break
+    # Several relevant documents of the named type, each next to a same-content document of
+    # another type, so Recall@10 shows a change when one of them drops in the ranking.
+    for year in (2025, 2026):
+        json_ids = [
+            rep.json_id
+            for (y, _), rep in sorted(world.reports.items())
+            if y == year and rep.json_id
+        ]
+        text = (
+            f"Give me the JSON versions of all service reports from {year}: how many priority 1 "
+            "incidents does each list?"
+        )
+        out.append(
+            Q(
+                f"lg-type-json-reports-{year}",
+                ["file-type", "period"],
+                text,
+                {doc_id: 3 for doc_id in json_ids},
+            )
+        )
+    for year in (2025, 2026):
+        text = (
+            "Welke afspraken over extra trainingsdagen staan in de Word-versies van de "
+            "accountreviews van juni 2025?"
+            if year == 2025
+            else "Which agreements about extra training days are in the Word versions of the "
+            "account reviews from June 2026?"
+        )
+        out.append(
+            Q(
+                f"lg-type-docx-reviews-{year}",
+                ["file-type", "period"],
+                text,
+                {world.reviews[(c.index, year, 1)].doc_id: 3 for c in CUSTOMERS},
+            )
+        )
     return out
 
 

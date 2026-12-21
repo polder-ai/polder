@@ -2,7 +2,7 @@
   "format": 1,
   "profile": "apple-silicon-64gb",
   "status": "measured",
-  "measured_at": "2026-12-21T19:54:14+00:00",
+  "measured_at": "2026-12-21T20:02:45+00:00",
   "settings": {
     "fetch_k": 20,
     "follow_up_mode": "as-asked",
@@ -17,13 +17,13 @@
   "agents": {
     "filesystem": {
       "all": {
-        "questions": 144,
-        "scored": 144,
+        "questions": 148,
+        "scored": 148,
         "not_scored": 0,
-        "recall@5": 0.6753472222222222,
-        "recall@10": 0.7743055555555556,
-        "mrr": 0.5659281305114638,
-        "ndcg@10": 0.6020363893043366,
+        "recall@5": 0.6661036036036035,
+        "recall@10": 0.7657657657657657,
+        "mrr": 0.5607679107679108,
+        "ndcg@10": 0.5967194556232609,
         "span@5": 0.6666666666666666
       },
       "kinds": {
@@ -68,23 +68,23 @@
           "span@5": 0.6666666666666666
         },
         "period": {
-          "questions": 62,
-          "scored": 62,
+          "questions": 66,
+          "scored": 66,
           "not_scored": 0,
-          "recall@5": 0.7983870967741935,
-          "recall@10": 0.8870967741935484,
-          "mrr": 0.6726830517153098,
-          "ndcg@10": 0.7131981257418079,
+          "recall@5": 0.7702020202020202,
+          "recall@10": 0.8611111111111112,
+          "mrr": 0.6546416546416547,
+          "ndcg@10": 0.6945382298243974,
           "span@5": 1.0
         },
         "file-type": {
-          "questions": 24,
-          "scored": 24,
+          "questions": 28,
+          "scored": 28,
           "not_scored": 0,
-          "recall@5": 1.0,
-          "recall@10": 1.0,
-          "mrr": 0.8729166666666667,
-          "ndcg@10": 0.9045966094175961,
+          "recall@5": 0.9047619047619048,
+          "recall@10": 0.9226190476190476,
+          "mrr": 0.8017857142857142,
+          "ndcg@10": 0.8332699285157305,
           "span@5": null
         }
       }
@@ -4926,6 +4926,154 @@
         "other:10"
       ],
       "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "lg-type-json-reports-2025",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type",
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.0,
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "reports/service-report-2025-q1.json": 18,
+        "reports/service-report-2025-q2.json": 12,
+        "reports/service-report-2025-q3.json": 16,
+        "reports/service-report-2025-q4.json": 19
+      },
+      "top_documents": [
+        "other:1",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "lg-type-json-reports-2026",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type",
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.0,
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "reports/service-report-2026-q1.json": 13,
+        "reports/service-report-2026-q2.json": 17,
+        "reports/service-report-2026-q3.json": 11,
+        "reports/service-report-2026-q4.json": 15
+      },
+      "top_documents": [
+        "other:1",
+        "other:2",
+        "other:3",
+        "other:4",
+        "other:5",
+        "other:6",
+        "other:7",
+        "other:8",
+        "other:9",
+        "other:10"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "lg-type-docx-reviews-2025",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type",
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.5,
+        "recall@10": 0.8333333333333334,
+        "mrr": 0.5,
+        "ndcg@10": 0.6212393724181444
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "reviews/brackenfold/2025-06-10-account-review.docx": 4,
+        "reviews/hollowmere/2025-06-12-account-review.docx": 10,
+        "reviews/duinwijk/2025-06-14-account-review.docx": 5,
+        "reviews/marrowgate/2025-06-16-account-review.docx": 8,
+        "reviews/ottervliet/2025-06-18-account-review.docx": 2,
+        "reviews/quillfen/2025-06-20-account-review.docx": 13
+      },
+      "top_documents": [
+        "other:1",
+        "reviews/ottervliet/2025-06-18-account-review.docx",
+        "other:3",
+        "reviews/brackenfold/2025-06-10-account-review.docx",
+        "reviews/duinwijk/2025-06-14-account-review.docx",
+        "other:6",
+        "other:7",
+        "reviews/marrowgate/2025-06-16-account-review.docx",
+        "other:9",
+        "reviews/hollowmere/2025-06-12-account-review.docx"
+      ],
+      "hits": 20,
+      "outside_corpus": 0
+    },
+    {
+      "id": "lg-type-docx-reviews-2026",
+      "agent": "filesystem",
+      "kinds": [
+        "file-type",
+        "period"
+      ],
+      "status": "scored",
+      "reason": "",
+      "scores": {
+        "recall@5": 0.8333333333333334,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 1.0
+      },
+      "span_complete": null,
+      "relevant_ranks": {
+        "reviews/brackenfold/2026-06-10-account-review.docx": 6,
+        "reviews/hollowmere/2026-06-12-account-review.docx": 1,
+        "reviews/duinwijk/2026-06-14-account-review.docx": 4,
+        "reviews/marrowgate/2026-06-16-account-review.docx": 2,
+        "reviews/ottervliet/2026-06-18-account-review.docx": 5,
+        "reviews/quillfen/2026-06-20-account-review.docx": 3
+      },
+      "top_documents": [
+        "reviews/hollowmere/2026-06-12-account-review.docx",
+        "reviews/marrowgate/2026-06-16-account-review.docx",
+        "reviews/quillfen/2026-06-20-account-review.docx",
+        "reviews/duinwijk/2026-06-14-account-review.docx",
+        "reviews/ottervliet/2026-06-18-account-review.docx",
+        "reviews/brackenfold/2026-06-10-account-review.docx"
+      ],
+      "hits": 6,
       "outside_corpus": 0
     }
   ]

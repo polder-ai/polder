@@ -1120,3 +1120,43 @@ questions:
     question: "In the HTML ticket export from Bakkerij Duinwijk about error RW-4714, what was the fix?"
     relevant:
       support/duinwijk/SUP-2333.html: 3
+
+  - id: lg-type-json-reports-2025
+    kinds: [file-type, period]
+    question: "Give me the JSON versions of all service reports from 2025: how many priority 1 incidents does each list?"
+    relevant:
+      reports/service-report-2025-q1.json: 3
+      reports/service-report-2025-q2.json: 3
+      reports/service-report-2025-q3.json: 3
+      reports/service-report-2025-q4.json: 3
+
+  - id: lg-type-json-reports-2026
+    kinds: [file-type, period]
+    question: "Give me the JSON versions of all service reports from 2026: how many priority 1 incidents does each list?"
+    relevant:
+      reports/service-report-2026-q1.json: 3
+      reports/service-report-2026-q2.json: 3
+      reports/service-report-2026-q3.json: 3
+      reports/service-report-2026-q4.json: 3
+
+  - id: lg-type-docx-reviews-2025
+    kinds: [file-type, period]
+    question: "Welke afspraken over extra trainingsdagen staan in de Word-versies van de accountreviews van juni 2025?"
+    relevant:
+      reviews/brackenfold/2025-06-10-account-review.docx: 3
+      reviews/hollowmere/2025-06-12-account-review.docx: 3
+      reviews/duinwijk/2025-06-14-account-review.docx: 3
+      reviews/marrowgate/2025-06-16-account-review.docx: 3
+      reviews/ottervliet/2025-06-18-account-review.docx: 3
+      reviews/quillfen/2025-06-20-account-review.docx: 3
+
+  - id: lg-type-docx-reviews-2026
+    kinds: [file-type, period]
+    question: "Which agreements about extra training days are in the Word versions of the account reviews from June 2026?"
+    relevant:
+      reviews/brackenfold/2026-06-10-account-review.docx: 3
+      reviews/hollowmere/2026-06-12-account-review.docx: 3
+      reviews/duinwijk/2026-06-14-account-review.docx: 3
+      reviews/marrowgate/2026-06-16-account-review.docx: 3
+      reviews/ottervliet/2026-06-18-account-review.docx: 3
+      reviews/quillfen/2026-06-20-account-review.docx: 3

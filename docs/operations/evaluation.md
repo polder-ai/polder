@@ -258,15 +258,18 @@ look alike on purpose:
 - the same customer in every quarter and year, so a period question needs the right year;
 - the same content in two file types: a draft review in Markdown next to the final Word file, a
   price list in JSON and in Markdown, a service report in JSON and in HTML. In a `file-type`
-  question only the named file type is relevant; the other one is a distractor.
+  question only the named file type is relevant; the other one is a distractor. Four
+  `file-type` questions ask for all documents of one type in a period (the JSON service reports
+  of a year, the Word account reviews of June), so they have four to six relevant documents and
+  Recall@10 shows when one of them drops in the ranking.
 
 All names are invented placeholders and every address is under `*.example.test`. The file dates
 of the generated files are the document dates, so date metadata agrees with the text.
 
-The 144 questions cover every kind at least 20 times: 24 `general`, 28 `exact-term`, 24
-`follow-up` (each with two or three earlier turns), 24 `multi-chunk`, 62 `period` and 24
+The 148 questions cover every kind at least 20 times: 24 `general`, 28 `exact-term`, 24
+`follow-up` (each with two or three earlier turns), 24 `multi-chunk`, 66 `period` and 28
 `file-type`. A question can have more than one kind, which is why the counts add up to more than
-144. Every multi-chunk anchor phrase occurs in one document only, and in a different chunk than
+148. Every multi-chunk anchor phrase occurs in one document only, and in a different chunk than
 the other anchor under the chunk settings of `agents/filesystem/config.example.yaml`; a test
 checks both.
 
@@ -355,6 +358,12 @@ First result, `apple-silicon-64gb` on 2026-12-21 (Recall@10, dense only → hybr
 The exact-term target is met by far. Follow-up misses the −2 limit by 0.1 point: five questions
 moved, two up and three down, half a relevant document out of 24 questions in all. The typed
 follow-ups are vague by design, and rewriting (#433) is what lifts them (below).
+
+That run had 144 questions, and `file-type` sat at 1.0 because each of its questions had one
+relevant document. With the four multi-document questions added (148 questions, the recorded
+baseline), `file-type` is at 0.923 with hybrid search. The two questions about the JSON service
+reports score 0, with the JSON files at ranks 11 to 19: the question filter of #437 does not know
+JSON as a file type, so nothing narrows these questions to it.
 
 ```bash
 uv run python tools/eval_retrieval.py --set large --agent filesystem   # run once per setting
