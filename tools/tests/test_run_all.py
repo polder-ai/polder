@@ -2652,6 +2652,116 @@ def test_list_shows_the_gpu_layers_a_llama_server_gets(monkeypatch, capsys):
 
 
 # ---------------------------------------------------------------------------
+# llama.parallel and the context per slot of the inference server (#464)
+# ---------------------------------------------------------------------------
+
+
+def _slots_cmd(monkeypatch, tmp_path, profile, extra_args=(), ctx_size=16384):
+    monkeypatch.setattr(run_all, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run_all, "find_llama_server", lambda: Path("/llama/llama-server"))
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", profile)
+    monkeypatch.setattr(run_all, "verify_model_pin", lambda *_args, **_kw: None)
+    (tmp_path / "models").mkdir(exist_ok=True)
+    (tmp_path / "models" / "m.gguf").write_bytes(b"")
+    spec = {
+        "type": "llama-server",
+        "port": 8005,
+        "from_profile": "inference",
+        "model": "models/m.gguf",
+        "ctx_size": ctx_size,
+        "extra_args": list(extra_args),
+    }
+    return run_all.resolve_command("inference", spec).cmd
+
+
+def test_the_profile_parallel_reaches_the_inference_server_only(monkeypatch, tmp_path):
+    profile = _profile("serving", llama={"parallel": 2})
+
+    cmd = _slots_cmd(monkeypatch, tmp_path, profile)
+    embedding = _llama_cmd(monkeypatch, tmp_path, profile, ["--embedding"])
+
+    assert cmd[cmd.index("--parallel") + 1] == "2"
+    assert "--parallel" not in embedding
+
+
+@pytest.mark.parametrize("own", [["-np", "1"], ["--parallel", "1"], ["--parallel=1"]])
+def test_a_slot_count_in_extra_args_wins_over_the_profile(monkeypatch, tmp_path, own):
+    cmd = _slots_cmd(monkeypatch, tmp_path, _profile("serving", llama={"parallel": 2}), own)
+
+    assert cmd[-len(own) :] == own
+    assert "2" not in cmd[cmd.index("--ctx-size") + 2 :]
+
+
+@pytest.mark.parametrize("value", [0, -1, "2", 1.5, True])
+def test_an_invalid_parallel_value_is_rejected(value):
+    with pytest.raises(ValueError, match=r"llama\.parallel must be a whole number >= 1"):
+        run_all.profile_parallel(_profile("serving", llama={"parallel": value}))
+
+
+@pytest.mark.parametrize(
+    ("argv", "slots", "unified", "per_slot"),
+    [
+        # b11803 without --parallel: 4 slots over one unified cache, each may use all of it.
+        (["--ctx-size", "16384"], 4, True, 16384),
+        (["--ctx-size", "16384", "--parallel", "2"], 2, False, 8192),
+        (["-c", "32768", "-np", "2"], 2, False, 16384),
+        (["--ctx-size", "16384", "--parallel", "2", "--kv-unified"], 2, True, 16384),
+        (["--ctx-size", "16384", "--parallel", "1"], 1, False, 16384),
+        # split contexts are rounded up to a multiple of 256, as llama.cpp does
+        (["--ctx-size", "10000", "--parallel", "3"], 3, False, 3584),
+        (["--ctx-size", "16384", "--kv-unified-per-slot", "8192"], 4, True, 8192),
+        (["--parallel", "2"], 2, False, None),
+    ],
+)
+def test_slot_layout_follows_llama_cpp(argv, slots, unified, per_slot):
+    layout = run_all.slot_layout(["/llama/llama-server", *argv])
+
+    assert (layout.slots, layout.unified, layout.per_slot) == (slots, unified, per_slot)
+
+
+def test_start_log_names_the_slots_and_warns_when_a_slot_is_too_small(
+    monkeypatch, tmp_path, capsys
+):
+    """#464: --parallel 2 on 16384 leaves 8192 per slot, less than fusion budgets for one answer."""
+    monkeypatch.setattr(run_all, "_LLAMA_WARNED", set())
+    fusion = {"context_budget_tokens": 12800, "max_tokens": 1536}
+
+    _slots_cmd(monkeypatch, tmp_path, _profile("serving", fusion=fusion))
+    out = capsys.readouterr()
+    assert "4 slots share one 16384-token context (up to 16384 per answer)" in out.out + out.err
+    assert "long answers will fail" not in out.out + out.err
+
+    _slots_cmd(monkeypatch, tmp_path, _profile("serving", fusion=fusion, llama={"parallel": 2}))
+    out = capsys.readouterr()
+    assert "2 slots x 8192 tokens" in out.out + out.err
+    assert "less than fusion's prompt budget plus answer (12800 + 1536)" in out.out + out.err
+
+
+def test_every_shipped_profile_fits_one_answer_in_one_slot():
+    """A profile's fusion budget plus answer must fit the context of one inference slot."""
+    services = _shipped()
+    spec = services["inference"]
+    for path in sorted((REPO_ROOT / "profiles").glob("*.yaml")):
+        profile = run_all.load_profile(path.stem)
+        settings = run_all.llama_settings(spec, profile)
+        argv = [
+            *run_all.ctx_size_args(spec, settings.ctx_size),
+            *run_all.parallel_args(spec, profile),
+            *spec.get("extra_args", []),
+        ]
+        layout = run_all.slot_layout(argv)
+        assert not run_all.slot_budget_warning("inference", layout, profile), path.name
+
+
+def test_list_shows_the_slots_of_the_inference_server(monkeypatch, capsys):
+    monkeypatch.setattr(run_all, "ACTIVE_PROFILE", _profile("serving", llama={"parallel": 1}))
+
+    run_all.cmd_list(_shipped())
+
+    assert "[1 slot x 8192 tokens]" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
 # The per-user data directory (POLDER_DATA_DIR) and paths.modelsDir
 # ---------------------------------------------------------------------------
 

@@ -181,6 +181,7 @@ profile:
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
+    parallel: 1               # optional: slots of the inference server (see below)
   ollama:                     # optional: only with classifier.backend ollama
     host: "http://127.0.0.1:11434"
     num_parallel_hint: 6      # what OLLAMA_NUM_PARALLEL should be at least
@@ -231,6 +232,26 @@ the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llam
 starts, unless that service's `extra_args` in `tools/run-all.yaml` already pass `-ngl`,
 `--gpu-layers`, or `--n-gpu-layers`. Without the key the command line is unchanged, and `--list`
 shows the flag where it applies.
+
+`llama.parallel` (a whole number, 1 or more) is the number of slots of the inference server:
+how many answers it computes at the same time. `tools/run-all.py` passes it as
+`--parallel <value>` to the services marked `from_profile: inference` only (the embedding server
+keeps llama.cpp's own slots), unless their `extra_args` already pass `-np` or `--parallel`. The
+trade-off, for the pinned llama.cpp build (b11803):
+
+| Setting | Slots | Context of one answer | What happens with two long answers at once |
+|---|---|---|---|
+| unset (shipped) | 4, one shared cache | all of `ctx_size` | They share `ctx_size`; when it runs full, llama.cpp fails every running answer |
+| `parallel: 1` | 1 | all of `ctx_size` | The second waits in llama-server's queue until the first is done |
+| `parallel: N` | N, split cache | `ctx_size` / N, rounded up to 256 | Each runs in its own part; one part must hold a whole answer |
+
+One slot must hold fusion's prompt budget plus the answer (`context_budget_tokens` +
+`max_tokens`); with `parallel: N`, raise `ctx_size` N times (and check the memory budget) or the
+answers fail. run-all logs the slots and the context per slot of the inference server at every
+start, `--list` shows them, and it warns when one slot is smaller than the budget. The shipped
+profiles leave the key unset until the measurement of
+[#464](https://github.com/polder-ai/polder/issues/464) decides; see
+[Inference benchmark](../docs/operations/maintenance.md#inference-benchmark).
 
 `ollama` is optional. Only a profile whose filesystem classifier runs on Ollama
 (`components.filesystem.classifier.backend: "ollama"`, as on the ingest profiles) needs it:

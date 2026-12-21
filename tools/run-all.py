@@ -119,7 +119,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -1122,6 +1122,149 @@ def gpu_layer_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
     return ["--n-gpu-layers", str(layers)]
 
 
+# The spellings llama-server (b11803) accepts for the slot count and the unified KV cache.
+_PARALLEL_FLAGS = ("-np", "--parallel")
+_KV_UNIFIED_ON = ("-kvu", "--kv-unified")
+_KV_UNIFIED_OFF = ("-no-kvu", "--no-kv-unified")
+_KV_PER_SLOT_FLAG = "--kv-unified-per-slot"
+#: What llama-server (b11803) does without `--parallel`: 4 slots over one unified KV cache.
+LLAMA_AUTO_SLOTS = 4
+#: llama.cpp rounds the context of one slot up to a multiple of this when the cache is split.
+_LLAMA_CTX_PAD = 256
+
+
+def profile_parallel(profile: Profile | None) -> int | None:
+    """The profile's `llama.parallel` (slots of the inference server), or None when unset.
+
+    Raises ValueError for anything other than a whole number >= 1.
+    """
+    if profile is None:
+        return None
+    block = profile.runtime.get("llama") or {}
+    value = block.get("parallel") if isinstance(block, dict) else None
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(
+            f"profile '{profile.id}': llama.parallel must be a whole number >= 1, not {value!r}"
+        )
+    return value
+
+
+def parallel_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
+    """`--parallel <n>` from the profile's `llama.parallel`, for the inference server only.
+
+    Only a service that takes its model from the profile (`from_profile`, the inference server)
+    gets it: the embedding server keeps llama.cpp's own slots. Empty when the profile sets no
+    value, or when the service's `extra_args` already pass -np or --parallel.
+    """
+    slots = profile_parallel(profile)
+    if slots is None or not spec.get("from_profile"):
+        return []
+    with_value = tuple(f"{flag}=" for flag in _PARALLEL_FLAGS)
+    for arg in _str_args(spec, "extra_args"):
+        if arg in _PARALLEL_FLAGS or arg.startswith(with_value):
+            return []
+    return ["--parallel", str(slots)]
+
+
+@dataclass(frozen=True)
+class SlotLayout:
+    """How llama-server splits its context over its slots, read from its argv (#464).
+
+    Mirrors llama.cpp b11803: without `--parallel` the server runs 4 slots over one unified KV
+    cache, so one answer may use the whole context but concurrent answers share it, and when it
+    runs full every running answer fails. With `--parallel N` the cache is split (unless
+    `--kv-unified`): every slot gets its own ctx/N tokens, rounded up to a multiple of 256.
+    """
+
+    slots: int
+    unified: bool
+    auto: bool  # no --parallel: llama.cpp's default
+    ctx_size: int | None  # None: from the model (no -c)
+    per_slot: int | None  # the most one answer (prompt + output) can use; None when unknown
+
+    def describe(self) -> str:
+        if self.ctx_size is None:
+            return f"{self.slots} slots, context from the model"
+        if self.unified and self.slots > 1:
+            return (
+                f"{self.slots} slots share one {self.ctx_size}-token context "
+                f"(up to {self.per_slot} per answer)"
+            )
+        return f"{self.slots} slot{'s' if self.slots != 1 else ''} x {self.per_slot} tokens"
+
+
+def _flag_value(argv: Sequence[str], flags: Sequence[str]) -> str | None:
+    """The value of the last of ``flags`` in ``argv`` (`-c 8192` or `-c=8192`), or None."""
+    found: str | None = None
+    for i, arg in enumerate(argv):
+        if arg in flags and i + 1 < len(argv):
+            found = argv[i + 1]
+        else:
+            for flag in flags:
+                if arg.startswith(f"{flag}="):
+                    found = arg[len(flag) + 1 :]
+    return found
+
+
+def _int_or_none(text: str | None) -> int | None:
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def slot_layout(argv: Sequence[str]) -> SlotLayout:
+    """The slots and the context per slot a llama-server with ``argv`` runs with."""
+    ctx = _int_or_none(_flag_value(argv, _CTX_FLAGS))
+    if ctx is not None and ctx <= 0:  # -c 0: from the model
+        ctx = None
+    parallel = _int_or_none(_flag_value(argv, _PARALLEL_FLAGS))
+    auto = parallel is None or parallel < 0
+    if auto:
+        slots, unified = LLAMA_AUTO_SLOTS, True
+    else:
+        assert parallel is not None
+        slots = max(1, parallel)
+        unified = False
+        for arg in argv:  # the last of the two spellings wins, as in llama.cpp's parser
+            if arg in _KV_UNIFIED_ON:
+                unified = True
+            elif arg in _KV_UNIFIED_OFF:
+                unified = False
+    per_slot: int | None = None
+    if ctx is not None:
+        per_slot = ctx if unified else -(-(ctx // slots) // _LLAMA_CTX_PAD) * _LLAMA_CTX_PAD
+        cap = _int_or_none(_flag_value(argv, (_KV_PER_SLOT_FLAG,)))
+        if cap is not None and cap > 0:
+            per_slot = min(per_slot, cap)
+    return SlotLayout(slots=slots, unified=unified, auto=auto, ctx_size=ctx, per_slot=per_slot)
+
+
+def slot_budget_warning(name: str, layout: SlotLayout, profile: Profile | None) -> str:
+    """A warning when one answer of fusion's budget does not fit one slot, else ``""``.
+
+    Fusion budgets a prompt of `fusion.context_budget_tokens` plus an answer of
+    `fusion.max_tokens` (both from the profile); one slot must hold both. Only checked when
+    the profile sets both values.
+    """
+    if profile is None or layout.per_slot is None:
+        return ""
+    block = profile.runtime.get("fusion") or {}
+    budget = block.get("context_budget_tokens") if isinstance(block, dict) else None
+    answer = block.get("max_tokens") if isinstance(block, dict) else None
+    if not isinstance(budget, int) or not isinstance(answer, int):
+        return ""
+    if budget + answer <= layout.per_slot:
+        return ""
+    return (
+        f"{name}: one slot holds {layout.per_slot} tokens ({layout.describe()}), less than "
+        f"fusion's prompt budget plus answer ({budget} + {answer}); long answers will fail. "
+        "Raise inference.ctx_size or lower llama.parallel"
+    )
+
+
 def model_file(model: str) -> Path:
     """A service's `model:` path: repository-relative, or under the relocated models directory."""
     return model_path(model, root=REPO_ROOT, models=MODELS_DIR)
@@ -1232,9 +1375,16 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         str(spec["port"]),
         *LLAMA_SERVER_HARDENING_ARGS,
         *ctx_size_args(spec, settings.ctx_size),
+        *parallel_args(spec, ACTIVE_PROFILE),
         *_str_args(spec, "extra_args"),
         *gpu_layer_args(spec, ACTIVE_PROFILE),
     ]
+    if spec.get("from_profile"):
+        layout = slot_layout(cmd)
+        info(f"{name}: {layout.describe()}")
+        problem = slot_budget_warning(name, layout, ACTIVE_PROFILE)
+        if problem:
+            _warn_once(problem)
     # The API key goes through the environment (LLAMA_API_KEY), never argv. An `--api-key` or
     # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
     # and this one (b11803), so they cannot lock the platform's own services out.
@@ -1304,6 +1454,13 @@ def _describe_llama_server(spec: dict[str, Any]) -> str:
         text += f"  {' '.join(ctx)}"
     if settings.source:
         text += f"  ({settings.source})"
+    if spec.get("from_profile"):
+        try:
+            slots = parallel_args(spec, ACTIVE_PROFILE)
+        except ValueError:
+            return f"{text}  [llama.parallel invalid]"
+        layout = slot_layout([*ctx, *slots, *_str_args(spec, "extra_args")])
+        text += f"  [{layout.describe()}]"
     return text
 
 
@@ -5321,6 +5478,7 @@ def main() -> int:
         os.environ[ENV_PROFILE] = profile_id
         try:
             profile_gpu_layers(ACTIVE_PROFILE)
+            profile_parallel(ACTIVE_PROFILE)
         except ValueError as exc:
             err(str(exc))
             return 1
@@ -5516,6 +5674,7 @@ def reselect_services(
     profile_id = recorded_profile_id()
     profile = load_profile(profile_id)
     profile_gpu_layers(profile)
+    profile_parallel(profile)
     config_path = _resolve_config_path(config, profile_id)
     services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     selected = filter_services(services, only & set(services) if only else None, skip)

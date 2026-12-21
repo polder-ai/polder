@@ -200,6 +200,44 @@ On Windows PowerShell 5.1, `>` writes UTF-16, which YAML tools and editors may m
 block from the console, or pipe the output with `| Out-File -Encoding ascii <file>` (the output
 is ASCII only, and `utf8` would add a byte order mark).
 
+
+### Concurrent answers, prefix reuse, and server variants
+
+Three more modes each answer one question with one command. They use the first `--sizes` value as
+the prompt size and print a block for `measured:` or the issue.
+
+| Mode | Question | Issue |
+|---|---|---|
+| `--parallel N` | Do N long answers at the same time all finish? Per answer: time to first token, generation speed, and `ok`, `cut short`, or `failed` with the server's error. Exits 1 when one failed | [#464](https://github.com/polder-ai/polder/issues/464) |
+| `--prefix-reuse` | Does llama.cpp reuse the system prompt? Per repeat two questions behind the same system prompt with the prompt cache on: time to first token cold and warm, and the tokens the warm one reused | [#434](https://github.com/polder-ai/polder/issues/434) |
+| `--label NAME` | Names the server variant you started (for example `spec-ngram-mod`) in the output and every block, so two runs can be told apart | [#468](https://github.com/polder-ai/polder/issues/468) |
+
+The tool measures the server that runs; it does not start one. To compare a variant, add its flags
+to `extra_args` of `inference` in `tools/run-all.<profile>.yaml` (a copy of `tools/run-all.yaml`),
+restart Polder, and run the same command with `--label`.
+
+Run them on a profile with 16384 tokens of context (`apple-silicon-64gb`, `amd-unified-64gb` set
+to that context) with Polder started and idle. In a source checkout, on macOS, Linux, and Windows:
+
+```bash
+# 464: two answers of the size fusion budgets for, at the same time, on the shipped settings
+uv run python tools/bench-inference.py --parallel 2 --sizes 12000 --output-tokens 1536
+# 434: cold and warm time to first token behind a fixed system prompt of about 1000 tokens
+uv run python tools/bench-inference.py --prefix-reuse --sizes 1000 --repeats 5 --output-tokens 32
+# 468: baseline, then again after adding "--spec-type", "ngram-mod" to extra_args and a restart
+uv run python tools/bench-inference.py --sizes 1000,4000,12000 --output-tokens 512 --label baseline
+uv run python tools/bench-inference.py --sizes 1000,4000,12000 --output-tokens 512 --label spec-ngram-mod
+uv run python tools/bench-inference.py --parallel 2 --sizes 12000 --output-tokens 1536 --label spec-ngram-mod
+```
+
+For #464, repeat the `--parallel 2` run after setting `llama.parallel: 1` in the profile (the
+second answer then waits), and after `llama.parallel: 2` with `inference.ctx_size: 32768` (two
+slots of 16384; check that the memory fits first with `python -m polder_sdk.profile fit
+<profile>`). For #468 on the MoE model, add `--spec-ngram-mod-n-min` and `--spec-ngram-mod-n-max`
+values to `extra_args` and use one `--label` per setting; llama-server logs the draft acceptance
+rate per answer. The synthetic text repeats itself, so confirm a gain with the fusion evaluation
+(see [Evaluation](evaluation.md)) before a profile enables speculation.
+
 ## Database checkpointing
 
 The agents keep SQLite in WAL mode, so recent writes sit in a `<db>-wal` file. Copying only the

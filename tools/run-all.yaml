@@ -35,7 +35,10 @@
 #                 not installed. A damaged or foreign build folder or an unsafe active.json
 #                 stops the lookup with an error. The active profile's
 #                 `llama.gpu_layers` adds `--n-gpu-layers <value>` unless extra_args already
-#                 pass -ngl, --gpu-layers, or --n-gpu-layers.
+#                 pass -ngl, --gpu-layers, or --n-gpu-layers. Its `llama.parallel` adds
+#                 `--parallel <value>` to a `from_profile` service only, unless extra_args
+#                 already pass -np or --parallel; run-all logs the slots and the context per
+#                 slot of such a service at every start (#464).
 #                 `ctx_size: N` adds `--ctx-size N` unless extra_args already pass -c or
 #                 --ctx-size. `from_profile: <block>` takes `model` (a tools/models.yaml
 #                 name) and `ctx_size` from that block of the active profile when it sets

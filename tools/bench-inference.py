@@ -30,6 +30,17 @@ way the other clients do (`POLDER_LLAMA_API_KEY`, else run-all's owner-only run 
 to loopback only. It is never printed. Without `--allow-remote` a server on another machine is
 refused before any connection; with it, no key is sent.
 
+Three more modes, one measurement each (see docs/operations/maintenance.md):
+
+    --parallel N     N answers at the same time, each of the first --sizes value (#464): per
+                     request the time to the first token, the generation speed, and whether it
+                     failed or was cut short. Exit 1 when one failed.
+    --prefix-reuse   per repeat two requests with the same system prompt (the first --sizes
+                     value) and different questions, prompt cache on (#434): the time to the
+                     first token cold and warm, and how many tokens the second one reused.
+    --label NAME     names the server variant under test (for example spec-ngram-mod, #468) in
+                     the output and the block; start the server with that variant first.
+
 Exit codes: 0 done; 1 a request failed or the server reported no usable timings (no block is
 printed); 2 wrong usage; 3 the server is unreachable, still loading, or wants a key; 130 Ctrl+C.
 
@@ -94,6 +105,10 @@ CALIBRATION_PASSAGES = 20
 CONTEXT_MARGIN = 0.03
 #: A request that reused more than this share of its prompt from the cache is flagged.
 CACHE_HIT_SHARE = 0.05
+#: Concurrent answers --parallel may send.
+MAX_PARALLEL = 16
+#: What a --label may look like (it lands in the block as a YAML string).
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._=+-]{0,63}")
 
 HEALTH_TIMEOUT_S = 10.0
 #: At most this much of a server answer is read; a larger answer is an error.
@@ -230,6 +245,14 @@ def _profile_arg(text: str) -> str:
     return text
 
 
+def _label_arg(text: str) -> str:
+    if LABEL.fullmatch(text) is None:
+        raise UsageError(
+            "--label takes a short name such as spec-ngram-mod (letters, digits, ._=+-)"
+        )
+    return text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -291,6 +314,34 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Profile id to write in the block (default: the run file of run-all, then "
             "POLDER_PROFILE, then the recorded choice)."
+        ),
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--parallel",
+        type=_bounded_int("--parallel", 2, MAX_PARALLEL),
+        default=None,
+        metavar="N",
+        help=(
+            "Send N answers at the same time, each with a prompt of the first --sizes value, "
+            "and report each one (#464). Example: --parallel 2 --sizes 12000 --output-tokens 1536."
+        ),
+    )
+    mode.add_argument(
+        "--prefix-reuse",
+        action="store_true",
+        help=(
+            "Per repeat, two questions behind the same system prompt of the first --sizes value, "
+            "prompt cache on: time to first token cold and warm (#434)."
+        ),
+    )
+    parser.add_argument(
+        "--label",
+        type=_label_arg,
+        default=None,
+        help=(
+            "Name of the server variant under test, shown in the output and the block (for "
+            "example spec-ngram-mod after starting the server with --spec-type ngram-mod)."
         ),
     )
     return parser
@@ -598,19 +649,27 @@ class LlamaServer:
             raise BenchError("/tokenize: the answer has no list of tokens")
         return len(tokens)
 
-    def chat(self, messages: list[dict[str, str]], max_tokens: int) -> dict[str, Any]:
-        """One non-streaming chat request with the prompt cache off and a fixed answer length."""
-        return self._request("POST", "/v1/chat/completions", chat_body(messages, max_tokens))
+    def chat(
+        self, messages: list[dict[str, str]], max_tokens: int, *, cache_prompt: bool = False
+    ) -> dict[str, Any]:
+        """One non-streaming chat request with a fixed answer length (prompt cache off)."""
+        return self._request(
+            "POST",
+            "/v1/chat/completions",
+            chat_body(messages, max_tokens, cache_prompt=cache_prompt),
+        )
 
 
-def chat_body(messages: list[dict[str, str]], max_tokens: int) -> dict[str, Any]:
-    """The request body: llama.cpp's extras turn the prompt cache and the early stop off."""
+def chat_body(
+    messages: list[dict[str, str]], max_tokens: int, *, cache_prompt: bool = False
+) -> dict[str, Any]:
+    """The request body: llama.cpp's extras set the prompt cache and turn the early stop off."""
     return {
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": 0,
         "stream": False,
-        "cache_prompt": False,
+        "cache_prompt": cache_prompt,
         "ignore_eos": True,
     }
 
@@ -836,6 +895,173 @@ def measure(
     return results
 
 
+# --- --parallel: concurrent answers (#464) -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParallelResult:
+    """One of the concurrent answers: its measurement, or the error that ended it."""
+
+    index: int
+    run: Measurement | None
+    error: str
+    output_tokens: int
+
+    @property
+    def status(self) -> str:
+        if self.run is None:
+            return "failed"
+        if self.run.gen_n < self.output_tokens:
+            return "cut short"
+        return "ok"
+
+
+def measure_parallel(
+    server: LlamaServer,
+    n_passages: int,
+    concurrent: int,
+    output_tokens: int,
+    run_id: str,
+) -> list[ParallelResult]:
+    """Send ``concurrent`` answers at once and wait for all; an error is kept, not raised."""
+    results: list[ParallelResult | None] = [None] * concurrent
+    start = threading.Barrier(concurrent)
+
+    def one(index: int) -> None:
+        tag = f"Benchmark {run_id} parallel {index}."
+        try:
+            start.wait()
+            body = server.chat(build_messages(n_passages, tag), output_tokens)
+            results[index] = ParallelResult(index + 1, parse_timings(body), "", output_tokens)
+        except (BenchError, threading.BrokenBarrierError) as exc:
+            results[index] = ParallelResult(index + 1, None, _ascii(str(exc)), output_tokens)
+
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(concurrent)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return [r for r in results if r is not None]
+
+
+def format_parallel(results: Sequence[ParallelResult]) -> list[str]:
+    """One row per concurrent answer, ASCII only."""
+    lines = ["  request  prompt_n  gen_n  gen tok/s  TTFT s  status"]
+    for r in results:
+        if r.run is None:
+            lines.append(
+                f"  {r.index:>7}  {'-':>8}  {'-':>5}  {'-':>9}  {'-':>6}  failed: {r.error}"
+            )
+            continue
+        lines.append(
+            f"  {r.index:>7}  {r.run.prompt_n:>8}  {r.run.gen_n:>5}  {r.run.gen_per_s:>9.1f}  "
+            f"{r.run.ttft_s:>6.2f}  {r.status}"
+        )
+    return lines
+
+
+def parallel_block(
+    results: Sequence[ParallelResult], concurrent: int, target: int, label: str
+) -> list[str]:
+    """The `inference_parallel` block for ``measured:``, indented two spaces."""
+    lines = [
+        "  inference_parallel:",
+        f"    concurrent: {concurrent}",
+        f"    prompt_tokens_target: {target}",
+    ]
+    if label:
+        lines.append(f"    variant: {_yaml_text(label)}")
+    lines.append("    results:")
+    for r in results:
+        if r.run is None:
+            lines.append(f'      - {{ status: "failed", error: {_yaml_text(r.error)} }}')
+        else:
+            lines.append(
+                f"      - {{ status: {_yaml_text(r.status)}, prompt_tokens: {r.run.prompt_n}, "
+                f"generated_tokens: {r.run.gen_n}, "
+                f"generation_tokens_per_s: {r.run.gen_per_s:.1f}, "
+                f"time_to_first_token_s: {r.run.ttft_s:.2f} }}"
+            )
+    return lines
+
+
+# --- --prefix-reuse: the same system prompt twice (#434) -----------------------------------------
+
+
+def prefix_messages(n_prefix_passages: int, tag: str, question: int) -> list[dict[str, str]]:
+    """A long system prompt fixed by ``tag``, and a short user message that differs per question."""
+    sources = "\n\n".join(passage(i) for i in range(1, n_prefix_passages + 1))
+    system = (
+        f"{SYSTEM_TEXT.format(tag=tag)}\n\n{sources}" if sources else SYSTEM_TEXT.format(tag=tag)
+    )
+    user = f"Question {question}: {passage(1000 + question)}\n\n{QUESTION_TEXT}"
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+@dataclass(frozen=True)
+class PrefixResult:
+    """Medians over the repeats: the first (cold) and the second (warm) question."""
+
+    prompt_tokens: int
+    cold_ttft_s: float
+    warm_ttft_s: float
+    warm_cache_n: int
+
+    @property
+    def gain(self) -> float:
+        """The share of the cold time to the first token the warm question saves."""
+        return 1.0 - self.warm_ttft_s / self.cold_ttft_s if self.cold_ttft_s > 0 else 0.0
+
+
+def summarize_prefix(pairs: Sequence[tuple[Measurement, Measurement]]) -> PrefixResult:
+    return PrefixResult(
+        prompt_tokens=round(statistics.median(cold.prompt_n for cold, _ in pairs)),
+        cold_ttft_s=statistics.median(cold.ttft_s for cold, _ in pairs),
+        warm_ttft_s=statistics.median(warm.ttft_s for _, warm in pairs),
+        warm_cache_n=round(statistics.median(warm.cache_n for _, warm in pairs)),
+    )
+
+
+def measure_prefix(
+    server: LlamaServer, n_passages: int, repeats: int, output_tokens: int, run_id: str
+) -> PrefixResult:
+    """Per repeat a fresh system prompt, asked twice with the prompt cache on."""
+    pairs: list[tuple[Measurement, Measurement]] = []
+    for repeat in range(1, repeats + 1):
+        tag = f"Benchmark {run_id} prefix repeat {repeat}."
+        cold = parse_timings(
+            server.chat(prefix_messages(n_passages, tag, 1), output_tokens, cache_prompt=True)
+        )
+        warm = parse_timings(
+            server.chat(prefix_messages(n_passages, tag, 2), output_tokens, cache_prompt=True)
+        )
+        pairs.append((cold, warm))
+        print(
+            f"  repeat {repeat}/{repeats}: cold TTFT {cold.ttft_s:.2f} s, warm TTFT "
+            f"{warm.ttft_s:.2f} s ({warm.cache_n} of {warm.prompt_n + warm.cache_n} tokens reused)",
+            flush=True,
+        )
+    return summarize_prefix(pairs)
+
+
+def prefix_block(result: PrefixResult, repeats: int, label: str) -> list[str]:
+    """The `inference_prefix_reuse` block for ``measured:``, indented two spaces."""
+    lines = ["  inference_prefix_reuse:"]
+    if label:
+        lines.append(f"    variant: {_yaml_text(label)}")
+    lines.extend(
+        [
+            f"    prompt_tokens: {result.prompt_tokens}",
+            f"    repeats: {repeats}",
+            f"    cold_time_to_first_token_s: {result.cold_ttft_s:.2f}",
+            f"    warm_time_to_first_token_s: {result.warm_ttft_s:.2f}",
+            f"    warm_cached_tokens: {result.warm_cache_n}",
+            f"    gain: {_yaml_text(f'{result.gain * 100:.0f}%')}",
+        ]
+    )
+    return lines
+
+
 # --- the report ----------------------------------------------------------------------------------
 
 
@@ -871,6 +1097,7 @@ class Report:
     repeats: int
     results: Sequence[SizeResult]
     skipped: Sequence[Skipped]
+    label: str = ""
 
 
 def format_measured_block(report: Report) -> list[str]:
@@ -892,8 +1119,10 @@ def format_measured_block(report: Report) -> list[str]:
         f"    model: {_yaml_text(info.model)}",
         f"    ctx_size: {info.n_ctx if info.n_ctx is not None else 'null'}",
         f"    method: {_yaml_text(method)}",
-        "    results:",
     ]
+    if report.label:
+        lines.append(f"    variant: {_yaml_text(report.label)}")
+    lines.append("    results:")
     for r in report.results:
         entry = (
             f"prompt_tokens: {r.prompt_tokens}, prompt_tokens_per_s: {r.prompt_per_s:.1f}, "
@@ -928,6 +1157,7 @@ def machine_facts() -> tuple[str, str]:
 
 
 def _run(args: argparse.Namespace) -> int:
+    args.label = args.label or ""
     from_run_file, from_env, from_state = _profile_inputs()
     profile, source = resolve_profile_id(args.profile or "", from_run_file, from_env, from_state)
     url = args.url or default_url(TOOLS_DIR, profile)
@@ -949,9 +1179,11 @@ def _run(args: argparse.Namespace) -> int:
         f"context {info.n_ctx if info.n_ctx is not None else UNKNOWN} | "
         f"profile {profile} ({source})"
     )
+    if args.label:
+        print(f"  variant {args.label}")
     print(
         f"  output {args.output_tokens} tokens | {args.repeats} repeats after 1 warm-up | "
-        "temperature 0 | prompt cache off"
+        f"temperature 0 | prompt cache {'on' if args.prefix_reuse else 'off'}"
     )
     print("  (synthetic text; no document is read)")
     print(flush=True)
@@ -964,6 +1196,9 @@ def _run(args: argparse.Namespace) -> int:
         )
     )
     calibration = with_template_overhead(calibration, warmup.prompt_n)
+
+    if args.parallel or args.prefix_reuse:
+        return _run_mode(args, server, calibration, info, run_id)
 
     steps = plan(args.sizes, calibration, info.n_ctx, args.output_tokens)
     planned = [step for step in steps if isinstance(step, Planned)]
@@ -987,11 +1222,49 @@ def _run(args: argparse.Namespace) -> int:
         repeats=args.repeats,
         results=results,
         skipped=skipped,
+        label=args.label,
     )
     target = f"profiles/{profile}.yaml" if profile != UNKNOWN else "profiles/<profile>.yaml"
     print()
     print(f"# Paste under `measured:` in {target} (replace `measured: {{}}` with `measured:`).")
     for line in format_measured_block(report):
+        print(line)
+    return 0
+
+
+def _run_mode(
+    args: argparse.Namespace,
+    server: LlamaServer,
+    calibration: Calibration,
+    info: ServerInfo,
+    run_id: str,
+) -> int:
+    """--parallel or --prefix-reuse, with the first --sizes value as the prompt size."""
+    size = args.sizes[0]
+    step = plan([size], calibration, info.n_ctx, args.output_tokens)[0]
+    if isinstance(step, Skipped):
+        raise BenchError(f"size {size} does not fit one slot: {step.reason}")
+    if args.parallel:
+        results = measure_parallel(
+            server, step.n_passages, args.parallel, args.output_tokens, run_id
+        )
+        print()
+        for line in format_parallel(results):
+            print(line)
+        print()
+        print("# Paste under `measured:` (or in the issue) with the date and llama.cpp build.")
+        for line in parallel_block(results, args.parallel, size, args.label):
+            print(line)
+        return EXIT_FAILED if any(r.run is None for r in results) else 0
+    result = measure_prefix(server, step.n_passages, args.repeats, args.output_tokens, run_id)
+    print()
+    print(
+        f"  cold TTFT {result.cold_ttft_s:.2f} s | warm TTFT {result.warm_ttft_s:.2f} s | "
+        f"{result.warm_cache_n} tokens reused | gain {result.gain * 100:.0f}%"
+    )
+    print()
+    print("# Paste under `measured:` (or in the issue) with the date and llama.cpp build.")
+    for line in prefix_block(result, args.repeats, args.label):
         print(line)
     return 0
 
