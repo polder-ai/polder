@@ -314,8 +314,8 @@ what query rewriting could gain. Stop the server with `kill %1` and remove `$EVA
 
 #### Baselines of the large set
 
-Recording a baseline needs the profile's hardware and models, so none is recorded yet; every
-profile has a placeholder. These are to measure first:
+Recording a baseline needs the profile's hardware and models. A profile without a measurement
+has a placeholder. These are to measure first:
 
 | Profile | Status |
 |---|---|
@@ -323,7 +323,7 @@ profile has a placeholder. These are to measure first:
 | `cpu-16gb` | to measure |
 | `cpu-32gb` | to measure |
 | `cpu-48gb` | to measure |
-| `apple-silicon-64gb` | to measure |
+| `apple-silicon-64gb` | measured 2026-12-21 (M5 Pro, hybrid search on, the default) |
 | `amd-unified-64gb` | to measure |
 
 When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
@@ -338,7 +338,23 @@ effect is measured on the profile's hardware, with the same corpus and the same 
 in between, no re-embedding. An index rebuild while hybrid search is off writes no keyword
 index; after switching it on, run `polder index` once before measuring, or the first searches
 are dense only while the keyword index builds in the background. The target from the issue: Recall@10 on `exact-term` questions up by
-10 points or more, and down by at most 2 points on every other kind. No result is recorded yet.
+10 points or more, and down by at most 2 points on every other kind.
+
+First result, `apple-silicon-64gb` on 2026-12-21 (Recall@10, dense only → hybrid):
+
+| Kind | Dense | Hybrid | Change |
+|---|---|---|---|
+| all | 0.689 | 0.774 | +8.5 |
+| general | 0.569 | 0.646 | +7.7 |
+| exact-term | 0.536 | 0.964 | +42.8 |
+| follow-up | 0.417 | 0.396 | −2.1 |
+| multi-chunk | 0.688 | 0.688 | 0 |
+| period | 0.903 | 0.887 | −1.6 |
+| file-type | 1.000 | 1.000 | 0 |
+
+The exact-term target is met by far. Follow-up misses the −2 limit by 0.1 point: five questions
+moved, two up and three down, half a relevant document out of 24 questions in all. The typed
+follow-ups are vague by design, and rewriting (#433) is what lifts them (below).
 
 ```bash
 uv run python tools/eval_retrieval.py --set large --agent filesystem   # run once per setting
@@ -347,8 +363,14 @@ uv run python tools/eval_retrieval.py --set large --agent filesystem   # run onc
 Follow-up rewriting (#433) is switched on by default only after it is measured on hardware: the
 `follow-up` questions of `tools/eval_retrieval.py --set large`, against the profile's baseline,
 with the rewritten queries; the extra wait per follow-up on `cpu-16gb` with
-`tools/bench-inference.py`; and the fusion evaluation, which must not get worse. No numbers are
-recorded yet.
+`tools/bench-inference.py`; and the fusion evaluation, which must not get worse.
+
+First result, `apple-silicon-64gb` on 2026-12-21, hybrid on: Recall@10 on the 24 follow-up
+questions is 0.396 as typed, 0.771 with the model's rewrite (fusion `POST /rewrite`, the two
+earlier questions as turns, their answers empty since the set has none), and 0.979 with the
+hand-written standalone form (`--follow-up-mode standalone`, the upper bound). The rewrite took
+0.43 s at the median, 0.60 s at p95 and 0.63 s at most, and the model gave a usable query for all
+24. Not measured yet: the wait on `cpu-16gb`, and the fusion evaluation with rewriting on.
 
 ## Citation check before a release
 
