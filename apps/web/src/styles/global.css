@@ -117,14 +117,15 @@ markdown blockquote {
   color: var(--pl-fg-muted);
 }
 /*
- * Mermaid diagrams (components/mermaid-diagrams.service.ts). The diagram is drawn in mermaid's
- * light theme, so its surface stays light in both themes, like an image.
+ * Mermaid diagrams (components/mermaid-diagrams.service.ts). The diagram is drawn in the app's
+ * theme and brand colors; the service sets the canvas background inline to the background the
+ * drawing was made for, so the two match while a redraw after a theme switch is pending.
  */
 markdown figure.pl-mermaid {
   margin: 8px 0 16px;
 }
 markdown .pl-mermaid-canvas {
-  background: #fff;
+  background: var(--pl-bg);
   border: 1px solid var(--pl-border);
   border-radius: 8px;
   padding: 12px;

@@ -4,16 +4,27 @@
  * does not have). DOMPurify is the real one.
  */
 
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import type { MermaidConfig } from 'mermaid';
 import { vi } from 'vitest';
 
 import { MAX_DIAGRAM_CHARS, MERMAID_SOURCE_CLASS, renderChatMarkdown } from '../app.highlight';
+import { BrandingService, DEFAULT_BRANDING, type Branding } from '../services/branding.service';
+import { DEFAULT_PALETTE, checkTheme, contrastRatio, isHexColor } from '../services/palette.util';
+import { ThemeService } from '../services/theme.service';
 import { MarkdownComponent } from './markdown.component';
 import {
   MERMAID_LOADER,
   MermaidDiagramsService,
+  NEUTRAL_DIAGRAM_COLORS,
+  diagramColors,
+  diagramLook,
   isForeignCss,
   isUnsafeDiagramSource,
+  mermaidThemeVariables,
+  mixColors,
+  readablePair,
   type MermaidApi,
 } from './mermaid-diagrams.service';
 
@@ -40,6 +51,9 @@ const HOSTILE_SVG =
   '<linearGradient id="grad"></linearGradient>' +
   '</svg>';
 
+/** The brand colors the service sees (BrandingService stand-in: its signal, nothing loaded). */
+const branding = signal<Branding>(DEFAULT_BRANDING);
+
 /** A mermaid stand-in that draws `svg`, or fails to parse when `svg` is an Error. */
 function fakeMermaid(svg: string | Error) {
   const api = {
@@ -52,9 +66,25 @@ function fakeMermaid(svg: string | Error) {
     }),
   } satisfies MermaidApi;
   const loader = vi.fn(async () => api as MermaidApi);
-  TestBed.configureTestingModule({ providers: [{ provide: MERMAID_LOADER, useValue: loader }] });
+  TestBed.configureTestingModule({
+    providers: [
+      { provide: MERMAID_LOADER, useValue: loader },
+      { provide: BrandingService, useValue: { branding } },
+    ],
+  });
   return { api, loader };
 }
+
+/** Back to the light theme and the default brand: ThemeService persists the theme. */
+function resetLook(): void {
+  branding.set(DEFAULT_BRANDING);
+  localStorage.removeItem('polder.theme');
+  document.documentElement.removeAttribute('data-theme');
+  document.documentElement.style.colorScheme = '';
+}
+
+beforeEach(resetLook);
+afterEach(resetLook);
 
 async function renderAnswer(data: string) {
   const fixture = TestBed.createComponent(MarkdownComponent);
@@ -67,6 +97,18 @@ async function renderAnswer(data: string) {
 
 function diagramSvg(el: HTMLElement): SVGSVGElement | null {
   return el.querySelector('.pl-mermaid-canvas')?.shadowRoot?.querySelector('svg') ?? null;
+}
+
+/** The settings of the `n`th call to mermaid.initialize (0-based; -1 is the last). */
+function initConfig(api: { initialize: { mock: { calls: unknown[][] } } }, n = -1): MermaidConfig {
+  return api.initialize.mock.calls.at(n)![0] as MermaidConfig;
+}
+
+/** A tick for effects, then every draw it started. */
+async function settle(): Promise<void> {
+  TestBed.tick();
+  await TestBed.inject(MermaidDiagramsService).settled();
+  await new Promise((resolve) => setTimeout(resolve));
 }
 
 describe('Mermaid fences in the chat renderer', () => {
@@ -344,5 +386,286 @@ describe('Diagram sources that would load something while mermaid lays them out'
     expect(loader).not.toHaveBeenCalled();
     expect(el.querySelector('figure')).toBeNull();
     expect(el.querySelector(`pre.${MERMAID_SOURCE_CLASS} code`)?.textContent).toContain('img');
+  });
+});
+
+/** `#rrggbb` as the browser reports an inline color. */
+function rgb(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+describe('Diagram colors follow the app theme and brand colors', () => {
+  it('initializes mermaid with the base theme and only #rrggbb colors, and locks the theme', async () => {
+    const { api } = fakeMermaid(SAFE_SVG);
+
+    const { el } = await renderAnswer(ANSWER);
+
+    const config = initConfig(api);
+    const light = diagramLook('light', DEFAULT_PALETTE.light);
+    expect(config.theme).toBe('base');
+    expect(config.securityLevel).toBe('strict');
+    expect(config.secure).toEqual(expect.arrayContaining(['theme', 'themeVariables', 'darkMode']));
+    expect(config.themeVariables).toEqual(light.config.themeVariables);
+    expect(config.themeVariables.darkMode).toBe(false);
+    for (const [name, value] of Object.entries(config.themeVariables as object)) {
+      if (name !== 'darkMode') {
+        expect(isHexColor(value), name).toBe(true);
+      }
+    }
+    // The canvas is the page, not a white card.
+    const canvas = el.querySelector<HTMLElement>('.pl-mermaid-canvas')!;
+    expect(canvas.style.backgroundColor).toBe(rgb(light.background));
+  });
+
+  it('draws the diagrams on the page again, in place, when the theme switches', async () => {
+    const { api } = fakeMermaid(SAFE_SVG);
+    const { el } = await renderAnswer(ANSWER);
+    const figure = el.querySelector('figure.pl-mermaid');
+    const canvas = el.querySelector<HTMLElement>('.pl-mermaid-canvas')!;
+    const lightSvg = diagramSvg(el);
+
+    TestBed.inject(ThemeService).set('dark');
+    await settle();
+
+    const dark = diagramLook('dark', DEFAULT_PALETTE.dark);
+    expect(api.render).toHaveBeenCalledTimes(2);
+    expect(initConfig(api).themeVariables).toEqual(dark.config.themeVariables);
+    expect(initConfig(api).themeVariables.darkMode).toBe(true);
+    expect(el.querySelector('figure.pl-mermaid')).toBe(figure);
+    expect(diagramSvg(el)).not.toBeNull();
+    expect(diagramSvg(el)).not.toBe(lightSvg);
+    expect(canvas.style.backgroundColor).toBe(rgb(dark.background));
+
+    // Back to light: that drawing is still cached under its own look, nothing is laid out.
+    TestBed.inject(ThemeService).set('light');
+    await settle();
+
+    expect(api.render).toHaveBeenCalledTimes(2);
+    expect(canvas.style.backgroundColor).toBe(
+      rgb(diagramLook('light', DEFAULT_PALETTE.light).background),
+    );
+  });
+
+  it('draws again with new brand colors', async () => {
+    const { api } = fakeMermaid(SAFE_SVG);
+    await renderAnswer(ANSWER);
+
+    branding.set({ ...DEFAULT_BRANDING, primaryColor: { light: '#1f5fa8', dark: '#9cc3f0' } });
+    await settle();
+
+    const blue = diagramColors('light', {
+      accent: '#1f5fa8',
+      secondary: DEFAULT_PALETTE.light.secondary,
+    });
+    expect(api.render).toHaveBeenCalledTimes(2);
+    expect(initConfig(api).themeVariables.nodeBorder).toBe('#1f5fa8');
+    expect(initConfig(api).themeVariables.primaryColor).toBe(blue.node.fill);
+    expect(initConfig(api).themeVariables.background).toBe(blue.page.fill);
+  });
+
+  it('draws each figure once for the last of several rapid theme and brand changes', async () => {
+    const { api } = fakeMermaid(SAFE_SVG);
+    const answer = ['A', 'B', 'C']
+      .map((name) => `\`\`\`mermaid\nflowchart TD\n  ${name}-->Z\n\`\`\``)
+      .join('\n\n');
+    const { el } = await renderAnswer(answer);
+    expect(api.render).toHaveBeenCalledTimes(3);
+
+    // Each change is a new look, and each starts a redraw of the three figures.
+    const theme = TestBed.inject(ThemeService);
+    const accents = ['#1f5fa8', '#8a3ffc', '#b3261e', '#0b7285', '#5c940d'];
+    accents.forEach((accent, i) => {
+      branding.set({ ...DEFAULT_BRANDING, primaryColor: { light: accent, dark: accent } });
+      theme.set(i % 2 === 0 ? 'dark' : 'light');
+      TestBed.tick();
+    });
+    await settle();
+
+    // Only the last look is laid out; the outdated draws never reach mermaid.
+    const last = diagramLook('dark', {
+      accent: '#5c940d',
+      secondary: DEFAULT_PALETTE.dark.secondary,
+    });
+    expect(api.render).toHaveBeenCalledTimes(6);
+    expect(initConfig(api).themeVariables).toEqual(last.config.themeVariables);
+    for (const canvas of Array.from(el.querySelectorAll<HTMLElement>('.pl-mermaid-canvas'))) {
+      expect(canvas.style.backgroundColor).toBe(rgb(last.background));
+    }
+
+    // Nothing was kept for a skipped look: going back to one draws it.
+    branding.set({ ...DEFAULT_BRANDING, primaryColor: { light: '#1f5fa8', dark: '#1f5fa8' } });
+    await settle();
+
+    const first = diagramLook('dark', {
+      accent: '#1f5fa8',
+      secondary: DEFAULT_PALETTE.dark.secondary,
+    });
+    expect(api.render).toHaveBeenCalledTimes(9);
+    for (const canvas of Array.from(el.querySelectorAll<HTMLElement>('.pl-mermaid-canvas'))) {
+      expect(canvas.style.backgroundColor).toBe(rgb(first.background));
+    }
+  });
+
+  it('draws a block whose draw was skipped for an outdated look in the current one', async () => {
+    const { api } = fakeMermaid(SAFE_SVG);
+    const fixture = TestBed.createComponent(MarkdownComponent);
+    fixture.componentRef.setInput('data', ANSWER);
+    fixture.detectChanges();
+    // Before the draw's turn comes.
+    TestBed.inject(ThemeService).set('dark');
+    await settle();
+
+    const dark = diagramLook('dark', DEFAULT_PALETTE.dark);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(api.render).toHaveBeenCalledTimes(1);
+    expect(diagramSvg(el)).not.toBeNull();
+    expect(el.querySelector<HTMLElement>('.pl-mermaid-canvas')!.style.backgroundColor).toBe(
+      rgb(dark.background),
+    );
+  });
+
+  it('forgets figures that left the page when the next answer renders', async () => {
+    fakeMermaid(SAFE_SVG);
+    const { fixture } = await renderAnswer(ANSWER);
+    const service = TestBed.inject(MermaidDiagramsService);
+    // White-box: the figures the service would draw again on a theme switch.
+    const shown = (service as unknown as { shown: Map<HTMLElement, unknown> }).shown;
+    expect(shown.size).toBe(1);
+
+    // Navigating away removes the answer; the next page renders one without a diagram.
+    (fixture.nativeElement as HTMLElement).remove();
+    await renderAnswer('No diagram here.');
+
+    expect(shown.size).toBe(0);
+  });
+
+  it('never starts a render under other settings while one runs', async () => {
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const api = {
+      initialize: vi.fn((config: MermaidConfig) => {
+        log.push(`init ${config.themeVariables.darkMode ? 'dark' : 'light'}`);
+      }),
+      render: vi.fn(async (_id: string, text: string) => {
+        const name = text.includes('CUSTOMER') ? 'A' : 'B';
+        log.push(`start ${name}`);
+        if (name === 'A') {
+          await gate;
+        }
+        log.push(`end ${name}`);
+        return { svg: SAFE_SVG };
+      }),
+    } satisfies MermaidApi;
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: MERMAID_LOADER, useValue: async () => api },
+        { provide: BrandingService, useValue: { branding } },
+      ],
+    });
+
+    const first = TestBed.createComponent(MarkdownComponent);
+    first.componentRef.setInput('data', ANSWER);
+    first.detectChanges();
+    await vi.waitFor(() => expect(log).toContain('start A'));
+    TestBed.inject(ThemeService).set('dark');
+    TestBed.tick();
+    const second = TestBed.createComponent(MarkdownComponent);
+    second.componentRef.setInput('data', '```mermaid\nflowchart TD\n  X-->Y\n```');
+    second.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    expect(log).toEqual(['init light', 'start A']);
+
+    release();
+    await settle();
+
+    expect(log.slice(0, 6)).toEqual([
+      'init light',
+      'start A',
+      'end A',
+      'init dark',
+      'start B',
+      'end B',
+    ]);
+  });
+
+  it.each(['light', 'dark'] as const)(
+    'takes the %s surfaces and text, with a soft accent tint for nodes',
+    (theme) => {
+      const c = diagramColors(theme, DEFAULT_PALETTE[theme]);
+      const neutrals = checkTheme(theme, DEFAULT_PALETTE[theme]).neutrals;
+
+      expect(c.page).toEqual({ text: neutrals.fg, fill: neutrals.bg });
+      expect(c.surface).toEqual({ text: neutrals.fg, fill: neutrals.bgMuted });
+      expect(c.nodeBorder).toBe(DEFAULT_PALETTE[theme].accent);
+      expect(c.node.fill).not.toBe(c.page.fill);
+      // A tint, not an accent block: close to the page, far from the accent.
+      expect(contrastRatio(c.node.fill, c.page.fill)).toBeLessThan(2);
+      expect(contrastRatio(c.node.fill, DEFAULT_PALETTE[theme].accent)).toBeGreaterThan(3);
+    },
+  );
+
+  it('keeps node, note, cluster and edge label text at 4.5:1 for any brand color', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      for (const accent of ['#000000', '#ffffff', '#ff0000', '#00ffff', '#ffff00', '#1f5fa8']) {
+        const c = diagramColors(theme, { accent, secondary: accent });
+        for (const pair of [c.page, c.surface, c.node, c.note]) {
+          expect(contrastRatio(pair.text, pair.fill), `${theme} ${accent}`).toBeGreaterThanOrEqual(
+            4.5,
+          );
+        }
+        expect(contrastRatio(c.line, c.page.fill)).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it('passes only #rrggbb to mermaid, and an invalid brand color counts as the default', () => {
+    for (const invalid of [
+      'url(https://example.com/a.png)',
+      'red',
+      '#fff',
+      '#12345g',
+      '#2a7354;}svg{fill:red',
+      '',
+    ]) {
+      const c = diagramColors('light', { accent: invalid, secondary: invalid });
+      expect(c, invalid).toEqual(diagramColors('light', DEFAULT_PALETTE.light));
+      for (const [name, value] of Object.entries(mermaidThemeVariables('light', c))) {
+        expect(name === 'darkMode' ? typeof value === 'boolean' : isHexColor(value), name).toBe(
+          true,
+        );
+      }
+    }
+  });
+
+  it('falls back to a neutral pair when a pair is unreadable or not #rrggbb', () => {
+    const fallback = NEUTRAL_DIAGRAM_COLORS.light.node;
+    const ok = { text: '#1e3d31', fill: '#dde8e1' };
+
+    expect(readablePair(ok, fallback)).toBe(ok);
+    expect(readablePair({ text: '#777777', fill: '#888888' }, fallback)).toBe(fallback);
+    expect(readablePair({ text: '#767676', fill: '#ffffff' }, fallback)).not.toBe(fallback);
+    expect(readablePair({ text: '#777777', fill: '#ffffff' }, fallback)).toBe(fallback);
+    expect(readablePair({ text: 'url(x)', fill: '#ffffff' }, fallback)).toBe(fallback);
+    expect(readablePair({ text: '#000000', fill: 'white' }, fallback)).toBe(fallback);
+  });
+
+  it('has neutral fallbacks that read in both themes', () => {
+    for (const theme of ['light', 'dark'] as const) {
+      const c = NEUTRAL_DIAGRAM_COLORS[theme];
+      for (const pair of [c.page, c.surface, c.node, c.note]) {
+        expect(contrastRatio(pair.text, pair.fill)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrastRatio(c.line, c.page.fill)).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('mixes two colors per sRGB channel', () => {
+    expect(mixColors('#000000', '#ffffff', 0.5)).toBe('#808080');
+    expect(mixColors('#ff0000', '#0000ff', 0)).toBe('#0000ff');
+    expect(mixColors('#ff0000', '#0000ff', 1)).toBe('#ff0000');
+    expect(mixColors('url(x)', '#0000ff', 0.5)).toBe('#0000ff');
   });
 });

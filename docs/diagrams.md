@@ -41,6 +41,14 @@ A `mermaid` block in an answer is drawn as a diagram once the block is complete;
 is still being written, it shows as code. **Show code** under the diagram opens the Mermaid text.
 A block that Mermaid cannot read stays a code block, as does a block over 20,000 characters.
 
+A diagram takes the web app's colors: the light or dark theme, and the brand colors set in
+**Administration → Settings**. Nodes get a soft tint of the primary color, notes one of the
+secondary color, and the diagram sits on the chat's own background. Switching the theme or saving
+new brand colors redraws the diagrams on screen. Colors a diagram sets itself with `classDef`,
+`style`, or `linkStyle` still win; a theme in its own `%%{init}%%` or front matter (`theme`,
+`themeVariables`) is ignored. Text on a node, note, or edge label keeps a contrast of at least
+4.5:1 (WCAG 2.2 AA); where a derived color pair would miss that, the diagram uses plain greys.
+
 The text of a diagram comes from your documents and from the model, so the chat treats it as
 untrusted:
 
