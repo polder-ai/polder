@@ -289,9 +289,11 @@ trade-off, for the pinned llama.cpp build (b11803):
 One slot must hold fusion's prompt budget plus the answer (`context_budget_tokens` +
 `max_tokens`); with `parallel: N`, raise `ctx_size` N times (and check the memory budget) or the
 answers fail. run-all logs the slots and the context per slot of the inference server at every
-start, `--list` shows them, and it warns when one slot is smaller than the budget. The shipped
-profiles leave the key unset until the measurement of
-[#464](https://github.com/polder-ai/polder/issues/464) decides; see
+start, `--list` shows them, and it warns when one slot is smaller than the budget. The profile
+tests check fusion's budget against one slot. `apple-silicon-64gb` sets `parallel: 2` with
+`ctx_size: 32768`, after the measurement of
+[#464](https://github.com/polder-ai/polder/issues/464); the other profiles leave the key unset
+until they are measured. See
 [Inference benchmark](../docs/operations/maintenance.md#inference-benchmark).
 
 `ollama` is optional. Only a profile whose filesystem classifier runs on Ollama
