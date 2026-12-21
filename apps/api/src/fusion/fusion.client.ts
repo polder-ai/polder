@@ -142,21 +142,19 @@ export class FusionClient {
       throw new FusionFailedError(`fusion /synthesize returned HTTP 502 (${code})`, code);
     }
     if (!res.ok) {
-      const detail = await this.readErrorDetail(res);
-      throw new Error(`fusion /synthesize returned HTTP ${res.status}${detail}`);
+      await this.discardErrorBody(res);
+      throw new Error(`fusion /synthesize returned HTTP ${res.status}`);
     }
     return (await res.json()) as FusionResponse;
   }
 
-  private async readErrorDetail(res: Response): Promise<string> {
-    try {
-      const body = await res.text();
-      if (!body) return '';
-      const trimmed = body.length > 600 ? `${body.slice(0, 600)}…` : body;
-      return ` — body: ${trimmed}`;
-    } catch {
-      return '';
-    }
+  /**
+   * Drops the body of an error answer. It never goes into the error message: that message reaches
+   * the gateway log and the client, and a body can quote the request, which holds the question
+   * and the snippets (a 422 validation error does, #397).
+   */
+  private async discardErrorBody(res: Response): Promise<void> {
+    await res.body?.cancel().catch(() => undefined);
   }
 
   /**
@@ -232,10 +230,8 @@ export class FusionClient {
           return;
         }
         if (!res.ok) {
-          const detail = await this.readErrorDetail(res);
-          subscriber.error(
-            new Error(`fusion /synthesize/stream returned HTTP ${res.status}${detail}`),
-          );
+          await this.discardErrorBody(res);
+          subscriber.error(new Error(`fusion /synthesize/stream returned HTTP ${res.status}`));
           return;
         }
         if (!res.body) {

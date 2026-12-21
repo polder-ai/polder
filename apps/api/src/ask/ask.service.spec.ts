@@ -132,7 +132,11 @@ describe('AskService', () => {
       expect(res.citations).toEqual([]);
       expect(res.snippets).toEqual([]);
       expect(res.uncited).toBeUndefined();
-      expect(res.meta).toMatchObject({ requestId: 'req-id', agentLatencies: {}, fusionLatencyMs: 0 });
+      expect(res.meta).toMatchObject({
+        requestId: 'req-id',
+        agentLatencies: {},
+        fusionLatencyMs: 0,
+      });
       expect(gateway.fanOut).not.toHaveBeenCalled();
       expect(rerank.rerank).not.toHaveBeenCalled();
       expect(fusion.synthesize).not.toHaveBeenCalled();
@@ -200,9 +204,9 @@ describe('AskService', () => {
     expect(res.citations).toHaveLength(1);
     expect(res.snippets).toHaveLength(2);
     expect(res.meta.fusionLatencyMs).toBe(250);
-    expect(res.meta.agentLatencies.filesystem).toBeNull();
-    expect(res.meta.agentErrors?.filesystem).toMatch(/connection refused/);
-    expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined);
+    expect(res.meta.agentLatencies['filesystem']).toBeNull();
+    expect(res.meta.agentErrors?.['filesystem']).toMatch(/connection refused/);
+    expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined, false);
   });
 
   describe('uncited answers (issue #26)', () => {
@@ -277,7 +281,7 @@ describe('AskService', () => {
     const svc = new AskService(gateway, fusion, reranker, noopThreads);
     const res = await svc.ask({ question: 'q' }, 'req-rr');
     // Fusion received the reordered snippets in the rerankered order.
-    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined);
+    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined, false);
     // Response snippets reflect the post-rerank ordering, not the raw fan-out one.
     expect(res.snippets.map((s) => s.id)).toEqual(['jira-1', 'conf-1', 'fs-1']);
   });
@@ -298,5 +302,55 @@ describe('AskService', () => {
         requestId: 'req-3',
       }),
     );
+  });
+
+  it('says under All sources when rerank left out documents that were found (#418)', async () => {
+    const found = ['conf-1', 'conf-2', 'conf-3'].map((id) => ({
+      ...snippet(id),
+      url: `https://wiki.example.test/${id}`,
+    }));
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets: found, latencies: {}, errors: {} }),
+    } as unknown as GatewayService;
+    const rerank = {
+      rerank: jest
+        .fn()
+        .mockResolvedValue({ snippets: found.slice(0, 1), applied: true, latencyMs: 1 }),
+    } as unknown as RerankService;
+    const fusion = {
+      synthesize: jest.fn().mockResolvedValue({
+        response: { answer: 'Een antwoord [conf-1].', citations: [] },
+        fusionLatencyMs: 1,
+      }),
+    } as unknown as FusionService;
+    const svc = new AskService(gateway, fusion, rerank, noopThreads, 'nl');
+
+    const res = await svc.ask({ question: 'Hoeveel?' }, 'req-418');
+    expect(res.answer).toBe(
+      'Een antwoord [conf-1].\n\nDit antwoord gebruikt het best passende document; er zijn meer documenten gevonden.',
+    );
+  });
+
+  it('asks the thread summary without the history of a repeated question (#420)', async () => {
+    const buildThreadSummary = jest.fn().mockResolvedValue(undefined);
+    const threads = {
+      ...noopThreads,
+      getOwned: jest.fn().mockResolvedValue({ id: 't-1' }),
+      buildThreadSummary,
+    } as unknown as ThreadsService;
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets: [], latencies: {}, errors: {} }),
+    } as unknown as GatewayService;
+    const svc = new AskService(
+      gateway,
+      { synthesize: jest.fn() } as unknown as FusionService,
+      passthroughRerank,
+      threads,
+    );
+
+    await svc.ask({ question: 'What is the notice period?', threadId: 't-1' }, 'r', {
+      userId: 'u-1',
+    });
+    expect(buildThreadSummary).toHaveBeenCalledWith('t-1', 'What is the notice period?');
   });
 });

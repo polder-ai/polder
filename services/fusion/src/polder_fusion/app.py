@@ -6,11 +6,15 @@ an OpenAI-compatible inference server. The service binds to loopback only (see
 :mod:`polder_fusion.config`); run it with the ``polder-fusion`` command.
 
 The prompt is kept within ``context_budget_tokens`` by an estimate (see
-:mod:`polder_fusion.prompt`). When the inference server still refuses it as larger than its
-context, the snippets are cut further and the request is sent again, at most
-``_CONTEXT_RETRIES`` times (#318). A model that gives no answer is an error, never an empty
+:mod:`polder_fusion.prompt`). No snippet is cut below ``min_token_budget_per_source``: when the
+budget cannot give every snippet that much, the lowest-ranked ones are left out and named in
+``droppedSnippetIds`` (#381). When the inference server still refuses the prompt as larger than
+its context, the snippets are cut further (or more are left out) and the request is sent again,
+at most ``_CONTEXT_RETRIES`` times (#318). A model that gives no answer is an error, never an empty
 answer: ``/synthesize`` answers 502 with a ``FusionErrorCode`` and fixed text,
-``/synthesize/stream`` an ``error`` event with the same.
+``/synthesize/stream`` an ``error`` event with the same. The inference server's finish reason
+is logged and sent as ``finishReason`` (#447): ``length`` marks an answer cut off at
+``max_tokens``, which the gateway then says under it.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from polder_fusion.config import (
     FusionSettings,
     get_assistant_settings,
     get_settings,
+    log_profile_overrides,
 )
 from polder_fusion.schema import (
     Citation,
@@ -63,6 +68,10 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     modelLoaded: bool
+    # The sampling settings the service answers with (``fusion.seed``, ``fusion.temperature``),
+    # so an evaluation run can record what the service used (#448). ``seed`` is None when unset.
+    seed: int | None = None
+    temperature: float | None = None
 
 
 class _AppState:
@@ -160,6 +169,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     ``state.model`` stays None and the handlers fall back to a lazy re-probe per request.
     """
     settings = get_settings()
+    log_profile_overrides(settings)
     state.settings = settings
     state.assistant = get_assistant_settings()
     state.model = None
@@ -253,10 +263,17 @@ class _Rendered:
     fixed_tokens: int
     #: Estimate of the snippet texts as they were cut.
     snippet_tokens: int
+    #: The snippets in the prompt: the request's, best first, without the dropped ones (#381).
+    kept: list[Snippet]
+    #: Ids of the request's snippets left out of the prompt, in request order (#381).
+    dropped: list[str]
 
 
 def _render(
-    request: FusionRequest, settings: FusionSettings, snippet_tokens: int | None = None
+    request: FusionRequest,
+    settings: FusionSettings,
+    snippet_tokens: int | None = None,
+    candidates: list[Snippet] | None = None,
 ) -> _Rendered:
     """Render the request for ``settings.inference_mode``.
 
@@ -269,23 +286,48 @@ def _render(
     everything else the model reads: the system prompt, the snippet envelopes, the previous
     answer, and the question (#318). They keep at least half of the budget, so a long previous
     answer cannot starve the evidence.
+
+    Of ``candidates`` (default: the request's snippets; a retry passes the ones the previous
+    render kept), only as many are kept as can each get ``min_token_budget_per_source`` tokens
+    (at most ``token_budget_per_source``); the rest, at the end of the list, are left out (#381).
+    The gateway sends the snippets best first, so those are the lowest-ranked. One snippet is
+    always kept.
     """
 
     language = _language(request, settings)
     assistant_name = _assistant_name(request)
-    fixed = prompt_mod.fixed_prompt_tokens(
-        request.question, request.snippets, request.threadSummary, language, assistant_name
-    )
-    if snippet_tokens is None:
+    snippets = request.snippets if candidates is None else candidates
+    per_source = settings.token_budget_per_source
+    floor = min(settings.min_token_budget_per_source, per_source)
+    fixed_by_count: dict[int, int] = {}
+
+    def fixed_of(count: int) -> int:
+        if count not in fixed_by_count:
+            fixed_by_count[count] = prompt_mod.fixed_prompt_tokens(
+                request.question, snippets[:count], request.threadSummary, language, assistant_name
+            )
+        return fixed_by_count[count]
+
+    def allowance(count: int) -> int:
+        if snippet_tokens is not None:
+            return snippet_tokens
         budget = settings.context_budget_tokens
-        markers = len(request.snippets) * prompt_mod.cut_marker_tokens()
-        snippet_tokens = max(budget // 2, budget - fixed - markers)
+        markers = count * prompt_mod.cut_marker_tokens()
+        return max(budget // 2, budget - fixed_of(count) - markers)
+
+    kept_count = prompt_mod.kept_snippet_count(
+        len(snippets),
+        lambda count: prompt_mod.per_source_budget(count, per_source, allowance(count)),
+        floor,
+    )
+    kept = snippets[:kept_count]
+    fixed = fixed_of(kept_count)
     kwargs: dict[str, Any] = {
         "question": request.question,
-        "snippets": request.snippets,
+        "snippets": kept,
         "thread_summary": request.threadSummary,
         "token_budget_per_source": prompt_mod.per_source_budget(
-            len(request.snippets), settings.token_budget_per_source, snippet_tokens
+            kept_count, per_source, allowance(kept_count)
         ),
         "language": language,
         "assistant_name": assistant_name,
@@ -296,7 +338,11 @@ def _render(
     else:
         content = prompt_mod.build_prompt(**kwargs)
     used = max(0, prompt_mod.estimate_prompt_tokens(content) - fixed)
-    return _Rendered(content=content, fixed_tokens=fixed, snippet_tokens=used)
+    # ``kept`` is a prefix of the request's snippets (a retry's candidates are one too).
+    dropped = [snippet.id for snippet in request.snippets[kept_count:]]
+    return _Rendered(
+        content=content, fixed_tokens=fixed, snippet_tokens=used, kept=kept, dropped=dropped
+    )
 
 
 def _smaller_snippet_tokens(
@@ -355,7 +401,7 @@ def _retry_render(
             "snippet_tokens": snippet_tokens,
         },
     )
-    return _render(request, settings, snippet_tokens)
+    return _render(request, settings, snippet_tokens, rendered.kept)
 
 
 def _failure(exc: Exception, request_id: str, event: str) -> tuple[FusionErrorCode | None, str]:
@@ -387,9 +433,15 @@ def _failure(exc: Exception, request_id: str, event: str) -> tuple[FusionErrorCo
 
 
 async def _complete(
-    client: AsyncInferenceClient, content: str | list[dict[str, str]], settings: FusionSettings
+    client: AsyncInferenceClient,
+    content: str | list[dict[str, str]],
+    settings: FusionSettings,
+    finish: llm_mod.FinishRecorder,
 ) -> str:
-    """One non-streaming completion over the transport ``content`` was rendered for."""
+    """One non-streaming completion over the transport ``content`` was rendered for.
+
+    ``finish`` receives the server's finish reason (#447).
+    """
     if isinstance(content, list):
         return await llm_mod.generate_chat(
             client,
@@ -398,6 +450,7 @@ async def _complete(
             stop=_STOP,
             temperature=settings.temperature,
             seed=settings.seed,
+            on_finish=finish,
         )
     return await llm_mod.generate(
         client,
@@ -406,6 +459,7 @@ async def _complete(
         stop=_STOP,
         temperature=settings.temperature,
         seed=settings.seed,
+        on_finish=finish,
     )
 
 
@@ -414,8 +468,12 @@ def _open_stream(
     content: str | list[dict[str, str]],
     settings: FusionSettings,
     cancel_event: asyncio.Event,
+    finish: llm_mod.FinishRecorder,
 ) -> AsyncGenerator[str, None]:
-    """One streaming completion over the transport ``content`` was rendered for."""
+    """One streaming completion over the transport ``content`` was rendered for.
+
+    ``finish`` receives the server's finish reason (#447), from the stream's last chunk.
+    """
     if isinstance(content, list):
         return llm_mod.generate_chat_stream(
             client,
@@ -425,6 +483,7 @@ def _open_stream(
             temperature=settings.temperature,
             seed=settings.seed,
             cancel_event=cancel_event,
+            on_finish=finish,
         )
     return llm_mod.generate_stream(
         client,
@@ -434,6 +493,7 @@ def _open_stream(
         temperature=settings.temperature,
         seed=settings.seed,
         cancel_event=cancel_event,
+        on_finish=finish,
     )
 
 
@@ -465,14 +525,28 @@ def _gated_answer(
     request_id: str,
     endpoint: str,
     language: str,
+    skip: bool = False,
 ) -> str | None:
     """The abstain answer in ``language`` when the relevance gate fires, else None (ask the model).
 
     Fires only when ``min_rerank_score`` is set and the request carries rerank scores whose best
-    is below it. Logs the scores only, never snippet text or the question.
+    is below it. With ``skip`` (an inventory question, #455) it never fires: where it would have,
+    it logs ``synthesize_relevance_gate_skipped`` and the model is asked. Logs the scores only,
+    never snippet text or the question.
     """
     threshold = settings.min_rerank_score
     if threshold is None or best_score is None or best_score >= threshold:
+        return None
+    if skip:
+        logger.info(
+            "synthesize_relevance_gate_skipped",
+            extra={
+                "request_id": request_id,
+                "endpoint": endpoint,
+                "best_rerank_score": best_score,
+                "min_rerank_score": threshold,
+            },
+        )
         return None
     logger.info(
         "synthesize_relevance_gate",
@@ -551,10 +625,14 @@ def _unavailable_reason() -> str:
 def healthz() -> HealthResponse:
     """Liveness and readiness: reports whether the inference server answered its probe."""
     logger.info("healthz_called")
+    # Only what the running service loaded: a health probe never reads the configuration again.
+    settings = state.settings
     return HealthResponse(
         status="ok" if state.model is not None else "degraded",
         service="polder-fusion",
         modelLoaded=state.model is not None,
+        seed=None if settings is None else settings.seed,
+        temperature=None if settings is None else settings.temperature,
     )
 
 
@@ -572,7 +650,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize", language)
+    abstain = _gated_answer(
+        settings, best_score, request_id, "synthesize", language, skip=request.inventory
+    )
     if abstain is not None:
         return FusionResponse(answer=abstain, citations=[], invalidCitations=None, uncited=False)
 
@@ -594,7 +674,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "inference_mode": settings.inference_mode,
             "language": language,
             "best_rerank_score": best_score,
+            "inventory": request.inventory,
             "estimated_prompt_tokens": rendered.fixed_tokens + rendered.snippet_tokens,
+            "snippets_dropped": len(rendered.dropped),
             "prompt_preview": _preview(rendered.content),
         },
     )
@@ -605,8 +687,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         # completion in flight per fusion process.
         attempt = 0
         while True:
+            finish = llm_mod.FinishRecorder()
             try:
-                raw_answer = await _complete(client, rendered.content, settings)
+                raw_answer = await _complete(client, rendered.content, settings, finish)
                 break
             except InferenceError as exc:
                 smaller = _retry_render(exc, rendered, request, settings, request_id, attempt)
@@ -632,8 +715,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
                 )
                 raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
 
-    valid_ids = [s.id for s in request.snippets]
-    repaired = citations_mod.repair_answer(raw_answer, request.snippets)
+    # Only the snippets the model read can be cited (#381).
+    valid_ids = [s.id for s in rendered.kept]
+    repaired = citations_mod.repair_answer(raw_answer, rendered.kept)
     answer = repaired.text
     parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
@@ -662,6 +746,8 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "mapped_slugs": repaired.mapped,
             "stripped_slugs": len(repaired.stripped),
             "uncited": uncited,
+            "snippets_dropped": len(rendered.dropped),
+            "finish_reason": finish.reason,
         },
     )
 
@@ -670,6 +756,8 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         citations=valid,
         invalidCitations=reported or None,
         uncited=uncited,
+        droppedSnippetIds=rendered.dropped or None,
+        finishReason=finish.reason,
     )
 
 
@@ -706,7 +794,9 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     language = _language(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
-    abstain = _gated_answer(settings, best_score, request_id, "synthesize_stream", language)
+    abstain = _gated_answer(
+        settings, best_score, request_id, "synthesize_stream", language, skip=request.inventory
+    )
     if abstain is not None:
         abstain_text = abstain
 
@@ -741,11 +831,12 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             "inference_mode": settings.inference_mode,
             "language": language,
             "best_rerank_score": best_score,
+            "inventory": request.inventory,
+            "estimated_prompt_tokens": rendered.fixed_tokens + rendered.snippet_tokens,
+            "snippets_dropped": len(rendered.dropped),
         },
     )
 
-    valid_ids = [s.id for s in request.snippets]
-    answer_filter = citations_mod.AnswerFilter(request.snippets)
     cancel_event = asyncio.Event()
 
     async def _event_stream() -> AsyncIterator[str]:
@@ -757,7 +848,13 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
         try:
             async with lock:
                 while True:
-                    token_iter = _open_stream(client, current.content, settings, cancel_event)
+                    # Only the snippets the model reads can be cited (#381). A retry starts
+                    # afresh (nothing was sent yet), possibly with fewer snippets.
+                    answer_filter = citations_mod.AnswerFilter(current.kept)
+                    finish = llm_mod.FinishRecorder()
+                    token_iter = _open_stream(
+                        client, current.content, settings, cancel_event, finish
+                    )
                     received = False
                     try:
                         async for token in token_iter:
@@ -823,7 +920,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
             answer = "".join(accumulated)
             parsed = citations_mod.parse_citations(answer)
-            valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
+            valid, invalid_ids = citations_mod.validate(parsed, [s.id for s in current.kept])
             stripped = answer_filter.stripped
             reported = invalid_ids + stripped
             uncited = _is_uncited(answer, valid, language, _assistant_name(request))
@@ -839,6 +936,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     "mapped_slugs": answer_filter.mapped,
                     "stripped_slugs": len(stripped),
                     "uncited": uncited,
+                    "snippets_dropped": len(current.dropped),
+                    "finish_reason": finish.reason,
                 },
             )
             yield _sse_pack(
@@ -847,6 +946,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     citations=valid,
                     invalidCitations=reported or None,
                     uncited=uncited,
+                    droppedSnippetIds=current.dropped or None,
+                    finishReason=finish.reason,
                 )
             )
         except Exception as exc:  # surface as a terminal SSE error event

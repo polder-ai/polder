@@ -7,7 +7,10 @@
  *     the process environment once read, so no child process the gateway starts inherits it.
  *   - DocumentsClient (HTTP client to the service)
  *   - DocumentsService (validation + audit-log + cache)
- *   - DocumentsController (REST surface under /api/documents/**)
+ *   - DocumentsController (REST surface under /api/documents/**) and
+ *     DocumentUploadMemoryInterceptor, which puts the extract upload under the gateway's memory
+ *     budget of uploads in flight (#386). The budget (UploadMemoryBudget) comes from
+ *     ProjectsModule, so every upload route shares one instance.
  *
  * The global AuthGuard (mounted by AuthModule when SSO is enabled) and
  * the global UserThrottlerGuard apply automatically. Roles and permissions
@@ -22,9 +25,10 @@ import { Logger, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 
 import type { PolderConfig } from '../config/configuration';
+import { ProjectsModule } from '../projects/projects.module';
 
 import { DocumentsClient } from './documents.client';
-import { DocumentsController } from './documents.controller';
+import { DocumentsController, DocumentUploadMemoryInterceptor } from './documents.controller';
 import { DocumentsService } from './documents.service';
 import {
   DOCUMENT_TOOLS_AUTH,
@@ -63,7 +67,7 @@ export function documentToolsAuthFactory(
 }
 
 @Module({
-  imports: [ConfigModule],
+  imports: [ConfigModule, ProjectsModule],
   providers: [
     {
       provide: DOCUMENT_TOOLS_CONFIG,
@@ -77,6 +81,7 @@ export function documentToolsAuthFactory(
     },
     DocumentsClient,
     DocumentsService,
+    DocumentUploadMemoryInterceptor,
   ],
   controllers: [DocumentsController],
   exports: [DocumentsService],

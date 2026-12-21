@@ -259,6 +259,14 @@ def system_icacls() -> str:
     return _system_directory() + "\\icacls.exe"
 
 
+def system_taskkill() -> str:
+    """Absolute path of ``taskkill.exe`` in the Windows system directory.
+
+    Found like :func:`system_icacls`, for the same reason. Raises OSError outside Windows.
+    """
+    return _system_directory() + "\\taskkill.exe"
+
+
 #: The accounts Python 3.12.4+ grants a folder made with ``os.mkdir(path, 0o700)`` on Windows
 #: (CVE-2024-4030): LocalSystem, the Administrators group, and OWNER RIGHTS.
 #: ``icacls_owner_only`` removes them.

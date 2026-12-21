@@ -199,6 +199,47 @@ describe('ProjectsAgentClient.startCalculation', () => {
     expect(event.result.notes).toEqual(['change_needs_two_values']);
   });
 
+  it('reads whether the unit is a basis or a quantity, and does without one (#452)', () => {
+    const line = JSON.stringify({
+      ...RESULT_LINE,
+      rows: [
+        { ...RESULT_LINE.rows[0], unitKind: 'per' },
+        { ...RESULT_LINE.rows[1], unitKind: null },
+      ],
+      unitKind: 'per',
+    });
+    const event = parseCalculationLine(line) as Extract<AgentCalculationEvent, { type: 'result' }>;
+    expect(event.result.unitKind).toBe('per');
+    expect(event.result.rows.map((r) => r.unitKind)).toEqual(['per', undefined]);
+    expect('unitKind' in event.result.rows[1]).toBe(false);
+
+    const quantity = parseCalculationLine(
+      JSON.stringify({ ...RESULT_LINE, unitKind: 'quantity' }),
+    ) as Extract<AgentCalculationEvent, { type: 'result' }>;
+    expect(quantity.result.unitKind).toBe('quantity');
+
+    // An agent before #452 sends no unitKind: the result reads as it did.
+    const older = parseCalculationLine(JSON.stringify(RESULT_LINE)) as Extract<
+      AgentCalculationEvent,
+      { type: 'result' }
+    >;
+    expect('unitKind' in older.result).toBe(false);
+    expect(older.result.rows.every((r) => !('unitKind' in r))).toBe(true);
+  });
+
+  it('reads a unit kind it does not know as none, not as a broken result (#452)', () => {
+    const line = JSON.stringify({
+      ...RESULT_LINE,
+      rows: [{ ...RESULT_LINE.rows[0], unitKind: 'ratio' }, RESULT_LINE.rows[1]],
+      unitKind: 'ratio',
+    });
+    const event = parseCalculationLine(line) as Extract<AgentCalculationEvent, { type: 'result' }>;
+    expect(event.type).toBe('result');
+    expect('unitKind' in event.result).toBe(false);
+    expect('unitKind' in event.result.rows[0]).toBe(false);
+    expect(event.result.rows).toHaveLength(2);
+  });
+
   it('joins lines and characters split across chunks; skips blank lines and unknown types', async () => {
     const progress = JSON.stringify({ type: 'progress', done: 2, total: 2 });
     const result = JSON.stringify({
@@ -238,6 +279,7 @@ describe('ProjectsAgentClient.startCalculation', () => {
       }),
       JSON.stringify({ ...RESULT_LINE, rows: [{ ...RESULT_LINE.rows[0], value: null }] }),
       JSON.stringify({ ...RESULT_LINE, notes: ['currency_assumed'] }),
+      JSON.stringify({ ...RESULT_LINE, rows: [{ ...RESULT_LINE.rows[0], unitKind: 1 }] }),
       JSON.stringify({
         ...RESULT_LINE,
         results: [{ operation: 'average', value: '0.205', display: '0.205 <b>' }],

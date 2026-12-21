@@ -29,12 +29,25 @@
  *      emit `fusion.streaming` once, forward each token, accumulate them, then
  *      transform the terminal `done` chunk into a DoneEvent enriched with
  *      full meta + the persisted thread + messageId; fusion's `uncited` flag
- *      is passed on and persisted (never set on the `no_results` answer)
+ *      is passed on and persisted (never set on the `no_results` answer). An
+ *      answer fusion reports as cut off (`finishReason: 'length'`, #447) gets
+ *      the cut-off note after its text, before the coverage note; both are
+ *      sent as tokens and stored with the answer
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
  * A fusion `error` before any token is a `fusion_error`, or a
  * `fusion_context_overflow` with the gateway's own text when the question
  * drew on more text than the model's context holds (#318).
+ *
+ * A stream that ends with an error before any token (fan-out `stream_failed`,
+ * `fusion_error`, `fusion_context_overflow`, `fusion_unavailable`, which
+ * covers the fusion timeout) records the failure in the thread (#389): a
+ * message with role `error` whose content is the StreamErrorCode, never the
+ * upstream text. The stream completes once that row is stored, so a reload
+ * right after the error finds it. The web app shows the failure block on a
+ * reload only for that row; a question without an answer and without that row
+ * (stopped before the first token, still answering elsewhere, a slow store)
+ * shows none. Thread summaries leave these rows out.
  *
  * A fusion failure AFTER tokens arrived (timeout, stalled model, fusion-side
  * exception) is not fatal: the partial answer is persisted with
@@ -46,7 +59,9 @@
  * teardown (triggered by SSE client disconnect) calls abort(), which fans
  * out to the agent fetches and the fusion stream. Whatever assistant
  * content was produced up to that point is still persisted, marked
- * `interrupted`, so a reload shows it as a partial answer.
+ * `interrupted`, so a reload shows it as a partial answer. A stop before the
+ * first token stores nothing: the question stays without an answer, and is not
+ * a failure.
  *
  * Every assistant message (final, partial or cancelled) is stored without
  * the project snippets whose document was deleted while the answer was being
@@ -61,8 +76,10 @@ import type {
   Citation,
   DoneEvent,
   ErrorEvent,
+  FusionFinishReason,
   RetrievalSource,
   Snippet,
+  StreamErrorCode,
   StreamEvent,
 } from '@polder-ai/shared-types';
 
@@ -70,12 +87,16 @@ import { IDENTITY_ANSWER_CODE, NO_RESULTS_ANSWER_CODE } from '../ask/ask.service
 import {
   afterRerank,
   conversationSearch,
-  projectCoverageNote,
+  projectCoverageText,
+  projectDocumentTotal,
   projectSearch,
   rerankTopK,
+  snippetsRead,
+  sourcesCoverageNote,
 } from '../ask/project-retrieval';
 import {
   answerText,
+  cutOffText,
   DEFAULT_LANGUAGE,
   isAnswerText,
   GATEWAY_LANGUAGE,
@@ -84,9 +105,12 @@ import {
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
+import { isInventoryQuestion } from '../common/inventory-intent';
+import { truncateForLog } from '../common/log-redact';
 import { GatewayService } from '../gateway/gateway.service';
 import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
+import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadRelevanceService } from '../threads/thread-relevance.service';
@@ -136,6 +160,8 @@ export class ChatStreamService {
       const latencies: Partial<Record<RetrievalSource, number | null>> = {};
       const errors: Partial<Record<RetrievalSource, string>> = {};
       const snippets: Snippet[] = [];
+      // Every snippet of the fan-out, before rerank cut them: what the answer could have used.
+      let found: Snippet[] = [];
 
       // Accumulator for the assistant tokens — used both to emit the final
       // DoneEvent and to persist the assistant message (full or partial).
@@ -185,10 +211,35 @@ export class ChatStreamService {
         )
           .then((row) => row.id)
           .catch((err: unknown) => {
-            const message = err instanceof Error ? err.message : String(err);
-            this.logger.warn(`failed to persist assistant message: ${message}`);
+            this.logger.warn(`failed to persist assistant message: ${errorSummary(err)}`);
             return undefined;
           });
+      };
+
+      /**
+       * Records that the answer failed (#389): a role `error` row with the code only. Null when
+       * there is nothing to record (no thread bound, or the answer was already stored).
+       */
+      const recordFailureOnce = (code: StreamErrorCode): Promise<void> | null => {
+        if (alreadyPersistedAssistant || !resolvedThreadId) {
+          return null;
+        }
+        alreadyPersistedAssistant = true;
+        return this.threads
+          .persistMessage({ threadId: resolvedThreadId, role: 'error', content: code })
+          .then(() => undefined)
+          .catch((err: unknown) => {
+            this.logger.warn(`failed to record the failed answer: ${errorSummary(err)}`);
+          });
+      };
+
+      /** Completes the stream, after `recorded` settles when a failure is being stored. */
+      const completeAfter = (recorded: Promise<void> | null): void => {
+        if (recorded === null) {
+          subscriber.complete();
+        } else {
+          void recorded.then(() => subscriber.complete());
+        }
       };
 
       // Async setup: resolve thread + persist user message before kicking
@@ -202,7 +253,7 @@ export class ChatStreamService {
         if (req.threadId) {
           const thread = await this.threads.getOwned(userId, req.threadId);
           resolvedThreadId = req.threadId;
-          threadSummary = await this.threads.buildThreadSummary(resolvedThreadId);
+          threadSummary = await this.threads.buildThreadSummary(resolvedThreadId, req.question);
           if (this.projects?.enabled && ctx.documents === true) {
             conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
           }
@@ -324,6 +375,7 @@ export class ChatStreamService {
                     // The rerank service's own cut (undefined on a hand-built stub).
                     topKAfterRerank: this.rerank.topKAfterRerank,
                   });
+                  found = [...snippets];
                   snippets.splice(0, snippets.length, ...kept);
 
                   // 3b) fusion.start (after rerank so snippetCount reflects
@@ -339,11 +391,11 @@ export class ChatStreamService {
             error: (err: unknown) => {
               if (cancelled) return;
               const message = err instanceof Error ? err.message : String(err);
-              this.logger.error(`gateway fan-out failed: ${message}`);
+              this.logger.error(`gateway fan-out failed: ${errorSummary(err)}`);
               subscriber.next(
                 ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
               );
-              subscriber.complete();
+              completeAfter(recordFailureOnce('stream_failed'));
             },
           });
 
@@ -395,67 +447,74 @@ export class ChatStreamService {
           let interrupted = false;
           // Fusion's `uncited` from its done chunk (strictly true).
           let uncited = false;
+          // Fusion's `droppedSnippetIds` from its done chunk: snippets the model never read (#381).
+          let droppedSnippetIds: string[] | undefined;
+          // Fusion's `finishReason` from its done chunk: `length` when the answer is cut off (#447).
+          let finishReason: FusionFinishReason | undefined;
 
-          // Which documents the answer drew on is known before fusion starts, so the note is
-          // ready when the stream ends and nothing awaits at the end (a client that leaves in
-          // that window would otherwise have a finished answer saved as interrupted).
-          const coverageNote = await projectCoverageNote(
-            this.projects,
-            req.projectId,
-            snippets,
-            readSetting(this.language),
-          );
+          // The project's document count is fetched before fusion starts, so the note is ready
+          // when the stream ends and nothing awaits at the end (a client that leaves in that
+          // window would otherwise have a finished answer saved as interrupted). Which documents
+          // the answer drew on is only known then: fusion may leave the lowest-ranked out (#381).
+          const projectTotal = await projectDocumentTotal(this.projects, req.projectId);
           // Set when fusion reports an error before any token: there is no answer to annotate.
           let fusionFailed = false;
+          // The stored failure of that error (#389); the stream completes once it settles.
+          let failureRecorded: Promise<void> | null = null;
           if (cancelled) return;
           const fusionStart = Date.now();
 
           const finishFusion = (): void => {
             const fusionLatencyMs = Date.now() - fusionStart;
+            const language = readSetting(this.language);
+            // The snippets the model read: the note, the source list and the thread use those.
+            const read = snippetsRead(snippets, droppedSnippetIds);
             // A project answer that used fewer documents than the project holds says so, after
-            // the model's text so every citation position stays valid (#318). Not on an
-            // interrupted, failed or empty answer.
-            if (
-              coverageNote !== undefined &&
-              !interrupted &&
-              !fusionFailed &&
-              isAnswerText(assistantBuf.join(''), readSetting(this.language))
-            ) {
-              assistantBuf.push(coverageNote);
-              subscriber.next({ type: 'token', text: coverageNote });
+            // the model's text so every citation position stays valid (#318). Under All
+            // sources, the note says when rerank or fusion left out documents that were found
+            // (#418). Not on an interrupted, failed or empty answer.
+            // An answer the model stopped at fusion's maxTokens says so first, next to its
+            // broken last line (#447).
+            const isAnswer =
+              !interrupted && !fusionFailed && isAnswerText(assistantBuf.join(''), language);
+            const notes: string[] = [];
+            if (isAnswer && finishReason === 'length') notes.push(cutOffText(language));
+            const coverageNote =
+              projectCoverageText(req.projectId, read, projectTotal, language) ??
+              sourcesCoverageNote(req.projectId, found, read, language);
+            if (isAnswer && coverageNote !== undefined) notes.push(coverageNote);
+            for (const note of notes) {
+              assistantBuf.push(note);
+              subscriber.next({ type: 'token', text: note });
             }
             const accumulated = assistantBuf.join('');
             // A partial answer has no citations by construction; it is
             // marked interrupted, not uncited.
             const markUncited = uncited && !interrupted;
-            void persistAssistantOnce(
-              accumulated,
-              citations,
-              snippets,
-              interrupted,
-              markUncited,
-            ).then((messageId) => {
-              const done: DoneEvent = {
-                type: 'done',
-                citations,
-                snippets,
-                meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
-              };
-              if (invalidCitations && invalidCitations.length > 0) {
-                done.invalidCitations = invalidCitations;
-              }
-              if (interrupted) {
-                done.interrupted = true;
-              }
-              if (markUncited) {
-                done.uncited = true;
-              }
-              if (resolvedThreadId && messageId) {
-                done.thread = { threadId: resolvedThreadId, messageId };
-              }
-              subscriber.next(done);
-              subscriber.complete();
-            });
+            void persistAssistantOnce(accumulated, citations, read, interrupted, markUncited).then(
+              (messageId) => {
+                const done: DoneEvent = {
+                  type: 'done',
+                  citations,
+                  snippets: read,
+                  meta: this.assembleMeta(requestId, start, latencies, errors, fusionLatencyMs),
+                };
+                if (invalidCitations && invalidCitations.length > 0) {
+                  done.invalidCitations = invalidCitations;
+                }
+                if (interrupted) {
+                  done.interrupted = true;
+                }
+                if (markUncited) {
+                  done.uncited = true;
+                }
+                if (resolvedThreadId && messageId) {
+                  done.thread = { threadId: resolvedThreadId, messageId };
+                }
+                subscriber.next(done);
+                subscriber.complete();
+              },
+            );
           };
 
           // Semantic relevance gate: drops the
@@ -468,8 +527,18 @@ export class ChatStreamService {
             requestId,
           );
 
+          // A project question about its documents as a whole skips fusion's relevance gate
+          // (#455); never All sources or the chat's own files.
+          const inventory = req.projectId !== undefined && isInventoryQuestion(req.question);
           fusionSub = this.fusion
-            .synthesizeStream(req.question, snippets, requestId, filteredSummary, controller.signal)
+            .synthesizeStream(
+              req.question,
+              snippets,
+              requestId,
+              filteredSummary,
+              controller.signal,
+              inventory,
+            )
             .subscribe({
               next: (chunk) => {
                 if (chunk.type === 'token') {
@@ -485,24 +554,31 @@ export class ChatStreamService {
                   citations = chunk.citations ?? [];
                   invalidCitations = chunk.invalidCitations;
                   uncited = chunk.uncited === true;
+                  droppedSnippetIds = chunk.droppedSnippetIds;
+                  finishReason = chunk.finishReason;
                 } else if (chunk.type === 'error') {
                   const message = chunk.message ?? 'fusion service error';
                   if (assistantBuf.length > 0) {
                     // The fusion service failed mid-answer; it closes the
                     // stream next and `complete` finishes as partial.
-                    this.logger.warn(`fusion stream interrupted mid-answer: ${message}`);
+                    // The code, not fusion's text: the log never holds upstream text (#397).
+                    this.logger.warn(
+                      `fusion stream interrupted mid-answer (${truncateForLog(chunk.code ?? 'no code', 64)})`,
+                    );
                     interrupted = true;
                   } else {
                     fusionFailed = true;
                     const overflow = chunk.code === 'context_overflow';
+                    const code = overflow ? 'fusion_context_overflow' : 'fusion_error';
                     subscriber.next(
                       ending({
                         type: 'error',
                         source: 'fusion',
-                        code: overflow ? 'fusion_context_overflow' : 'fusion_error',
+                        code,
                         message: overflow ? FUSION_CONTEXT_OVERFLOW_MESSAGE : message,
                       }),
                     );
+                    failureRecorded = recordFailureOnce(code);
                   }
                 }
               },
@@ -511,13 +587,13 @@ export class ChatStreamService {
                 const message = err instanceof Error ? err.message : String(err);
                 if (assistantBuf.length > 0) {
                   this.logger.warn(
-                    `fusion stream interrupted after ${assistantBuf.length} token chunk(s): ${message}`,
+                    `fusion stream interrupted after ${assistantBuf.length} token chunk(s): ${errorSummary(err)}`,
                   );
                   interrupted = true;
                   finishFusion();
                   return;
                 }
-                this.logger.warn(`fusion stream failed: ${message}`);
+                this.logger.warn(`fusion stream failed: ${errorSummary(err)}`);
                 // Route fusion connection/HTTP errors through
                 // source 'fusion' (the stream ends here). The web app
                 // shows a dedicated "fusion service unreachable"
@@ -530,14 +606,14 @@ export class ChatStreamService {
                     message,
                   }),
                 );
-                subscriber.complete();
+                completeAfter(failureRecorded ?? recordFailureOnce('fusion_unavailable'));
               },
               complete: () => {
                 if (cancelled) return;
                 if (fusionFailed) {
                   // As for `fusion_unavailable`: the error event ended the answer, and there is
-                  // no answer to store or to finish with a `done` (#318).
-                  subscriber.complete();
+                  // no answer to store or to finish with a `done` (#318), only its failure (#389).
+                  completeAfter(failureRecorded);
                   return;
                 }
                 finishFusion();
@@ -552,7 +628,7 @@ export class ChatStreamService {
           .catch((err: unknown) => {
             if (cancelled) return;
             const message = err instanceof Error ? err.message : String(err);
-            this.logger.warn(`chat-stream setup failed: ${message}`);
+            this.logger.warn(`chat-stream setup failed: ${errorSummary(err)}`);
             subscriber.next(
               ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
             );

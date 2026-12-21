@@ -10,11 +10,13 @@
  *     read per upload; polder.yaml is its default): multer's cap, the check below, the
  *     capability and the cap sent to the agent with the bytes all read it, so they agree.
  *   - Upload order (after the route's auth, feature and ownership guards and multer's size
- *     cap): size → extension allow-list → content sniff → name-conflict choice and replace
- *     ids → (one user at a time:) same content already in the project → same name →
- *     per-project and per-user limits → document id (UUIDv4) → row → raw bytes to the agent →
- *     replaced documents deleted → limits again when a replaced document stayed. A refused or
- *     failed store removes the row again.
+ *     cap): size → extension allow-list → content sniff → name-conflict choice and
+ *     replace ids → (one user at a time:) same content already in the project → same
+ *     name → per-project and per-user limits → document id (UUIDv4) → row → raw bytes
+ *     to the agent → replaced documents deleted → limits again when a replaced document
+ *     stayed. A refused or failed store removes the row again. A replace never leaves the
+ *     project with less than it held (#384): the new document is only removed again while
+ *     every old version is known to have stayed (see replaceOld).
  *   - Duplicates (#314), within one project only: an upload whose sha256 a document of the
  *     project already has is not stored again (outcome `duplicate`), unless every such
  *     document has failed: then it is stored and replaces them. One with the name of a
@@ -107,6 +109,7 @@ import {
   projectDocumentExtension,
 } from './project-names';
 import {
+  type AgentDocumentStatus,
   ProjectsAgentClient,
   ProjectsAgentHttpError,
   ProjectsAgentUnavailableError,
@@ -257,6 +260,19 @@ function agentUnreachable(err: unknown): boolean {
     err instanceof ProjectsAgentUnavailableError ||
     (err instanceof HttpException && err.getStatus() === 503)
   );
+}
+
+/**
+ * True when the agent definitely did not carry out a delete: it refused it (a 4xx; an unknown
+ * document is no error, see ProjectsAgentClient.deleteDocument), answered 503, or was never
+ * asked (no token). A timeout, a lost connection, a 5xx or an unexpected answer leave it open.
+ */
+function agentRefused(err: unknown): boolean {
+  if (err instanceof ProjectsAgentHttpError) return err.status >= 400 && err.status < 500;
+  if (err instanceof ProjectsAgentUnavailableError) {
+    return err.reason === 'HTTP 503' || err.reason === 'no projects token';
+  }
+  return false;
 }
 
 @Injectable()
@@ -711,7 +727,11 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
    * A document that cannot be deleted stays and is listed in `notReplacedDocumentIds`. The
    * limits were checked as if the replaced documents were gone; when one stayed and the
    * project or the user is now above a limit, the new document is removed again and the
-   * limit's 409 is the answer.
+   * limit's 409 is the answer, but only when every replaced document is known to have stayed:
+   * when some were deleted, or whether they were is unknown (replaceOld), removing the new
+   * version could leave the project with less than before (#384), so it stays, the answer lists
+   * what stayed in `notReplacedDocumentIds` (outcome `replaced` when one was deleted), and the
+   * project or the user is above the limit (no more uploads fit) until they delete what stayed.
    */
   async upload(
     userId: string,
@@ -835,43 +855,47 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
           agentSizeBytes: stored.sizeBytes,
         });
       }
-      const replaced: string[] = [];
-      const notReplaced: string[] = [];
-      for (const old of replacing) {
-        try {
-          await this.dropDocument(userId, projectId, old.id, options);
-          replaced.push(old.id);
-        } catch (err) {
-          // The new version is stored; the old one stays and the user can delete it.
-          notReplaced.push(old.id);
-          this.logger.warn({
-            msg: 'project upload: a replaced document could not be deleted',
-            userId,
-            projectId,
-            documentId: old.id,
-            outcome: err instanceof Error ? err.name : 'unknown',
-          });
-        }
-      }
+      const { replaced, notReplaced, unsure } = await this.replaceOld(
+        userId,
+        projectId,
+        replacing,
+        options,
+      );
       project.updatedAt = Date.now();
       await this.projects.update({ id: projectId }, { updatedAt: project.updatedAt });
-      if (notReplaced.length > 0) {
-        // The limits counted the replaced documents as gone; one stayed.
-        const broken = await this.limitBroken(userId, projectId);
-        if (broken) {
-          await this.discardStored(userId, projectId, row.id, options);
-          this.logger.warn({
-            msg: 'project upload removed again: a replaced document stayed and a limit is broken',
-            userId,
-            projectId,
-            documentId: row.id,
-            sizeBytes: size,
-            sha256: digest,
-            replaced: replaced.length,
-            notReplaced: notReplaced.length,
-          });
-          throw broken;
-        }
+      // The limits counted the replaced documents as gone; one stayed. Removing the new document
+      // again is only safe while no old version is gone, or may be: otherwise the project could
+      // end up with less than it held before the upload (#384).
+      const broken = notReplaced.length > 0 ? await this.limitBroken(userId, projectId) : null;
+      if (broken && (replaced.length > 0 || unsure)) {
+        this.logger.warn({
+          msg:
+            replaced.length > 0
+              ? 'project upload kept above a limit: a replaced document stayed and another is gone'
+              : 'project upload kept above a limit: whether a replaced document is gone is unknown',
+          userId,
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          sha256: digest,
+          replaced: replaced.length,
+          notReplaced: notReplaced.length,
+          limit: (broken.getResponse() as { code?: unknown }).code,
+        });
+      } else if (broken) {
+        // Every old version stayed: without the new one the project is as it was.
+        await this.discardStored(userId, projectId, row.id, options);
+        this.logger.warn({
+          msg: 'project upload removed again: a replaced document stayed and a limit is broken',
+          userId,
+          projectId,
+          documentId: row.id,
+          sizeBytes: size,
+          sha256: digest,
+          replaced: replaced.length,
+          notReplaced: notReplaced.length,
+        });
+        throw broken;
       }
       this.logger.log({
         msg: 'project upload accepted',
@@ -990,11 +1014,105 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
     } catch (err) {
       throw mapAgentError(err);
     }
+    return this.dropRow(userId, projectId, documentId);
+  }
+
+  /** A deleted document's snippets in the caller's stored messages, then its row. */
+  private dropRow(userId: string, projectId: string, documentId: string): Promise<number> {
     return this.purges.run(userId, async () => {
       const purged = await this.threads.purgeProjectSnippets(userId, projectId, documentId);
       await this.documents.delete({ id: documentId });
       return purged;
     });
+  }
+
+  /**
+   * The replace step of an upload (#384): deletes the old versions in `replacing`, each on the
+   * agent first. A document counts as
+   *   - replaced once the agent deleted it. A failure to drop its snippets and row afterwards
+   *     is retried once, then logged: the row then shows the document as `file_missing` and
+   *     the user can delete it, but the old version is gone either way;
+   *   - not replaced when the agent definitely did not delete it (agentRefused);
+   *   - after a timeout or another failure that leaves it open, the agent's document list
+   *     decides: one missing there, or listed as `file_missing`, is gone and counts as replaced;
+   *     one listed otherwise stayed. When the list cannot be read either, the document counts
+   *     as not replaced and `unsure` is true, so the caller keeps the new version.
+   */
+  private async replaceOld(
+    userId: string,
+    projectId: string,
+    replacing: readonly ProjectDocumentEntity[],
+    options: ProjectsCallOptions,
+  ): Promise<{ replaced: string[]; notReplaced: string[]; unsure: boolean }> {
+    const replaced: string[] = [];
+    const notReplaced: string[] = [];
+    const undecided: string[] = [];
+    for (const old of replacing) {
+      try {
+        await this.agent.deleteDocument(projectId, old.id, options);
+      } catch (err) {
+        // The new version is stored; the old one may stay and the user can delete it.
+        (agentRefused(err) ? notReplaced : undecided).push(old.id);
+        this.logger.warn({
+          msg: 'project upload: a replaced document could not be deleted',
+          userId,
+          projectId,
+          documentId: old.id,
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+        continue;
+      }
+      replaced.push(old.id);
+      await this.dropRowAfterAgentDelete(userId, projectId, old.id);
+    }
+    if (undecided.length === 0) return { replaced, notReplaced, unsure: false };
+    let live: Map<string, AgentDocumentStatus>;
+    try {
+      live = new Map((await this.agent.listDocuments(projectId, options)).map((d) => [d.id, d]));
+    } catch (err) {
+      this.logger.warn({
+        msg: 'project upload: whether a replaced document is gone is unknown, the new one stays',
+        userId,
+        projectId,
+        undecided: undecided.length,
+        outcome: err instanceof Error ? err.name : 'unknown',
+      });
+      return { replaced, notReplaced: [...notReplaced, ...undecided], unsure: true };
+    }
+    for (const id of undecided) {
+      const doc = live.get(id);
+      if (doc === undefined || doc.errorCode === 'file_missing') {
+        replaced.push(id);
+        await this.dropRowAfterAgentDelete(userId, projectId, id);
+      } else {
+        notReplaced.push(id);
+      }
+    }
+    return { replaced, notReplaced, unsure: false };
+  }
+
+  /** dropRow for a document the agent no longer has: retried once, then logged, never thrown. */
+  private async dropRowAfterAgentDelete(
+    userId: string,
+    projectId: string,
+    documentId: string,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.dropRow(userId, projectId, documentId);
+        return;
+      } catch (err) {
+        if (attempt < 2) continue;
+        this.logger.warn({
+          msg: 'project upload: a replaced document is gone from the agent but its row stayed',
+          userId,
+          projectId,
+          documentId,
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+        return;
+      }
+    }
   }
 
   /* ---- search (chat and ask) ---------------------------------------------------------------- */

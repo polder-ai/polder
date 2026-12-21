@@ -2,49 +2,71 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePath, PureWindowsPath
+from typing import Any, cast
+
+import yaml
 
 from polder_launcher import shortcut
 from polder_launcher.client import ChannelError, ControlClient, SupervisorState, find_supervisor
 from polder_launcher.layout import (
     BUNDLE_COMMAND_POSIX,
-    BUNDLE_COMMAND_WINDOWS,
+    BUNDLE_ENTRY_WINDOWS,
     CHECKOUT_COMMAND,
     Installation,
 )
 from polder_launcher.runall import Preflight, Runner, preflight
-from polder_sdk import paths
+from polder_sdk import paths, winacl
 from polder_sdk.bundle import Bundle
 from polder_sdk.model_fit import DOES_NOT_FIT, check_profile_fit
-from polder_sdk.profile import ProfileError, check_recorded_profile, read_profile_state
+from polder_sdk.profile import (
+    ProfileError,
+    check_recorded_profile,
+    read_profile_state,
+)
+from polder_sdk.profile import setup_command as sdk_setup_command
 from polder_sdk.runfile import RunInfo, private_file_problems
 
 OK, WARN, PROBLEM = "ok", "warning", "problem"
 
-SETUP_AUTO = "python3 tools/setup.py --profile auto"
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def setup_command(profile: str, windows: bool | None = None) -> str:
+    """The command that runs setup with ``profile`` on this platform, or on ``windows`` if set."""
+    return sdk_setup_command(profile, _is_windows() if windows is None else windows)
+
+
+def setup_auto(windows: bool | None = None) -> str:
+    """The command that runs setup in a checkout, for the platform this runs on (or ``windows``)."""
+    return setup_command("auto", windows)
 
 
 def bundle_entry(installation: Installation, *, windows: bool | None = None) -> str | None:
-    """A bundle's double-click entry (``Polder.cmd``, ``./Polder.command``); None in a checkout.
+    """A bundle's double-click entry (``.\\Polder.cmd``, ``./Polder.command``); None in a checkout.
 
     In a bundle, setup runs in the browser (#48): the first start opens the setup wizard, so the
     advice names the entry instead of ``tools/setup.py``.
     """
     if not installation.bundle.is_bundle:
         return None
-    is_windows = os.name == "nt" if windows is None else windows
-    return BUNDLE_COMMAND_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
+    is_windows = _is_windows() if windows is None else windows
+    return BUNDLE_ENTRY_WINDOWS if is_windows else BUNDLE_COMMAND_POSIX
 
 
 def _in_browser(entry: str, verb: str = "start") -> str:
@@ -256,7 +278,7 @@ def _tools(
     if venv.is_dir():
         checks.append(Check(OK, f"Python environment found: {venv}"))
     else:
-        checks.append(Check(PROBLEM, f"{venv} is missing.", f"Run setup once: `{SETUP_AUTO}`."))
+        checks.append(Check(PROBLEM, f"{venv} is missing.", f"Run setup once: `{setup_auto()}`."))
     return checks
 
 
@@ -270,7 +292,7 @@ def _profile(
         fix = (
             f"Remove {path}, then {_in_browser(entry)}."
             if entry
-            else f"Remove {path} and run `{SETUP_AUTO}` again."
+            else f"Remove {path} and run `{setup_auto()}` again."
         )
         return [Check(PROBLEM, str(exc), fix)]
     if state is None:
@@ -278,7 +300,7 @@ def _profile(
         fix = (
             _in_browser(entry, "Start") + "; it recommends the profile that fits this hardware."
             if entry
-            else f"Run `{SETUP_AUTO}` once; it picks the profile that fits this hardware."
+            else f"Run `{setup_auto()}` once; it picks the profile that fits this hardware."
         )
         return [Check(WARN, f"No profile is recorded for this computer ({path}).", fix)]
     checks = [Check(OK, f"profile {state.profile_id} (chosen {state.chosen}, {path})")]
@@ -295,7 +317,7 @@ def _profile(
                 f"Stop Polder (`{entry} stop`), remove {path}, then {_in_browser(entry)}; it "
                 "recommends a profile for this hardware."
                 if entry
-                else f"Run `{SETUP_AUTO}` to choose a profile for this hardware."
+                else f"Run `{setup_auto()}` to choose a profile for this hardware."
             )
             checks.append(Check(WARN, warning, fix))
         if report is not None:
@@ -346,7 +368,7 @@ def _model_fit(
             f"{_in_browser(entry)}; choose a profile that fits this hardware."
         )
     else:
-        change = "Run `python3 tools/setup.py --profile <id>` to choose another profile."
+        change = f"Run `{setup_command('<id>')}` to choose another profile."
     return Check(
         WARN, _one_printable_line(result.message), f"{_one_printable_line(result.advice)} {change}"
     )
@@ -416,7 +438,7 @@ def _data_dir(installation: Installation, entry: str | None = None) -> list[Chec
                 f"the data directory {data} does not exist.",
                 f"Start Polder with `{entry}`; it creates the folder."
                 if entry
-                else f"Run `{SETUP_AUTO}` with {paths.ENV_DATA_DIR} set, or create the folder.",
+                else f"Run `{setup_auto()}` with {paths.ENV_DATA_DIR} set, or create the folder.",
             )
         ]
     problems: list[str] = []
@@ -495,6 +517,8 @@ def _skipped(
     kind = str(service.get("skip_kind") or "")
     if kind == "optional":
         return Check(OK, f"{name}: {skipped}.")
+    if kind == "manifest":
+        return _manifest_skipped(name, skipped)
     if kind == "served":
         listening = _LISTENING.match(skipped)
         address = listening["address"] if listening else ""
@@ -524,7 +548,7 @@ def _skipped(
     else:
         fix = (
             "Only needed if you use it; the filesystem agent's config is created by "
-            f"`{SETUP_AUTO}`."
+            f"`{setup_auto()}`."
         )
     return Check(WARN, f"{name} does not start: {skipped}.", fix)
 
@@ -583,7 +607,7 @@ def _service_health(
             )
         else:
             fix = (
-                f"Fix what the error names, then run `{stop}` and start Polder again; `{logs}` "
+                f"Correct what the error names, then run `{stop}` and start Polder again; `{logs}` "
                 f"shows everything {name} printed."
             )
         if error:
@@ -637,7 +661,7 @@ def _services(
         prereq_fix = (
             _in_browser(entry, "Start") + "; if Polder is set up already, install Polder again."
             if entry
-            else f"Run setup again to install what is missing: `{SETUP_AUTO}`."
+            else f"Run setup again to install what is missing: `{setup_auto()}`."
         )
         checks.extend(
             Check(PROBLEM, f"{name}: {hint}", prereq_fix) for hint in service.get("prereqs") or []
@@ -687,11 +711,226 @@ def run_checks(
         checks += _service_health(installation, info, status or _ask_status, platform)
     result = preflight(installation, run_all_args, run)
     checks += _services(result, info is not None, installation.polder_command("stop"), entry)
-    checks += _start_menu(installation, run, sys.platform if platform is None else platform)
+    reported = {
+        str(service.get("agent") or "")
+        for service in result.services
+        if service.get("skip_kind") == "manifest"
+    }
+    checks += _agent_manifests(installation, reported, result.agents_skipped)
+    checks += _start_menu(installation, sys.platform if platform is None else platform)
+    checks += _install_access(installation, sys.platform if platform is None else platform)
     return checks
 
 
-def _start_menu(installation: Installation, run: Runner, platform: str) -> list[Check]:
+#: The id rules of the gateway (apps/api/src/config/agent-manifests.ts), which skips a manifest
+#: that breaks them. Keep in sync with RESERVED_AGENT_IDS, MANIFEST_ID_PATTERN and
+#: MAX_AGENT_ID_LENGTH and MAX_MANIFEST_BYTES there, and with tools/agent_discovery.py (tests
+#: pin both). A copy: the doctor imports no code of the installation it checks (it does run its
+#: tools/run-all.py preflight as a subprocess).
+_RESERVED_AGENT_IDS = (
+    "project",
+    "incognito",
+    "conversation",
+    "prj",
+    "inc",
+    "cnv",
+    "gateway",
+    "fusion",
+    "fatal",
+    "manifests",
+    "constructor",
+)
+_AGENT_ID_PATTERN = r"[a-z][a-z0-9-]*"
+_MAX_AGENT_ID_LENGTH = 40
+_MAX_MANIFEST_BYTES = 64 * 1024
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+
+#: Windows reparse points: the gateway (Node) skips every agent folder that is one, a link or
+#: not. Copies of the constants and texts in tools/agent_discovery.py (a test pins them equal).
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+_IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_IO_REPARSE_TAG_ONEDRIVE = 0x80000021
+_IO_REPARSE_TAG_CLOUD = 0x9000001A
+_IO_REPARSE_TAG_CLOUD_MASK = 0xFFFF0FFF
+_LINKED_FOLDER_PROBLEM = "the folder is a link, not a plain directory"
+_SYNCED_FOLDER_PROBLEM = (
+    "the folder is managed by OneDrive or another cloud-sync program (a Windows reparse point), "
+    "and Polder runs agents only from plain folders"
+)
+_SYNCED_FOLDER_FIX = (
+    "Move the Polder folder out of the synced folder (Desktop, Documents and OneDrive are often "
+    "synced), for example to a Polder folder directly in your user folder "
+    "(%USERPROFILE%\\Polder), and start Polder from there"
+)
+
+
+def _reparse_tag(folder: Path) -> int | None:
+    """The reparse tag of ``folder`` as its parent lists it (Windows); None for no reparse point.
+
+    From the directory listing, as Node reads it: ``os.lstat`` follows a OneDrive folder. An
+    OSError propagates: _folder_problem treats a folder it cannot inspect as a problem.
+    """
+    if os.name != "nt":
+        return None
+    wanted = os.path.normcase(folder.name)
+    with os.scandir(folder.parent) as entries:
+        for entry in entries:
+            if os.path.normcase(entry.name) != wanted:
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT:
+                return int(getattr(info, "st_reparse_tag", 0))
+            return None
+    return None
+
+
+def _folder_problem(agent_dir: Path) -> str:
+    """Why the gateway skips the folder itself (a link or another reparse point); "" if plain.
+
+    Fails closed, as tools/agent_discovery.py: a folder it cannot inspect is a problem.
+    """
+    try:
+        tag = _reparse_tag(agent_dir)
+    except OSError as exc:
+        return f"the folder cannot be inspected ({type(exc).__name__}), so it is not run"
+    if tag is not None:
+        if tag in (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT):
+            return _LINKED_FOLDER_PROBLEM
+        if tag == _IO_REPARSE_TAG_ONEDRIVE or (
+            (tag & _IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD
+        ):
+            return _SYNCED_FOLDER_PROBLEM
+        return f"the folder is a Windows reparse point (tag 0x{tag:08X}), not a plain directory"
+    if agent_dir.is_symlink() or os.path.isjunction(agent_dir):
+        return _LINKED_FOLDER_PROBLEM
+    return ""
+
+
+def _manifest_skipped(name: str, skipped: str) -> Check:
+    """A service run-all skips because the gateway would not query its agent (``manifest``)."""
+    synced = f"{_SYNCED_FOLDER_PROBLEM}. {_SYNCED_FOLDER_FIX}"
+    if synced in skipped:
+        return Check(
+            WARN,
+            f"{name} does not start: {skipped.replace(synced, _SYNCED_FOLDER_PROBLEM)}.",
+            f"{_SYNCED_FOLDER_FIX}.",
+        )
+    return Check(
+        WARN,
+        f"{name} does not start: {skipped}.",
+        "Correct or restore the agent's folder and agent.yaml as the reason says (or remove the "
+        "service from the run-all inventory); until then the gateway does not query this agent "
+        "either.",
+    )
+
+
+class _ManifestLoader(yaml.SafeLoader):
+    """``SafeLoader`` with the YAML 1.2 core booleans, as the gateway's js-yaml reads them.
+
+    PyYAML turns an unquoted ``yes``, ``no``, ``on``, or ``off`` into a bool; js-yaml's core
+    schema keeps them strings. Only ``true`` and ``false`` are booleans here.
+    """
+
+
+_ManifestLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ManifestLoader.add_implicit_resolver(
+    _BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+
+
+def _manifest_problem(agent_dir: Path) -> str:
+    """Why the gateway would skip ``agent_dir``'s ``agent.yaml``; empty when its id is fine."""
+    problem = _folder_problem(agent_dir)
+    if problem:
+        return problem
+    path = agent_dir / "agent.yaml"
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return "it is not a regular file"
+        if info.st_size > _MAX_MANIFEST_BYTES:
+            return f"it is larger than {_MAX_MANIFEST_BYTES} bytes"
+        with path.open("rb") as handle:
+            data = handle.read(_MAX_MANIFEST_BYTES + 1)
+        if len(data) > _MAX_MANIFEST_BYTES:
+            return f"it is larger than {_MAX_MANIFEST_BYTES} bytes"
+        manifest = yaml.load(data.decode("utf-8"), Loader=_ManifestLoader)
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:
+        return f"it cannot be read ({type(exc).__name__})"
+    if not isinstance(manifest, dict):
+        return "it must contain a mapping at the top level"
+    agent_id = manifest.get("id")
+    if not isinstance(agent_id, str) or not agent_id.strip():
+        return "id must be a non-empty string"
+    if not re.fullmatch(_AGENT_ID_PATTERN, agent_id):
+        return f"id must match {_AGENT_ID_PATTERN}"
+    if len(agent_id) > _MAX_AGENT_ID_LENGTH:
+        return f"id must be at most {_MAX_AGENT_ID_LENGTH} characters"
+    if agent_id in _RESERVED_AGENT_IDS:
+        return f'id "{agent_id}" is reserved ({", ".join(_RESERVED_AGENT_IDS)})'
+    if agent_id != agent_dir.name:
+        return f'id must equal the directory name "{agent_dir.name}"'
+    return ""
+
+
+def _agent_manifests(
+    installation: Installation,
+    reported: Set[str] = frozenset(),
+    refused: Mapping[str, str] | None = None,
+) -> list[Check]:
+    """One warning per agent manifest the gateway would skip, and why (#281).
+
+    The folder, size, YAML, and id rules are checked here. ``refused`` is run-all's preflight
+    ``agents_skipped`` (folder name to reason, from tools/agent_discovery.py): it adds the
+    rules only the installation's own code knows, such as a missing ``display_name`` of an
+    agent that is not built in. Silent when every manifest is fine or there are none, and for
+    the agents in ``reported``: a service check already named them (run-all's ``manifest``
+    skip). The manifest text is data: the CLI strips control characters from all output.
+    """
+    refused = refused or {}
+    agents_dir = installation.root / "agents"
+    try:
+        entries = sorted(agents_dir.iterdir(), key=lambda entry: entry.name)
+    except OSError:
+        return []
+    checks: list[Check] = []
+    for entry in entries:
+        manifest = entry / "agent.yaml"
+        try:
+            if not entry.is_dir():
+                continue
+            manifest.lstat()  # no manifest: not an agent, as for the gateway
+        except OSError:
+            continue
+        if entry.name in reported:
+            continue
+        problem = _manifest_problem(entry) or refused.get(entry.name, "")
+        if problem == _SYNCED_FOLDER_PROBLEM:
+            checks.append(
+                Check(
+                    WARN,
+                    f"agents/{entry.name} is skipped: {problem}; the gateway does not query this "
+                    "agent.",
+                    f"{_SYNCED_FOLDER_FIX}.",
+                )
+            )
+        elif problem:
+            checks.append(
+                Check(
+                    WARN,
+                    f"agents/{entry.name}/agent.yaml is skipped: {problem}.",
+                    f"Correct {manifest} (or remove the folder {entry}); until then the gateway "
+                    "does not query this agent.",
+                )
+            )
+    return checks
+
+
+def _start_menu(installation: Installation, platform: str) -> list[Check]:
     """A Windows bundle's Start menu shortcut that starts another folder (#234).
 
     No shortcut is no finding: it is optional. A shortcut that points at another folder means the
@@ -703,13 +942,366 @@ def _start_menu(installation: Installation, run: Runner, platform: str) -> list[
     if path is None or not path.is_file():
         return []
     fix = f"run `{installation.polder_command('shortcut', windows=True)}` in {installation.root}"
-    target = shortcut.read_target(path, installation.env, run)
+    target = shortcut.read_started(path)  # text only: a network form is never looked at
     if target is None:
         return [Check(WARN, f"the Start menu shortcut could not be read: {path}", fix)]
     if not shortcut.points_here(target, installation):
         text = f"the Start menu shortcut starts Polder from another folder: {target}"
         return [Check(WARN, text, fix)]
     return [Check(OK, f"Start menu shortcut: {path}")]
+
+
+#: Where the install check looks below the installation root, besides each ``agents/<id>/`` and
+#: its ``agent.yaml``: the gateway trusts the agent manifests like code (ADR 0025), and ``tools/``
+#: holds run-all, which starts every service.
+_ACCESS_FOLDERS = (".", "agents", "tools")
+#: At most this many ``agents/<id>/`` folders (each with its manifest) and this many folders above
+#: the installation root are read, so the check stays a few dozen reads.
+_ACCESS_MAX_AGENTS = 32
+_ACCESS_MAX_PARENTS = 16
+#: At most this many paths are named per finding; the rest are counted.
+_ACCESS_MAX_NAMED = 5
+#: What the install check reads: a folder in the installation, an agent manifest, or a folder
+#: above the installation root (where only renaming or replacing what is in it matters).
+_FOLDER, _FILE, _PARENT = "folder", "file", "parent"
+#: The Linux extended attributes that hold a POSIX access list (of the object, and the default
+#: one that folders pass on to what is made in them).
+_POSIX_ACL_ACCESS = "system.posix_acl_access"
+_POSIX_ACL_DEFAULT = "system.posix_acl_default"
+#: macOS ``acl_type_t`` of the access lists macOS uses (sys/acl.h).
+_MACOS_ACL_TYPE_EXTENDED = 0x00000100
+_HAS_ACL = "it has an access list (check who may write in it)"
+
+
+@dataclass(frozen=True)
+class _AccessTarget:
+    """One path the install check reads; ``name`` is how the report names it."""
+
+    path: PurePath
+    kind: str  # _FOLDER, _FILE or _PARENT
+    name: str
+
+
+def _access_targets(root: Path, parents: Sequence[PurePath]) -> tuple[list[_AccessTarget], int]:
+    """The paths to read below and above ``root``, and how many agent folders were left out."""
+    targets: list[_AccessTarget] = []
+    for relative in _ACCESS_FOLDERS:
+        folder = root / relative
+        if relative != "." and not folder.is_dir():
+            continue
+        name = "the installation folder" if relative == "." else f"{relative}/"
+        targets.append(_AccessTarget(folder, _FOLDER, name))
+    try:
+        agents = sorted(
+            (entry for entry in (root / "agents").iterdir() if entry.is_dir()),
+            key=lambda entry: entry.name,
+        )
+    except OSError:
+        agents = []
+    for entry in agents[:_ACCESS_MAX_AGENTS]:
+        targets.append(_AccessTarget(entry, _FOLDER, f"agents/{entry.name}/"))
+        manifest = entry / "agent.yaml"
+        try:
+            manifest.lstat()
+        except OSError:
+            continue
+        targets.append(_AccessTarget(manifest, _FILE, f"agents/{entry.name}/agent.yaml"))
+    for parent in parents[:_ACCESS_MAX_PARENTS]:
+        targets.append(_AccessTarget(parent, _PARENT, f"{parent} (above the installation folder)"))
+    return targets, max(0, len(agents) - _ACCESS_MAX_AGENTS)
+
+
+def _windows_writers(path: PureWindowsPath, kind: str) -> list[str] | None:
+    """The accounts besides this user, SYSTEM, Administrators and TrustedInstaller that may write
+    in ``path`` (``kind`` _FOLDER or _FILE), or rename what is in it (_PARENT).
+
+    None when the answer cannot be read (not Windows, not a folder or a file as expected, no
+    access, a path that is not absolute, a drive root but as a folder above): the doctor then says
+    that it could not check rather than guess.
+    """
+    if not path.is_absolute() or (kind != _PARENT and not path.name):
+        return None
+    above = kind == _PARENT
+    try:
+        answer = winacl.folder_write_access(
+            path,
+            winacl.WindowsApi(),
+            winacl.Steps(),
+            file=kind == _FILE,
+            rights=winacl.PARENT_WRITE_RIGHTS if above else winacl.FOLDER_WRITE_RIGHTS,
+            inherit_only=not above,
+        )
+    except (OSError, winacl.StepFailed):
+        return None
+    writers = answer.get("writers")
+    return [str(writer) for writer in writers] if isinstance(writers, list) else None
+
+
+def _group_is_private(gid: int, uid: int) -> bool:
+    """Whether ``gid`` is this user's own group: Linux's per-user default, where a group-writable
+    folder is still the user's alone.
+
+    Own: the group has the user's name, no other member, and no other account has it as its
+    primary group. Anything that cannot be read (no such group or user, the account database
+    cannot be listed) means not private (fail closed).
+    """
+    if sys.platform == "win32":
+        return False
+    import grp
+    import pwd
+
+    try:
+        group = grp.getgrgid(gid)
+        user = pwd.getpwuid(uid)
+        if group.gr_name != user.pw_name or not set(group.gr_mem) <= {user.pw_name}:
+            return False
+        return not any(entry.pw_gid == gid and entry.pw_uid != uid for entry in pwd.getpwall())
+    except (KeyError, OSError):
+        return False
+
+
+def _posix_exposure(
+    info: os.stat_result,
+    uid: int,
+    private_group: Callable[[int], bool],
+    *,
+    parent: bool = False,
+) -> str:
+    """Why other accounts may change a path with this ``info``, or "" when they may not.
+
+    Other accounts may when it is writable by group or other (a group that is only the user's own
+    does not count), or owned by someone but this user and root. A folder above the installation
+    (``parent``) only matters for renaming what is in it: the sticky bit prevents that, so its
+    write bits then do not count.
+    """
+    reasons: list[str] = []
+    mode = stat.S_IMODE(info.st_mode)
+    what = "rename what is in it" if parent else "write in it"
+    if not (parent and mode & stat.S_ISVTX):
+        if mode & stat.S_IWOTH:
+            reasons.append(f"everyone may {what}")
+        if mode & stat.S_IWGRP and not mode & stat.S_IWOTH and not private_group(info.st_gid):
+            reasons.append(f"its group may {what}")
+    if info.st_uid not in (uid, 0):
+        reasons.append(f"it belongs to another user (uid {info.st_uid})")
+    if not reasons:
+        return ""
+    return f"{' and '.join(reasons)} (mode {mode:04o})"
+
+
+def _macos_acl_allows(text: str) -> bool:
+    """Whether the ``acl_to_text`` form of a macOS access list holds an entry that is not a deny
+    entry (fail closed: an entry that cannot be read counts).
+
+    Each entry is a line ``user|group:<uuid>:<name>:<id>:allow|deny:<rights>``; home folders
+    carry ``group:everyone deny delete`` by default, which lets nobody write.
+    """
+    entries = [line for line in text.splitlines() if line.strip() and not line.startswith("!#")]
+    return any("deny" not in line.split(":") for line in entries)
+
+
+def _macos_acl(path: Path) -> str | None:
+    """The macOS access list finding of ``path`` ("" when it has none that may grant), None
+    when it cannot be read.
+
+    ``acl_get_file(path, ACL_TYPE_EXTENDED)`` from libc (ctypes): NULL with ENOENT means no
+    access list (the path itself was just read); ``acl_to_text`` gives the entries.
+    """
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    import ctypes.util
+
+    try:
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        get_file = libc.acl_get_file
+        to_text = libc.acl_to_text
+        free = libc.acl_free
+    except (OSError, AttributeError):
+        return None
+    get_file.restype = ctypes.c_void_p
+    get_file.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    to_text.restype = ctypes.c_void_p
+    to_text.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    free.restype = ctypes.c_int
+    free.argtypes = [ctypes.c_void_p]
+    acl = get_file(os.fsencode(path), _MACOS_ACL_TYPE_EXTENDED)
+    if not acl:
+        return "" if ctypes.get_errno() == errno.ENOENT else None
+    try:
+        text = to_text(acl, None)
+        if not text:
+            return _HAS_ACL  # an access list that cannot be read: fail closed
+        try:
+            entries = ctypes.string_at(text).decode("utf-8", "replace")
+        finally:
+            free(text)
+    finally:
+        free(acl)
+    return _HAS_ACL if _macos_acl_allows(entries) else ""
+
+
+def _posix_acl(path: Path, kind: str) -> str | None:
+    """The access list finding of ``path``: "" when it has none, None when that cannot be read.
+
+    Linux: a POSIX access list shows as the extended attribute ``system.posix_acl_access`` (and a
+    folder's default list as ``system.posix_acl_default``, which reaches what is made in it; a
+    folder above only counts with the first); a file system without extended attributes has
+    none. macOS: :func:`_macos_acl`. Any entry may grant write access, so either is a finding
+    (fail closed) but for macOS lists of deny entries only.
+    """
+    if sys.platform == "darwin":
+        return _macos_acl(path)
+    if sys.platform != "linux":
+        return ""
+    try:
+        names = set(os.listxattr(path))
+    except OSError as exc:
+        return "" if exc.errno in (errno.ENOTSUP, errno.EOPNOTSUPP) else None
+    wanted = {_POSIX_ACL_ACCESS} | ({_POSIX_ACL_DEFAULT} if kind == _FOLDER else set())
+    return _HAS_ACL if names & wanted else ""
+
+
+def _posix_uid() -> int:
+    if sys.platform == "win32":
+        return -1
+    return os.geteuid()
+
+
+def _named(names: Sequence[str]) -> str:
+    """``names`` joined for a sentence, at most :data:`_ACCESS_MAX_NAMED` of them by name."""
+    shown = list(names[:_ACCESS_MAX_NAMED])
+    rest = len(names) - len(shown)
+    if rest:
+        return f"{', '.join(shown)} and {rest} more"
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _install_access(
+    installation: Installation,
+    platform: str,
+    *,
+    writers: Callable[[PureWindowsPath, str], list[str] | None] = _windows_writers,
+    stat_of: Callable[[Path], os.stat_result] = os.stat,
+    uid: Callable[[], int] = _posix_uid,
+    acl_of: Callable[[Path, str], str | None] = _posix_acl,
+) -> list[Check]:
+    """A warning when other local accounts may change what Polder runs from its install folder.
+
+    The gateway trusts ``agents/*/agent.yaml`` like code (ADR 0025), so whoever may write there
+    can make Polder run what they chose. Read: the installation root, ``agents/``, ``tools/``,
+    each ``agents/<id>/`` and its ``agent.yaml``, and the folders above the root (whoever may
+    rename what is in one can put another installation in its place). One warning names every
+    affected path. Windows: the access list (``polder_sdk.winacl``) grants write rights to an
+    account besides this user, SYSTEM, Administrators and TrustedInstaller, or rights to rename
+    what is in a folder above; a folder made directly under a drive root usually does
+    (Authenticated Users may modify). macOS and Linux (a packaged installation only): the mode
+    bits, the owner and the sticky bit of a folder above, and any access list (fail closed). A
+    path that cannot be read gives an ok line that says so; a failure of the check itself never
+    stops the doctor. ``writers``, ``stat_of``, ``uid`` and ``acl_of`` are replaced by tests.
+    """
+    try:
+        return _install_access_checks(
+            installation, platform, writers=writers, stat_of=stat_of, uid=uid, acl_of=acl_of
+        )
+    except Exception as exc:  # the doctor reports what it can; this check never aborts it
+        return [Check(OK, f"could not check the access of the installation folder ({exc!r})")]
+
+
+def _install_access_checks(
+    installation: Installation,
+    platform: str,
+    *,
+    writers: Callable[[PureWindowsPath, str], list[str] | None],
+    stat_of: Callable[[Path], os.stat_result],
+    uid: Callable[[], int],
+    acl_of: Callable[[Path, str], str | None],
+) -> list[Check]:
+    """:func:`_install_access` without its guard."""
+    root = installation.root
+    problem_of: Callable[[_AccessTarget], str | None]
+    if platform == "win32":
+        targets, left_out = _access_targets(root, list(PureWindowsPath(str(root)).parents))
+
+        def problem_of(target: _AccessTarget) -> str | None:
+            # A folder above is a Windows path already (the parents of the converted root).
+            path = (
+                cast(PureWindowsPath, target.path)
+                if target.kind == _PARENT
+                else PureWindowsPath(str(target.path))
+            )
+            who = writers(path, target.kind)
+            if who is None:
+                return None
+            names = ", ".join(winacl.account_name(account) for account in who)
+            if names and target.kind == _PARENT:
+                return f"{names} may rename what is in it"
+            return names
+
+    elif platform in ("darwin", "linux") and installation.bundle.is_bundle:
+        targets, left_out = _access_targets(root, list(root.absolute().parents))
+        user = uid()
+        private: dict[int, bool] = {}
+
+        def private_group(gid: int) -> bool:
+            if gid not in private:
+                private[gid] = _group_is_private(gid, user)
+            return private[gid]
+
+        def problem_of(target: _AccessTarget) -> str | None:
+            path = Path(target.path)
+            try:
+                info = stat_of(path)
+            except OSError:
+                return None
+            exposure = _posix_exposure(info, user, private_group, parent=target.kind == _PARENT)
+            acl = acl_of(path, target.kind)
+            if acl is None and not exposure:
+                return None  # the mode bits are fine, the access list unknown
+            return "; ".join(reason for reason in (exposure, acl) if reason)
+
+    else:
+        return []
+    findings: dict[tuple[str, bool], list[str]] = {}
+    unchecked: list[str] = []
+    for target in targets:
+        problem = problem_of(target)
+        if problem is None:
+            unchecked.append(target.name)
+        elif problem:
+            findings.setdefault((problem, target.kind == _PARENT), []).append(target.name)
+    checks: list[Check] = []
+    if findings:
+        parts = [f"{_named(names)}: {problem}" for (problem, _above), names in findings.items()]
+        text = f"other accounts on this computer may change {'; '.join(parts)}."
+        above = any(is_parent for _problem, is_parent in findings)
+        if platform == "win32":
+            fix = (
+                "move the installation to a folder of your own, such as "
+                "%LOCALAPPDATA%\\Programs\\Polder\\polder-<release> (extract the ZIP there), or "
+                f"remove the write permission of those accounts on {root}"
+                + (" and the folders above it named here" if above else "")
+                + " (folder Properties, Security, Advanced). Polder trusts the agent manifests "
+                "in this folder like code."
+            )
+        else:
+            fix = (
+                "move the installation to a folder of your own, such as ~/Polder, or run "
+                f"`chmod -R go-w {shlex.quote(str(root))}`, keep the folder yours and remove "
+                "access lists that let others write"
+                + (
+                    ", and make sure no one else may rename what is in the folders above it"
+                    if above
+                    else ""
+                )
+                + ". Polder trusts the agent manifests in this folder like code."
+            )
+        checks.append(Check(WARN, text, fix))
+    if unchecked:
+        checks.append(Check(OK, f"could not check the access of {_named(unchecked)}"))
+    if left_out:
+        checks.append(Check(OK, f"the access of {left_out} more agent folder(s) was not checked"))
+    return checks
 
 
 def render(checks: Sequence[Check]) -> tuple[list[str], int]:

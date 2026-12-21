@@ -32,7 +32,13 @@
               }
             ],
             "styles": ["src/styles/tokens.css", "src/styles/global.css"],
-            "scripts": []
+            "scripts": [],
+            "allowedCommonJsDependencies": [
+              "@braintree/sanitize-url",
+              "cytoscape-cose-bilkent",
+              "cytoscape-fcose",
+              "dayjs"
+            ]
           },
           "configurations": {
             "production": {
@@ -45,13 +51,13 @@
                 },
                 {
                   "type": "anyScript",
-                  "maximumWarning": "430kb",
-                  "maximumError": "500kb"
+                  "maximumWarning": "700kb",
+                  "maximumError": "800kb"
                 },
                 {
                   "type": "bundle",
                   "name": "chat-routes",
-                  "maximumWarning": "290kb",
+                  "maximumWarning": "320kb",
                   "maximumError": "340kb"
                 },
                 {

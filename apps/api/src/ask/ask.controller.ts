@@ -90,7 +90,7 @@ export class AskController {
 
     let parsed;
     try {
-      parsed = parseAskRequest(body);
+      parsed = parseAskRequest(body, { knownSources: this.policy.agentIds() });
     } catch (err) {
       if (err instanceof AskRequestValidationError) {
         throw new BadRequestException(invalidRequestBody(err));

@@ -14,6 +14,10 @@
  * counts them from `progress` ("7 of 13 read"). While a question waits for the
  * chat's files (`waiting`, #413) both labels say "Reading the file…".
  *
+ * An agent without a label of its own (any agent beyond the built-in ones,
+ * ADR 0025) gets the generic "Searching {source}..." labels, with the
+ * source named by its display name from the registry (AGENT_REGISTRY).
+ *
  * If `phase` doesn't change for 5s while `active`, a subtle dot-rotation
  * variant of the current label is cycled (".", "..", "...") to convey
  * liveness without hard flicker.
@@ -21,12 +25,13 @@
 
 import { Component, computed, effect, inject, input, linkedSignal } from '@angular/core';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import type { StreamPhase } from '@polder-ai/shared-types';
+import type { AgentPhaseStep, StreamPhase } from '@polder-ai/shared-types';
 
 import { LanguageService } from '../i18n/language.service';
+import { AGENT_REGISTRY, sourceNameText } from '../services/access.util';
 
-/** Translation key of the label for each phase. */
-const PHASE_LABEL: Record<StreamPhase, string> = {
+/** Translation key of the label of each phase that has one of its own. */
+const PHASE_LABEL: Readonly<Record<string, string>> = {
   'gateway.start': 'chat.thinking.phase.gatewayStart',
   'agent.confluence.fetching': 'chat.thinking.phase.confluenceFetching',
   'agent.confluence.done': 'chat.thinking.phase.confluenceDone',
@@ -52,6 +57,16 @@ const PHASE_LABEL: Record<StreamPhase, string> = {
   'calculation.reading': 'chat.thinking.phase.calculationReading',
   'calculation.explaining': 'chat.thinking.phase.calculationExplaining',
 };
+
+/** The generic label of an agent phase without its own label, per step; `{{ source }}` names it. */
+const AGENT_PHASE_LABEL: Readonly<Record<AgentPhaseStep, string>> = {
+  fetching: 'chat.thinking.phase.agentFetching',
+  done: 'chat.thinking.phase.agentDone',
+  skipped: 'chat.thinking.phase.agentSkipped',
+};
+
+/** `agent.<source>.<step>`. */
+const AGENT_PHASE = /^agent\.(.+)\.(fetching|done|skipped)$/;
 
 /** The label while a question waits for the chat's files (#413). */
 const WAITING_LABEL = 'chat.thinking.readingFile';
@@ -215,6 +230,7 @@ export class ThinkingIndicatorComponent {
 
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
+  private readonly agents = inject(AGENT_REGISTRY);
 
   readonly baseLabel = computed<string>(() => {
     // Read the language so the label follows a language switch.
@@ -238,8 +254,15 @@ export class ThinkingIndicatorComponent {
         total: progress.total,
       });
     }
-    if (p && PHASE_LABEL[p]) {
-      return this.i18n.translate(PHASE_LABEL[p]);
+    const own = p ? PHASE_LABEL[p] : undefined;
+    if (own) {
+      return this.i18n.translate(own);
+    }
+    const agent = p ? AGENT_PHASE.exec(p) : null;
+    if (agent) {
+      const [, source = '', step = 'fetching'] = agent;
+      const name = sourceNameText((k) => this.i18n.translate(k), source, this.agents());
+      return this.i18n.translate(AGENT_PHASE_LABEL[step as AgentPhaseStep], { source: name });
     }
     return fallback;
   });

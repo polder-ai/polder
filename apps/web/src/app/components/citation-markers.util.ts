@@ -36,7 +36,7 @@ export interface CitationMarker {
   start: number;
   /** Offset just past the closing `]`. */
   end: number;
-  /** Snippet id of a snippet-id marker: `[fs-2-19]` → `fs-2-19`. */
+  /** Snippet id of a snippet-id marker: `[filesystem-2-19]` → `filesystem-2-19`. */
   id?: string;
   /** Number of a legacy numeric marker: `[3]` → 3. */
   index?: number;
@@ -46,7 +46,7 @@ export interface CitationMarker {
  * A bracketed token that may be a citation marker. It is one when the token
  * has the shape of a snippet id (`isSnippetId` from shared-types, the same
  * rule as the fusion service: any agent prefix, a numeric tail, e.g.
- * `[fs-2-19]`, `[jira-PROJ-385-0]`), so bracketed prose like "[fs-verify]"
+ * `[filesystem-2-19]`, `[jira-3-0]`), so bracketed prose like "[fs-verify]"
  * stays literal text and a new agent needs no change here; or when it is a
  * legacy numeric `[N]` marker from older persisted answers.
  */
@@ -343,7 +343,7 @@ export function numberCitations(
  * all `data-*` attributes. Anchors with `class`, a fragment `href`, `role` and
  * `aria-*` survive the whitelist, so the marker reference is encoded IN the
  * href fragment, where MessageComponent's delegated click handler reads it:
- *   `#cite-id-<snippetId>` for id markers ([fs-2-19], [jira-PROJ-385-0])
+ *   `#cite-id-<snippetId>` for id markers ([filesystem-2-19], [jira-3-0])
  *   `#cite-idx-<N>`        for legacy numeric [N] markers
  */
 export function swapCitationMarkers(

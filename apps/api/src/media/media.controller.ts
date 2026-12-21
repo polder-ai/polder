@@ -11,9 +11,12 @@
  * Roles and permissions: an image is
  * served only when its source is granted to the user — checked here, before
  * MediaService, so a refused source never reaches its agent (403
- * AccessDeniedBody). A path segment that is no agent source at all is not a
- * policy question: MediaService answers it with its usual 400. With
- * access.enabled false every configured agent is granted.
+ * AccessDeniedBody). Admission comes first, whatever the path segment: a
+ * user without access gets the same 403 no_access_role for every source, so
+ * the answer never tells an enabled agent from a disabled or unknown one. For
+ * an admitted user a segment that is not an enabled agent (the registry, ADR
+ * 0025) is not a source question: MediaService answers it with its usual 400.
+ * With access.enabled false every configured agent is granted.
  *
  * Caching: `Cache-Control: private, no-cache`. The browser keeps the bytes
  * but revalidates every use, so a role that loses a source stops seeing its
@@ -46,8 +49,7 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { AGENT_SOURCES } from '@polder-ai/shared-types';
-import type { AgentSource, ApiErrorBody, ApiErrorCode } from '@polder-ai/shared-types';
+import type { ApiErrorBody, ApiErrorCode } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
@@ -80,11 +82,15 @@ export class MediaController {
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
-    // Only a known source name reaches the policy (and its denial log line);
-    // anything else is MediaService's 400 below.
-    if (isAgentSource(source)) {
-      const access = await this.policy.forRequest(req);
+    // Admission first for any segment, so an unadmitted user cannot tell an
+    // enabled agent from a disabled or unknown one. Only an enabled agent's id
+    // (the registry) reaches the source check; anything else is
+    // MediaService's 400 below.
+    const access = await this.policy.forRequest(req);
+    if (this.policy.agentIds().includes(source)) {
       this.policy.assertSource(access, source, req);
+    } else {
+      this.policy.assertAdmitted(access, req);
     }
 
     const width = parseVariantWidth(requestedWidth);
@@ -145,10 +151,6 @@ function setCacheHeaders(res: Response, etag: string): void {
   // turns into a 403 on the next page view.
   res.setHeader('Cache-Control', 'private, no-cache');
   res.setHeader('ETag', etag);
-}
-
-function isAgentSource(value: string): value is AgentSource {
-  return (AGENT_SOURCES as readonly string[]).includes(value);
 }
 
 function errorBody(statusCode: number, code: ApiErrorCode, message: string): ApiErrorBody {

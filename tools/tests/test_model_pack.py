@@ -682,3 +682,132 @@ def test_member_names_windows_or_people_would_misread_are_refused(
     assert mp.import_pack(pack, entries) == 1
     assert "unsafe path" in capsys.readouterr().err
     assert _nothing_written(root)
+
+
+# ---------------------------------------------------------------------------
+# Codes for the setup wizard (#261): the JSON events name why an import failed
+# ---------------------------------------------------------------------------
+
+
+def _json_import(pack: Path, entries, **options) -> tuple[int, list[dict]]:
+    """``(exit code, events)`` of an import that reports as JSON lines, as run-all runs it."""
+    stream = io.StringIO()
+    rc = mp.import_pack(pack, entries, progress=dm.Progress("json", stream), **options)
+    return rc, [json.loads(line) for line in stream.getvalue().splitlines()]
+
+
+def _error_line(events: list[dict]) -> dict:
+    [line] = [event for event in events if "error" in event]
+    assert set(line) == {"error", "code", "params"}
+    return line
+
+
+def test_a_file_that_misses_its_pin_is_a_failed_event_with_a_code(tmp_path, monkeypatch):
+    manifest, members = _contents(_make_pack(tmp_path, monkeypatch))
+    members["gguf/tiny/tiny.gguf"] = b"GGUF pack paylOad"  # same size, other bytes
+    tampered = _write_zip(tmp_path / "tampered.zip", manifest, members)
+    _root, entries = _destination(tmp_path, monkeypatch)
+
+    rc, events = _json_import(tampered, entries)
+
+    assert rc == 1
+    [failed] = [event for event in events if event["phase"] == "failed"]
+    assert "SHA256 MISMATCH" in failed["message"]
+    assert failed["code"] == "pack_checksum_mismatch"
+    assert failed["params"] == {"expected": sha(GGUF), "actual": sha(b"GGUF pack paylOad")}
+
+
+@pytest.mark.parametrize(
+    ("make", "code"),
+    [
+        (
+            lambda tmp, manifest, members: _write_zip(tmp / "a.zip", None, members),
+            "pack_not_a_pack",
+        ),
+        (
+            lambda tmp, manifest, members: _write_zip(
+                tmp / "b.zip", {**manifest, "format": "other"}, members
+            ),
+            "pack_not_a_pack",
+        ),
+        (
+            lambda tmp, manifest, members: _write_zip(
+                tmp / "c.zip", {**manifest, "version": 99}, members
+            ),
+            "pack_version_unsupported",
+        ),
+        (
+            lambda tmp, manifest, members: _write_zip(
+                tmp / "d.zip", manifest, members, ((next(iter(members)), b"second copy"),)
+            ),
+            "pack_damaged",
+        ),
+    ],
+    ids=["no-manifest", "other-format", "other-version", "duplicate-member"],
+)
+def test_a_refused_pack_says_why_as_a_code(tmp_path, monkeypatch, make, code):
+    manifest, members = _contents(_make_pack(tmp_path, monkeypatch))
+    pack = make(tmp_path, manifest, members)
+    root, entries = _destination(tmp_path, monkeypatch)
+
+    rc, events = _json_import(pack, entries)
+
+    assert rc == 1
+    line = _error_line(events)
+    assert line["code"] == code
+    assert line["error"]
+    if code == "pack_version_unsupported":
+        assert line["params"] == {"version": "99"}
+    if code == "pack_damaged":
+        assert "twice" in line["params"]["detail"]
+    assert _nothing_written(root)
+
+
+def test_a_pack_that_cannot_be_opened_names_the_file(tmp_path, monkeypatch):
+    _root, entries = _destination(tmp_path, monkeypatch)
+    junk = tmp_path / "junk.zip"
+    junk.write_bytes(b"not a zip file")
+
+    rc, events = _json_import(junk, entries)
+
+    assert rc == 1
+    line = _error_line(events)
+    assert line["code"] == "pack_cannot_open"
+    assert line["params"]["path"] == str(junk)
+    assert line["params"]["reason"]
+
+
+def test_a_license_the_pack_needs_accepted_is_a_refused_pack(tmp_path, monkeypatch):
+    pack = _make_pack(tmp_path, monkeypatch)
+    _root, entries = _destination(tmp_path, monkeypatch, restricted=True)
+
+    rc, events = _json_import(pack, entries)
+
+    assert rc == 1
+    line = _error_line(events)
+    assert line["code"] == "pack_refused"
+    assert "--accept-license" in line["params"]["detail"]
+
+
+def test_a_pack_that_does_not_fit_the_disk_says_so_as_a_code(tmp_path, monkeypatch):
+    pack = _make_pack(tmp_path, monkeypatch)
+    _root, entries = _destination(tmp_path, monkeypatch)
+    monkeypatch.setattr(mp, "space_problems", lambda plan: ["/x: the pack needs 9.00 GB"])
+
+    rc, events = _json_import(pack, entries)
+
+    assert rc == 1
+    line = _error_line(events)
+    assert line["code"] == "pack_no_space"
+    assert line["params"] == {"detail": "/x: the pack needs 9.00 GB"}
+
+
+def test_human_mode_prints_no_json_for_a_refused_pack(tmp_path, monkeypatch, capsys):
+    _root, entries = _destination(tmp_path, monkeypatch)
+    (tmp_path / "junk.zip").write_bytes(b"not a zip file")
+
+    assert mp.import_pack(tmp_path / "junk.zip", entries) == 1
+
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "cannot open" in err

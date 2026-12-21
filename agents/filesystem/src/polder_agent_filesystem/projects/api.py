@@ -183,7 +183,8 @@ class ProjectsService:
     ) -> None:
         """``report_state`` False leaves the log lines about the token to the main service.
 
-        ``kill_job_tree`` ends a killed ingest job's child processes too.
+        ``kill_job_tree`` ends a killed ingest job's child processes on Windows too; on Linux
+        and macOS every job queue does (``projects/jobs.py``).
         """
         self.settings = settings
         self.config = settings.projects
@@ -261,7 +262,19 @@ class ProjectsService:
             logger.info("Projects: %d project(s) with pending documents queued", len(pending))
 
     async def shutdown(self) -> None:
-        await self.queue.stop()
+        # Together: each ends parse processes, and both wait for them. One that fails does not
+        # cut the other's wait short.
+        outcomes = await asyncio.gather(
+            self.queue.stop(), self.calculation.stop(), return_exceptions=True
+        )
+        for name, outcome in zip(("job queue", "calculations"), outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                logger.error(
+                    "Projects: stopping the %s failed (%s)",
+                    name,
+                    type(outcome).__name__,
+                    exc_info=outcome,
+                )
 
     def pending_documents(self, project_id: str) -> int:
         """The queue's ``job_size``: documents a job will work on (1 when it cannot tell)."""

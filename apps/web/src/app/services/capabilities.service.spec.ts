@@ -20,7 +20,7 @@ import { TestBed } from '@angular/core/testing';
 import type { CapabilitiesResponse, EffectiveAccess } from '@polder-ai/shared-types';
 import { Observable, Subject, of, throwError } from 'rxjs';
 
-import { CURRENT_ACCESS, injectReportAccessDenied } from './access.util';
+import { AGENT_REGISTRY, CURRENT_ACCESS, injectReportAccessDenied } from './access.util';
 import { ApiService } from './api.service';
 import { ASSISTANT_NAME } from './assistant.util';
 import { CAPABILITIES_STALE_MS, CapabilitiesService } from './capabilities.service';
@@ -104,6 +104,21 @@ describe('CapabilitiesService', () => {
     await settle();
     expect(calls).toBe(2);
     expect(name()).toBe('Fien');
+  });
+
+  it('publishes the enabled agents of the registry (ADR 0025)', async () => {
+    const agents = [
+      { id: 'confluence', displayName: 'Confluence wiki' },
+      { id: 'wiki', displayName: 'Team wiki' },
+    ];
+    response = () => of<CapabilitiesResponse>({ assistantName: 'Fien', agents });
+    TestBed.inject(CapabilitiesService);
+    const registry = TestBed.inject(AGENT_REGISTRY);
+    expect(registry()).toBeNull();
+
+    TestBed.tick();
+    await settle();
+    expect(registry()).toEqual(agents);
   });
 
   it('leaves the assistant name unknown when the gateway sends none', async () => {

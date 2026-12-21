@@ -502,6 +502,7 @@ describe('SettingsPageComponent', () => {
     TestBed.resetTestingModule();
 
     const { fixture, el, signOuts, reloads } = await setup(undefined, undefined, true);
+    expect(el.querySelector('.sign-out .hint')?.textContent).toContain('start Polder AI again');
     const navigate = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
     q<HTMLButtonElement>(el, 'settings-sign-out').click();
     await settle(fixture);

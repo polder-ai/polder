@@ -1,0 +1,12 @@
+{
+  "title": "Rotawick price list 2026",
+  "currency": "EUR",
+  "valid_from": "2026-01-01",
+  "annual_discount_percent": 15,
+  "plans": [
+    {"sku": "KB-RW-STR", "name": "Starter", "price_per_user_per_month": 4.0, "max_users": 25},
+    {"sku": "KB-RW-TEAM", "name": "Team", "price_per_user_per_month": 7.0, "max_users": 250},
+    {"sku": "KB-RW-ENT", "name": "Enterprise", "price_per_user_per_month": 11.0, "max_users": null,
+     "includes": ["single sign-on", "audit log", "dedicated support manager"]}
+  ]
+}

@@ -522,6 +522,201 @@ describe('buildCalculationAnswer', () => {
         .text,
     ).toBe(`None of the 13 documents in this project gives a value for the item.\n\n${NOTES.en}`);
   });
+
+  it('lists the documents with a figure that was left out when no document gave a value', () => {
+    const targets: CalculationTarget[] = [
+      { id: doc(1), name: 'prices-a.md' },
+      { id: doc(2), name: 'prices-b.xlsx' },
+      { id: doc(3), name: 'delivery.txt' },
+      { id: doc(4), name: 'other.md' },
+    ];
+    const blank = { value: null, unit: null, currency: null, excerpt: null };
+    const rows: AgentCalculationRow[] = [
+      { documentId: doc(1), status: 'not_found', ...blank },
+      { documentId: doc(2), status: 'unit_unknown', ...blank },
+      { documentId: doc(3), status: 'ambiguous', ...blank },
+      { documentId: doc(4), status: 'not_found', ...blank },
+    ];
+    const over = {
+      refusal: 'no_values' as const,
+      request: { item: 'oats', measure: null, operations: ['average' as const] },
+      rows,
+      results: [],
+    };
+    const en = buildCalculationAnswer(result(over), targets, PID, 'en');
+    expect(en.text).toBe(
+      'None of the 4 documents in this project gives a value for oats. Not used: ' +
+        `prices-b.xlsx (${CALCULATION_TEXTS.en.reasons.unit_unknown}), ` +
+        `delivery.txt (${CALCULATION_TEXTS.en.reasons.ambiguous}).\n\n${NOTES.en}`,
+    );
+    expect(en.text).not.toContain('prices-a');
+    expect(en.text).not.toContain('other.md');
+    const nl = buildCalculationAnswer(result(over), targets, PID, 'nl');
+    expect(nl.text).toBe(
+      'Geen van de 4 documenten in dit project geeft een waarde voor oats. Niet gebruikt: ' +
+        `prices-b.xlsx (${CALCULATION_TEXTS.nl.reasons.unit_unknown}), ` +
+        `delivery.txt (${CALCULATION_TEXTS.nl.reasons.ambiguous}).\n\n${NOTES.nl}`,
+    );
+    // Only not_found rows: nothing to add.
+    const plain = buildCalculationAnswer(
+      result({ ...over, rows: rows.map((r) => ({ ...r, status: 'not_found' as const })) }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(plain.text).toBe(
+      `None of the 4 documents in this project gives a value for oats.\n\n${NOTES.en}`,
+    );
+  });
+
+  it('lists the left-out documents for change_needs_two_values, not for other refusals', () => {
+    const targets: CalculationTarget[] = [
+      { id: doc(1), name: 'p1.md' },
+      { id: doc(2), name: 'p2.md' },
+    ];
+    const rows: AgentCalculationRow[] = [
+      { documentId: doc(1), status: 'used', value: '1', unit: null, currency: null, excerpt: null },
+      {
+        documentId: doc(2),
+        status: 'scaled',
+        value: null,
+        unit: null,
+        currency: null,
+        excerpt: null,
+      },
+    ];
+    const over = {
+      rows,
+      results: [],
+      request: { item: 'oats', measure: null, operations: ['change' as const] },
+    };
+    const change = buildCalculationAnswer(
+      result({ ...over, refusal: 'change_needs_two_values' }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(change.text).toContain(`Not used: p2.md (${CALCULATION_TEXTS.en.reasons.scaled}).`);
+    const mixed = buildCalculationAnswer(
+      result({ ...over, refusal: 'mixed_unit' }),
+      targets,
+      PID,
+      'en',
+    );
+    expect(mixed.text).not.toContain('Not used');
+  });
+
+  it('asks to name the figure when the question named none (measure_missing), in en and nl', () => {
+    const { targets } = thirteen();
+    const noMeasure = result({
+      refusal: 'measure_missing',
+      request: { item: 'Example grain A', measure: null, operations: ['average'] },
+      rows: thirteen().rows.map((row) => ({ ...row, status: 'ambiguous', value: null })),
+    });
+    expect(buildCalculationAnswer(noMeasure, targets, PID, 'en').text).toBe(
+      'The documents give more than one figure for Example grain A, and the question does not ' +
+        'say which one to calculate. Name the figure, for example: "What is the average price ' +
+        `of Example grain A?"\n\n${NOTES.en}`,
+    );
+    expect(buildCalculationAnswer(noMeasure, targets, PID, 'nl').text).toBe(
+      'De documenten geven meer dan één getal voor Example grain A, en de vraag zegt niet welk ' +
+        'ik moet berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van ' +
+        `Example grain A?"\n\n${NOTES.nl}`,
+    );
+  });
+});
+
+describe('a unit per kg or a quantity in kg (#452)', () => {
+  const targets: CalculationTarget[] = [
+    { id: doc(1), name: 'appels-1.md' },
+    { id: doc(2), name: 'appels-2.md' },
+  ];
+
+  /** "Prijs per kg" (or "Gewicht (kg)") with Appels 2,40 and 2,60, no currency. */
+  function appels(unitKind?: 'per' | 'quantity', currency: string | null = null) {
+    const kind = unitKind === undefined ? {} : { unitKind };
+    const rows: AgentCalculationRow[] = ['2.40', '2.60'].map((value, i) => ({
+      documentId: doc(i + 1),
+      status: 'used',
+      value,
+      unit: 'kg',
+      ...kind,
+      currency,
+      excerpt: `| Appels | ${value.replace('.', ',')} |`,
+    }));
+    return result({
+      request: { item: 'appels', measure: 'prijs', operations: ['average', 'change'] },
+      rows,
+      results: [
+        { operation: 'average', value: '2.5', display: '2.50' },
+        {
+          operation: 'change',
+          value: '0.2',
+          display: '+0.20',
+          fromDocumentId: doc(1),
+          toDocumentId: doc(2),
+        },
+      ],
+      currency,
+      unit: 'kg',
+      ...kind,
+      documentsUsed: 2,
+      documentsTotal: 2,
+    });
+  }
+
+  it('shows a value per kg as "2.40 per kg" (nl "2,40 per kg"), never as a weight', () => {
+    const en = buildCalculationAnswer(appels('per'), targets, PID, 'en');
+    expect(en.text).toContain('- Average: **2.50 per kg**');
+    expect(en.text).toContain('- Change from appels-1.md to appels-2.md: **+0.20 per kg**');
+    expect(en.text).toContain('| appels-1.md | 2.40 per kg | [prj-0-0] |');
+    expect(en.text).not.toMatch(/\d kg/);
+    expect(en.summary.unitKind).toBe('per');
+
+    const nl = buildCalculationAnswer(
+      { ...appels('per'), results: [{ operation: 'average', value: '2.5', display: '2,50' }] },
+      targets,
+      PID,
+      'nl',
+    );
+    expect(nl.text).toContain('- Gemiddelde: **2,50 per kg**');
+    expect(nl.text).toContain('| appels-2.md | 2,60 per kg | [prj-1-0] |');
+  });
+
+  it('shows the value of a row without an excerpt per kg in its snippet too', () => {
+    const plain = appels('per');
+    plain.rows = plain.rows.map((row) => ({ ...row, excerpt: null }));
+    const answer = buildCalculationAnswer(plain, targets, PID, 'en');
+    expect(answer.snippets.map((s) => s.text)).toEqual(['2.40 per kg', '2.60 per kg']);
+  });
+
+  it('still shows a quantity, or a result without a kind (an older agent), as "2.40 kg"', () => {
+    for (const kind of ['quantity', undefined] as const) {
+      const answer = buildCalculationAnswer(appels(kind), targets, PID, 'en');
+      expect(answer.text).toContain('- Average: **2.50 kg**');
+      expect(answer.text).toContain('| appels-1.md | 2.40 kg | [prj-0-0] |');
+      expect(answer.text).not.toContain('per kg');
+      expect(answer.summary.unitKind).toBe(kind);
+    }
+  });
+
+  it('shows a row without a kind of its own with the kind of the result', () => {
+    const mixed = appels('per');
+    mixed.rows = mixed.rows.map((row, i) =>
+      i === 0 ? row : { ...row, unitKind: undefined, excerpt: null },
+    );
+    const answer = buildCalculationAnswer(mixed, targets, PID, 'en');
+    expect(answer.text).toContain('| appels-2.md | 2.60 per kg | [prj-1-0] |');
+    expect(answer.snippets[1]?.text).toBe('2.60 per kg');
+  });
+
+  it('keeps "€ 2.40 / kg" for a price with a currency, and "5%" for a percentage', () => {
+    const euro = buildCalculationAnswer(appels('per', 'EUR'), targets, PID, 'en');
+    expect(euro.text).toContain('- Average: **€ 2.50 / kg**');
+    expect(euro.text).toContain('| appels-1.md | € 2.40 / kg | [prj-0-0] |');
+    const percent = buildCalculationAnswer({ ...appels('per'), unit: '%' }, targets, PID, 'en');
+    expect(percent.text).toContain('- Average: **2.50%**');
+  });
 });
 
 describe('formatting helpers', () => {

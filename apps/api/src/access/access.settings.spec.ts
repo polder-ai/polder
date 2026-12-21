@@ -7,7 +7,16 @@ import type { PolderConfig } from '../config/configuration';
 
 import { accessSettingsFrom } from './access.settings';
 
-const agent = { endpoint: 'http://127.0.0.1:1', timeoutMs: 1, topK: 1 };
+const agent = (id: string, displayName = id) => ({
+  id,
+  displayName,
+  contract: '1.0',
+  capabilities: ['search'],
+  authTokenEnv: null,
+  endpoint: 'http://127.0.0.1:1',
+  timeoutMs: 1,
+  topK: 1,
+});
 
 function slice(over: Partial<PolderConfig> = {}) {
   return {
@@ -22,7 +31,11 @@ function slice(over: Partial<PolderConfig> = {}) {
         adminGroup: 'Polder_Admins',
       } as PolderConfig['identity']['keycloak'],
     },
-    agents: { confluence: agent, jira: agent, filesystem: agent },
+    agents: {
+      confluence: agent('confluence', 'Confluence wiki'),
+      jira: agent('jira', 'Jira issues'),
+      filesystem: agent('filesystem', 'File shares'),
+    },
     ...over,
   } as unknown as Parameters<typeof accessSettingsFrom>[0];
 }
@@ -35,14 +48,32 @@ describe('accessSettingsFrom', () => {
       requiredGroup: 'Polder_Users',
       adminGroup: 'Polder_Admins',
       agents: ['confluence', 'jira', 'filesystem'],
+      agentInfo: [
+        { id: 'confluence', displayName: 'Confluence wiki' },
+        { id: 'jira', displayName: 'Jira issues' },
+        { id: 'filesystem', displayName: 'File shares' },
+      ],
     });
   });
 
-  it('lists only configured agents, in AGENT_SOURCES order', () => {
+  it('lists only enabled agents, the built-in ones first, then the others by id', () => {
     const settings = accessSettingsFrom(
-      slice({ agents: { filesystem: agent, confluence: agent } as PolderConfig['agents'] }),
+      slice({
+        agents: {
+          wiki: agent('wiki', 'Team wiki'),
+          filesystem: agent('filesystem'),
+          archive: agent('archive', 'Archive'),
+          confluence: agent('confluence'),
+        } as PolderConfig['agents'],
+      }),
     );
-    expect(settings.agents).toEqual(['confluence', 'filesystem']);
+    expect(settings.agents).toEqual(['confluence', 'filesystem', 'archive', 'wiki']);
+    expect(settings.agentInfo.map((a) => a.displayName)).toEqual([
+      'confluence',
+      'filesystem',
+      'Archive',
+      'Team wiki',
+    ]);
   });
 
   it('Keycloak off: no groups; an unset adminGroup is null', () => {

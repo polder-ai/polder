@@ -1,0 +1,165 @@
+# Synthetic Jira corpus for the retrieval evaluation (tools/eval_retrieval.py).
+#
+# tools/eval_build_exports.py turns this file into a Jira system-backup ZIP (entities.xml), which
+# the Jira agent indexes offline: no Jira server is needed. Everything is invented; the company
+# and product are those of examples/corpus. Hosts use *.example.test.
+projects:
+  - key: ROTA
+    name: Rotawick product
+  - key: OPS
+    name: IT operations
+  - key: HR
+    name: People and HR
+
+issues:
+  - key: ROTA-101
+    type: Bug
+    status: Done
+    priority: High
+    summary: Shift export to CSV drops night shifts that cross midnight
+    created: "2026-04-14 10:12:00.0"
+    description: |
+      When a schedule is exported to CSV, shifts that start before midnight and end after it
+      (for example 22:00 to 06:00) are missing from the file. The export filters on the start
+      and end date of the day and drops every shift whose end date is the next day.
+    comments:
+      - author: dev-one
+        body: Fixed in release 5.1.2. The export now selects shifts by their start date only.
+
+  - key: ROTA-102
+    type: Bug
+    status: Done
+    priority: Medium
+    summary: Error RW-4417 appears although the shift is below the daily maximum
+    created: "2026-05-02 08:40:00.0"
+    description: |
+      Planners at locations in another time zone than the workspace see RW-4417 (maximum daily
+      hours exceeded) for a shift of eight hours while the contract allows ten. The check adds
+      the hours in the time zone of the workspace instead of the location.
+    comments:
+      - author: dev-two
+        body: >-
+          Workaround until the fix: set the time zone of the workspace to the time zone of the
+          location. Fixed in release 5.2.0.
+
+  - key: ROTA-103
+    type: Story
+    status: Open
+    priority: Low
+    summary: Add the public holidays of 2027 to the holiday calendar
+    created: "2026-09-21 13:05:00.0"
+    description: |
+      Customers plan the first months of 2027 in October. The holiday calendar needs the public
+      holidays of 2027 for the Netherlands and Belgium before 1 October 2026.
+
+  - key: ROTA-104
+    type: Bug
+    status: Done
+    priority: High
+    summary: Calendar sync stops with RW-5203 after a password change
+    created: "2026-02-11 09:30:00.0"
+    description: |
+      After users change their password, the calendar sync stops and the sync log shows RW-5203.
+      The stored sync token becomes invalid with the password change.
+    comments:
+      - author: support-one
+        body: Customers can reconnect the calendar under Profile, Calendar as a workaround.
+      - author: dev-one
+        body: >-
+          Decision: Rotawick now asks the user to reconnect the calendar right after a password
+          change instead of failing silently. Shipped in release 5.2.0.
+
+  - key: ROTA-105
+    type: Task
+    status: In Progress
+    priority: High
+    summary: Performance test plan for release 5.2
+    created: "2026-06-23 11:00:00.0"
+    description: |
+      Goal and load target. The load target is 250 concurrent schedulers with a p95 response
+      time below 800 ms for the weekly schedule view, measured on the staging environment with a
+      copy of the largest anonymized test workspace. The test runs for one hour at full load after
+      a ramp-up of fifteen minutes, so caches and connection pools reach a steady state before
+      the measurement starts. Every scenario uses synthetic employees and shifts; no customer data
+      is copied to staging.
+
+      Scenarios. The first scenario opens the weekly view, moves a shift, and saves. The second
+      scenario runs the shift export for a full month. The third scenario simulates the Monday
+      morning peak: many planners publish their schedule for the next week within ten minutes,
+      which triggers notifications for every employee. The fourth scenario lets the calendar sync
+      run for all employees of the test workspace at once. Each scenario has its own dashboard
+      with response times, error rates, database load and queue lengths, and the test lead
+      records the results in this issue after every run.
+
+      Environment and tooling. Staging runs the same instance sizes as production, with the
+      database on a separate host. The load generator runs on two machines in the same network
+      segment so it never becomes the bottleneck. Monitoring keeps one-second samples during the
+      test window. Before each run the database is restored from the snapshot taken after the
+      ramp-up of the first run, so results stay comparable between runs and between releases.
+
+      Rollout and rollback criterion. The release goes to ten percent of the workspaces first and
+      to everyone after two days without problems. The rollback criterion is an error rate above 2
+      percent for 10 minutes, or a p95 response time above two seconds for the weekly view for the
+      same period. The release manager decides on the rollback; the on-call engineer executes it.
+    comments:
+      - author: qa-one
+        body: First dry run done on staging; the export scenario needs a larger test workspace.
+
+  - key: OPS-201
+    type: Incident
+    status: Done
+    priority: Highest
+    summary: Database failover on 14 March 2026 caused 23 minutes of downtime
+    created: "2026-03-14 07:52:00.0"
+    description: |
+      At 07:29 the primary database host stopped responding. The automatic failover to the replica
+      took 23 minutes instead of the expected two, because the health check waited for three
+      failed checks of five minutes each. Rotawick was unavailable for all customers in that time.
+    comments:
+      - author: ops-one
+        body: The health check now fails over after three checks of thirty seconds.
+
+  - key: OPS-202
+    type: Incident
+    status: Done
+    priority: High
+    summary: Expired TLS certificate on api.example.test on 2 July 2026
+    created: "2026-07-02 06:15:00.0"
+    description: |
+      The certificate of api.example.test expired at midnight. Integrations of customers failed
+      until the new certificate was installed at 08:05, after one hour and fifty minutes of
+      investigation. The renewal reminder went to the mailbox of a former employee.
+    comments:
+      - author: ops-two
+        body: Renewal is automated now, and the reminder goes to the operations team mailbox.
+
+  - key: OPS-203
+    type: Task
+    status: Done
+    priority: Medium
+    summary: Rotate the VPN gateway keys every 90 days
+    created: "2026-01-20 15:20:00.0"
+    description: |
+      The keys of the VPN gateway vpn.example.test are rotated every 90 days. The rotation runs
+      on a Sunday evening; users import the new VPN profile from the software portal on Monday.
+
+  - key: HR-301
+    type: Task
+    status: Done
+    priority: Medium
+    summary: Order laptops for new support hires three weeks ahead
+    created: "2026-04-01 10:00:00.0"
+    description: |
+      New support engineers had no laptop on their first day twice this quarter. People orders
+      the laptop as soon as the contract is signed, at least three weeks before the first day.
+
+  - key: HR-302
+    type: Task
+    status: Done
+    priority: Medium
+    summary: Payroll cutoff moves to the 20th of each month from June 2026
+    created: "2026-05-12 14:30:00.0"
+    description: |
+      From June 2026, changes for the salary run (overtime, expense payments, new employees) must
+      reach payroll before the 20th of the month instead of the 25th. Later changes go into the
+      salary run of the next month.

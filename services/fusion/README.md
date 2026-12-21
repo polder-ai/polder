@@ -14,8 +14,11 @@ own and must stay behind the API gateway.
 ### `GET /healthz`
 
 ```json
-{"status": "ok", "service": "polder-fusion", "modelLoaded": true}
+{"status": "ok", "service": "polder-fusion", "modelLoaded": true, "seed": null, "temperature": 0.1}
 ```
+
+`seed` and `temperature` are the service's `fusion.seed` and `fusion.temperature`; the evaluation
+runner records them.
 
 `"status": "degraded"` with `"modelLoaded": false` means the inference server has not answered
 its health probe yet. Every request re-probes it, so the service recovers on its own.
@@ -51,7 +54,9 @@ Response (`FusionResponse`):
   "answer": "Request access through the service desk [wiki-1].",
   "citations": [{"snippetId": "wiki-1", "positions": [40]}],
   "invalidCitations": null,
-  "uncited": false
+  "uncited": false,
+  "droppedSnippetIds": null,
+  "finishReason": "stop"
 }
 ```
 
@@ -72,6 +77,19 @@ Response (`FusionResponse`):
   one) or of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
   The web app then shows a note that the answer could not be linked to a source. The
   relevance-gate answer is never uncited.
+- `droppedSnippetIds` lists the snippets left out of the prompt, or is `null` when the model read
+  every snippet. Fusion treats `snippets` as ranked, best first. When `contextBudgetTokens` cannot
+  give each snippet at least `minTokenBudgetPerSource` tokens, the snippets at the end of the list
+  are left out instead of cutting every excerpt shorter. The model never reads them, so a
+  citation of one is invalid. The API gateway counts the documents an answer used without them,
+  and leaves them out of the source list. One snippet is always kept. The `synthesize_request`
+  and `synthesize_stream_request` log lines carry `estimated_prompt_tokens` and
+  `snippets_dropped` (numbers only).
+- `finishReason` is why the model stopped, as the inference server reports it: `length` when the
+  answer reached `maxTokens` (or the end of the context) and is cut off, `stop` when it ended by
+  itself or at a stop string. `null` when the server reported no reason, and on the
+  relevance-gate answer. The API gateway adds a note under a cut-off answer (#447). The
+  `synthesize_done` and `synthesize_stream_done` log lines carry it as `finish_reason`.
 - `persona` is optional: the assistant name the prompt introduces (see
   [Assistant persona](#assistant-persona)). Without it, fusion uses the configured
   `assistant.name`. An invalid name is a `422`.
@@ -92,7 +110,9 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...], "uncited": false}` at the
-  end, with citations and `uncited` computed on the complete streamed answer. Tokens get the same parenthesized-id, labeled-id, and slug
+  end, with citations and `uncited` computed on the complete streamed answer, and
+  `droppedSnippetIds` when snippets were left out and `finishReason` when the server reported
+  one (see `/synthesize`). Tokens get the same parenthesized-id, labeled-id, and slug
   repairs as `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker
   is held back until it is complete: an open `[` with up to 200 characters on the same line, so
   other bracketed text also waits for its `]`. Hallucinated citation-shaped markers are not removed from the
@@ -162,7 +182,8 @@ request's `language`, else the configured one:
 ### Assistant persona
 
 The system prompt is the identity sentence, the grounding rules (`fusion.prompt.system`, used as
-they are), and one last paragraph:
+they are), the rule about a previous answer (`fusion.prompt.previous_answer_rule`, only when the
+request carries one), and one last paragraph:
 
 - `fusion.prompt.identity`: "You are Berta, an assistant that answers from the user's
   documents."
@@ -192,8 +213,10 @@ service desk."), an answer without the name, or a longer answer that only mentio
 
 Settings come from the `fusion` section of the platform config file (`polder.yaml`, see
 `polder_sdk.platform_config`), with `POLDER_FUSION_<SETTING>` environment variables taking
-precedence. [`polder.example.yaml`](../../polder.example.yaml) in the repository root lists every setting
-with its default:
+precedence. The active system profile (`POLDER_PROFILE`) can set `contextBudgetTokens` and
+`maxTokens` for its context size; that value wins over the file, and the environment variable wins
+over both. [`polder.example.yaml`](../../polder.example.yaml) in the repository root lists every
+setting with its default:
 
 | Key | Environment variable | Default | Meaning |
 |---|---|---|---|
@@ -204,11 +227,12 @@ with its default:
 | `inferenceModel` | `POLDER_FUSION_INFERENCE_MODEL` | empty | `model` sent with each request; empty omits it |
 | `inferenceTimeoutS` | `POLDER_FUSION_INFERENCE_TIMEOUT_S` | `120` | Longest silence from the inference server (s) |
 | `inferenceMode` | `POLDER_FUSION_INFERENCE_MODE` | `chat` | `chat` or `completion` (see below) |
-| `maxTokens` | `POLDER_FUSION_MAX_TOKENS` | `1024` | Maximum tokens per answer |
+| `maxTokens` | `POLDER_FUSION_MAX_TOKENS` | `1024` (`1536` from the profiles with a 16384-token context) | Maximum tokens per answer; an answer that reaches it ends with a cut-off note. A system profile can set it (`profile.fusion.max_tokens`, see [profiles/README.md](../../profiles/README.md)); with `contextBudgetTokens` it must leave an eighth of `ctx_size` free |
 | `temperature` | `POLDER_FUSION_TEMPERATURE` | `0.1` | Sampling temperature, 0.0 to 2.0; low keeps grounded answers stable and cited |
 | `seed` | `POLDER_FUSION_SEED` | none | Sampling seed for reproducible runs; not sent when unset |
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
-| `contextBudgetTokens` | `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` | `5000` | Approximate token budget of all snippets together, after the question and the previous answer; many snippets share it equally (also in global search: 5 snippets get at most 1000 tokens each). A snippet is also cut at 3 characters per token, because numbers and Dutch text take more tokens per word than the word estimate |
+| `minTokenBudgetPerSource` | `POLDER_FUSION_MIN_TOKEN_BUDGET_PER_SOURCE` | `200` | Shortest excerpt per snippet, in estimated tokens (at most `tokenBudgetPerSource`). When the budget cannot give every snippet this much, the lowest-ranked snippets are left out and listed in `droppedSnippetIds`. `1` turns this off |
+| `contextBudgetTokens` | `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` | `6000` (`12800` from the profiles with a 16384-token context) | Estimated token budget of the whole prompt: the system prompt, the snippet envelopes, the previous answer and the question count first, and the snippets share the rest equally (at least half of it). 6000 fits `ctx_size` 8192 with `maxTokens` 1024. A system profile can set it (`profile.fusion.context_budget_tokens`, see [profiles/README.md](../../profiles/README.md)) |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
 | `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off); `-5.0` in `polder.example.yaml` | Relevance gate: abstain below this best rerank score (see below) |
 
@@ -259,6 +283,25 @@ probability model and must be replaced, not kept. To choose a value:
 
 When the gate fires, the service logs `synthesize_relevance_gate` with the best score and the
 threshold.
+
+A question about a project's documents as a whole, such as "Geef een lijst van alle documenten
+met één zin per document", scores low against every chunk, because no chunk is about "all
+documents" (#455: best score -6.91, in the range of unanswerable questions). Lowering the
+threshold for projects would let unanswerable questions through as well, so the request carries
+`inventory: true` instead. The API gateway sets it only for a project question that asks for the
+documents themselves: "list/overview/summary of the documents", "which documents are there" or
+"do I have", or "all documents" without a preposition before it ("list all documents", not "the
+deadline in all documents"); in Dutch "lijst/overzicht van de documenten", "welke documenten
+zitten/staan/heb ik", or "alle documenten". "Each", "every" or "per document" ("elk", "ieder",
+"per document") count only together with an overview verb such as "list", "summarize", or
+"describe" ("geef", "vat ... samen", "beschrijf", "noem") or a unit such as "in one sentence"
+("in één zin"), so "does each file mention GDPR?" keeps the gate, and so does a count question
+such as "how many documents". It is never set for All sources, the files of a chat, or an
+incognito chat. With `inventory: true` the gate does not fire: where it would have, the service
+logs `synthesize_relevance_gate_skipped` with the best score and the threshold, and asks the
+model, which still answers only from the snippets and cites them. Every `synthesize_request` and
+`synthesize_stream_request` log line carries `inventory`. A value that is not a JSON boolean is
+a 422.
 
 ### Inference mode
 

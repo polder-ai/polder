@@ -1,8 +1,9 @@
 /**
- * Gateway module — wires the three agent clients and the fan-out service.
+ * Gateway module — wires the agent search clients and the fan-out service.
  *
- * Each client gets its config slice via a dedicated DI token, populated
- * from the `agents` section of the config file.
+ * AGENT_CLIENTS holds one V1AgentClient per enabled agent (ADR 0025), built from the `agents`
+ * section of the configuration, which lists the enabled agents only, in registry order. The
+ * access policy never grants a source that is not enabled, so the fan-out does not ask.
  */
 
 import { Module } from '@nestjs/common';
@@ -10,40 +11,19 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 
 import type { PolderConfig } from '../config/configuration';
 
-import { ConfluenceClient } from './confluence.client';
-import { JiraClient } from './jira.client';
-import { FilesystemClient } from './filesystem.client';
 import { GatewayService } from './gateway.service';
-import {
-  GATEWAY_CONFLUENCE_CONFIG,
-  GATEWAY_JIRA_CONFIG,
-  GATEWAY_FILESYSTEM_CONFIG,
-} from './gateway.tokens';
+import { AGENT_CLIENTS } from './gateway.tokens';
+import { createAgentClients } from './v1-agent.client';
 
 @Module({
   imports: [ConfigModule],
   providers: [
     {
-      provide: GATEWAY_CONFLUENCE_CONFIG,
+      provide: AGENT_CLIENTS,
       inject: [ConfigService],
       useFactory: (cfg: ConfigService) =>
-        cfg.getOrThrow<PolderConfig['agents']['confluence']>('agents.confluence'),
+        createAgentClients(cfg.get<PolderConfig['agents']>('agents') ?? {}),
     },
-    {
-      provide: GATEWAY_JIRA_CONFIG,
-      inject: [ConfigService],
-      useFactory: (cfg: ConfigService) =>
-        cfg.getOrThrow<PolderConfig['agents']['jira']>('agents.jira'),
-    },
-    {
-      provide: GATEWAY_FILESYSTEM_CONFIG,
-      inject: [ConfigService],
-      useFactory: (cfg: ConfigService) =>
-        cfg.getOrThrow<PolderConfig['agents']['filesystem']>('agents.filesystem'),
-    },
-    ConfluenceClient,
-    JiraClient,
-    FilesystemClient,
     GatewayService,
   ],
   exports: [GatewayService],

@@ -1,0 +1,81 @@
+# Diagrams in answers
+
+Polder can answer a question about a diagram when the diagram is text: a
+[Mermaid](https://mermaid.js.org/) block in a Markdown file, such as an `erDiagram` of database
+tables or a `flowchart` of a process. When an answer contains a Mermaid block, the chat draws it.
+Both work offline: the drawing library ships with Polder, and a diagram that would make the
+browser load an image, a link, or a style from a URL is left as code (see
+[Diagrams in the chat](#diagrams-in-the-chat)).
+
+## Ask about a diagram in your documents
+
+Write the diagram in a Markdown (`.md`) file as a fenced block:
+
+````markdown
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    ORDER ||--|{ ORDER_LINE : contains
+```
+````
+
+When the filesystem agent indexes the file, the whole block, from the opening to the closing
+fence, goes into one chunk (#362). A question such as "show the tables of the order database and
+how they relate" then finds all of the diagram, not one piece of it, and the answer cites the file.
+This works for files in the indexed folders, in a [project](projects.md), and in a
+[chat](chat-files.md).
+
+A block longer than `embeddings.chunk_diagram_max_chars` (6000 characters by default) is split
+like any other text, because one chunk that long would be cut anyway: by the answer's budget per
+source (`fusion.token_budget_per_source`, 2000 tokens by default) and by the embedding model's
+input window. `0` turns the feature off. After you change the setting, rebuild the index (see
+[Known issues](known-issues.md#indexing)).
+
+Search matches a diagram on its first lines, roughly the first 1500 characters (the embedding
+model's input window, `embeddings.max_seq_length`). Entity and node names near the top help a
+question find it.
+
+## Diagrams in the chat
+
+A `mermaid` block in an answer is drawn as a diagram once the block is complete; while the answer
+is still being written, it shows as code. **Show code** under the diagram opens the Mermaid text.
+A block that Mermaid cannot read stays a code block, as does a block over 20,000 characters.
+
+A diagram takes the web app's colors: the light or dark theme, and the brand colors set in
+**Administration → Settings**. Nodes get a soft tint of the primary color, notes one of the
+secondary color, and the diagram sits on the chat's own background. Switching the theme or saving
+new brand colors redraws the diagrams on screen. Colors a diagram sets itself with `classDef`,
+`style`, or `linkStyle` still win; a theme in its own `%%{init}%%` or front matter (`theme`,
+`themeVariables`) is ignored. Text on a node, note, or edge label keeps a contrast of at least
+4.5:1 (WCAG 2.2 AA); where a derived color pair would miss that, the diagram uses plain greys.
+
+The text of a diagram comes from your documents and from the model, so the chat treats it as
+untrusted:
+
+- Mermaid runs in its strict mode: no links, click handlers, or HTML in labels. A diagram cannot
+  switch that off with its own settings (`%%{init}%%` or front matter).
+- Some Mermaid syntax makes the browser load a URL while the diagram is laid out, before it can
+  be cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, and
+  CSS in `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls. The chat checks
+  the text first and leaves such a block as code: shape data with an `img` key or a URL, a URL in
+  a `click`, `href`, or `link` line, and `url(`, `image-set`, `image(`, or a backslash in a style
+  line, a directive, or front matter. Mermaid never sees it.
+- The drawing is cleaned before it is shown: no scripts, event handlers, links, embedded HTML,
+  images, or references to anything outside the diagram. A style or attribute whose CSS could
+  load something (a `url()` to anything but the diagram itself, `image-set()` and the other image
+  functions, `@import`, or a CSS escape) is removed whole. Its styles cannot reach the rest of the
+  page.
+- The web app's Content-Security-Policy blocks images and fonts from other sites as a last layer.
+
+Mermaid's optional ELK layout (`flowchart-elk`, or `layout: elk`) is not included, so such a
+diagram stays a code block.
+
+## Not supported
+
+- **Diagrams in a PDF or an image.** Polder reads the text layer of a PDF. A diagram drawn as an
+  image has no text, and a vector drawing gives at most loose labels without the lines between
+  them. Reading those needs OCR or a vision model and is out of scope for now. When the PDF was
+  made from a Markdown file, add that Markdown file next to it: there the diagram is text.
+- **Mermaid in the Confluence and Jira agents.** Only the filesystem agent keeps a Mermaid block
+  in one chunk (in any file whose text holds one; in practice Markdown and plain-text files). The
+  chat draws a Mermaid block whatever source it comes from.

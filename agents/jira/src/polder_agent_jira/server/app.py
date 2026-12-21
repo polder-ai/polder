@@ -7,6 +7,12 @@ Endpoints:
     GET  /healthz          liveness and shard inventory
     GET  /                 minimal HTML page
 
+The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
+unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask, and
+GET /v1/media/{media_id}. Each runs the same handler logic as its unversioned twin;
+polder_agent_jira.server.v1 maps the hits to the v1 shapes. GET /healthz also reports ``agent``,
+``version``, and ``contract``.
+
 The synthesizer is loaded lazily on the first /ask. /search hits FAISS only and skips the
 LLM entirely. Both run their blocking work (embedding, FAISS, SQLite) in a worker thread, so
 one slow request never stalls the event loop for the others.
@@ -34,6 +40,17 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from polder_agent_jira.config import Settings, message_catalog, resolve_media_root
+from polder_agent_jira.server.v1 import (
+    AGENT_ID,
+    ASK_TOP_K_MAX,
+    CONTRACT,
+    SEARCH_TOP_K_MAX,
+    AskRequestV1,
+    SearchRequestV1,
+    agent_version,
+    resolve_top_k,
+    to_v1_hits,
+)
 from polder_sdk.locale import Catalog
 from polder_sdk.mediastore import (
     VARIANT_MIME,
@@ -45,8 +62,11 @@ from polder_sdk.mediastore import (
 logger = logging.getLogger("jira.server")
 
 # Media ids are sha256 hex digests; anything else is rejected before it can
-# reach the filesystem.
-_MEDIA_ID_RE = re.compile(r"^[a-f0-9]{64}$")
+# reach the filesystem (fullmatch: ``$`` would let a trailing newline through).
+_MEDIA_ID_RE = re.compile(r"[a-f0-9]{64}")
+# One body for a malformed and an unknown id, so the answer tells nothing about the store.
+_MEDIA_NOT_FOUND = {"detail": "media not found"}
+_INFERENCE_UNAVAILABLE = {"detail": "inference backend unavailable"}
 _MEDIA_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 # Catalog keys (under server.ui.) the page script needs at runtime. They are
@@ -58,6 +78,10 @@ _SCRIPT_TEXT_KEYS = (
     "results_heading",
     "score_label",
 )
+
+
+class _SynthesisFailed(Exception):
+    """Synthesis raised; the cause is chained, and never reaches a response body."""
 
 
 class AskRequest(BaseModel):
@@ -238,6 +262,8 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
     async def index() -> HTMLResponse:
         return HTMLResponse(render_page(settings, messages))
 
+    agent_package_version = agent_version()
+
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         from polder_agent_jira.rag.search import discover_shards
@@ -245,11 +271,16 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         shards = discover_shards(settings.embeddings)
         return {
             "status": "ok",
+            # Contract v1: the gateway compares agent and contract with the manifest.
+            "agent": AGENT_ID,
+            "version": agent_package_version,
+            "contract": CONTRACT,
             "shards": shards,
             "deeplink_base": settings.deeplink.base_url,
         }
 
     @app.get("/media/{media_id}")
+    @app.get("/v1/media/{media_id}")
     async def get_media(media_id: str, w: str | None = None) -> Response:
         """Serve harvested image bytes.
 
@@ -262,13 +293,13 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         original rather than failing, so a stray query parameter can never break an <img>.
         The ETag carries the width: the thumbnail is different bytes under the same id.
         """
-        if not _MEDIA_ID_RE.match(media_id):
-            return JSONResponse({"detail": "invalid media id"}, status_code=404)
+        if not _MEDIA_ID_RE.fullmatch(media_id):
+            return JSONResponse(_MEDIA_NOT_FOUND, status_code=404)
 
         store = MediaStore(resolve_media_root(settings.media, project_root))
         path = store.find(media_id)
         if path is None:
-            return JSONResponse({"detail": "media not found"}, status_code=404)
+            return JSONResponse(_MEDIA_NOT_FOUND, status_code=404)
 
         mime = mime_for_extension(path.suffix) or "application/octet-stream"
         etag = media_id
@@ -284,18 +315,17 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         response.headers["x-content-type-options"] = "nosniff"
         return response
 
-    def _search_payload(req: SearchRequest) -> dict[str, Any]:
-        """Blocking part of /search: query embedding, FAISS, and the SQLite ref counts."""
+    def _search_hits(query: str, k: int, project_keys: list[str] | None) -> list[dict[str, Any]]:
+        """Blocking part of /search and /v1/search: query embedding, FAISS, SQLite ref counts."""
         from polder_agent_jira.rag import search as search_mod
         from polder_agent_jira.rag.media_filter import filter_boilerplate_images
         from polder_agent_jira.rag.synthesize import enrich_images_with_source_url
 
-        k = req.top_k or settings.research.top_k
         hits = search_mod.search(
-            query=req.query,
+            query=query,
             settings=settings,
             k=k,
-            project_keys=req.project_keys,
+            project_keys=project_keys,
         )
         # `images` is part of the agent API contract; shards built before image
         # harvesting simply carry an empty list.
@@ -313,37 +343,88 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
                 hit.get("images") or [],
                 settings.deeplink.attachment_base_url,
             )
-        return {
-            "hits": hits,
-            "deeplink_base": settings.deeplink.base_url.rstrip("/"),
-        }
+        return hits
 
     @app.post("/search")
     async def post_search(req: SearchRequest) -> JSONResponse:
         # Embedding the query and scanning FAISS shards block for as long as
         # they take; run them off the event loop.
-        return JSONResponse(await asyncio.to_thread(_search_payload, req))
+        k = req.top_k or settings.research.top_k
+        hits = await asyncio.to_thread(_search_hits, req.query, k, req.project_keys)
+        return JSONResponse(
+            {
+                "hits": hits,
+                "deeplink_base": settings.deeplink.base_url.rstrip("/"),
+            }
+        )
 
-    @app.post("/ask")
-    async def post_ask(req: AskRequest) -> JSONResponse:
+    @app.post("/v1/search")
+    async def post_search_v1(req: SearchRequestV1) -> dict[str, Any]:
+        # ``shards`` has the meaning ``project_keys`` has: null routes by keyword, [] searches
+        # every project, a list restricts to those projects.
+        k = resolve_top_k(req.top_k, settings.research.top_k, SEARCH_TOP_K_MAX)
+        hits = await asyncio.to_thread(_search_hits, req.query, k, req.shards)
+        return {"hits": to_v1_hits(hits, settings.deeplink.base_url)}
+
+    async def _ask(
+        question: str, k: int, project_keys: list[str] | None
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Search and synthesize; returns the answer payload and the hits it numbers [n]."""
         from polder_agent_jira.rag import search as search_mod
         from polder_agent_jira.rag.synthesize import synthesize
 
-        k = req.top_k or settings.research.top_k
         hits = await asyncio.to_thread(
             search_mod.search,
-            req.question,
+            question,
             settings,
             k,
-            req.project_keys,
+            project_keys,
         )
-        result = await asyncio.to_thread(
-            synthesize,
-            req.question,
-            hits,
-            settings,
-            project_root,
-        )
+        # synthesize() drops boilerplate images from ``hits`` in place, so the hits returned
+        # here match the sources it built.
+        try:
+            result = await asyncio.to_thread(
+                synthesize,
+                question,
+                hits,
+                settings,
+                project_root,
+            )
+        except Exception as exc:
+            raise _SynthesisFailed from exc
+        return result, hits
+
+    @app.post("/ask")
+    async def post_ask(req: AskRequest) -> JSONResponse:
+        k = req.top_k or settings.research.top_k
+        result, _hits = await _ask(req.question, k, req.project_keys)
         return JSONResponse(result)
+
+    @app.post("/v1/ask", response_model=None)
+    async def post_ask_v1(req: AskRequestV1) -> dict[str, Any] | JSONResponse:
+        from polder_agent_jira.rag.synthesize import enrich_images_with_source_url
+
+        k = resolve_top_k(req.top_k, settings.research.top_k, ASK_TOP_K_MAX)
+        try:
+            result, hits = await _ask(req.question, k, req.shards)
+        except _SynthesisFailed as exc:
+            # The type only: the backend's message can quote the prompt.
+            cause = exc.__cause__
+            logger.error("ask: synthesis failed (%s)", type(cause).__name__)
+            return JSONResponse(_INFERENCE_UNAVAILABLE, status_code=503)
+        if result.get("sources") and not str(result.get("answer") or "").strip():
+            # The inference backend logs its failure and returns "" instead of raising.
+            logger.error("ask: the backend returned no answer for %d sources", len(hits))
+            return JSONResponse(_INFERENCE_UNAVAILABLE, status_code=503)
+        # No sources when synthesis is off or found nothing: the answer cites none of the hits.
+        hits = hits if result.get("sources") else []
+        for hit in hits:
+            hit["images"] = enrich_images_with_source_url(
+                hit.get("images") or [], settings.deeplink.attachment_base_url
+            )
+        return {
+            "answer": str(result.get("answer") or ""),
+            "sources": to_v1_hits(hits, settings.deeplink.base_url),
+        }
 
     return app

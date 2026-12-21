@@ -37,7 +37,10 @@ export interface RoleRulesContext {
   stored: AccessExportRole | null;
   /** Every other role of the resulting policy, for label and group uniqueness. */
   others: readonly Pick<AccessExportRole, 'kind' | 'groupName' | 'label'>[];
-  /** Configured agents: the only grantable sources. */
+  /**
+   * The enabled agents: the only sources a write can add. A source the stored role already
+   * holds may stay even when its agent is not enabled (any more).
+   */
   agents: readonly AgentSource[];
   roleGroupPrefixes: readonly string[];
   requiredGroup: string | null;
@@ -166,9 +169,16 @@ export function checkRoleWrite(input: AccessRoleInput, ctx: RoleRulesContext): A
   if (input.sources === 'all') {
     throw invalid('sources', 'Only the Administrator role gets all sources.');
   }
+  // An enabled agent can always be granted. A grant of an agent that is not enabled (any more)
+  // may stay when the stored role already holds it, so an unrelated edit neither fails nor
+  // silently drops it while the agent is switched off; it cannot be added. The resolver ignores
+  // it until the agent is enabled again.
+  const kept = new Set<string>(
+    ctx.stored && Array.isArray(ctx.stored.sources) ? ctx.stored.sources : [],
+  );
   const sources: AgentSource[] = [];
   input.sources.forEach((s, i) => {
-    if (typeof s !== 'string' || !ctx.agents.includes(s as AgentSource)) {
+    if (typeof s !== 'string' || !(ctx.agents.includes(s) || kept.has(s))) {
       throw invalid(`sources[${i}]`, `Unknown source: ${String(s)}.`);
     }
     if (sources.includes(s)) {
@@ -176,7 +186,7 @@ export function checkRoleWrite(input: AccessRoleInput, ctx: RoleRulesContext): A
     }
     sources.push(s);
   });
-  if (features.localChat && sources.length === 0) {
+  if (features.localChat && !sources.some((s) => ctx.agents.includes(s))) {
     throw invalid('sources', 'Choose at least one source for local chat.');
   }
 

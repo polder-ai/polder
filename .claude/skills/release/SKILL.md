@@ -59,8 +59,23 @@ file with `uv lock` and check that the diff only changes Polder package versions
 
 ## 4. Verify and commit
 
-Run `/verify` with every check, including `uv run mkdocs build --strict`. Stage the version
-bump files and `git add CHANGELOG.md changelog.d` explicitly. Commit as `chore(release): X.Y.Z`
+Run `/verify` with every check, including `uv run mkdocs build --strict`.
+
+Then the pre-release citation check (step 5 of "Cut a release" in `CONTRIBUTING.md`). It needs
+Polder running from this branch with the sample corpus indexed. When it is not running, ask the
+maintainer to start it (`uv run polder start`) or to run the check and paste the result; do not
+skip it. With Polder running:
+
+```bash
+uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+  --runs 5 --delay 2 --markdown "${TMPDIR:-/tmp}/citations.md"
+```
+
+It must exit 0. Put its Overall table and multi-source coherence line in the pull request
+description, next to those of the previous release. Write the reports outside the repository;
+never commit them.
+
+Stage the version bump files and `git add CHANGELOG.md changelog.d` explicitly. Commit as `chore(release): X.Y.Z`
 with `git commit -s`; the pull request title is the same.
 
 ## 5. Hand over
@@ -73,7 +88,10 @@ Give the maintainer the remaining steps, in order, without running them:
    with `chore(release): X.Y.Z` (a squash merge appends ` (#N)`). Then tag that commit and push the tag:
    `git tag -a vX.Y.Z -m "Polder X.Y.Z" && git push origin vX.Y.Z`. The tag uses the SemVer form
    (`v0.2.0-alpha.1`).
-3. After the maintainer has published the draft release, post the announcement in GitHub
+3. The tag builds a draft GitHub release. Write its notes by hand in US English (en-US) with a
+   Dutch (nl-NL) version in a collapsed block, as `CONTRIBUTING.md` describes, and show them to
+   the maintainer before anything is published.
+4. After the maintainer has published the draft release, post the announcement in GitHub
    Discussions as described in `CONTRIBUTING.md`, section "Cut a release": category
    **Announcements**, title `Polder X.Y.Z is out`, written from the published notes and
    hygiene-checked. Pin it and unpin the previous one. Post only after an explicit yes.

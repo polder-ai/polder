@@ -38,7 +38,10 @@ folder.
 Services run as ``python -I -m polder_sdk.bundle run <console-script> [args...]``: the runner
 looks the name up in the installed packages' ``console_scripts`` entry points and calls it, as
 the script trampoline would. Trampolines are not used in a bundle, because they record the
-absolute path of the interpreter they were installed with.
+absolute path of the interpreter they were installed with. With ``run --target
+<module:function> <console-script>`` the runner calls the script only when exactly one
+installed package provides it and its entry point is that target: run-all passes the target an
+agent's manifest names (``entrypoints.server``), so the name cannot run other code.
 
 Standard library only.
 """
@@ -263,41 +266,71 @@ def console_script(name: str) -> EntryPoint | None:
     return None
 
 
-def runner_args(command: str, args: Sequence[str] = ()) -> list[str]:
+#: The runner option that names the entry point a console script must have.
+TARGET_OPTION = "--target"
+
+
+def runner_args(command: str, args: Sequence[str] = (), *, target: str | None = None) -> list[str]:
     """The arguments after the interpreter that run console script ``command``.
 
     ``-I`` (isolated mode) ignores ``PYTHON*`` variables such as ``PYTHONPATH`` and
     ``PYTHONHOME``, the user's site-packages, and the working directory, so neither another
-    Python installation nor a stray ``.py`` file can shadow the bundle's packages.
+    Python installation nor a stray ``.py`` file can shadow the bundle's packages. With
+    ``target`` (``module:function``) the runner refuses a script whose entry point differs.
     """
-    return ["-I", "-m", RUNNER_MODULE, "run", command, *args]
+    expected = [TARGET_OPTION, target] if target is not None else []
+    return ["-I", "-m", RUNNER_MODULE, "run", *expected, command, *args]
 
 
-def run_console_script(name: str, args: Sequence[str]) -> object:
+def run_console_script(name: str, args: Sequence[str], *, target: str | None = None) -> object:
     """Call console script ``name`` with ``args`` as its command line; returns what it returns.
 
+    With ``target``, exactly one installed package must provide ``name``, and its entry point
+    must be ``target``.
+
     Raises:
-        LookupError: no installed package provides ``name``.
+        LookupError: no installed package provides ``name``, or (with ``target``) several do or
+            its entry point is another one.
     """
-    found = console_script(name)
+    if target is None:
+        found = console_script(name)
+    else:
+        provided = list(entry_points(group=CONSOLE_SCRIPTS, name=name))
+        if len(provided) > 1:
+            raise LookupError(f"{len(provided)} installed packages provide the command {name!r}")
+        found = provided[0] if provided else None
+        if found is not None and found.value.strip() != target:
+            raise LookupError(f"the command {name!r} does not run {target}")
     if found is None:
         raise LookupError(f"no installed package provides the command {name!r}")
-    target: Callable[[], object] = found.load()
+    function: Callable[[], object] = found.load()
     sys.argv = [name, *args]
-    return target()
+    return function()
 
 
-_USAGE = "usage: python -m polder_sdk.bundle run <console-script> [args...]"
+_USAGE = (
+    "usage: python -m polder_sdk.bundle run [--target <module:function>] <console-script> [args...]"
+)
 
 
 def main(argv: Sequence[str] | None = None) -> object:
-    """``python -m polder_sdk.bundle run <console-script> [args...]``; the result for SystemExit."""
+    """``python -m polder_sdk.bundle run [--target T] <console-script> [args...]``.
+
+    Returns the result for SystemExit.
+    """
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) < 2 or args[0] != "run":
         print(_USAGE, file=sys.stderr)
         return 2
+    rest = args[1:]
+    target: str | None = None
+    if rest[0] == TARGET_OPTION:
+        if len(rest) < 3 or not rest[1].strip():
+            print(_USAGE, file=sys.stderr)
+            return 2
+        target, rest = rest[1].strip(), rest[2:]
     try:
-        return run_console_script(args[1], args[2:])
+        return run_console_script(rest[0], rest[1:], target=target)
     except LookupError as exc:
         print(f"polder_sdk.bundle: {exc}", file=sys.stderr)
         return 2

@@ -90,10 +90,12 @@ def _request(
         body = b""
     if body:
         sent.setdefault("Content-Type", "application/json")
-    connection.request(method, path, body=body, headers=sent)
-    response = connection.getresponse()
-    answer = json.loads(response.read() or b"{}")
-    connection.close()
+    try:
+        connection.request(method, path, body=body, headers=sent)
+        response = connection.getresponse()
+        answer = json.loads(response.read() or b"{}")
+    finally:
+        connection.close()
     return response.status, answer
 
 
@@ -197,13 +199,36 @@ def test_the_setup_routes_refuse_a_browser_even_with_the_token(channel, method, 
     assert channel.controller.calls == []
 
 
-def test_a_job_body_over_the_cap_is_refused_unread(channel):
-    big = _json({"kind": "import-pack", "args": {"path": "x" * MAX_BODY_BYTES}})
+@pytest.mark.parametrize("send_body", [False, True], ids=["headers-only", "with-body"])
+def test_a_job_body_over_the_cap_is_refused_unread(channel, send_body):
+    # The refusal comes before the body is read. A client that sent only the headers must get
+    # the 413. A client that has already sent the body may then see the 413 or, once the server
+    # closes with data unread, a connection reset: Windows (ConnectionAbortedError /
+    # ConnectionResetError) and Linux both do that, and which one arrives first is a race.
+    # Either way the controller must not be reached and the channel must keep serving.
+    size = MAX_BODY_BYTES + 1
+    connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=10)
+    status = None
+    try:
+        connection.putrequest("POST", "/jobs")
+        connection.putheader("Authorization", f"Bearer {TOKEN}")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(size))
+        connection.endheaders()
+        if send_body:
+            connection.send(b"x" * size)
+        status = connection.getresponse().status
+    except (ConnectionError, http.client.RemoteDisconnected):
+        pass  # reset by the refusing server before the response could be read
+    finally:
+        connection.close()
 
-    status, _ = _request(channel, "POST", "/jobs", big)
-
-    assert status == 413
+    if send_body:
+        assert status in (None, 413)
+    else:
+        assert status == 413
     assert channel.controller.calls == []
+    assert _request(channel, "GET", "/status")[0] == 200, "the channel keeps serving"
 
 
 def test_a_controller_without_setup_routes_answers_not_found():

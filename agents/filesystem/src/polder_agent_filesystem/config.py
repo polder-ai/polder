@@ -447,6 +447,12 @@ class EmbeddingsConfig:
     # Merge consecutive short paragraphs up to this many characters (0 = off). See
     # polder_sdk.chunking.pack_chunks; changing it re-embeds the affected documents.
     chunk_pack_chars: int = 0
+    # A Mermaid diagram in a Markdown source (a ```mermaid block) up to this many characters
+    # stays in one chunk, whatever chunk_max_chars says, so a question about the diagram
+    # retrieves all of it (#362). A longer block is chunked like other text; 0 = never keep
+    # whole. 6000 characters fits fusion's token_budget_per_source (2000 tokens) with a margin.
+    # See rag.diagram_chunks; changing it re-embeds the affected documents.
+    chunk_diagram_max_chars: int = 6000
     index_dir: str = "data"
     index_prefix: str = "fsdocs"
     embed_in_pipeline: bool = False
@@ -509,7 +515,8 @@ class ServerConfig:
     # the network.
     host: str = "127.0.0.1"
     port: int = 7777
-    # Protects the operator endpoints (POST /api/run, /api/rebuild-index).
+    # Protects the operator endpoints (POST /api/run, /api/rebuild-index, and their contract v1
+    # forms POST /v1/admin/run, /v1/admin/rebuild-index).
     # Empty disables those endpoints (they answer 403).
     api_key: str = ""
 

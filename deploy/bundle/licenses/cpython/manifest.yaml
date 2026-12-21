@@ -22,10 +22,12 @@
 # COPYING only points to a file that its archive lacks, so its text adds the license header of
 # uuid.h from the same archive. SQLite is in the public domain; its text is the dedication.
 #
-# Needs a legal look, not resolved here: CPython's own LICENSE.txt (runtime/python/LICENSE.txt
-# in a Windows bundle) carries "Additional Conditions for this Windows binary build" for the
-# Microsoft Distributable Code (the MSVC runtime) linked into every .exe, .dll and .pyd, which
-# asks distributors to pass Microsoft's distribution restrictions on to end users.
+# CPython's own LICENSE.txt (runtime/python/LICENSE.txt in a Windows bundle) carries "Additional
+# Conditions for this Windows binary build" for the Microsoft Distributable Code (the MSVC
+# runtime) linked into every .exe, .dll and .pyd, which asks distributors to pass Microsoft's
+# distribution restrictions on to end users. The bundle ships that LICENSE.txt unchanged, so the
+# conditions reach every user. The maintainers decided on 2026-12-21 that no further legal review
+# is needed before publishing (#426). Keep LICENSE.txt in the Windows bundle.
 
 pbs_release: "20261026"
 cpython: "3.13.18"

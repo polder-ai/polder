@@ -21,7 +21,8 @@
  *   adding a file and asking need the `localChat` and `documents` features; leaving never does,
  *   so a user whose access changed can still end a session.
  * - The upload route checks the session's owner in IncognitoSessionGuard, before the
- *   FileInterceptor buffers anything.
+ *   FileInterceptor buffers anything, and reserves the body in the gateway's memory budget of
+ *   uploads in flight (UploadMemoryInterceptor, #386: 503 `upload_busy` when it does not fit).
  * - The question route accepts `question` and `topK` only (400 `invalid_request` for any other
  *   field), searches the agents the caller may read plus the session's files, and stores
  *   nothing. This controller injects neither ThreadsService nor ProjectsService.
@@ -80,6 +81,7 @@ import {
   UPLOAD_SIZE_CAP,
   projectUploadLimits,
 } from '../projects/projects.guards';
+import { UploadMemoryInterceptor } from '../projects/upload-budget';
 
 import { servesWebApp } from '../web-app/web-app';
 
@@ -201,8 +203,10 @@ export class IncognitoController {
   @HttpCode(202)
   @UseGuards(IncognitoSessionGuard)
   @UseFilters(ProjectUploadTooLargeFilter)
+  // In this order: the size cap, then the memory budget (#386), before multer reads the body.
   @UseInterceptors(
     IncognitoUploadLimitInterceptor,
+    UploadMemoryInterceptor,
     FileInterceptor(PROJECT_UPLOAD_FIELD, {
       limits: projectUploadLimits,
       defParamCharset: 'utf8',

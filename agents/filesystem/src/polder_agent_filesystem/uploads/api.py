@@ -17,9 +17,14 @@ false``, every route answers ``503 {"detail": "projects_unavailable"}`` (ADR 002
 A body shorter than ``parsers.min_file_size_bytes`` is refused before it is read
 (``422 too_small``): the scanner skips such a file, so it would never be indexed.
 
+A documents folder that cannot take the file answers ``409 target_unavailable``, before the body
+is read and again at the write; a root on a network share (refused by design on Windows, see
+:mod:`.store`) answers ``409 remote_root`` instead, so the gateway can say that the refusal is
+permanent.
+
 A write that fails on the disk (no space, no permission, a path too long) answers
-``write_failed``: 507 when the disk or the quota is full (ENOSPC, EDQUOT), else 409. Only the
-errno name is logged, never the path.
+``write_failed``: 507 when the disk or the quota is full (ENOSPC, EDQUOT), else 409. This holds
+for the staging file too. Only the errno name is logged, never the path.
 
 The id is a lowercase UUIDv4 the gateway generated; anything else is a 404 before the disk is
 touched. The name travels in a header, not in the query, so the server's access log never shows
@@ -114,6 +119,15 @@ _FAILED_ROW_CODES = {
 }
 
 
+#: ``TargetUnavailable`` reasons answered as their own 409 detail: refused by design, not for now.
+_PERMANENT_REFUSALS = frozenset({"remote_root"})
+
+
+def _target_refusal(reason: str) -> str:
+    """The 409 detail of a folder refusal: a permanent reason as is, else ``target_unavailable``."""
+    return reason if reason in _PERMANENT_REFUSALS else "target_unavailable"
+
+
 class RunRequester(Protocol):
     """What the upload route needs of the scheduler."""
 
@@ -125,6 +139,24 @@ class _Refused(Exception):
         super().__init__(detail)
         self.status = status
         self.detail = detail
+
+
+def _write_failed(upload_id: str, exc: OSError, where: str) -> _Refused:
+    """The ``write_failed`` refusal of a disk error: 507 when the disk or quota is full, else 409.
+
+    No traceback and no exception text: both would name the path. The errno name says enough.
+    """
+    code = errno.errorcode.get(exc.errno or 0, "unknown")
+    logger.warning("Upload %s: the write to the %s failed (%s)", upload_id, where, code)
+    return _Refused(507 if exc.errno in _DISK_FULL_ERRNOS else 409, "write_failed")
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Remove a staging file; a failure is not worth a second error (the next start clears it)."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.debug("A staging file could not be removed")
 
 
 class UploadsService:
@@ -156,6 +188,19 @@ class UploadsService:
             return None
         return writable_folder(self.settings)
 
+    def folder_refusal(self) -> str | None:
+        """The 409 detail that refuses an upload before its body is read; None while it could go.
+
+        Creates nothing, like :meth:`uploads_folder`.
+        """
+        if not self.available:
+            return "target_unavailable"
+        try:
+            resolve_target(self.settings, create=False)
+        except TargetUnavailable as exc:
+            return _target_refusal(exc.reason)
+        return None
+
     def queue_run(self, upload_id: str) -> None:
         if self.scheduler is None:
             logger.warning("Upload %s: no scheduler, so no pipeline run was queued", upload_id)
@@ -170,12 +215,17 @@ class UploadsService:
     ) -> tuple[Path, str, int]:
         """Stream the body to the staging file and check it; returns (path, sha256, size)."""
         staging = self.records.staging
-        await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=True)
         part = staging / f"{upload_id}.part"
+        try:
+            await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=True)
+        except OSError as exc:  # also a file or a dangling link at the staging path
+            raise _write_failed(upload_id, exc, "staging folder") from None
         try:
             handle = await asyncio.to_thread(open, part, "xb")
         except FileExistsError:
             raise _Refused(409, "exists") from None
+        except OSError as exc:
+            raise _write_failed(upload_id, exc, "staging folder") from None
         digest = hashlib.sha256()
         size = 0
         try:
@@ -195,6 +245,9 @@ class UploadsService:
         except ClientDisconnect:
             await asyncio.to_thread(part.unlink, missing_ok=True)
             raise _Refused(400, "incomplete") from None
+        except OSError as exc:
+            await asyncio.to_thread(_unlink_quietly, part)
+            raise _write_failed(upload_id, exc, "staging folder") from None
         except BaseException:
             await asyncio.to_thread(part.unlink, missing_ok=True)
             raise
@@ -213,7 +266,7 @@ class UploadsService:
             target = resolve_target(self.settings, create=True)
         except TargetUnavailable as exc:
             logger.warning("Upload %s refused: documents folder unavailable (%s)", upload_id, exc)
-            raise _Refused(409, "target_unavailable") from None
+            raise _Refused(409, _target_refusal(exc.reason)) from None
         stem = stored_stem(name, extension)
         try:
             path = write_exclusive(part, target, stem, extension)
@@ -221,13 +274,9 @@ class UploadsService:
             raise _Refused(409, "name_taken") from None
         except TargetUnavailable as exc:
             logger.warning("Upload %s refused: documents folder unavailable (%s)", upload_id, exc)
-            raise _Refused(409, "target_unavailable") from None
+            raise _Refused(409, _target_refusal(exc.reason)) from None
         except OSError as exc:
-            # No traceback: it would name the path. The errno name says enough.
-            code = errno.errorcode.get(exc.errno or 0, "unknown")
-            logger.warning("Upload %s: the write into the folder failed (%s)", upload_id, code)
-            status = 507 if exc.errno in _DISK_FULL_ERRNOS else 409
-            raise _Refused(status, "write_failed") from None
+            raise _write_failed(upload_id, exc, "folder") from None
         relpath = str(path.relative_to(target.root_path))
         try:
             last = self.db.get_last_run()
@@ -356,9 +405,10 @@ def build_router(service: UploadsService) -> APIRouter:
         name = unquote(request.headers.get(NAME_HEADER, ""), encoding="utf-8", errors="replace")
         if await asyncio.to_thread(service.records.exists, upload_id):
             raise HTTPException(status_code=409, detail="exists")
-        if await asyncio.to_thread(service.uploads_folder) is None:
+        refusal = await asyncio.to_thread(service.folder_refusal)
+        if refusal is not None:
             # Before the body is read: nothing reaches the disk for a folder that cannot take it.
-            raise HTTPException(status_code=409, detail="target_unavailable")
+            raise HTTPException(status_code=409, detail=refusal)
         part: Path | None = None
         try:
             part, sha256, size = await service.stage(upload_id, ext, request, cap)

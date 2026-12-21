@@ -2,11 +2,10 @@
  * Renders a single chat message.
  *
  * - User messages: plain text bubble, right-aligned.
- * - Error messages: inline non-blocking notice with a retry button.
  * - Assistant messages: Markdown via `<markdown>` (MarkdownComponent), with inline citation
  *   markers swapped for clickable buttons that emit `citationClick`. Two
  *   marker shapes are supported: snippet-id markers as emitted by the fusion
- *   LLM (`[fs-2-19]`, `[jira-PROJ-385-0]`, `[conf-1]`) — numbered
+ *   LLM (`[filesystem-2-19]`, `[jira-3-0]`, `[confluence-1-0]`) — numbered
  *   FE-side by order of first appearance — and legacy numeric `[N]` markers
  *   from older persisted answers. A collapsible "Sources (N)" footer
  *   (SourcesListComponent) lists the underlying documents once snippets
@@ -16,8 +15,8 @@
  * app's own text for the code (`errors.answer.*`) instead of the English
  * fallback the gateway streamed. The `identity` text names the assistant
  * (`{{ assistant }}`, from ASSISTANT_NAME); until that name is known it
- * shows the gateway's text, which already carries it. Error messages show
- * their `errorKey`, with the product name as `{{ product }}`.
+ * shows the gateway's text, which already carries it. A failed answer is not a
+ * message: the chat's inline error block shows it (ChatService.errorState).
  *
  * Once the assistant's name is known, assistant messages carry it as a small
  * label above the answer. User messages have no label.
@@ -73,7 +72,6 @@ import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
 import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
-import { BrandingService } from '../services/branding.service';
 import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
 import {
   type CitationMarker,
@@ -127,22 +125,6 @@ const MAX_STRIP_IMAGES = 6;
       @case ('user') {
         <article class="msg msg-user" data-testid="msg-user">
           <div class="bubble user-bubble">{{ message().content }}</div>
-        </article>
-      }
-      @case ('error') {
-        <article class="msg msg-error" data-testid="msg-error" role="alert">
-          <div class="bubble error-bubble">
-            <span class="error-text">
-              @if (message().errorKey; as key) {
-                {{ key | transloco: { product: branding.name() } }}
-              } @else {
-                {{ message().content }}
-              }
-            </span>
-            <button type="button" class="retry-btn" (click)="retry.emit()">
-              {{ 'common.actions.retry' | transloco }}
-            </button>
-          </div>
         </article>
       }
       @default {
@@ -241,8 +223,7 @@ const MAX_STRIP_IMAGES = 6;
       .msg-user {
         justify-content: flex-end;
       }
-      .msg-assistant,
-      .msg-error {
+      .msg-assistant {
         justify-content: flex-start;
       }
       .bubble {
@@ -342,26 +323,6 @@ const MAX_STRIP_IMAGES = 6;
         line-height: 1.25;
         color: var(--pl-fg-muted);
       }
-      .error-bubble {
-        background: var(--pl-bg-muted);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        display: flex;
-        align-items: center;
-        gap: 12px;
-      }
-      .retry-btn {
-        background: transparent;
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 4px 10px;
-        border-radius: 6px;
-        cursor: pointer;
-        font-size: 0.82rem;
-      }
-      .retry-btn:hover {
-        background: var(--pl-hover);
-      }
 
       /*
        * Inline citation marker rendered inside the markdown output.
@@ -406,13 +367,11 @@ export class MessageComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly access = inject(CURRENT_ACCESS);
   protected readonly assistantName = inject(ASSISTANT_NAME);
-  protected readonly branding = inject(BrandingService);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
   readonly message = input.required<ChatMessage>();
   readonly citationClick = output<CitationRef>();
-  readonly retry = output<void>();
   readonly imageClick = output<SnippetImageRef>();
 
   /**

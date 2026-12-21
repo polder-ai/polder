@@ -8,7 +8,7 @@ A bump triggers a full rebuild of every domain shard (run
 Every bump MUST add a dated entry to EMBEDDING_VERSION_HISTORY.
 """
 
-EMBEDDING_VERSION: int = 2
+EMBEDDING_VERSION: int = 3
 
 EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     1: "2026-07-08 — initial BAAI/bge-m3 (1024-dim, IndexFlatIP per domain shard, "
@@ -18,6 +18,10 @@ EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     "every long paragraph rather than making it a second chunk. Only documents "
     "that actually hold an oversized paragraph change text, so the rebuild "
     "reuses every other vector.",
+    3: "2026-12-14 — a closed ```mermaid block of at most "
+    "embeddings.chunk_diagram_max_chars stays in one chunk (rag.diagram_chunks, #362). "
+    "Only documents that hold a Mermaid block change text, so the rebuild reuses "
+    "every other vector.",
 }
 
 

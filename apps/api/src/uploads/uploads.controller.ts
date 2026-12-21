@@ -12,8 +12,10 @@
  * `@RequireAdmin()`: the single-user admin or an OIDC admin; 403 `upload_target_forbidden`
  * otherwise). All of them run before the FileInterceptor, so a refused upload is never
  * buffered. ProjectUploadLimitInterceptor then gives multer the size cap that applies now (the
- * runtime setting `projects.maxFileSizeMb`, #307), and ProjectUploadTooLargeFilter gives
- * multer's 413 the `project_file_too_large` code, as for project uploads.
+ * runtime setting `projects.maxFileSizeMb`, #307), UploadMemoryInterceptor reserves the body in
+ * the memory budget of uploads in flight (#386, 503 `upload_busy`), and
+ * ProjectUploadTooLargeFilter gives multer's 413 the `project_file_too_large` code, as for
+ * project uploads.
  */
 
 import {
@@ -49,6 +51,7 @@ import {
   ProjectUploadTooLargeFilter,
   projectUploadLimits,
 } from '../projects/projects.guards';
+import { UploadMemoryInterceptor } from '../projects/upload-budget';
 
 import { UploadsAdminGuard } from './uploads.guards';
 import { UploadsService } from './uploads.service';
@@ -62,9 +65,11 @@ export class UploadsController {
   @Post()
   @HttpCode(202)
   @UseFilters(ProjectUploadTooLargeFilter)
-  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read.
+  // In this order: the limit interceptor sets the cap that the FileInterceptor's limits read;
+  // the memory budget (#386) reserves the body before multer reads it.
   @UseInterceptors(
     ProjectUploadLimitInterceptor,
+    UploadMemoryInterceptor,
     FileInterceptor(PROJECT_UPLOAD_FIELD, {
       limits: projectUploadLimits,
       // Browsers send the file name as raw UTF-8; busboy's default would read it as latin1.

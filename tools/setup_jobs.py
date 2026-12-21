@@ -20,7 +20,9 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``download-models.py verify --profile P`` (a pack need not hold every
                         file the profile needs), then the configs, then the record.
 
-  Both model jobs take only a profile whose ``role`` is ``serving``.
+  Both model jobs take only a profile whose ``role`` is ``serving``. In a running Polder run-all
+  takes them only for the recorded profile while its models are missing (an update gave it
+  another model, #422), and then restarts its services once the job succeeded (``reload_after``).
   ``filesystem-root``   point the filesystem agent at a folder (this script's ``filesystem-root``);
                         then, in a running Polder, run-all restarts the agent (the runner's
                         restart hook), so the next index run reads the new folder (#224)
@@ -79,6 +81,7 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import secrets
@@ -116,7 +119,8 @@ KINDS = (
     "start-menu-shortcut",
     "benchmark",
 )
-#: The kinds that change the installation (models, the recorded profile): setup mode only.
+#: The kinds that change the installation (models, the recorded profile): setup mode only, and
+#: in a running Polder only for the recorded profile while its models are missing (#422).
 INSTALLING_KINDS = ("download-models", "import-pack")
 #: Changes nothing that is installed, but needs the memory a running Polder holds.
 SETUP_ONLY_KINDS = ("benchmark",)
@@ -150,6 +154,10 @@ CLOSE_WAIT_S = 15.0
 #: the hook does: the job's own steps did their work, the running services do not use it yet.
 RESTART_STEP = "restart"
 RESTART_FAILED = "The folder is saved, but the documents agent did not restart: restart Polder."
+#: Why a model job in a running Polder fails when run-all cannot restart its services (#422).
+RELOAD_FAILED = (
+    "The models are installed, but Polder could not restart its services: restart Polder."
+)
 LIBREOFFICE_RESTART_FAILED = (
     "The LibreOffice setting is saved, but the documents agent did not restart: restart Polder."
 )
@@ -159,13 +167,72 @@ LIBREOFFICE_RESTART_FAILED = (
 FIND_LIBREOFFICE_MAX = 4
 FIND_LIBREOFFICE_TIMEOUT_S = FIND_LIBREOFFICE_MAX * libreoffice.VERSION_TIMEOUT_S + 20.0
 SET_LIBREOFFICE_TIMEOUT_S = libreoffice.VERSION_TIMEOUT_S + 20.0
-#: Seconds the ``start-menu-shortcut`` step may run: PowerShell writes the shortcut, then reads
-#: it back (``polder_launcher.shortcut.POWERSHELL_TIMEOUT_S`` each), plus the interpreter start.
-SHORTCUT_TIMEOUT_S = 80.0
+#: Seconds the ``start-menu-shortcut`` step may run: the interpreter start, then the shortcut is
+#: written in process through COM and read back (``polder_launcher.shortcut``), with no other
+#: program started; seconds on a slow disk, so this leaves ample headroom.
+SHORTCUT_TIMEOUT_S = 30.0
+
+
+#: Shape of an error or warning code, and of the names of its values: a page looks the code up
+#: as ``setup.job.errors.<code>`` and shows the English text when it does not know it.
+_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_PARAM_NAME = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+#: At most this many values go with a code.
+MAX_PARAMS = 8
 
 
 class JobError(ValueError):
-    """A request run-all refuses (400), or a step that cannot do its work; safe to show."""
+    """A request run-all refuses (400), or a step that cannot do its work; safe to show.
+
+    ``code`` names the reason for a page in another language (``setup.job.errors.<code>`` in
+    the wizard), ``params`` the values it names (paths the administrator typed, numbers); the
+    message stays the English text, the fallback. Without a code, ``code`` is None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
+
+
+def clean_params(params: object) -> dict[str, Any]:
+    """The values of a code that may travel: named as :data:`_PARAM_NAME`, at most
+    :data:`MAX_PARAMS`, each a string (capped), a finite number, a bool, or None."""
+    out: dict[str, Any] = {}
+    if not isinstance(params, Mapping):
+        return out
+    for name, value in params.items():
+        if len(out) >= MAX_PARAMS:
+            break
+        if not isinstance(name, str) or not _PARAM_NAME.fullmatch(name):
+            continue
+        if isinstance(value, str):
+            out[name] = value[:ERROR_CAP]
+        elif value is None or isinstance(value, bool | int):
+            out[name] = value
+        elif isinstance(value, float) and math.isfinite(value):
+            out[name] = round(value, 3)
+    return out
+
+
+def coded(code: object, params: object) -> dict[str, Any]:
+    """``{"code", "params"}`` for an error or warning event, or ``{}`` without a usable code."""
+    if not isinstance(code, str) or not _CODE.fullmatch(code):
+        return {}
+    return {"code": code, "params": clean_params(params)}
+
+
+@dataclass(frozen=True)
+class JobWarning:
+    """A warning a job's result carries: the English ``text``, and its ``code`` and values."""
+
+    code: str
+    text: str
+    params: Mapping[str, Any] = field(default_factory=dict)
+
+    def detail(self) -> dict[str, Any]:
+        """``{"code", "params", "text"}``, an entry of a result's ``warning_details``."""
+        return {"code": self.code, "params": clean_params(self.params), "text": self.text}
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +270,8 @@ class Step:
     #: ``timeout_error``. None: no limit (a download takes as long as it takes).
     timeout_s: float | None = None
     timeout_error: str = ""
+    #: The code of ``timeout_error`` (``setup.job.errors.<code>``).
+    timeout_code: str = "timed_out"
 
 
 @dataclass(frozen=True)
@@ -210,20 +279,33 @@ class JobPlan:
     kind: str
     steps: tuple[Step, ...]
     warnings: tuple[str, ...] = ()
+    #: ``warnings`` with their codes, in the same order (:meth:`JobWarning.detail`).
+    warning_details: tuple[dict[str, Any], ...] = ()
     #: The result of a job whose steps report none.
     result: dict[str, Any] | None = None
     #: A config the job writes (relative to the installation, `/` separated): once every step
     #: succeeded, the runner's restart hook restarts the running services whose
     #: `requires_config` names it (run-all; #224). None: nothing to restart.
     restart_services_for: str | None = None
-    #: What the job fails with when that restart fails.
+    #: What the job fails with when that restart fails, and its code.
     restart_failed: str = RESTART_FAILED
+    restart_failed_code: str = "restart_failed"
+    #: Once every step succeeded, the runner's reload hook asks run-all to restart every service
+    #: but the gateway with the recorded profile, as the end of setup does (#422: a model job
+    #: in a running Polder). run-all sets it, never the request.
+    reload_after: bool = False
 
 
 _DRIVE_ROOT = re.compile(r"^[A-Za-z]:\\")
 _SHARE_WARNING = (
     "is on a network share: indexing is slower, and stops while the share cannot be reached"
 )
+#: Where a path leads that a job refuses (:func:`_location_refusal`), as a code.
+LOCATION_CODES = ("device", "webdav", "share")
+#: The places :func:`_protected_places` names, as a code (``other`` for any other).
+PLACE_CODES = {"the Polder installation": "installation", "Polder's data directory": "data_dir"}
+#: What a path names, as a code of the ``what`` value of a refused path (``other`` for any other).
+WHAT_CODES = {"model pack": "pack", "folder": "folder", "LibreOffice program": "libreoffice"}
 
 
 @dataclass(frozen=True)
@@ -260,18 +342,33 @@ def is_unc(path: str) -> bool:
     return path_kind(path).kind == "unc"
 
 
-def _location_problem(text: str, what: str, *, share_ok: bool) -> str | None:
-    """Why the place ``text`` names is refused for the ``what``; None when it may be used."""
+def _location_refusal(text: str, what: str, *, share_ok: bool) -> tuple[str, str] | None:
+    """``(code, reason)`` when the place ``text`` names is refused for the ``what``, else None.
+
+    The code is one of :data:`LOCATION_CODES`.
+    """
     found = path_kind(text)
     if found.kind == "device":
-        return f"a device path is not accepted for the {what}; give its ordinary path"
+        return "device", f"a device path is not accepted for the {what}; give its ordinary path"
     if found.kind == "unc":
         if not found.server or "@" in found.server:
             # \\host@SSL@443\x and \\host@80\x go through WebDAV, over HTTP(S).
-            return f"a {what} behind a web address (WebDAV, `@` in the server name) is refused"
+            return (
+                "webdav",
+                f"a {what} behind a web address (WebDAV, `@` in the server name) is refused",
+            )
         if not share_ok:
-            return f"a {what} on a network share is not imported: copy it to this computer first"
+            return (
+                "share",
+                f"a {what} on a network share is not imported: copy it to this computer first",
+            )
     return None
+
+
+def _location_problem(text: str, what: str, *, share_ok: bool) -> str | None:
+    """Why the place ``text`` names is refused for the ``what``; None when it may be used."""
+    refusal = _location_refusal(text, what, share_ok=share_ok)
+    return None if refusal is None else refusal[1]
 
 
 def _resolved(path: Path) -> str:
@@ -297,13 +394,17 @@ def _profile(value: object, ctx: JobContext) -> str:
     if not isinstance(value, str) or not value:
         raise JobError("`profile` must be a profile id")
     if value not in set(ctx.profiles()):
-        raise JobError(f"no profile {value!r} in profiles/")
+        raise JobError(f"no profile {value!r} in profiles/", "profile_unknown", profile=value)
     try:
         role = ctx.role(value)
     except ProfileError as exc:
         raise JobError(str(exc)) from exc
     if role != "serving":
-        raise JobError("this profile only indexes; set it up with tools/setup.py")
+        raise JobError(
+            "this profile only indexes; set it up with tools/setup.py",
+            "profile_not_serving",
+            profile=value,
+        )
     return value
 
 
@@ -324,19 +425,25 @@ def _absolute(value: object, what: str, *, share_ok: bool) -> Path:
         raise JobError(f"`path` must be the full path of the {what}")
     if len(value) > MAX_PATH_CHARS or any(ord(c) < 32 for c in value):
         raise JobError(f"`path` is not a usable path for the {what}")
-    problem = _location_problem(value, what, share_ok=share_ok)
-    if problem:
-        raise JobError(problem)
+    refusal = _location_refusal(value, what, share_ok=share_ok)
+    if refusal:
+        code, problem = refusal
+        raise JobError(problem, f"path_{code}", what=WHAT_CODES.get(what, "other"))
     path = Path(value)
     if not path.is_absolute():  # on Windows: a drive and a root, or a share
-        raise JobError(f"`path` must be an absolute path to the {what}, not {value!r}")
+        raise JobError(
+            f"`path` must be an absolute path to the {what}, not {value!r}",
+            "path_not_absolute",
+            what=WHAT_CODES.get(what, "other"),
+            path=value,
+        )
     return path
 
 
 def _pack(value: object) -> Path:
     path = _absolute(value, "model pack", share_ok=False)
     if path.suffix.lower() != ".zip":
-        raise JobError("a model pack is a .zip file")
+        raise JobError("a model pack is a .zip file", "pack_name_not_zip", path=str(value))
     return path
 
 
@@ -346,15 +453,28 @@ def _libreoffice_program(value: object) -> Path:
     (:func:`polder_sdk.libreoffice.validate`); nothing is run from here."""
     path = _absolute(value, "LibreOffice program", share_ok=False)
     if path.name.lower() not in libreoffice.BINARY_NAMES:
-        raise JobError("the LibreOffice program is named " + ", ".join(libreoffice.BINARY_NAMES))
+        raise JobError(
+            "the LibreOffice program is named " + ", ".join(libreoffice.BINARY_NAMES),
+            "libreoffice_wrong_name",
+            names=", ".join(libreoffice.BINARY_NAMES),
+            name=path.name,
+        )
     return path
 
 
-def _folder(value: object) -> tuple[Path, tuple[str, ...]]:
+def _folder(value: object) -> tuple[Path, tuple[JobWarning, ...]]:
     if isinstance(value, str) and "${" in value:
-        raise JobError("a folder whose path holds `${` cannot be set (it reads as a variable)")
+        raise JobError(
+            "a folder whose path holds `${` cannot be set (it reads as a variable)",
+            "folder_has_variable",
+            path=value,
+        )
     path = _absolute(value, "folder", share_ok=True)
-    warnings = (f"{value} {_SHARE_WARNING}",) if is_unc(str(value)) else ()
+    warnings = (
+        (JobWarning("folder_on_share", f"{value} {_SHARE_WARNING}", {"path": str(value)}),)
+        if is_unc(str(value))
+        else ()
+    )
     return path, warnings
 
 
@@ -364,14 +484,22 @@ def check_pack(raw: str) -> None:
     try:
         real = _resolved(path)
     except (OSError, RuntimeError) as exc:
-        raise JobError(f"cannot read {raw}: {exc}") from exc
-    problem = _location_problem(real, "model pack", share_ok=False)
-    if problem:
-        raise JobError(f"{raw} leads to {real}: {problem}")
+        raise JobError(f"cannot read {raw}: {exc}", "pack_unreadable", path=raw) from exc
+    refusal = _location_refusal(real, "model pack", share_ok=False)
+    if refusal:
+        code, problem = refusal
+        raise JobError(
+            f"{raw} leads to {real}: {problem}", f"pack_leads_to_{code}", path=raw, target=real
+        )
     if not path.is_file():
-        raise JobError(f"{raw} does not exist or is not a file")
+        raise JobError(f"{raw} does not exist or is not a file", "pack_missing", path=raw)
     if Path(real).suffix.lower() != ".zip":
-        raise JobError(f"{raw} leads to {real}, which is not a .zip file")
+        raise JobError(
+            f"{raw} leads to {real}, which is not a .zip file",
+            "pack_not_zip",
+            path=raw,
+            target=real,
+        )
 
 
 def _protected_places(
@@ -392,7 +520,7 @@ def _same_or_inside(child: str, parent: str) -> bool:
     return inner == outer or inner.startswith(outer.rstrip("\\/") + os.sep)
 
 
-def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) -> str | None:
+def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) -> JobError | None:
     """Why the folder ``real`` would index one of ``places``; None when it is clear of them."""
     for what, place in places:
         try:
@@ -400,15 +528,20 @@ def _overlap_problem(raw: str, real: str, places: Sequence[tuple[str, Path]]) ->
             where = str(Path(place).resolve())
         except (OSError, RuntimeError):
             where = str(place)
+        values = {"path": raw, "place": PLACE_CODES.get(what, "other"), "where": where}
         if _same_or_inside(real, where):
-            return (
+            return JobError(
                 f"{raw} is inside {what} ({where}), which holds Polder's own configuration "
-                "and keys; choose a folder outside it"
+                "and keys; choose a folder outside it",
+                "folder_inside_protected",
+                **values,
             )
         if _same_or_inside(where, real):
-            return (
+            return JobError(
                 f"{raw} contains {what} ({where}), which holds Polder's own configuration "
-                "and keys; choose a folder that does not contain it"
+                "and keys; choose a folder that does not contain it",
+                "folder_contains_protected",
+                **values,
             )
     return None
 
@@ -418,25 +551,40 @@ def check_folder(raw: str, places: Sequence[tuple[str, Path]] | None = None) -> 
 
     A folder that is, contains, or lies inside the installation or the data directory
     (``places``, default :func:`_protected_places`) is refused: indexing it would put Polder's
-    own configs and tokens into the index.
+    own configs and tokens into the index. :func:`folder_warnings` gives the warnings with
+    their codes.
     """
+    return [warning.text for warning in folder_warnings(raw, places)]
+
+
+def folder_warnings(raw: str, places: Sequence[tuple[str, Path]] | None = None) -> list[JobWarning]:
+    """:func:`check_folder`, with the warnings as :class:`JobWarning`."""
     path = Path(raw)
     try:
         real = _resolved(path)
     except (OSError, RuntimeError) as exc:
-        raise JobError(f"cannot read {raw}: {exc}") from exc
-    problem = _location_problem(real, "folder", share_ok=True)
-    if problem:
-        raise JobError(f"{raw} leads to {real}: {problem}")
+        raise JobError(f"cannot read {raw}: {exc}", "folder_unreadable", path=raw) from exc
+    refusal = _location_refusal(real, "folder", share_ok=True)
+    if refusal:
+        code, problem = refusal
+        raise JobError(
+            f"{raw} leads to {real}: {problem}", f"folder_leads_to_{code}", path=raw, target=real
+        )
     overlap = _overlap_problem(raw, real, _protected_places() if places is None else places)
     if overlap:
-        raise JobError(overlap)
+        raise overlap
     if not path.exists():
-        raise JobError(f"{raw} does not exist")
+        raise JobError(f"{raw} does not exist", "folder_missing", path=raw)
     if not path.is_dir():
-        raise JobError(f"{raw} is not a folder")
+        raise JobError(f"{raw} is not a folder", "folder_not_a_folder", path=raw)
     if is_unc(real) and not is_unc(raw):
-        return [f"{raw} leads to {real}, which {_SHARE_WARNING}"]
+        return [
+            JobWarning(
+                "folder_leads_to_share",
+                f"{raw} leads to {real}, which {_SHARE_WARNING}",
+                {"path": raw, "target": real},
+            )
+        ]
     return []
 
 
@@ -496,6 +644,7 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             (step,),
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
             restart_failed=LIBREOFFICE_RESTART_FAILED,
+            restart_failed_code="libreoffice_restart_failed",
         )
     if kind in ("download-models", "import-pack"):
         allowed = (
@@ -538,13 +687,17 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         return JobPlan(
             kind,
             (step,),
-            warnings=warnings,
+            warnings=tuple(warning.text for warning in warnings),
+            warning_details=tuple(warning.detail() for warning in warnings),
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
         )
     if kind == "start-menu-shortcut":
         _args(args, set(), set())
         if not start_menu_offered(ctx.root, ctx.platform):
-            raise JobError("a Start menu shortcut is made only for a Polder bundle on Windows")
+            raise JobError(
+                "a Start menu shortcut is made only for a Polder bundle on Windows",
+                "start_menu_not_offered",
+            )
         step = Step(
             "start-menu-shortcut",
             (*py, jobs_script, "start-menu-shortcut"),
@@ -562,7 +715,11 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
         try:
             limit = setup_bench.load_bench_config(ctx.root).timeout_s
         except (OSError, ValueError, yaml.YAMLError) as exc:
-            raise JobError(f"the test of this computer is not configured: {exc}") from None
+            raise JobError(
+                f"the test of this computer is not configured: {exc}",
+                "benchmark_not_configured",
+                detail=str(exc)[:ERROR_CAP],
+            ) from None
         step = Step(
             "benchmark",
             argv,
@@ -586,12 +743,21 @@ _KEY_LINE = re.compile(r"""^\s*-\s*key:\s*["']?(?P<key>[^"'#\s]+)["']?\s*(#.*)?$
 _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
-#: SHA-256 of ``agents/filesystem/config.example.yaml`` as 0.1.0-beta.1 and 0.1.0-beta.2 shipped
-#: it (the same bytes at both tags, ``\n`` line ends). Setup copied it to the agent's config.yaml
-#: and updates keep that copy, so it still counts as untouched, also with a folder this job set
-#: (#308). Any other difference makes it edited: write_root replaces the whole file.
+#: SHA-256 of ``agents/filesystem/config.example.yaml`` as each release since 0.1.0-beta.1 shipped
+#: it: beta.1 and beta.2 (the same bytes at both tags), beta.3, and beta.4, all with ``\n`` line
+#: ends. Setup copied it to the agent's config.yaml and updates keep that copy, so it still counts
+#: as untouched, also with a folder this job set (#308). Any other difference makes it edited:
+#: write_root replaces the whole file. Pin the digest of the example of every release before the
+#: example changes (``git show <tag>:agents/filesystem/config.example.yaml | sha256sum``).
 _EARLIER_EXAMPLE_SHA256 = frozenset(
-    {"ee5145c30f90947f3d72b422d1fcd7f04fbec8713792f0813e25d9893f46dc83"}
+    {
+        # 0.1.0-beta.1 and 0.1.0-beta.2
+        "ee5145c30f90947f3d72b422d1fcd7f04fbec8713792f0813e25d9893f46dc83",
+        # 0.1.0-beta.3
+        "54f6409df1524b05f87d5a992774b25a82e6aa13577d90e082a09ccc03be51e5",
+        # 0.1.0-beta.4
+        "9f1e7dd3ce7d313a901aeabe82109462e7d6acb1584b1c57dc2f76d5ee4d2b80",
+    }
 )
 #: The root ``path:`` line of those examples, put back before hashing a copy.
 _EARLIER_EXAMPLE_ROOT_LINE = '      path: "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"\n'
@@ -671,7 +837,7 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
 
     ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
     example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
-    The example that 0.1.0-beta.1 and beta.2 shipped counts as the example too (#308).
+    The examples that 0.1.0-beta.1 to beta.4 shipped count as the example too (#308).
     """
     if current is None:
         return "missing", None
@@ -794,11 +960,16 @@ def _load_tool(tools: Path, filename: str, name: str) -> ModuleType:
         return module
 
 
-def installed_models_present(tools: Path, profile_id: str) -> bool:
-    """Whether every model file ``profile_id`` needs is in place (no hashing: a cheap check).
+#: The most missing model names the status lists.
+MAX_MISSING_MODELS = 8
 
-    The hashes were checked when the files arrived: a profile is recorded only after that.
-    Ollama tags are Ollama's own business and do not count.
+
+def missing_model_files(tools: Path, profile_id: str) -> list[str]:
+    """The models ``profile_id`` needs that are not in place (no hashing: a cheap check).
+
+    A GGUF file by its file name (``Qwen3.5-9B-Q4_K_M.gguf``), a Hugging Face snapshot by its
+    repository id. The hashes were checked when the files arrived: a profile is recorded only
+    after that. Ollama tags are Ollama's own business and do not count.
     """
     dm = _load_tool(tools, "download-models.py", "polder_download_models_for_jobs")
     models_dir = dm.models_location()
@@ -806,13 +977,20 @@ def installed_models_present(tools: Path, profile_id: str) -> bool:
     entries = dm.select_entries(
         dm.load_entries(tools / "models.yaml", models_dir=models_dir), profile_id
     )
+    missing: list[str] = []
     for entry in entries:
         if entry.kind == "gguf":
             if entry.target_path is None or not entry.target_path.is_file():
-                return False
+                target = entry.target_path
+                missing.append(target.name if target is not None else entry.filename or entry.name)
         elif entry.kind == "hf" and not dm.hf_snapshot_present(entry):
-            return False
-    return True
+            missing.append(entry.repo_id or entry.name)
+    return missing
+
+
+def installed_models_present(tools: Path, profile_id: str) -> bool:
+    """Whether every model file ``profile_id`` needs is in place (:func:`missing_model_files`)."""
+    return not missing_model_files(tools, profile_id)
 
 
 def _platform_config_present(root: Path, env: Mapping[str, str]) -> bool:
@@ -879,6 +1057,9 @@ def setup_status(
 
     ``state`` is the first thing missing: ``models-missing`` (no profile recorded, which happens
     only once its models are verified, or its files are gone), ``configs-missing``, or ``ready``.
+    ``missing_models`` names the recorded profile's models that are not on disk (at most
+    :data:`MAX_MISSING_MODELS`), for instance after an update gave the profile another model
+    (#422); absent when none is missing or ``models_present`` decides (tests).
     ``index_started`` says whether run-all ever started an index run here (its
     ``index-state.json``). ``start_menu_shortcut`` says whether the wizard may offer the
     Start menu shortcut (a Windows bundle). ``problem`` appears when something could not be read.
@@ -892,10 +1073,14 @@ def setup_status(
     except (ProfileError, paths.DataDirError, OSError) as exc:
         problems.append(str(exc))
     models = "missing"
+    missing: list[str] = []
     if profile_id:
-        check = models_present or (lambda profile: installed_models_present(tools, profile))
         try:
-            models = "verified" if check(profile_id) else "missing"
+            if models_present is not None:
+                models = "verified" if models_present(profile_id) else "missing"
+            else:
+                missing = missing_model_files(tools, profile_id)
+                models = "missing" if missing else "verified"
         except Exception as exc:  # an unreadable inventory: report, never fail the status
             problems.append(f"models: {exc}")
     setup = _load_tool(tools, "setup.py", "polder_setup_for_jobs")
@@ -934,6 +1119,8 @@ def setup_status(
         "index_started": _index_started(root, env, problems),
         "start_menu_shortcut": start_menu_offered(root, platform),
     }
+    if missing:
+        status["missing_models"] = missing[:MAX_MISSING_MODELS]
     if problems:
         status["problem"] = "; ".join(problems)
     return status
@@ -1243,6 +1430,9 @@ class Job:
     progress: dict[str, Any] | None = None
     result: Any = None
     error: str | None = None
+    #: ``error`` as a code with its values (:func:`coded`), when the cause has one.
+    error_code: str | None = None
+    error_params: dict[str, Any] | None = None
     started_at: str = field(default_factory=_now)
     ended_at: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -1250,16 +1440,20 @@ class Job:
     thread: threading.Thread | None = None
     step_result: Any = None
     step_error: str | None = None
+    #: The code and values of ``step_error`` (:func:`coded`), or ``{}``.
+    step_error_code: dict[str, Any] = field(default_factory=dict)
     # The current step's first sign of what went wrong: a `failed` progress event of the
     # downloader or the pack import, and the first output line that reads as a failure.
     failed_event: str | None = None
+    #: The code and values of ``failed_event`` (:func:`coded`) when the tool gave it one, or ``{}``.
+    failed_event_code: dict[str, Any] = field(default_factory=dict)
     failure_line: str | None = None
     #: The current step ran past its ``timeout_s`` and was killed.
     timed_out: bool = False
     tail: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "id": self.id,
             "kind": self.kind,
             "state": self.state,
@@ -1269,6 +1463,10 @@ class Job:
             "started_at": self.started_at,
             "ended_at": self.ended_at,
         }
+        if self.error is not None and self.error_code is not None:
+            out["error_code"] = self.error_code
+            out["error_params"] = dict(self.error_params or {})
+        return out
 
 
 def job_env() -> dict[str, str]:
@@ -1287,6 +1485,11 @@ class JobRunner:
     that config and returns the names of the services it restarted, which the result carries as
     ``restarted``; when it raises, the job fails with :data:`RESTART_FAILED`. It must return
     within a bounded time.
+
+    ``reload`` is called on the job's thread once every step of a job whose plan says
+    ``reload_after`` succeeded (#422), before the job counts as succeeded, so whoever sees the job
+    end also sees the reload under way. It only asks run-all for the reload and returns at once;
+    when it raises, the job fails with :data:`RELOAD_FAILED`.
     """
 
     def __init__(
@@ -1299,8 +1502,10 @@ class JobRunner:
         env: Callable[[], dict[str, str]] = job_env,
         popen: Callable[..., subprocess.Popen[str]] | None = None,
         restart: Callable[[str], Sequence[str]] | None = None,
+        reload: Callable[[], None] | None = None,
     ) -> None:
         self._planner = planner
+        self._reload = reload
         self._cwd = cwd
         self._new_group = new_group
         self._log = log
@@ -1336,7 +1541,7 @@ class JobRunner:
         try:
             plan = self._planner(kind, args)
         except JobError as exc:
-            return 400, {"error": str(exc)}
+            return 400, {"error": str(exc), **coded(exc.code, exc.params)}
         with self._lock:
             if self._closed:
                 return 409, {"error": "Polder is stopping"}
@@ -1396,6 +1601,8 @@ class JobRunner:
 
     def _run(self, job: Job) -> None:
         state, error, done = "succeeded", None, 0
+        # The code of `error` and its values (`coded`), when it has one.
+        code: dict[str, Any] = {}
         steps = job.plan.steps
         total = self._step_count(job)
         try:
@@ -1410,24 +1617,36 @@ class JobRunner:
                     break
                 if job.timed_out:
                     state, error = "failed", step.timeout_error or f"{step.name} took too long"
+                    code = coded(step.timeout_code, {"seconds": step.timeout_s})
                     break
                 if rc != 0:
                     state, error = "failed", self._failure(job, step, rc)
+                    code = self._failure_code(job)
                     break
                 done += 1
         except Exception as exc:  # the supervisor must outlive a broken job
             state, error = "failed", f"the job could not run ({type(exc).__name__})"
+            code = coded("job_crashed", {})
         # A cancel that arrives once every step is done changes nothing: the work is complete.
         if job.cancel.is_set() and done < len(steps):
-            state, error = "cancelled", "cancelled"
+            state, error, code = "cancelled", "cancelled", {}
         restarted: list[str] | None = None
         # A cancel after the last step does not skip the restart: the config is written.
         if state == "succeeded" and self._restarts(job):
             restarted, error = self._run_restart(job, total)
             if error is not None:
                 state = "failed"
+                code = coded(job.plan.restart_failed_code, {})
+        if state == "succeeded" and job.plan.reload_after and self._reload is not None:
+            try:
+                self._reload()
+            except Exception as exc:  # a failing hook fails the job, never the supervisor
+                self._log(f"setup job {job.id} ({job.kind}): reload failed: {exc}")
+                state, error, code = "failed", RELOAD_FAILED, coded("reload_failed", {})
         with self._lock:
             job.state, job.error, job.ended_at = state, error, _now()
+            job.error_code = code.get("code") if error is not None else None
+            job.error_params = code.get("params") if error is not None else None
             if state == "succeeded":
                 job.result = self._result(job)
                 if restarted is not None:
@@ -1457,8 +1676,8 @@ class JobRunner:
             else:
                 group["process_group"] = 0
         popen = self._popen or subprocess.Popen
-        job.step_result, job.step_error = None, None
-        job.failed_event, job.failure_line = None, None
+        job.step_result, job.step_error, job.step_error_code = None, None, {}
+        job.failed_event, job.failed_event_code, job.failure_line = None, {}, None
         job.timed_out = False
         job.tail.clear()
         proc = popen(
@@ -1521,12 +1740,18 @@ class JobRunner:
                         where = [str(progress[key]) for key in ("model", "file") if progress[key]]
                         message = str(progress.get("message") or "failed")
                         job.failed_event = ": ".join([*where, message])
+                        job.failed_event_code = coded(value.get("code"), value.get("params"))
                     return
                 if set(value) == {"result"}:
                     job.step_result = value["result"]
                     return
-                if set(value) == {"error"} and isinstance(value["error"], str):
+                if (
+                    "error" in value
+                    and set(value) <= {"error", "code", "params"}
+                    and isinstance(value["error"], str)
+                ):
                     job.step_error = value["error"][:ERROR_CAP]
+                    job.step_error_code = coded(value.get("code"), value.get("params"))
                     return
         job.tail.append(text[:ERROR_CAP])
         if job.failure_line is None and reads_as_failure(text):
@@ -1548,11 +1773,24 @@ class JobRunner:
         return f"{step.name}: {cause}"[:ERROR_CAP]
 
     @staticmethod
+    def _failure_code(job: Job) -> dict[str, Any]:
+        """The code of the cause :meth:`_failure` names: the step's own error, else its first
+        ``failed`` event; ``{}`` for a cause without a code (a line it printed)."""
+        if job.step_error:
+            return job.step_error_code
+        return job.failed_event_code if job.failed_event else {}
+
+    @staticmethod
     def _result(job: Job) -> Any:
         result = job.step_result if job.step_result is not None else job.plan.result
         if job.plan.warnings:
             result = dict(result) if isinstance(result, dict) else {"value": result}
             result["warnings"] = [*result.get("warnings", []), *job.plan.warnings]
+            if job.plan.warning_details:
+                result["warning_details"] = [
+                    *result.get("warning_details", []),
+                    *job.plan.warning_details,
+                ]
         return result
 
     def _kill(self, proc: subprocess.Popen[str]) -> None:
@@ -1575,6 +1813,12 @@ def _emit(key: str, value: Any) -> None:
     print(json.dumps({key: value}), flush=True)
 
 
+def _emit_error(message: str, code: str | None = None, **params: Any) -> None:
+    """The step's ``{"error"}`` event, with ``code`` and ``params`` when the cause has a code."""
+    event: dict[str, Any] = {"error": message[:ERROR_CAP], **coded(code, params)}
+    print(json.dumps(event), flush=True)
+
+
 def _step_hardware(with_llama: Path | None) -> int:
     from polder_sdk.hardware import detect_hardware
     from polder_sdk.profile import (
@@ -1587,7 +1831,7 @@ def _step_hardware(with_llama: Path | None) -> int:
     path = state_file()
     profiles = load_all_profiles()
     if not profiles:
-        _emit("error", f"no profiles found in {profiles_dir()}")
+        _emit_error(f"no profiles found in {profiles_dir()}", "no_profiles")
         return 1
     report = detect_hardware(llama_server=with_llama)
     selection = select_profile(report, profiles, state=read_profile_state(path), role="serving")
@@ -1662,7 +1906,7 @@ def _step_configs(root: Path) -> int:
     setup.ensure_filesystem_config(root=root, env=env)
     target = Path(setup.filesystem_config_target(root, env))
     if not target.is_file() and not env.get(FILESYSTEM_CONFIG_ENV, "").strip():
-        _emit("error", f"could not create {target}")
+        _emit_error(f"could not create {target}", "configs_not_created", path=str(target))
         return 1
     return 0
 
@@ -1690,13 +1934,16 @@ def _step_find_libreoffice(root: Path) -> int:
     reason instead of its version, and the Administration page keeps the switch off.
     """
     confinement = libreoffice.confinement_status()
-    installations: list[dict[str, str | None]] = []
+    installations: list[dict[str, Any]] = []
     for found in libreoffice.detect()[:FIND_LIBREOFFICE_MAX]:
-        entry: dict[str, str | None] = {"path": found, "version": None, "error": None}
+        entry: dict[str, Any] = {"path": found, "version": None, "error": None}
         try:
             entry["version"] = libreoffice.read_version(Path(found))
         except libreoffice.LibreOfficeError as exc:
             entry["error"] = str(exc)
+            reason = coded(exc.code, exc.params)
+            if reason:
+                entry["error_code"], entry["error_params"] = reason["code"], reason["params"]
         installations.append(entry)
     result: dict[str, Any] = {
         "installations": installations,
@@ -1707,6 +1954,9 @@ def _step_find_libreoffice(root: Path) -> int:
         current = libreoffice.read_choice(_choice_file(root))
     except libreoffice.LibreOfficeError as exc:
         result["problem"] = str(exc)
+        reason = coded(exc.code, exc.params)
+        if reason:
+            result["problem_code"], result["problem_params"] = reason["code"], reason["params"]
     else:
         result["current"] = current.to_dict() if current else None
     _emit("result", result)
@@ -1722,12 +1972,13 @@ def _step_libreoffice(root: Path, on: str | None) -> int:
 
 
 def _step_filesystem_root(root: Path, folder: str) -> int:
-    warnings = check_folder(folder)
+    warnings = folder_warnings(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
     target = Path(setup.filesystem_config_target(root, dict(os.environ)))
     result = write_root(target, root / FILESYSTEM_EXAMPLE, folder)
     if warnings:
-        result["warnings"] = warnings
+        result["warnings"] = [warning.text for warning in warnings]
+        result["warning_details"] = [warning.detail() for warning in warnings]
     _emit("result", result)
     return 0
 
@@ -1753,14 +2004,24 @@ def _step_benchmark(root: Path, profile_arg: str | None) -> int:
     selection = select_profile(report, profiles, state=state, role="serving")
     profile_id = profile_arg or (state.profile_id if state else None) or selection.profile_to_use
     if not profile_id:
-        _emit("error", "choose a profile first: no profile is recorded or recommended")
+        _emit_error(
+            "choose a profile first: no profile is recorded or recommended", "benchmark_no_profile"
+        )
         return 1
     profile = load_profile(profile_id)
     if profile.role != "serving":
-        _emit("error", f"profile {profile_id} is not a serving profile")
+        _emit_error(
+            f"profile {profile_id} is not a serving profile",
+            "benchmark_not_serving",
+            profile=profile_id,
+        )
         return 1
     if not installed_models_present(tools, profile_id):
-        _emit("error", f"the models of profile {profile_id} are not on this computer yet")
+        _emit_error(
+            f"the models of profile {profile_id} are not on this computer yet",
+            "benchmark_models_missing",
+            profile=profile_id,
+        )
         return 1
     fitting = [c.profile_id for c in selection.candidates]
     fitting += [c.profile_id for c in smaller_alternatives(report, profiles, exclude=fitting)]
@@ -1786,8 +2047,11 @@ def _step_benchmark(root: Path, profile_arg: str | None) -> int:
             server_env=target.env,
             key_env=target.key_env,
         )
-    except (setup_bench.BenchStepError, bench.BenchError) as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+    except setup_bench.BenchStepError as exc:
+        _emit_error(str(exc), exc.code, **exc.params)
+        return 1
+    except bench.BenchError as exc:
+        _emit_error(str(exc), "benchmark_request_failed", detail=str(exc)[:ERROR_CAP])
         return 1
     advice = setup_bench.recommend(
         measured.ttft_s, measured.generation_tok_s, config, profile_id, ladder
@@ -1807,9 +2071,9 @@ def _step_start_menu_shortcut(root: Path) -> int:
 
     installation = Installation(root=root, env=dict(os.environ))
     try:
-        made = shortcut.create(installation, platform=sys.platform, run=subprocess.run)
+        made = shortcut.create(installation, platform=sys.platform)
     except LauncherError as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+        _emit_error(str(exc), exc.code, **exc.params)
         return 1
     _emit("result", {"path": str(made.path), "icon": made.icon is not None})
     return 0
@@ -1854,8 +2118,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             check_pack(args.pack)
             return 0
         return _step_filesystem_root(ROOT, args.folder)
-    except (JobError, ProfileError, paths.DataDirError, OSError, ValueError) as exc:
-        _emit("error", str(exc)[:ERROR_CAP])
+    except (JobError, libreoffice.LibreOfficeError) as exc:
+        _emit_error(str(exc), exc.code, **exc.params)
+        return 1
+    except (ProfileError, paths.DataDirError, OSError, ValueError) as exc:
+        _emit_error(str(exc))
         return 1
 
 

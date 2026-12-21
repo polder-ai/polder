@@ -21,6 +21,8 @@ from polder_agent_filesystem.config import (
     ENV_CONFIG,
     EXAMPLE_CONFIG_NAME,
     LOCAL_CONFIG_NAME,
+    ClassifierConfig,
+    ParsersConfig,
     load_config,
     resolve_config_path,
 )
@@ -184,6 +186,19 @@ def test_the_example_config_loads(example_settings):
     assert all(key == key.upper() for key in keys)
     assert s.parsers.enabled_extensions()
     assert s.source_path == str(_EXAMPLE.resolve())
+
+
+def test_the_example_names_the_parse_limits_and_the_classifier_retries_at_their_defaults(
+    example_settings,
+):
+    """#383: the keys are in the example, and the example does not change the defaults."""
+    text = _EXAMPLE.read_text(encoding="utf-8")
+    for key in ("file_timeout_s", "file_memory_limit_mb", "max_failed_classifications"):
+        assert f"\n  {key}: " in text
+    s = example_settings
+    assert s.parsers.file_timeout_s == ParsersConfig.file_timeout_s
+    assert s.parsers.file_memory_limit_mb == ParsersConfig.file_memory_limit_mb
+    assert s.classifier.max_failed_classifications == ClassifierConfig.max_failed_classifications
 
 
 def test_the_example_resolves_its_data_inside_the_agent(example_settings):

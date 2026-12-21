@@ -91,8 +91,22 @@ def test_native_legacy_readers_bump_doc_and_xls_to_the_current_version():
     from polder_agent_filesystem.pipeline.versioning import _NATIVE_LEGACY_BUMP
 
     for ext in ("doc", "xls"):
-        assert PARSER_VERSIONS[ext] == 6
+        # Later bumps may follow (the docx body order for .doc); this one stays at version 6.
+        assert PARSER_VERSIONS[ext] >= 6
         assert PARSER_VERSION_HISTORY[ext][6] is _NATIVE_LEGACY_BUMP
     for ext, history in PARSER_VERSION_HISTORY.items():
         if ext not in ("doc", "xls"):
             assert _NATIVE_LEGACY_BUMP not in history.values()
+
+
+def test_docx_body_order_bump_covers_docx_and_doc_only():
+    """Finding 29: parse_docx writes paragraphs and tables in body order, so every .docx
+    re-parses, and so does .doc, which reaches parse_docx when it is a .docx under a .doc name
+    or on the LibreOffice route. No other parser changed."""
+    from polder_agent_filesystem.pipeline.versioning import _DOCX_BODY_ORDER_BUMP
+
+    for ext in ("docx", "doc"):
+        assert PARSER_VERSION_HISTORY[ext][PARSER_VERSIONS[ext]] is _DOCX_BODY_ORDER_BUMP
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        if ext not in ("docx", "doc"):
+            assert _DOCX_BODY_ORDER_BUMP not in history.values()

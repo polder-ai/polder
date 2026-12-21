@@ -6,6 +6,7 @@
  */
 
 import {
+  type AppSettingsResponse,
   SETUP_JOB_ID_PATTERN,
   type SetupHardwareResult,
   type SetupJob,
@@ -23,6 +24,7 @@ import {
   STATUS_POLL_STOPS,
   type StatusView,
   type WizardMemory,
+  answerLanguageUpdate,
   deriveStep,
   downloadFigures,
   pollFailure,
@@ -38,11 +40,13 @@ import {
   notRecommended,
   packSearchFailure,
   pastedPath,
+  proposedAnswerLanguage,
   pathProblem,
   pathReason,
   percentDone,
   profileChoices,
   readJobId,
+  repairingModels,
   serviceFailures,
   servicesReady,
   splitPath,
@@ -306,6 +310,92 @@ describe('deriveStep', () => {
     expect(deriveStep(v, m)).toBe(expected);
   });
 
+  describe('running mode, the recorded profile misses a model after an update (#422)', () => {
+    // apple-silicon-32gb recorded under beta.3; beta.4 gave it Qwen3.5-9B, not on disk.
+    const missing = (over: Partial<SetupStatus> = {}): SetupStatus =>
+      running({
+        state: 'models-missing',
+        profile: { recorded: true, id: 'apple-silicon-32gb' },
+        models: { verified: false, missing: ['Qwen3.5-9B-Q4_K_M.gguf'] },
+        services: READY_SERVICES.map((s) =>
+          s.name === 'inference' ? { ...s, state: 'stays down', health: 'down' as const } : s,
+        ),
+        ...over,
+      });
+
+    it.each<[string, StatusView, WizardMemory, string]>([
+      ['indexed before', view(missing({ indexStarted: true })), memory(), 'models'],
+      ['never indexed', view(missing({ indexStarted: false })), memory(), 'models'],
+      ['an older run-all (no indexStarted)', view(missing()), memory(), 'models'],
+      [
+        'after this page finished the setup',
+        view(missing({ reload: reload('succeeded') })),
+        memory({ finishRequested: true }),
+        'models',
+      ],
+      [
+        'the download runs (the files arrive: ready before the job ends)',
+        view(running({ indexStarted: true })),
+        memory({ runningJob: 'download-models' }),
+        'models',
+      ],
+      [
+        'the pack import runs',
+        view(missing({ indexStarted: true })),
+        memory({ runningJob: 'import-pack' }),
+        'models',
+      ],
+      [
+        'run-all reloads after the job',
+        view(running({ indexStarted: true, reload: reload('running') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'the reload failed',
+        view(running({ indexStarted: true, reload: reload('failed') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'reloaded, the model still loads',
+        view(running({ indexStarted: true, reload: reload('succeeded') })),
+        memory(),
+        'finish',
+      ],
+      [
+        'reloaded, everything answers, indexed before',
+        view(
+          running({ indexStarted: true, reload: reload('succeeded'), services: READY_SERVICES }),
+        ),
+        memory(),
+        'finished',
+      ],
+      [
+        'reloaded, everything answers, never indexed',
+        view(
+          running({ indexStarted: false, reload: reload('succeeded'), services: READY_SERVICES }),
+        ),
+        memory(),
+        'index',
+      ],
+      [
+        'no profile recorded (nothing to install for)',
+        view(missing({ profile: { recorded: false, id: null } })),
+        memory(),
+        'finished',
+      ],
+    ])('%s → %s', (_label, v, m, expected) => {
+      expect(deriveStep(v, m)).toBe(expected);
+    });
+
+    it('installs the recorded profile, whatever the page remembers', () => {
+      expect(modelProfile(missing(), memory({ profileId: 'cpu-16gb' }))).toBe('apple-silicon-32gb');
+      expect(repairingModels(missing())).toBe(true);
+      expect(repairingModels(status())).toBe(false);
+    });
+  });
+
   it('keeps the last status when a later request fails', () => {
     expect(deriveStep(view(ready(), { failed: true }), memory())).toBe('branding');
   });
@@ -431,8 +521,100 @@ describe('profileChoices and hardwareResult', () => {
       startedAt: null,
       endedAt: null,
     };
-    expect(folderWarnings(job)).toEqual(['on a network share']);
+    expect(folderWarnings(job)).toEqual([
+      { key: 'setup.job.errorText', params: { text: 'on a network share' } },
+    ]);
     expect(folderWarnings(null)).toEqual([]);
+  });
+
+  it('reads the folder warnings by their codes where the page knows them (#261)', () => {
+    const job: SetupJob = {
+      id: 'j3',
+      kind: 'filesystem-root' as const,
+      state: 'succeeded' as const,
+      progress: null,
+      result: {
+        config: 'c',
+        root: 'r',
+        warnings: ['//nas.example.test/docs is on a network share', 'newer'],
+        warning_details: [
+          {
+            code: 'folder_on_share',
+            params: { path: '//nas.example.test/docs' },
+            text: '//nas.example.test/docs is on a network share',
+          },
+          { code: 'from_a_newer_server', params: {}, text: 'newer' },
+        ],
+      },
+      error: null,
+      startedAt: null,
+      endedAt: null,
+    };
+    expect(folderWarnings(job, 'nl')).toEqual([
+      {
+        key: 'setup.steps.folder.warnings.folder_on_share',
+        params: { path: '//nas.example.test/docs' },
+      },
+      { key: 'setup.job.errorText', params: { text: 'newer' } },
+    ]);
+  });
+});
+
+describe('the answer language (#431)', () => {
+  function settings(
+    language: 'en' | 'nl',
+    over: Partial<Pick<AppSettingsResponse, 'overridden' | 'locked'>> = {},
+  ): AppSettingsResponse {
+    return {
+      settings: {
+        branding: {
+          productName: 'Polder AI',
+          colors: {
+            light: { accent: '#1d4ed8', secondary: '#0f766e' },
+            dark: { accent: '#93c5fd', secondary: '#5eead4' },
+          },
+        },
+        assistant: { name: 'Berta', gender: 'female' },
+        language,
+        projects: { maxFileSizeMb: 25 },
+      },
+      overridden: [],
+      locked: false,
+      ...over,
+    };
+  }
+
+  it('proposes the page language while polder.yaml has the shipped en', () => {
+    expect(proposedAnswerLanguage(settings('en'), 'nl')).toBe('nl');
+    expect(proposedAnswerLanguage(settings('en'), 'en')).toBe('en');
+  });
+
+  it('keeps a saved language, also when the page shows another one', () => {
+    const saved = settings('en', { overridden: ['language'] });
+    expect(proposedAnswerLanguage(saved, 'nl')).toBe('en');
+    expect(proposedAnswerLanguage(settings('nl', { overridden: ['language'] }), 'en')).toBe('nl');
+  });
+
+  it('keeps another language than en from polder.yaml', () => {
+    expect(proposedAnswerLanguage(settings('nl'), 'en')).toBe('nl');
+  });
+
+  it('proposes the language that applies while the settings are locked', () => {
+    expect(proposedAnswerLanguage(settings('en', { locked: true }), 'nl')).toBe('en');
+  });
+
+  it('falls back to the language that applies for a page language without answers', () => {
+    expect(proposedAnswerLanguage(settings('en'), 'de')).toBe('en');
+  });
+
+  it('writes only a language that changes the one that applies, never while locked', () => {
+    expect(answerLanguageUpdate(settings('en'), 'nl')).toEqual({ language: 'nl' });
+    expect(answerLanguageUpdate(settings('nl', { overridden: ['language'] }), 'en')).toEqual({
+      language: 'en',
+    });
+    expect(answerLanguageUpdate(settings('en'), 'en')).toBeNull();
+    expect(answerLanguageUpdate(settings('nl', { overridden: ['language'] }), 'nl')).toBeNull();
+    expect(answerLanguageUpdate(settings('en', { locked: true }), 'nl')).toBeNull();
   });
 });
 

@@ -47,6 +47,7 @@
           "additionalProperties": false
         },
         "inference": { "$ref": "#/$defs/inference" },
+        "fusion": { "$ref": "#/$defs/fusion" },
         "llama": {
           "type": "object",
           "properties": {
@@ -115,6 +116,16 @@
       "properties": {
         "model": { "type": "string", "minLength": 1 },
         "ctx_size": { "type": "integer", "minimum": 1 }
+      },
+      "minProperties": 1,
+      "additionalProperties": false
+    },
+    "fusion": {
+      "description": "Fusion settings that follow the hardware, applied over the fusion section of polder.yaml: the prompt's token budget and the answer's length limit for the profile's inference.ctx_size.",
+      "type": "object",
+      "properties": {
+        "context_budget_tokens": { "type": "integer", "minimum": 1 },
+        "max_tokens": { "type": "integer", "minimum": 1 }
       },
       "minProperties": 1,
       "additionalProperties": false

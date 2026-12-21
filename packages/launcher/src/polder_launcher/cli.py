@@ -3,13 +3,18 @@
     polder start [--profile ID] [--no-browser] [--no-tray]
                                                  start everything in the background, wait until
                                                  the gateway answers, open the browser; on a
-                                                 macOS bundle also show the menu bar icon while
-                                                 Polder runs
+                                                 Windows or macOS bundle also show the status
+                                                 icon while Polder runs, and on Windows say
+                                                 when the Start menu shortcut or the icon's
+                                                 autostart still starts an older install folder
+                                                 (it changes neither)
     polder status                                what runs, and whether it answers
     polder index                                 index the documents (no second terminal)
     polder stop                                  stop cleanly, then report
     polder logs [--follow]                       the supervisor's log
     polder doctor                                check what Polder needs; plain-language fixes
+    polder diagnostics [--markdown] [--out FILE] a redacted report to paste into a bug report;
+                                                 never sent anywhere
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
     polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
@@ -72,6 +77,7 @@ from polder_launcher.runall import (
 from polder_sdk import leftovers, paths
 from polder_sdk.leftovers import Leftovers, StopOutcome
 from polder_sdk.profile import AUTO_PROFILE, ENV_PROFILE, ProfileError, read_profile_state
+from polder_sdk.redact import Redactor
 from polder_sdk.runfile import RunFileError, RunInfo, loopback_url, pid_alive, read_run_file
 
 EXIT_OK, EXIT_FAILED, EXIT_NOT_RUNNING = 0, 1, 3
@@ -81,9 +87,19 @@ PROGRESS_EVERY_S = 15.0
 STATE_EVERY_S = 2.0
 #: run-all's states of a service that exited: it restarts it, or its restart budget is spent.
 FAILED_STATES = ("restarting", "stays down")
+#: How run-all's `skipped` reason of a service starts when it could not resolve the service's
+#: command: a missing llama-server or model, or a model that does not match its pin (#388).
+#: Unlike the other skips (no config file, another program serves it, not needed), nothing
+#: chose it: the service should run and does not. The same text as CONFIG_PROBLEM_PREFIX in
+#: tools/run-all.py, which tools/tests/test_model_pin.py checks against this one.
+CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
+#: The diagnostics report of the installation (``polder diagnostics``), loaded like setup: a
+#: bundle has no uv to run it with (#283).
+DIAGNOSTICS_TOOL = Path("tools") / "diagnostics.py"
+_DIAGNOSTICS_MODULE = "polder_diagnostics_for_launcher"
 #: The name under which tools/setup.py loads ``polder_sdk/paths.py`` by file path. A bundle
 #: ships the SDK installed, not as source, so the launcher lends setup the installed module.
 #: Must match ``name`` in ``load_sdk_paths()`` of tools/setup.py, which returns a module already
@@ -117,6 +133,8 @@ class Context:
     home: Path | None = None
     #: Whether a macOS desktop session is there to show the menu bar icon in.
     gui_session: Callable[[], bool] = tray.gui_session
+    #: Writes the Start menu shortcut; None is the in-process COM writer (Windows only).
+    write_shortcut: shortcut.Writer | None = None
 
 
 # C0 and C1 control characters (escape sequences included), except tab: text from the supervisor,
@@ -311,10 +329,10 @@ class _Lines(io.TextIOBase):
             self._pending = ""
 
 
-def _load_setup(root: Path) -> ModuleType:
-    """``tools/setup.py`` of the installation, loaded by path (it imports its own siblings)."""
-    path = root / SETUP_TOOL
-    spec = importlib.util.spec_from_file_location(_SETUP_MODULE, path)
+def _load_tool(path: Path, name: str) -> ModuleType:
+    """A ``tools/`` script of the installation, loaded by path as ``name`` (it imports its own
+    siblings, so ``tools/`` is on ``sys.path`` while it loads)."""
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise LauncherError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -322,16 +340,21 @@ def _load_setup(root: Path) -> ModuleType:
     added = tools not in sys.path
     if added:
         sys.path.insert(0, tools)
-    sys.modules[_SETUP_MODULE] = module  # dataclasses resolve annotations through it
+    sys.modules[name] = module  # dataclasses resolve annotations through it
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        sys.modules.pop(_SETUP_MODULE, None)
+        sys.modules.pop(name, None)
         raise LauncherError(f"cannot load {path}: {exc}") from exc
     finally:
         if added:
             sys.path.remove(tools)
     return module
+
+
+def _load_setup(root: Path) -> ModuleType:
+    """``tools/setup.py`` of the installation, loaded by path (it imports its own siblings)."""
+    return _load_tool(root / SETUP_TOOL, _SETUP_MODULE)
 
 
 def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
@@ -385,7 +408,7 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
         ctx.out(f"Polder already runs (pid {found.info.pid}){f': {url}' if url else ''}.")
         _open(ctx, installation, url, args.no_browser, setup)
         # A second double-click brings back an icon the user quit.
-        _icon_after_start(args, ctx, installation)
+        _after_start(args, ctx, installation)
         return EXIT_OK
     left, problem = _find_leftovers(ctx, found)
     if problem:
@@ -463,19 +486,86 @@ def cmd_start(args: argparse.Namespace, ctx: Context) -> int:
     # Also after a start that is slow or lost a service: Polder still runs, and the icon shows
     # how it goes. Only a run-all that has ended gets no icon.
     if code == EXIT_OK or proc.poll() is None:
-        _icon_after_start(args, ctx, installation)
+        _after_start(args, ctx, installation)
     return code
 
 
+def _after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
+    """After a start that leaves Polder running: the icon first, then a note when the shortcut
+    or the autostart still starts an older install folder."""
+    _icon_after_start(args, ctx, installation)
+    _note_other_folders(ctx, installation, icon=not getattr(args, "no_tray", False))
+
+
+def win_registry() -> tray.Registry:
+    """The tray's value under the user's Run key (Windows only; tests replace this function)."""
+    from polder_launcher.tray_win32 import WinRegistry
+
+    return WinRegistry()
+
+
+def _note_other_folders(ctx: Context, installation: Installation, *, icon: bool = True) -> None:
+    """On a Windows bundle, say when the Start menu shortcut or the icon's "Start the tray with
+    Windows" still starts an older Polder install folder (an update, #283), and how to point it
+    here.
+
+    Only reads (#453): a start never rewrites the shortcut or the Run value, as that looks like
+    persistence to security software. The user chooses the tray's menu item, or runs the
+    command. Without the icon (``start --no-tray``, ``icon`` False) the note names the commands
+    first, and the one that shows the icon. Nothing here can fail the start.
+    """
+    if ctx.platform != "win32" or not installation.bundle.is_bundle:
+        return
+    found = tray.other_folders(installation, win_registry, ctx.platform)
+    if not found:
+        return
+    shortcut_from, autostart_from = found.shortcut, found.autostart
+    if shortcut_from is not None and autostart_from is not None:
+        if shortcut_from == autostart_from:
+            what = (
+                "the Start menu shortcut and the icon's autostart still start Polder from "
+                f"{printable(str(shortcut_from))}"
+            )
+        else:
+            what = (
+                f"the Start menu shortcut still starts Polder from {printable(str(shortcut_from))}"
+                f", and the icon's autostart from {printable(str(autostart_from))}"
+            )
+    elif shortcut_from is not None:
+        what = f"the Start menu shortcut still starts Polder from {printable(str(shortcut_from))}"
+    else:
+        what = f"the icon's autostart still starts Polder from {printable(str(autostart_from))}"
+    commands = []
+    if shortcut_from is not None:
+        commands.append(f"`{installation.polder_command('shortcut', windows=True)}`")
+    if autostart_from is not None:
+        commands.append(f"`{installation.polder_command('tray', windows=True)} --autostart on`")
+    item = f'"{tray.label(tray.Action.USE_THIS_FOLDER, ctx.platform)}"'
+    run = " and ".join(commands)
+    if icon:
+        how = f"choose {item} in the Polder icon's menu, or run {run}"
+    else:
+        show = f"`{installation.polder_command('tray', windows=True)}`"
+        how = f"run {run}, or run {show} to show the Polder icon and choose {item} in its menu"
+    ctx.out(f"Note: {what}. To use this folder, {how}.")
+
+
+def _icon_where(platform: str) -> str:
+    if platform == "darwin":
+        return "The Polder icon is in the menu bar."
+    return "The Polder icon is in the notification area of the taskbar."
+
+
 def _icon_after_start(args: argparse.Namespace, ctx: Context, installation: Installation) -> None:
-    """After a start of a macOS bundle that leaves Polder running, show the menu bar icon (#236).
+    """After a start of a Windows or macOS bundle that leaves Polder running, show the status
+    icon (#236, #283).
 
     Not with ``--no-tray``, not from a checkout (``polder tray`` starts it there), not without a
     desktop session (a login over SSH), and not on another system. An icon that runs already
-    keeps running; the new process sees its lock and ends. A failure here never fails the start:
-    Polder runs, the icon is extra.
+    keeps running; the new process sees its lock (on Windows its mutex) and ends. A failure here
+    never fails the start: Polder runs, the icon is extra.
     """
-    if getattr(args, "no_tray", False) or ctx.platform != "darwin":
+    if getattr(args, "no_tray", False) or ctx.platform not in ICON_PLATFORMS:
         return
     if not installation.bundle.is_bundle:
         return
@@ -490,7 +580,7 @@ def _icon_after_start(args: argparse.Namespace, ctx: Context, installation: Inst
         reason = printable(str(exc)) or type(exc).__name__
         ctx.out(f"Note: the Polder icon could not be started ({reason}); Polder runs without it.")
         return
-    ctx.out("The Polder icon is in the menu bar.")
+    ctx.out(_icon_where(ctx.platform))
 
 
 def _is_mine(info: RunInfo | None, launch_id: str, proc_pid: int) -> bool:
@@ -528,6 +618,8 @@ def _wait_until_ready(
     pending: list[str] = []
     # Whether the gateway's health check was asked (the run file is this launch's).
     gateway_asked = gateway_up = False
+    # The models the recorded profile misses, as the supervisor's last answer says (#422).
+    missing: list[str] | None = None
     while ctx.clock() < deadline:
         rc = proc.poll()
         if rc is not None:
@@ -548,6 +640,10 @@ def _wait_until_ready(
         if mine and info is not None and (gateway_up or ctx.clock() >= next_state):
             next_state = ctx.clock() + STATE_EVERY_S
             body = _supervisor_status(info)
+            refused = _refused_services(body)
+            if refused:
+                _say_not_started(ctx, installation, refused)
+                return EXIT_FAILED
             gateway = _gateway_service(body)
             if gateway is not None and _answers(gateway):
                 answered.add(str(gateway.get("name")))
@@ -562,6 +658,7 @@ def _wait_until_ready(
                 _say_start_failed(ctx, installation, gateway, f"The gateway ({name})")
                 return EXIT_FAILED
             if body is not None:
+                missing = _missing_models(body)
                 # Setup mode runs only the gateway; nothing else is waited for.
                 waits = [] if setup else _start_waits(body)
                 pending = []
@@ -580,7 +677,11 @@ def _wait_until_ready(
                 ctx.out(f"Polder is ready: {url}")
             else:
                 ctx.out("Polder runs (no gateway on this machine).")
-            _open(ctx, installation, url, args.no_browser, setup)
+            if missing is not None and url:
+                # An update gave the recorded profile another model: the wizard installs it.
+                names = f" ({_in_words(missing)})" if missing else ""
+                ctx.out(f"Open {url}{SETUP_PAGE.lstrip('/')} to install the missing model{names}.")
+            _open(ctx, installation, url, args.no_browser, setup or missing is not None)
             if setup:
                 ctx.out(
                     "Finish the setup in your browser; stop Polder with "
@@ -608,6 +709,25 @@ def _wait_until_ready(
         f"`{installation.polder_command('logs')}` what it prints."
     )
     return EXIT_FAILED
+
+
+#: The most missing model names a start names.
+MAX_MISSING_NAMED = 4
+
+
+def _missing_models(body: dict[str, Any]) -> list[str] | None:
+    """The recorded profile's models that are not on disk while Polder runs, as the supervisor's
+    status names them (possibly none by name); None when nothing is missing (#422)."""
+    setup = body.get("setup")
+    if body.get("mode") != "running" or not isinstance(setup, dict):
+        return None
+    if setup.get("state") != "models-missing" or not setup.get("profile"):
+        return None
+    names = setup.get("missing_models")
+    if not isinstance(names, list):
+        return []
+    named = [printable(name).strip()[:128] for name in names if isinstance(name, str)]
+    return [name for name in named if name][:MAX_MISSING_NAMED]
 
 
 def _supervisor_status(info: RunInfo) -> dict[str, Any] | None:
@@ -675,6 +795,44 @@ def _in_words(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+def _refused_services(body: dict[str, Any] | None) -> list[tuple[str, str]]:
+    """The services run-all did not start for a configuration problem: (name, the problem).
+
+    A service whose model run-all refused (it does not match its pin, or is missing) is not in
+    ``services`` at all, so the states `start` waits for never show it (#388).
+    """
+    if not body:
+        return []
+    refused: list[tuple[str, str]] = []
+    for entry in body.get("skipped") or []:
+        if not isinstance(entry, dict):
+            continue
+        reason = entry.get("reason")
+        if isinstance(reason, str) and reason.startswith(CONFIG_PROBLEM_PREFIX):
+            refused.append((str(entry.get("name")), reason.removeprefix(CONFIG_PROBLEM_PREFIX)))
+    return refused
+
+
+def _say_not_started(
+    ctx: Context, installation: Installation, refused: list[tuple[str, str]]
+) -> None:
+    """Why `start` fails: run-all did not start these services, and its reason for each."""
+    names = _in_words([name for name, _reason in refused])
+    ctx.out(f"Polder started, but not {names}:")
+    for _name, reason in refused:
+        ctx.out(f"  {reason}")
+    _say_look_then_restart(ctx, installation, "it" if len(refused) == 1 else "them")
+
+
+def _say_look_then_restart(ctx: Context, installation: Installation, without: str = "it") -> None:
+    ctx.out(
+        f"Polder keeps running without {without}, so you can look: "
+        f"`{installation.polder_command('logs')}` shows what it printed, "
+        f"`{installation.polder_command('status')}` what runs. Fix the cause, then run "
+        f"`{installation.polder_command('stop')}` and start Polder again."
+    )
+
+
 def _say_start_failed(
     ctx: Context, installation: Installation, service: dict[str, Any], label: str
 ) -> None:
@@ -686,12 +844,7 @@ def _say_start_failed(
         ctx.out(f"  {error}")
     else:
         ctx.out(f"{label} could not start ({state}).")
-    ctx.out(
-        "Polder keeps running without it, so you can look: "
-        f"`{installation.polder_command('logs')}` shows what it printed, "
-        f"`{installation.polder_command('status')}` what runs. Fix the cause, then run "
-        f"`{installation.polder_command('stop')}` and start Polder again."
-    )
+    _say_look_then_restart(ctx, installation)
 
 
 def _progress(info: Any) -> list[str]:
@@ -935,19 +1088,60 @@ def cmd_doctor(args: argparse.Namespace, ctx: Context) -> int:
     return code
 
 
+def cmd_diagnostics(args: argparse.Namespace, ctx: Context) -> int:
+    """Print the redacted report of ``tools/diagnostics.py`` for a bug report (#283).
+
+    The installation's own tool runs in this process with the launcher's environment, so a
+    bundle reports its data directory, and with the supervisor's log folder, as ``polder logs``
+    finds it. Nothing is sent anywhere: the report goes to stdout or to ``--out``.
+    """
+    installation = ctx.load()
+    # Which installation the report is about; on stderr, so it never mixes into the report.
+    # The home folder is shown as ~, in case the user copies the whole terminal window.
+    home = ctx.home
+    if home is None:
+        with contextlib.suppress(RuntimeError):  # no home folder known (a service account)
+            home = Path.home()
+    shown = Redactor(home=str(home) if home is not None else None).redact(str(installation.root))
+    print(f"[diagnostics] installation: {printable(shown)}", file=sys.stderr)
+    argv: list[str] = []
+    log_dir = _log_dir(installation)
+    if log_dir.is_dir():
+        argv += ["--log-dir", str(log_dir)]
+    if args.markdown:
+        argv.append("--markdown")
+    if args.out:
+        argv += ["--out", args.out]
+    if args.lines is not None:
+        argv += ["--lines", str(args.lines)]
+    if args.no_logs:
+        argv.append("--no-logs")
+    if args.verify:
+        argv.append("--verify")
+    tool = _load_tool(installation.root / DIAGNOSTICS_TOOL, _DIAGNOSTICS_MODULE)
+    try:
+        code: int = tool.main(argv, env=installation.env)
+    finally:
+        sys.modules.pop(_DIAGNOSTICS_MODULE, None)
+    return code
+
+
 def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
     installation = ctx.load()
     if args.remove:
-        removed = shortcut.remove(installation, platform=ctx.platform, run=ctx.run)
+        removed = shortcut.remove(installation, platform=ctx.platform)
         if removed is None:
             ctx.out("There is no Polder shortcut in the Start menu.")
         else:
             ctx.out(f"Removed the Start menu shortcut: {removed}")
         return EXIT_OK
-    made = shortcut.create(installation, platform=ctx.platform, run=ctx.run)
+    made = shortcut.create(installation, platform=ctx.platform, write=ctx.write_shortcut)
     ctx.out(f"Added Polder to the Start menu: {made.path}")
-    ctx.out("Type Polder in Windows search to start it. To remove it: Polder.cmd shortcut --remove")
+    ctx.out(
+        "Type Polder in Windows search to start it. "
+        f"To remove it: {installation.polder_command('shortcut', windows=True)} --remove"
+    )
     return EXIT_OK
 
 
@@ -1014,9 +1208,7 @@ def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
     if args.autostart and ctx.platform == "darwin":
         return _autostart_macos(args, ctx, installation)
     if args.autostart:
-        from polder_launcher.tray_win32 import WinRegistry
-
-        autostart = tray.Autostart(WinRegistry(), installation)
+        autostart = tray.Autostart(win_registry(), installation)
         if autostart.enabled() != (args.autostart == "on"):
             autostart.toggle()
         ctx.out(
@@ -1026,10 +1218,7 @@ def cmd_tray(args: argparse.Namespace, ctx: Context) -> int:
         )
         return EXIT_OK
     spawn_icon(ctx, installation)
-    if ctx.platform == "darwin":
-        ctx.out("The Polder icon is in the menu bar.")
-    else:
-        ctx.out("The Polder icon is in the notification area of the taskbar.")
+    ctx.out(_icon_where(ctx.platform))
     return EXIT_OK
 
 
@@ -1058,7 +1247,7 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--no-tray",
         action="store_true",
-        help="(macOS bundle) do not show Polder's status icon in the menu bar",
+        help="(Windows and macOS bundle) do not show Polder's status icon",
     )
     start.add_argument(
         "--timeout",
@@ -1089,6 +1278,25 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-hardware", action="store_true", help="skip the hardware check of the profile"
     )
     check.set_defaults(handler=cmd_doctor)
+
+    report = sub.add_parser(
+        "diagnostics",
+        help="print a redacted report for a bug report (never sent anywhere)",
+        description=(
+            "Print a redacted JSON report of this installation for a bug report. It goes to "
+            "stdout or to --out and is never sent anywhere. Nothing is read from your documents, "
+            "indices, databases, or models; the only network traffic is one GET per service to "
+            "127.0.0.1."
+        ),
+    )
+    report.add_argument("--markdown", action="store_true", help="a fenced block, ready to paste")
+    report.add_argument("--out", default="", metavar="FILE", help="write the report to FILE")
+    report.add_argument("--lines", type=int, default=None, metavar="N", help="log lines to show")
+    report.add_argument("--no-logs", action="store_true", help="leave the log lines out")
+    report.add_argument(
+        "--verify", action="store_true", help="also hash the model files (slow; reads each file)"
+    )
+    report.set_defaults(handler=cmd_diagnostics)
 
     link = sub.add_parser(
         "shortcut", help="(Windows) add Polder to the Start menu, so Windows search finds it"

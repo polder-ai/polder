@@ -12,6 +12,10 @@
  *     CapabilitiesService writes it.
  *   - {@link ACCESS_DENIALS} counts the policy 403s the app ran into;
  *     CapabilitiesService follows it and loads the capabilities again.
+ *   - {@link AGENT_REGISTRY} holds `capabilities.agents`, the enabled agents
+ *     with their display names (ADR 0025); only CapabilitiesService writes
+ *     it. {@link sourceName} names a source by it when the app has no text
+ *     of its own.
  *   - The pure helpers turn an access into gates and texts (translation
  *     keys, see i18n/i18n-text.ts). Without an access (access control off)
  *     every gate is open: the UI behaves as it did before roles existed.
@@ -27,13 +31,15 @@ import {
 } from '@angular/core';
 import {
   ACCESS_DENIED_CODES,
+  BUILTIN_AGENT_IDS,
   type AccessDeniedBody,
   type AccessFeature,
+  type AgentInfo,
   type EffectiveAccess,
   type RetrievalSource,
 } from '@polder-ai/shared-types';
 
-import { type I18nText, i18nText } from '../i18n/i18n-text';
+import { type I18nParam, type I18nText, i18nText } from '../i18n/i18n-text';
 
 /**
  * The user's effective access:
@@ -48,6 +54,32 @@ export const CURRENT_ACCESS = new InjectionToken<WritableSignal<CurrentAccess>>(
   providedIn: 'root',
   factory: () => signal<CurrentAccess>(undefined),
 });
+
+/**
+ * The enabled agents, in registry order (`capabilities.agents`, ADR 0025):
+ * `null` until the capabilities have loaded them, or from a gateway that
+ * predates them. Only CapabilitiesService writes it.
+ */
+export type AgentRegistry = readonly AgentInfo[] | null;
+
+export const AGENT_REGISTRY = new InjectionToken<WritableSignal<AgentRegistry>>('AGENT_REGISTRY', {
+  providedIn: 'root',
+  factory: () => signal<AgentRegistry>(null),
+});
+
+/** The agents of a capabilities response, or null when it carries none (an older gateway). */
+export function agentsOf(caps: { agents?: unknown }): AgentInfo[] | null {
+  if (!Array.isArray(caps.agents)) {
+    return null;
+  }
+  return caps.agents.filter(
+    (a): a is AgentInfo =>
+      typeof a === 'object' &&
+      a !== null &&
+      typeof (a as AgentInfo).id === 'string' &&
+      typeof (a as AgentInfo).displayName === 'string',
+  );
+}
 
 /** The latest policy 403, numbered so the same body twice still counts twice. */
 export interface AccessDenial {
@@ -169,9 +201,39 @@ export function documentsOffered(access: CurrentAccess): boolean {
 
 /* ------------------------------------------------------------------ texts */
 
-/** Translation key of a source's display name. */
+/**
+ * The sources this app has its own name for (`common.sources.*`): the
+ * built-in agents and the user's own documents. Any other agent is named by
+ * its manifest's display name from the registry.
+ */
+export const LOCALIZED_SOURCES: readonly string[] = [
+  ...BUILTIN_AGENT_IDS,
+  'project',
+  'incognito',
+  'conversation',
+];
+
+/** Translation key of a source's display name; only for a LOCALIZED_SOURCES entry. */
 export function sourceNameKey(source: RetrievalSource): string {
   return `common.sources.${source}`;
+}
+
+/**
+ * A source's name as a text parameter: this app's own text for a
+ * LOCALIZED_SOURCES entry, else the agent's display name from `agents` (the
+ * registry), else the id as it is.
+ */
+export function sourceName(source: string, agents?: AgentRegistry): I18nParam {
+  if (LOCALIZED_SOURCES.includes(source)) {
+    return i18nText(sourceNameKey(source));
+  }
+  return agents?.find((a) => a.id === source)?.displayName ?? source;
+}
+
+/** sourceName() as a string, translated with `t`. */
+export function sourceNameText(t: TranslateFn, source: string, agents?: AgentRegistry): string {
+  const name = sourceName(source, agents);
+  return typeof name === 'object' ? t(name.key) : String(name);
 }
 
 /** Translation key of a feature's display name. */
@@ -179,8 +241,11 @@ export function featureNameKey(feature: AccessFeature): string {
   return `common.features.${feature}`;
 }
 
-/** The inline text for a policy 403, per code; it names only what was asked for. */
-export function accessDeniedText(body: AccessDeniedBody): I18nText {
+/**
+ * The inline text for a policy 403, per code; it names only what was asked
+ * for. `agents` (the registry) names a source the app has no text for.
+ */
+export function accessDeniedText(body: AccessDeniedBody, agents?: AgentRegistry): I18nText {
   switch (body.code) {
     case 'no_access_role':
       return i18nText('errors.access.no_access_role');
@@ -193,7 +258,7 @@ export function accessDeniedText(body: AccessDeniedBody): I18nText {
     case 'source_not_granted':
       return body.source
         ? i18nText('errors.access.source_not_granted', {
-            source: i18nText(sourceNameKey(body.source)),
+            source: sourceName(body.source, agents),
           })
         : i18nText('errors.access.source_not_granted_any');
   }
@@ -220,7 +285,11 @@ export type TranslateFn = (key: string, params?: Record<string, unknown>) => str
  * "My access" in one line, e.g. "Access via: Finance · Sources: Files ·
  * Documents: yes". Own data only; null without access control.
  */
-export function accessSummary(access: CurrentAccess, t: TranslateFn): string | null {
+export function accessSummary(
+  access: CurrentAccess,
+  t: TranslateFn,
+  agents?: AgentRegistry,
+): string | null {
   if (!access) {
     return null;
   }
@@ -228,7 +297,7 @@ export function accessSummary(access: CurrentAccess, t: TranslateFn): string | n
     ? access.roles.map((r) => r.label).join(', ')
     : t(`shell.access.basis.${access.basis}`);
   const sources = access.sources.length
-    ? access.sources.map((s) => t(sourceNameKey(s))).join(', ')
+    ? access.sources.map((s) => sourceNameText(t, s, agents)).join(', ')
     : t('shell.access.none');
   const documents = t(access.features.documents ? 'common.yes' : 'common.no');
   return t('shell.access.summary', { via, sources, documents });

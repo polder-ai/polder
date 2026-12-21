@@ -235,7 +235,7 @@ def test_a_library_refused_by_macos_points_to_the_quarantine_mark(complete, erro
     assert "`./Polder.command stop`" in check.fix
     assert "`./Polder.command start` then explains the mark and prints the command" in check.fix
     assert "xattr" not in check.fix
-    assert "Fix what the error names" not in check.fix
+    assert "Correct what the error names" not in check.fix
 
 
 @pytest.mark.parametrize(
@@ -250,13 +250,13 @@ def test_a_library_refused_by_macos_points_to_the_quarantine_mark(complete, erro
 def test_other_errors_and_systems_keep_the_generic_fix(complete, error, platform):
     check = _health(complete, error, platform)
 
-    assert check.fix.startswith("Fix what the error names")
+    assert check.fix.startswith("Correct what the error names")
     assert "quarantine" not in check.fix
 
 
 @pytest.mark.parametrize(
     ("platform", "entry", "other"),
-    [("win32", "Polder.cmd", "Polder.command"), ("darwin", "./Polder.command", "Polder.cmd")],
+    [("win32", r".\Polder.cmd", "Polder.command"), ("darwin", "./Polder.command", "Polder.cmd")],
 )
 def test_the_advice_names_the_entry_of_the_system_it_is_about(complete, platform, entry, other):
     # Whatever system the doctor itself runs on.

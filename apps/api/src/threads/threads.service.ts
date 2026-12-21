@@ -27,7 +27,7 @@
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import type {
   ApiErrorBody,
   Citation,
@@ -37,6 +37,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { stripCoverageNote } from '../common/answer-texts';
+import { isRepeatQuestion } from './repeat-question';
 import type { PolderConfig, ThreadsConfig } from '../config/configuration';
 import { THREAD_REPOSITORY, MESSAGE_REPOSITORY } from '../persistence/persistence.module';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -51,6 +52,9 @@ const DEFAULT_THREAD_TITLE = 'New chat';
 /** Labels of the previous turns in the threadSummary sent to fusion. */
 const SUMMARY_QUESTION_LABEL = 'Previous question';
 const SUMMARY_ANSWER_LABEL = 'Previous answer';
+
+/** The roles of a turn in the threadSummary; a recorded failure (`error`, #389) is none. */
+const SUMMARY_ROLES: MessageRole[] = ['user', 'assistant'];
 
 export interface PersistMessageInput {
   threadId: string;
@@ -251,14 +255,21 @@ export class ThreadsService {
    * Raw snippets are deliberately NOT included — they are already condensed
    * into the previous assistant answer, and re-feeding them would inflate
    * the prompt token budget without adding signal.
+   *
+   * Also undefined when `question` (the new question, not stored yet) repeats
+   * the previous question (#420, see repeat-question.ts): a repeated question
+   * gets a fresh answer, not one steered by the answer it had before.
+   *
+   * Rows with role `error` (a recorded failure, #389) are no turn: they are left out before the
+   * last turns are counted, so they never take the place of a question or an answer.
    */
-  async buildThreadSummary(threadId: string): Promise<string | undefined> {
+  async buildThreadSummary(threadId: string, question?: string): Promise<string | undefined> {
     const turns = this.threadsCfg().followupContextTurns;
     if (turns <= 0) {
       return undefined;
     }
     const rows = await this.messages.find({
-      where: { threadId },
+      where: { threadId, role: In(SUMMARY_ROLES) },
       order: { createdAt: 'DESC' },
       take: turns * 2,
     });
@@ -266,6 +277,10 @@ export class ThreadsService {
       return undefined;
     }
     rows.reverse();
+    const previousQuestion = rows.filter((m) => m.role === 'user').at(-1)?.content;
+    if (question !== undefined && isRepeatQuestion(question, previousQuestion)) {
+      return undefined;
+    }
     const parts: string[] = [];
     for (let i = 0; i < rows.length; i++) {
       const m = rows[i];

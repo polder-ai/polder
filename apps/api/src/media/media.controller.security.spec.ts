@@ -7,6 +7,7 @@
 
 import { HttpException, Logger } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { QueryFailedError } from 'typeorm';
 
 import type { AccessPolicyService } from '../access/access-policy.service';
 
@@ -39,6 +40,7 @@ function controller(contentType: string): MediaController {
   const policy = {
     forRequest: jest.fn().mockResolvedValue({}),
     assertSource: jest.fn(),
+    agentIds: () => ['confluence', 'jira', 'filesystem'],
   } as unknown as AccessPolicyService;
   return new MediaController(service, policy);
 }
@@ -92,6 +94,7 @@ describe('MediaController security headers', () => {
     const policy = {
       forRequest: jest.fn().mockResolvedValue({}),
       assertSource: jest.fn(),
+      agentIds: () => ['confluence', 'jira', 'filesystem'],
     } as unknown as AccessPolicyService;
     const { res } = fakeRes();
     const err = await new MediaController(service, policy)
@@ -117,6 +120,7 @@ describe('MediaController security headers', () => {
     const policy = {
       forRequest: jest.fn().mockResolvedValue({}),
       assertSource: jest.fn(),
+      agentIds: () => ['confluence', 'jira', 'filesystem'],
     } as unknown as AccessPolicyService;
     const err = await new MediaController(service, policy)
       .get('confluence', MEDIA_ID, undefined, req(), fakeRes().res)
@@ -141,6 +145,36 @@ describe('MediaController security headers', () => {
     }
     expect(errorSummary(parseError)).toBe('SyntaxError');
     expect(errorSummary('a string')).toBe('string');
+  });
+
+  it('summarizes a database driver error as its name and code only (#397)', () => {
+    const driverError = Object.assign(
+      new Error("SQLITE_CONSTRAINT: UNIQUE failed, value 'What is my secret salary?'"),
+      { code: 'SQLITE_CONSTRAINT' },
+    );
+    const failed = new QueryFailedError(
+      'INSERT INTO "messages" ("content") VALUES (?)',
+      ['What is my secret salary?'],
+      driverError,
+    );
+    expect(errorSummary(failed)).toBe('QueryFailedError (SQLITE_CONSTRAINT)');
+    // By shape: another realm's error, a driver error without a code, a numeric code.
+    expect(errorSummary({ name: 'QueryFailedError', message: 'near "secret": syntax error' })).toBe(
+      'QueryFailedError',
+    );
+    expect(
+      errorSummary({
+        name: 'Error',
+        message: 'duplicate key value: secret',
+        query: 'SELECT 1',
+        parameters: ['secret'],
+        driverError: { code: 23505 },
+      }),
+    ).toBe('Error (23505)');
+    // A code that is not a plain identifier stays out too.
+    expect(
+      errorSummary({ name: 'Error', message: 'm', driverError: { code: 'a secret code' } }),
+    ).toBe('Error');
   });
 
   it('sends the security headers on a 304 too', async () => {

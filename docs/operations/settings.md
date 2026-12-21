@@ -93,7 +93,7 @@ the upload. Both are recorded in the audit log, and both are refused while the s
 [locked](#lock-the-settings).
 
 On Windows, the status icon in the taskbar shows the new logo within a minute, and the Start menu
-shortcut shows it after you run `Polder.cmd shortcut` again (see
+shortcut shows it after you run `.\Polder.cmd shortcut` again (see
 [Install](../install.md#windows-start-polder-from-the-start-menu)). The icon of `Polder.app` on
 macOS does not change: Polder never modifies its own app, which a signature would forbid.
 
@@ -168,10 +168,12 @@ the built-in readers always read them.
 - **Turn off** makes the built-in readers apply again.
 - **No network for LibreOffice.** Polder starts LibreOffice only behind a network block from the
   operating system, so a document can't make it contact a server: `sandbox-exec` on macOS, and
-  `bwrap` on Linux (install `bubblewrap` from your distribution's packages). Where that isn't
-  possible, on Windows or on Linux without bubblewrap, the section says so and can't switch
-  LibreOffice on. A switch that is already on is then not used, and the built-in readers read
-  the files. Only real Word 97 and Excel files reach LibreOffice. See
+  `bwrap` on Linux (install `bubblewrap` from your distribution's packages; on Ubuntu 23.10 and
+  later, AppArmor also has to allow it, see
+  [LibreOffice on Ubuntu 23.10 and later](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#libreoffice-on-ubuntu-2310-and-later-apparmor)).
+  Where that isn't possible, on Windows or on Linux without a working `bwrap`, the section says
+  so and can't switch LibreOffice on. A switch that is already on is then not used, and the
+  built-in readers read the files. Only real Word 97 and Excel files reach LibreOffice. See
   [ADR 0022](../adr/0022-libreoffice-runs-without-network.md).
 - The page then says whether Polder restarted its documents agent, which reads the setting when it
   starts. If the restart failed, the setting is saved and you restart Polder to apply it.
@@ -298,39 +300,101 @@ The token is only ever used from a file that only you can read:
 - **Linux and macOS.** The gateway creates the file with permissions `0600` (only your user can
   read it) in a directory it creates with `0700`. It opens an existing file without following a
   symlink and refuses a file that belongs to another user.
-- **Windows.** The gateway identifies you by your account's SID (`whoami /user`), not by name.
-  It writes a new token through a private staging folder: it creates a folder with a random name
-  next to the token file, removes inherited permissions and the entries for SYSTEM,
-  Administrators and OWNER RIGHTS from it and grants only you full control (`icacls <folder>
-  /inheritance:r /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4 /grant:r *<SID>:(OI)(CI)F`) while it
-  is still empty, checks
-  that the folder is still a real folder owned by you and private to you (not a junction someone
-  put in its place), creates the token file inside it (so the file is private from the moment it
-  exists), and then links the file into place and removes the staging folder. Folders left by a
-  crash are removed at the next start. A folder the gateway creates for its data gets the same
-  owner-only permissions. When it reads an existing file, it checks the file's owner and
-  permissions with Windows PowerShell before it reads the token: the owner must be you (or
-  the Administrators group, when you are a member, for files an elevated process wrote), else the
-  gateway refuses to start. One case these checks cannot cover: an account with Full Control on
-  the data folder (which includes deleting its contents) can still swap the staging folder, so
-  keep the data folder in your profile or limit it to your account.
+- **Windows.** The gateway identifies you by your account's SID, not by name, and starts no
+  program but Polder's own Python, once per check: no PowerShell, `whoami`, or `icacls`. Node.js
+  cannot give a file its permissions when it creates it, and no tool that comes with Windows
+  prints a file's owner without a script host, so Polder's Python does this work through the
+  Windows API: it reads your SID and whether you are a member of the Administrators group from
+  the process itself, and writes and checks the token file (`<POLDER_PYTHON> -I -m
+  polder_sdk.winacl write|replace|read <file>`) and its data folders (`mkdir|folder <folder>`, see
+  below). `tools/run-all.py`, which `polder start` runs, sets
+  `POLDER_PYTHON` to its own Python for the gateway only (for a development start, see
+  **Development start on Windows** below); the gateway accepts only an absolute
+  path with a drive letter, starts it without a shell and with no environment but `SystemRoot`,
+  and passes a new token on its standard input, never on the command line. To write a token,
+  Python creates a temporary file next to the token file that is yours and readable by you only
+  from the moment it exists (an access list that grants only you, set at creation, and no
+  sharing), checks that, writes the token, and renames the file into place through the same open
+  file, so no other account can open it at any moment, and the file that was checked is the one
+  that ends up in place. A new token never overwrites a file that appeared meanwhile; the gateway reads that
+  one instead. Before it reads an existing file, which is every start after the first, Python
+  opens the file itself, without following a symbolic link or junction there (it refuses one),
+  and reads its owner and permissions through that open file. The gateway reads the token only
+  from the same file: same volume serial number and file ID as the file the gateway saw before
+  the check and the file it then opens. The owner must be you, or the Administrators group
+  when you are a member of it (files an elevated run wrote belong to that group, also when the
+  gateway runs without elevation later), else the gateway refuses to start. A folder the gateway
+  creates for its data (the folder of the token file and that of the threads database, and any
+  missing folder above them) is created by the same Python (`mkdir`) private to you from the
+  moment it exists: you are its owner, and its permissions give you alone full control, passed
+  on to what is made in it, and nothing inherited from the folder above. So no other account can
+  create the folder first or change it before it is made private: when something is already in
+  its place, the gateway leaves it as it is and only checks it. Folders are created and checked
+  on a path with a drive letter or on a network path (`\\server\share\…`), never at a drive or
+  share root; the token file itself is written and read only on a path with a drive letter (on a
+  network path it lives in memory, see **Fail closed**).
+  A gateway started without a usable `POLDER_PYTHON` cannot write or check the file and keeps the
+  token in memory (see **Fail closed**). One case this cannot cover: an account with Full Control
+  on the folder above the data folder can delete or rename the data folder, and an account with
+  Full Control on the data folder can delete or replace any file in it, the token file included,
+  so keep the data folder in your profile (the gateway warns about a data folder others can
+  read).
+- **Development start on Windows.** `pnpm --filter @polder-ai/api dev` or `start` does not set
+  `POLDER_PYTHON`. Set it yourself to Polder's Python first, for example after `uv sync` in the
+  repository root: `$env:POLDER_PYTHON = "$PWD\.venv\Scripts\python.exe"`. Without it the
+  gateway cannot create a new data folder private to you, so it does not open the threads
+  database in a folder it would have to create: the boot stops with a `SECURITY:` error. To open
+  it anyway in a folder that keeps the permissions of the folder above, set
+  `persistence.allowUnlimitedDataFolder: true` in `polder.yaml` (or
+  `POLDER_PERSISTENCE_ALLOW_UNLIMITED_DATA_FOLDER=true`); the gateway then creates it with a
+  `SECURITY:` warning. The default, `false`, also stops the boot when Polder's Python is
+  set but cannot make the folder private, for example on a drive without permissions (FAT32 or
+  exFAT). An existing data folder is never refused, only checked (see below).
+- **The built-in Administrator.** Windows writes the computer's built-in Administrator (and
+  Guest) in permissions as an alias (`LA`, `LG`), not by SID. This does not matter: Polder's
+  Python compares SIDs, for the token file and for the data folder, also on a domain controller.
 - **A token others could read is replaced.** When an existing file can be read by other users
   (Linux and macOS: any group or other permission bit; Windows: any permission for another
   account, including inherited ones), the gateway writes a new token in its place and logs a
   `SECURITY:` warning. The old token, and every admin cookie issued under it, stops working; run
   `python3 tools/admin-url.py` in a checkout, or start the installed Polder again, for a new
-  link. On Windows the replacement fails while another
-  program holds the old file open (the warning then says `EPERM` or `EBUSY`); close that
-  program and restart the gateway.
+  link. On Windows the replacement can fail while another program holds the old file open:
+  the warning says `EBUSY` for a sharing violation, or shows Windows error 5 (access denied),
+  which an open file causes as well as permissions that refuse the rename. Close that program,
+  or fix the folder's permissions, and restart the gateway.
 - **Fail closed.** When the gateway cannot make a new file private, cannot replace an exposed
-  one, or cannot read an existing file's owner and permissions (for example because `whoami` or
-  PowerShell is blocked by AppLocker or WDAC), it does not use the file. It logs a `SECURITY:`
-  warning and keeps a token in memory for that run only; sign-in links from the tool do not work
-  then. Fix the folder's permissions (or allow those tools), or set `POLDER_ADMIN_TOKEN`.
+  one, or cannot read an existing file's owner and permissions (for example because Polder's
+  Python is blocked by AppLocker or WDAC, or `POLDER_PYTHON` is not set), it does not use the
+  file. It logs a
+  `SECURITY:` warning and keeps a token in memory for that run only; sign-in links from the tool
+  do not work then. On Windows a warning before it shows what Polder's Python printed: each step
+  with its Windows error code, and the permissions of the temporary file as read back (account
+  SIDs only, never the token). Fix the folder's permissions (or allow Polder's Python), or set
+  `POLDER_ADMIN_TOKEN`.
+
+What the Windows owner rule does not cover:
+
+- **Another administrator or a Backup Operator.** Because a file owned by the Administrators
+  group is accepted when you are a member, any other member of that group (another administrator
+  account, or a program running elevated as one) can put a token file of its own in your data
+  folder, and the gateway will use a token that account knows. A Backup Operator, and an
+  administrator, can go further: the restore privilege writes any file with any owner, yours
+  included. This gives such an account nothing it does not already have: the backup privilege
+  lets it read your real token file anyway.
+- **A volume formatted elsewhere.** The owner recorded on an NTFS volume is only as trustworthy
+  as the computer that last wrote it. On a USB drive, an attached virtual disk (VHD or VHDX), or
+  any volume someone prepared on another computer, the owner and permissions of a file can be set
+  to anything, your SID included. Keep the data folder on a fixed local drive of this computer,
+  or set `POLDER_ADMIN_TOKEN`.
 
 `data/` is ignored by Git, and so is any file named `admin-token`. At each start the gateway also
-warns when the folder of the threads database can be read by other users (it never changes an
-existing folder).
+warns when the folder of the threads database can be read by other users. On Windows that check
+is Polder's Python (`folder`), which never changes an existing folder; it follows a link or
+junction to the folder it leads to and ignores entries for SYSTEM, Administrators, and CREATOR
+OWNER. The gateway logs a `SECURITY:` warning when that folder can be read by other accounts,
+when it belongs to another account than you (or Administrators, when you are a member), when a
+link or junction in its place belongs to another account (which can point it elsewhere), or when
+the check cannot run (for example without `POLDER_PYTHON`).
 
 Anyone who can read this file can change the settings and the roles and permissions, so treat
 it like a password: do not copy it, or a sign-in link, into tickets, chats, or screenshots.

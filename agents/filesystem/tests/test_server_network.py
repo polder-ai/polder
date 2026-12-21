@@ -5,15 +5,19 @@
 - The served app answers only requests whose ``Host`` names loopback: a page on another name
   that resolves to 127.0.0.1 (DNS rebinding) cannot search the documents through the browser.
 
-``uvicorn.run`` is replaced, so nothing listens; the app it would serve is called directly.
+``uvicorn.Server.run`` is replaced, so nothing listens; the app it would serve is called
+directly. The same goes for the stop: the server's signal handler is called directly.
 """
 
 from __future__ import annotations
 
+import asyncio
+import signal
 from pathlib import Path
 from typing import Any
 
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 from polder_agent_filesystem.cli import run_server
@@ -38,8 +42,14 @@ def _config(tmp_path: Path, extra: str = "") -> Path:
 
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, dict[str, Any]]]:
+    """What main() would serve: (app, {"host", "port", "server"}) per call; nothing listens."""
     calls: list[tuple[Any, dict[str, Any]]] = []
-    monkeypatch.setattr("uvicorn.run", lambda app, **kwargs: calls.append((app, kwargs)))
+
+    def run(self: uvicorn.Server, sockets: Any = None) -> None:
+        config = self.config
+        calls.append((config.app, {"host": config.host, "port": config.port, "server": self}))
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
     return calls
 
 
@@ -79,3 +89,79 @@ def test_the_served_app_answers_only_loopback_host_names(
     # On loopback the request reaches the app: an empty body fails its validation (422).
     assert client.post("/search", json={}, headers={"host": "127.0.0.1:7777"}).status_code == 422
     assert client.get("/healthz", headers={"host": "localhost:7777"}).status_code == 200
+
+
+# --- stopping (rc.1 finding 1) -------------------------------------------------------------------
+
+
+@pytest.fixture
+def schedulers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every PipelineScheduler main() makes."""
+    from polder_agent_filesystem.pipeline.scheduler import PipelineScheduler
+
+    made: list[Any] = []
+    original = PipelineScheduler.__init__
+
+    def init(self: PipelineScheduler, *args: Any, **kwargs: Any) -> None:
+        original(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(PipelineScheduler, "__init__", init)
+    return made
+
+
+def test_the_stop_signal_stops_the_pipeline_run_and_the_calculations_at_once(
+    tmp_path: Path, served: list[tuple[Any, dict[str, Any]]], schedulers: list[Any]
+) -> None:
+    """uvicorn runs the shutdown only after open connections end: the signal itself stops."""
+    run_server.main(["--config", str(_config(tmp_path))])
+    [(app, kwargs)] = served
+    [scheduler] = schedulers
+    calculation = app.app.state.projects.calculation
+    server = kwargs["server"]
+    assert not scheduler.stopping
+    assert not calculation.stop_event.is_set()
+
+    server.handle_exit(signal.SIGTERM, None)
+
+    assert scheduler.stopping
+    assert calculation.stop_event.is_set()
+    assert server.should_exit  # and uvicorn stops as before
+    # Open connections get a bounded wait, well below run-all's 20 s grace period.
+    assert server.config.timeout_graceful_shutdown == run_server.GRACEFUL_SHUTDOWN_S < 20
+
+
+def test_the_shutdown_stops_the_run_and_closes_the_database_when_the_projects_fail(
+    tmp_path: Path,
+    served: list[tuple[Any, dict[str, Any]]],
+    schedulers: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polder_agent_filesystem.projects.api import ProjectsService
+    from polder_agent_filesystem.storage.database import Database
+
+    async def broken_shutdown(self: ProjectsService) -> None:
+        raise RuntimeError("synthetic shutdown failure")
+
+    closed: list[Database] = []
+    original_close = Database.close
+
+    def close(self: Database) -> None:
+        closed.append(self)
+        original_close(self)
+
+    monkeypatch.setattr(ProjectsService, "shutdown", broken_shutdown)
+    monkeypatch.setattr(Database, "close", close)
+    run_server.main(["--config", str(_config(tmp_path))])
+    [(app, _kwargs)] = served
+    [scheduler] = schedulers
+    inner = app.app
+
+    async def lifespan() -> None:
+        async with inner.router.lifespan_context(inner):
+            pass
+
+    with pytest.raises(RuntimeError, match="synthetic"):
+        asyncio.run(lifespan())
+    assert scheduler.stopping
+    assert closed, "the database stayed open after a failed shutdown"

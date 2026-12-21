@@ -11,6 +11,7 @@ bodies cut short, and responses that do not continue a partial file. Nothing lea
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
 import threading
@@ -182,3 +183,20 @@ def fake_hub() -> Iterator[FakeHub]:
     finally:
         hub.server.shutdown()
         hub.server.server_close()
+
+
+@pytest.fixture(autouse=True)
+def _restore_polder_root() -> Iterator[None]:
+    """Restore ``POLDER_ROOT`` after each test.
+
+    run-all's ``main()`` pins ``POLDER_ROOT`` to its installation in ``os.environ`` when it is
+    unset (``pin_project_root``); without this the value would leak into later tests.
+    """
+    before = os.environ.get("POLDER_ROOT")
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("POLDER_ROOT", None)
+        else:
+            os.environ["POLDER_ROOT"] = before

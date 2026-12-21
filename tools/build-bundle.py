@@ -22,7 +22,9 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
     apps/web/dist/web/browser/    the built web app, served by the gateway, with a ``.br`` and
                                   a ``.gz`` file next to each compressible file
     tools/                        run-all and what it, setup, and the launcher import or read
-    profiles/, polder.example.yaml, agents/<id>/*.example.yaml, examples/corpus/
+    profiles/, polder.example.yaml, examples/corpus/
+    agents/<id>/  each agent's agent.yaml manifest (the gateway reads it at startup) and its
+                                  *.example.yaml files
     LICENSE, NOTICE, THIRD-PARTY-LICENSES.md
 
 Never in a bundle: models, data, databases, indices, secrets, ``.env``, ``.git``, caches, or
@@ -167,18 +169,21 @@ SHARED_TYPES_PACKAGE = "@polder-ai/shared-types"
 SHARED_TYPES_DIR = "packages/shared-types"
 
 #: The tools/ scripts a bundle runs: run-all (the supervisor), setup (the launcher loads it to
-#: prepare the data directory), and admin-url (the launcher's sign-in link). Their sibling
+#: prepare the data directory), admin-url (the launcher's sign-in link), and diagnostics
+#: (``polder diagnostics`` and the status icon's "Collect diagnostics" load it). Their sibling
 #: imports, and the tools/ scripts they name, come along (:func:`tools_closure`).
-TOOLS_ENTRIES = ("run-all.py", "setup.py", "admin-url.py")
+TOOLS_ENTRIES = ("run-all.py", "setup.py", "admin-url.py", "diagnostics.py")
 #: What those scripts read from tools/ at runtime.
-TOOLS_DATA = ("run-all.yaml", "llama.yaml", "models.yaml")
+TOOLS_DATA = ("run-all.yaml", "llama.yaml", "models.yaml", "diagnostics.yaml")
 TOOLS_DATA_GLOBS = ("run-all.*.yaml",)
 #: Project files and folders copied as they are (relative to the repository root).
 PROJECT_FILES = ("LICENSE", "NOTICE", "polder.example.yaml")
 PROJECT_TREES = ("profiles", "examples/corpus")
-#: What a bundle ships of each agent folder: the example files its config names (config.yaml
-#: is created from config.example.yaml, which reads domains.example.yaml).
+#: What a bundle ships of each agent folder: its manifest, which the gateway reads at startup
+#: (ADR 0025), and the example files its config names (config.yaml is created from
+#: config.example.yaml, which reads domains.example.yaml).
 AGENT_EXAMPLE_SUFFIX = ".example.yaml"
+AGENT_MANIFEST_NAME = "agent.yaml"
 LAUNCHERS = {"win32": "deploy/bundle/Polder.cmd"}
 #: The Start menu shortcut's icon at the top of a Windows bundle (``polder_launcher.shortcut``,
 #: #234): the brand mark as PNG images in an ICO header, generated once and committed.
@@ -859,9 +864,11 @@ def forbidden_reason(relative: str) -> str | None:
             return "a Python cache of the build machine"
         if lowered.endswith(FORBIDDEN_PROJECT_SUFFIXES):
             return "a key, certificate, pickle, or local configuration"
-        is_example = len(parts) == 3 and lowered.endswith(AGENT_EXAMPLE_SUFFIX)
-        if lowered_parts[0] == "agents" and not is_example:
-            return "agent files other than its *.example.yaml (local configuration)"
+        shipped = len(parts) == 3 and (
+            lowered.endswith(AGENT_EXAMPLE_SUFFIX) or lowered == AGENT_MANIFEST_NAME
+        )
+        if lowered_parts[0] == "agents" and not shipped:
+            return "agent files other than its agent.yaml and *.example.yaml (local configuration)"
     return None
 
 
@@ -1143,6 +1150,28 @@ def executables_for(target: Target) -> tuple[str, ...]:
 
 
 _APP_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
+#: What may follow the numeric version: a pre-release (``b4``, ``-beta.4``, ``.rc1``, ``a2``,
+#: ``.dev3``; PEP 440 and SemVer spellings), optionally with a ``+local`` part.
+_APP_PRERELEASE_RE = re.compile(
+    r"[-._]?(?P<stage>dev|alpha|a|beta|b|preview|pre|rc|c)[-._]?(?P<number>\d*)", re.IGNORECASE
+)
+#: Pre-release stage to its place in the build number: ``dev < alpha < beta < rc < final``.
+_APP_STAGE_RANK = {"dev": 0, "alpha": 1, "beta": 2, "rc": 3}
+_APP_STAGE_ALIASES = {"a": "alpha", "b": "beta", "preview": "rc", "pre": "rc", "c": "rc"}
+_APP_FINAL_RANK = 9
+#: The build number of one patch level holds this many numbers, in steps of ``_APP_STAGE_STEP``
+#: per stage, so a stage numbers its pre-releases 0 to 99.
+_APP_PATCH_STEP = 1000
+_APP_STAGE_STEP = 100
+
+
+def _app_version_parts(release: str) -> tuple[list[int], str]:
+    """The ``[major, minor, patch]`` of a release name, and what follows them."""
+    match = _APP_VERSION_RE.match(release)
+    if match is None:
+        raise BuildError(f"the release name {release!r} does not start with a numeric version")
+    numbers = [int(part) for part in match.group().split(".")]
+    return numbers + [0] * (3 - len(numbers)), release[match.end() :].split("+", 1)[0]
 
 
 def app_version(release: str) -> str:
@@ -1150,21 +1179,49 @@ def app_version(release: str) -> str:
 
     ``0.1.0-beta.4``, ``0.1.0b4``, and ``0.1.0b4+4fee473`` all give ``0.1.0``; a name with fewer
     components is padded (``2`` gives ``2.0.0``). The pre-release part is dropped: Apple's
-    version keys take digits and dots only.
+    version keys take digits and dots only. It is the ``CFBundleShortVersionString``; the
+    betas of one release are told apart by ``app_build``.
     """
-    match = _APP_VERSION_RE.match(release)
-    if match is None:
-        raise BuildError(f"the release name {release!r} does not start with a numeric version")
-    parts = match.group().split(".")
-    return ".".join(parts + ["0"] * (3 - len(parts)))
+    return ".".join(str(part) for part in _app_version_parts(release)[0])
+
+
+def app_build(release: str) -> str:
+    """The ``CFBundleVersion`` of a release: a build number that rises with every release.
+
+    Apple allows one to three period-separated non-negative integers, so the pre-release cannot
+    be written into it. The build keeps ``major.minor`` and puts the rest into the last integer,
+    ``patch * 1000 + stage * 100 + n``, with the stages ``dev`` 0, ``alpha`` 1, ``beta`` 2,
+    ``rc`` 3, and a final release 9. Compared integer by integer, as Apple does, every dev build
+    sorts before an alpha, an alpha before a beta, a beta before a release candidate, and a
+    release candidate before the release, and the pre-releases of the next patch level sort after
+    the release::
+
+        0.1.0a2 -> 0.1.102    0.1.0b4 -> 0.1.204    0.1.0rc1 -> 0.1.301
+        0.1.0   -> 0.1.900    0.1.1b1 -> 0.1.1201
+
+    ``n`` is the number after the stage (0 when absent) and must be below 100. A ``+local`` part
+    is ignored, and so is a ``.post`` or further numeric part of a final release.
+    """
+    (major, minor, patch), rest = _app_version_parts(release)
+    if not rest or re.fullmatch(r"(?:\.(?:post)?\d+)+", rest, re.IGNORECASE):
+        rank, number = _APP_FINAL_RANK, 0
+    else:
+        match = _APP_PRERELEASE_RE.fullmatch(rest)
+        if match is None:
+            raise BuildError(f"the release name {release!r} has an unknown pre-release part")
+        stage = match["stage"].lower()
+        rank = _APP_STAGE_RANK[_APP_STAGE_ALIASES.get(stage, stage)]
+        number = int(match["number"] or 0)
+        if number >= _APP_STAGE_STEP:
+            raise BuildError(f"the pre-release number of {release!r} must be below 100")
+    return f"{major}.{minor}.{patch * _APP_PATCH_STEP + rank * _APP_STAGE_STEP + number}"
 
 
 def stamp_app_version(plist: Path, release: str) -> None:
     """Set ``CFBundleShortVersionString`` and ``CFBundleVersion`` of an Info.plist copy."""
     data = plistlib.loads(plist.read_bytes())
-    version = app_version(release)
-    data["CFBundleShortVersionString"] = version
-    data["CFBundleVersion"] = version
+    data["CFBundleShortVersionString"] = app_version(release)
+    data["CFBundleVersion"] = app_build(release)
     plist.write_bytes(plistlib.dumps(data))
 
 
@@ -1255,8 +1312,12 @@ def project_manifest(
             raise BuildError(f"{tree}/ is missing")
         for relative, path in walk_tree(base):
             add(path, f"{tree}/{relative}", required=False)
-    for example in sorted((root / "agents").glob(f"*/*{AGENT_EXAMPLE_SUFFIX}")):
-        add(example, f"agents/{example.parent.name}/{example.name}", required=False)
+    agent_files = [
+        *(root / "agents").glob(f"*/*{AGENT_EXAMPLE_SUFFIX}"),
+        *(root / "agents").glob(f"*/{AGENT_MANIFEST_NAME}"),
+    ]
+    for agent_file in sorted(set(agent_files)):
+        add(agent_file, f"agents/{agent_file.parent.name}/{agent_file.name}", required=False)
     return [ManifestEntry(source, dest) for dest, source in sorted(entries.items())]
 
 

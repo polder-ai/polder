@@ -13,21 +13,37 @@ run-all outside the tray's job as ``polder start`` always does. The tray opens n
 Autostart is opt-in and per user, written and removed only on the user's request
 (:class:`Autostart`): on Windows a value under ``HKCU\\...\\CurrentVersion\\Run`` that starts the
 tray, on macOS a LaunchAgent in ``~/Library/LaunchAgents`` (:class:`LaunchAgent`, "Open at Login").
+After an update unpacked into a new folder, the Windows value and the Start menu shortcut can still
+start the old install folder. ``polder start`` only names that folder (:func:`other_folders`); the
+Windows menu item "Use this folder for the shortcut and autostart" points both at this folder, on
+the user's choice (:func:`use_this_folder`, #283, #453). A value is never written where the user
+did not opt in, and a start never changes one.
 
 On Windows the icon starts from the logo an administrator uploaded, when there is one
 (:mod:`polder_launcher.logo`), else from the bundle's ``polder.ico``. :class:`LogoWatch` looks for a
 new logo at most once a minute, so an upload shows without restarting the tray. On macOS the icon
 is a monochrome template glyph (:mod:`polder_launcher.glyph`); the logo is not used there.
+
+"Run doctor" and "Collect diagnostics" write a report next to the logs and open it, so a user
+can attach it to an issue without a terminal (#283). Both are redacted with the rules of
+:mod:`polder_sdk.redact`: the doctor's output passes the redactor here before it is written, and
+the diagnostics report (``polder diagnostics``) is redacted by ``tools/diagnostics.py`` itself.
+Nothing is uploaded; the user reads the report and decides what to share.
 """
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import locale
 import os
 import plistlib
 import secrets
 import shlex
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import webbrowser
@@ -38,10 +54,17 @@ from pathlib import Path
 from typing import Any, Protocol
 from xml.parsers.expat import ExpatError
 
-from polder_launcher import logo
+from polder_launcher import logo, shortcut
 from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
-from polder_launcher.layout import LOG_PATTERN, Installation
+from polder_launcher.layout import (
+    LOG_PATTERN,
+    Installation,
+    LauncherError,
+    is_local_drive,
+    may_take_over,
+)
 from polder_sdk import paths
+from polder_sdk.redact import REPORT_HEADER, Redactor, make_redactor, redact_report
 from polder_sdk.runfile import loopback_url
 
 PRODUCT = "Polder"
@@ -66,6 +89,12 @@ RUN_VALUE = "Polder tray"
 #: The doctor's report, written next to the logs and opened in the user's text editor.
 DOCTOR_REPORT = "doctor-report.txt"
 DOCTOR_TIMEOUT_S = 300.0
+#: The redacted diagnostics report (``polder diagnostics``), written and opened the same way. A
+#: ``.txt`` file, so every system opens it in a text editor; its content is JSON.
+DIAGNOSTICS_REPORT = "diagnostics-report.txt"
+DIAGNOSTICS_TIMEOUT_S = 120.0
+#: What a report says instead of the doctor's output when that output cannot be redacted.
+DOCTOR_WITHHELD = "(the doctor's output is withheld: it could not be redacted)"
 #: The macOS name of the autostart item, as other menu bar apps call it.
 AUTOSTART_LABEL_MACOS = "Open at Login"
 #: The per-user LaunchAgent that starts the icon at login on macOS, when the user opts in.
@@ -77,15 +106,8 @@ OPEN_COMMAND = "/usr/bin/open"
 OPEN_TIMEOUT_S = 30.0
 #: Held by the running icon (POSIX), next to the run file: one icon per user and installation.
 LOCK_NAME = "tray.lock"
-#: How the doctor's report is opened: a new file or the old one emptied, never through a link.
-_REPORT_FLAGS = (
-    os.O_WRONLY
-    | os.O_CREAT
-    | os.O_TRUNC
-    | getattr(os, "O_NOFOLLOW", 0)
-    | getattr(os, "O_CLOEXEC", 0)
-    | getattr(os, "O_BINARY", 0)  # Windows: Python's text layer writes the line ends, once
-)
+#: ``FILE_ATTRIBUTE_REPARSE_POINT``: a junction, a symbolic link, or another reparse point.
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 #: The frameworks that say whether a macOS desktop session is there (see :func:`gui_session`).
 _CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 _CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
@@ -115,7 +137,9 @@ class Action(Enum):
     INDEX = "Index the documents"
     LOGS = "Show the log"
     DOCTOR = "Run doctor"
+    DIAGNOSTICS = "Collect diagnostics"
     AUTOSTART = "Start the tray with Windows"
+    USE_THIS_FOLDER = "Use this folder for the shortcut and autostart"
     QUIT = "Quit"
 
 
@@ -136,10 +160,21 @@ MENU: tuple[Action | None, ...] = (
     None,
     Action.LOGS,
     Action.DOCTOR,
+    Action.DIAGNOSTICS,
     Action.AUTOSTART,
+    Action.USE_THIS_FOLDER,
     None,
     Action.QUIT,
 )
+#: Items only the Windows tray has: macOS has no Start menu shortcut or Run value to point here.
+WINDOWS_ONLY: frozenset[Action] = frozenset({Action.USE_THIS_FOLDER})
+
+
+def menu(platform: str = sys.platform) -> tuple[Action | None, ...]:
+    """:data:`MENU` as ``platform`` (a ``sys.platform`` value) shows it."""
+    if platform == "win32":
+        return MENU
+    return tuple(action for action in MENU if action not in WINDOWS_ONLY)
 
 
 @dataclass(frozen=True)
@@ -172,24 +207,30 @@ class MenuEntry:
 
 
 def menu_entries(
-    view: TrayView, autostart_on: bool, platform: str = sys.platform
+    view: TrayView,
+    autostart_on: bool,
+    platform: str = sys.platform,
+    use_this_folder: bool = False,
 ) -> list[MenuEntry | None]:
     """The menu for ``view``, top to bottom; ``None`` is a separator.
 
-    First a header that cannot be chosen and names the state in words, then :data:`MENU`. The
-    autostart item has a check mark while autostart is on.
+    First a header that cannot be chosen and names the state in words, then :func:`menu` for
+    ``platform``. The autostart item has a check mark while autostart is on. "Use this folder
+    for the shortcut and autostart" is enabled only with ``use_this_folder`` (see
+    :func:`other_folders`), whatever the state.
     """
     entries: list[MenuEntry | None] = [MenuEntry(view.tooltip, None, False), None]
-    for action in MENU:
+    for action in menu(platform):
         if action is None:
             entries.append(None)
             continue
         checked = action is Action.AUTOSTART and autostart_on
-        entries.append(MenuEntry(label(action, platform), action, action in view.enabled, checked))
+        enabled = use_this_folder if action is Action.USE_THIS_FOLDER else action in view.enabled
+        entries.append(MenuEntry(label(action, platform), action, enabled, checked))
     return entries
 
 
-_ALWAYS = frozenset({Action.LOGS, Action.DOCTOR, Action.AUTOSTART, Action.QUIT})
+_ALWAYS = frozenset({Action.LOGS, Action.DOCTOR, Action.DIAGNOSTICS, Action.AUTOSTART, Action.QUIT})
 
 
 def _view(state: TrayState, detail: str = "", url: str = "", *extra: Action) -> TrayView:
@@ -530,6 +571,154 @@ class Autostart:
         self.registry.set(self.command())
         return True
 
+    def stale_folder(self) -> Path | None:
+        """The older Polder install folder a Windows autostart starts the tray of, when this
+        installation would take it over; else None (#283). Only reads.
+
+        An update is unpacked into a new folder, so the stored value still starts the old one.
+        Only a value in the exact form :meth:`command` writes counts, and only when its
+        interpreter sits where this installation's does (``runtime\\python\\pythonw.exe`` in a
+        bundle) under a folder that is gone or a Polder bundle of an older release (see
+        :func:`polder_launcher.layout.may_take_over`): a newer release takes over, an older one
+        does not take back.
+        """
+        if self.platform != "win32":
+            return None
+        stored = self.registry.get()
+        if stored is None or stored == self.command():
+            return None
+        arguments = subprocess.list2cmdline(tray_command(self.installation, self.platform)[1:])
+        program = windows_program(stored, arguments)
+        if program is None or not is_local_drive(str(program)):
+            return None  # before any look at the file system: a network path must not be probed
+        return self._install_folder(program)
+
+    def follow(self) -> Path | None:
+        """Point the autostart at this installation when :meth:`stale_folder` names another
+        install folder; that folder when it did, else None.
+
+        Runs only on the user's choice ("Use this folder for the shortcut and autostart"),
+        never on its own at a start (#453). No value is written where there was none:
+        autostart stays the user's choice.
+        """
+        other = self.stale_folder()
+        if other is None:
+            return None
+        self.registry.set(self.command())
+        return other
+
+    def _install_folder(self, program: Path) -> Path | None:
+        """The Polder install folder whose tray ``program`` is; None when it is not one."""
+        root = self.installation.root
+        try:
+            tail = Path(tray_python(self.installation)).relative_to(root)
+        except ValueError:  # an interpreter outside the installation: nothing to compare with
+            return None
+        count = len(tail.parts)
+        if not program.is_absolute() or len(program.parts) <= count:
+            return None
+        theirs = [os.path.normcase(part) for part in program.parts[-count:]]
+        if theirs != [os.path.normcase(part) for part in tail.parts]:
+            return None
+        other = program.parents[count - 1]
+        if os.path.normcase(str(other)) == os.path.normcase(str(root)):
+            return None
+        return other if may_take_over(self.installation, other) else None
+
+
+@dataclass(frozen=True)
+class OtherFolders:
+    """The older Polder install folders the Start menu shortcut and the icon's autostart still
+    start, when this installation would take them over; None where it would not."""
+
+    shortcut: Path | None = None
+    autostart: Path | None = None
+
+    def __bool__(self) -> bool:
+        return self.shortcut is not None or self.autostart is not None
+
+
+def other_folders(
+    installation: Installation, registry: Callable[[], Registry], platform: str = sys.platform
+) -> OtherFolders:
+    """What "Use this folder for the shortcut and autostart" would take over (Windows bundle).
+
+    Only reads: the shortcut file and the Run value, never a write. A part that cannot be read
+    counts as nothing to take over. Nothing on the network is looked at: not a shortcut in a
+    Start menu folder redirected to a share, nor a target or a Run value on one (see
+    :func:`polder_launcher.shortcut.stale_target` and :meth:`Autostart.stale_folder`). The
+    Windows tray calls it on its worker thread, never on the window's.
+    """
+    if platform != "win32" or not installation.bundle.is_bundle:
+        return OtherFolders()
+    try:
+        link = shortcut.stale_target(installation, platform=platform)
+    except Exception:  # the check is extra: a broken file must not break the caller
+        link = None
+    try:
+        autostart = Autostart(registry(), installation, platform=platform).stale_folder()
+    except Exception:  # as above
+        autostart = None
+    return OtherFolders(link, autostart)
+
+
+def use_this_folder(
+    installation: Installation,
+    registry: Registry,
+    platform: str = sys.platform,
+    write: shortcut.Writer | None = None,
+) -> OtherFolders:
+    """Point the Start menu shortcut and the icon's autostart at this installation where
+    :func:`other_folders` names an older install folder; returns what was moved.
+
+    The user's choice in the Windows menu. Neither is made where there was none. One that
+    fails does not keep the other from moving.
+
+    Raises:
+        LauncherError: the shortcut or the Run value could not be rewritten; says which.
+    """
+    problems: list[str] = []
+    link: Path | None = None
+    autostart: Path | None = None
+    try:
+        link = shortcut.follow(installation, platform=platform, write=write)
+    except (LauncherError, OSError) as exc:
+        problems.append(str(exc))
+    try:
+        autostart = Autostart(registry, installation, platform=platform).follow()
+    except OSError as exc:
+        problems.append(f"the autostart could not be changed: {exc}")
+    if problems:
+        raise LauncherError("; ".join(problems))
+    return OtherFolders(link, autostart)
+
+
+def moved_text(moved: OtherFolders, root: Path) -> str:
+    """What :func:`use_this_folder` did, in words, for the message the tray shows."""
+    lines = []
+    if moved.shortcut is not None:
+        lines.append(f"The Start menu shortcut now starts Polder from {root}.")
+    if moved.autostart is not None:
+        lines.append(f"The Polder icon now starts with Windows from {root}.")
+    return "\n".join(lines) or "Nothing to change: neither starts an older Polder install folder."
+
+
+def windows_program(command: str, arguments: str) -> Path | None:
+    """The program of a Windows command line ``<program> <arguments>`` in the form
+    :func:`subprocess.list2cmdline` writes it: the program quoted when it holds a space. None
+    when the line ends in other arguments or the program is not one plain path."""
+    suffix = " " + arguments
+    if not command.endswith(suffix):
+        return None
+    program = command[: -len(suffix)]
+    if len(program) >= 2 and program[0] == program[-1] == '"':
+        program = program[1:-1]
+    elif any(ch.isspace() for ch in program):
+        return None
+    if not program or '"' in program:
+        return None
+    return Path(program)
+
 
 @dataclass
 class TrayActions:
@@ -570,10 +759,8 @@ class TrayActions:
         if action is Action.OPEN and view.gateway_url:
             self.open_browser(view.gateway_url)
         elif action is Action.START:
-            if self.windows:
-                self._command("start")
-            else:  # the icon that asks is there already: `start` need not start another one
-                self._command("start", "--no-tray")
+            # The icon that asks is there already: `start` need not start another one.
+            self._command("start", "--no-tray")
         elif action is Action.STOP:
             self._command("stop")
         elif action is Action.INDEX:
@@ -582,6 +769,8 @@ class TrayActions:
             self.show_log()
         elif action is Action.DOCTOR:
             self.doctor()
+        elif action is Action.DIAGNOSTICS:
+            self.collect_diagnostics()
 
     def show_log(self) -> Path | None:
         """Open the newest supervisor log in the default program for text files (on macOS the
@@ -595,29 +784,118 @@ class TrayActions:
         self.open_file(newest)
         return newest
 
-    def doctor(self) -> Path:
-        """Run ``polder doctor`` into a report next to the logs, then open the report.
+    def _output(self, proc: Any, timeout: float) -> tuple[str, int | None]:
+        """What ``proc`` printed, read from its pipe, and its exit code; None when it did not
+        finish in time. It is then killed and reaped (no zombie stays behind), and the text is
+        what it printed until then. Nothing it printed touches the disk unredacted."""
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+            code: int | None = proc.returncode
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+            code = None
+        return _decode(out), code
 
-        The report is owner-only (0600) and never written through a symbolic link.
+    def _write_report(self, name: str, text: str) -> Path:
+        """Write the report ``name`` next to the logs and return its path.
+
+        The text goes to a new owner-only (0600) file with a random name in the same folder,
+        created exclusively (never an existing file, never through a link), which then replaces
+        the report in one step. A report that is a symbolic link, a junction, or another reparse
+        point is refused (``OSError``); the replace itself never follows one either.
         """
         directory = self.installation.log_dir
         directory.mkdir(parents=True, exist_ok=True)
-        report = directory / DOCTOR_REPORT
-        fd = os.open(report, _REPORT_FLAGS, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            proc = self.cli("doctor", stdout=handle, stderr=subprocess.STDOUT)
-            try:
-                proc.wait(timeout=DOCTOR_TIMEOUT_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()  # reaped, so it does not stay behind as a zombie
-                handle.flush()
-                handle.write(
-                    f"\n(doctor did not finish within {DOCTOR_TIMEOUT_S:.0f} seconds; "
-                    "this report is incomplete)\n"
-                )
+        report = directory / name
+        if _is_link(report):
+            raise OSError(
+                errno.ELOOP, "a report is never written through symbolic links", str(report)
+            )
+        fd, temporary = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(temporary, report)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
+        return report
+
+    def redactor(self) -> Redactor:
+        """The redactor for this installation: its home folder, account, checkout, and data."""
+        return make_redactor(
+            self.installation.env, self.installation.root, self.installation.data_dir
+        )
+
+    def doctor(self) -> Path:
+        """Run ``polder doctor``, redact what it printed, write that next to the logs, and open it.
+
+        The output is read from a pipe; only the redacted text is written, under a line that
+        asks the user to read it before sharing. A line that names a document file is withheld.
+        """
+        proc = self.cli("doctor", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output, code = self._output(proc, DOCTOR_TIMEOUT_S)
+        try:
+            shown = redact_report(output, self.redactor())
+        except Exception:  # never the unredacted text instead
+            shown = DOCTOR_WITHHELD + "\n"
+        if code is None:
+            shown += (
+                f"\n(doctor did not finish within {DOCTOR_TIMEOUT_S:.0f} seconds; "
+                "this report is incomplete)\n"
+            )
+        report = self._write_report(DOCTOR_REPORT, f"{REPORT_HEADER}\n\n{shown}")
         self.open_file(report)
         return report
+
+    def collect_diagnostics(self) -> Path:
+        """Run ``polder diagnostics`` into a report next to the logs, then open the report.
+
+        ``tools/diagnostics.py`` redacts the report itself, and its first field asks the user to
+        read it before sharing. Its error output is not kept (it is not redacted), so a report
+        that failed names the command that shows why. Nothing is uploaded.
+        """
+        proc = self.cli("diagnostics", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        text, code = self._output(proc, DIAGNOSTICS_TIMEOUT_S)
+        command = self.installation.polder_command("diagnostics", windows=self.windows)
+        if code is None:
+            text += (
+                f"\n(diagnostics did not finish within {DIAGNOSTICS_TIMEOUT_S:.0f} seconds; "
+                f"this report is incomplete. `{command}` in a terminal shows why.)\n"
+            )
+        elif code:
+            text += (
+                f"\n(diagnostics failed with exit code {code}; "
+                f"`{command}` in a terminal shows why.)\n"
+            )
+        report = self._write_report(DIAGNOSTICS_REPORT, text)
+        self.open_file(report)
+        return report
+
+
+def _decode(output: bytes | str | None) -> str:
+    """A command's output as text: UTF-8, else the system's encoding (a Windows console code
+    page), with undecodable bytes replaced."""
+    if output is None:
+        return ""
+    if isinstance(output, str):
+        return output
+    try:
+        return output.decode("utf-8")
+    except UnicodeDecodeError:
+        return output.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def _is_link(path: Path) -> bool:
+    """True when ``path`` is a symbolic link, a junction, or another reparse point (Windows)."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    attributes = getattr(info, "st_file_attributes", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(attributes & _REPARSE_POINT)
 
 
 # ---------------------------------------------------------------------------

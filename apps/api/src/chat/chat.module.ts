@@ -8,7 +8,10 @@
 import { Module } from '@nestjs/common';
 
 import { gatewayAssistantProvider } from '../common/gateway-assistant.provider';
-import { gatewayLanguageProvider } from '../common/gateway-language.provider';
+import {
+  gatewayLanguageProvider,
+  savedLanguageProvider,
+} from '../common/gateway-language.provider';
 import { GatewayModule } from '../gateway/gateway.module';
 import { FusionModule } from '../fusion/fusion.module';
 import { ProjectsModule } from '../projects/projects.module';
@@ -26,6 +29,7 @@ import { ChatStreamService } from './chat-stream.service';
     ChatStreamService,
     CalculationStreamService,
     gatewayLanguageProvider,
+    savedLanguageProvider,
     gatewayAssistantProvider,
   ],
 })

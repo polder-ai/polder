@@ -2,7 +2,8 @@
 
 The steps, all within ``projects.calculation.time_limit_s`` from the start:
 
-1. turn the question into a request (:func:`model.parse_request`; the question only);
+1. turn the question into a request (:func:`model.parse_request`; the question only, checked
+   against the number of documents for a question about some of the periods);
 2. read each document, one at a time, with a ``progress`` event after each (no model):
 
    - only a ``ready`` document counts: one still in work is ``not_ready``, a failed one
@@ -12,12 +13,21 @@ The steps, all within ``projects.calculation.time_limit_s`` from the start:
    - a ``pdf``, ``docx``, ``txt`` or ``md`` is read from its extracted text (:mod:`.rows`);
    - any other type is ``unsupported_type`` in this version;
 
-3. compute (:func:`compute.compute`);
+3. compute (:func:`compute.compute`; without a measure, documents with several values make
+   ``measure_missing``);
 4. explain (:func:`model.explain`; the figures only, with placeholders for documents).
 
 Reading runs in one worker thread per calculation, which also owns the parse process (the
 parse processes are used from one thread only). Between documents the run checks whether the
 client went away and stops reading when it did.
+
+When the agent's stop signal arrives, the server sets the service's ``stop_event``
+(``cli/run_server.py``), and :meth:`CalculationService.stop` sets it again in the shutdown: a
+read in progress ends its parse process at once (``processor/isolation.py``), a calculation
+still streaming ends with an ``error`` event of code ``stopped``, and the shutdown waits (at
+most ``STOP_WAIT_S``) until every calculation's parse process has ended. A parse process ended
+by a ``SIGTERM`` to the server's process group ends its calculation the same way, since the
+same stop sets the event.
 
 At most ``max_concurrent`` calculations run at a time per agent: :meth:`reserve` takes a slot
 before the response starts (none free: the route answers 429), and the slot is given back when
@@ -32,9 +42,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
 from functools import partial
@@ -51,6 +62,7 @@ from polder_agent_filesystem.processor.isolation import (
     ParseLimits,
     ParseProcessError,
     ParseProcesses,
+    ParseStopped,
     Stopped,
 )
 from polder_agent_filesystem.projects import PENDING_STATUSES, STATUS_READY
@@ -95,6 +107,11 @@ REFUSAL_TOO_MANY_DOCUMENTS: Final = "too_many_documents"
 ERROR_TIME_LIMIT: Final = "time_limit"
 ERROR_MODEL_UNAVAILABLE: Final = "model_unavailable"
 ERROR_INTERNAL: Final = "internal"
+#: The agent is shutting down (or the parse process was stopped from outside).
+ERROR_STOPPED: Final = "stopped"
+
+#: Seconds an agent shutdown waits for the calculations' parse processes to end.
+STOP_WAIT_S = 10.0
 
 #: Details of the answers before the stream: every slot taken (429), calculations off (409).
 BUSY_DETAIL: Final = "calculation_busy"
@@ -106,6 +123,10 @@ Disconnected = Callable[[], Awaitable[bool]]
 
 class _TimeLimit(Exception):
     """The calculation ran out of ``time_limit_s``."""
+
+
+class _Stopped(Exception):
+    """The service was stopped, or a parse process was stopped from outside."""
 
 
 class Slot:
@@ -161,7 +182,7 @@ class _Reader:
                 max_file_size_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
                 max_columns=self._service.config.max_columns_per_sheet,
             )
-            self._runner = ParseProcesses(worker, limits)
+            self._runner = ParseProcesses(worker, limits, stop=self._service.stop_event)
         return self._runner
 
     def close(self) -> None:
@@ -185,6 +206,8 @@ class _Reader:
         )
         try:
             outcome = self._xlsx_runner().run(task)
+        except ParseStopped:
+            raise _Stopped from None
         except ParseProcessError:
             logger.warning("Project %s: no parse process for a calculation", self._paths.project_id)
             return Row(document_id, UNREADABLE)
@@ -196,10 +219,10 @@ class _Reader:
                 outcome.kind,
             )
             return Row(document_id, UNREADABLE)
-        status, value, currency, unit, excerpt = outcome
+        status, value, currency, unit, excerpt, unit_kind = outcome
         if status != USED or value is None:
             return Row(document_id, status)
-        return Row(document_id, USED, Decimal(value), currency, unit, excerpt)
+        return Row(document_id, USED, Decimal(value), currency, unit, excerpt, unit_kind)
 
     def read(self, document_id: str) -> Row:
         """One document's row: its status, and the value found in it."""
@@ -240,7 +263,16 @@ class _Reader:
             found.currency,
             found.unit,
             found.excerpt,
+            found.unit_kind,
         )
+
+
+def _close(reader: _Reader, closed: Future[None]) -> None:
+    """End ``reader``'s parse process, then mark ``closed`` (in the calculation's thread)."""
+    try:
+        reader.close()
+    finally:
+        closed.set_result(None)
 
 
 def result_event(
@@ -272,6 +304,7 @@ def result_event(
                 if row.value is not None
                 else None,
                 "unit": row.unit,
+                "unitKind": row.unit_kind,
                 "currency": row.currency,
                 "excerpt": row.excerpt if row.status == USED else None,
             }
@@ -292,6 +325,7 @@ def result_event(
         ],
         "currency": outcome.currency if outcome is not None else None,
         "unit": outcome.unit if outcome is not None else None,
+        "unitKind": outcome.unit_kind if outcome is not None else None,
         "notes": list(outcome.notes) if outcome is not None else [],
         "documentsUsed": outcome.used if outcome is not None and refusal is None else 0,
         "documentsTotal": total,
@@ -308,11 +342,42 @@ class CalculationService:
         self.config = settings.projects.calculation
         self._client = client  # tests inject one; None builds a client per model call
         self._running = 0
+        #: Set by stop(); the parse processes of every calculation look at it.
+        self.stop_event = threading.Event()
+        # One per running calculation, done once its parse process has ended. Worker threads
+        # remove theirs, so every access holds the lock.
+        self._closing: set[Future[None]] = set()
+        self._closing_lock = threading.Lock()
 
     @property
     def available(self) -> bool:
         """True when calculations are on and the model URL is a loopback http(s) URL."""
         return self.config.enabled and model_url(self.settings.research) is not None
+
+    async def stop(self, timeout_s: float = STOP_WAIT_S) -> bool:
+        """Stop every calculation and wait until their parse processes have ended.
+
+        False when one did not end within ``timeout_s``.
+        """
+        self.stop_event.set()
+        with self._closing_lock:
+            pending = tuple(self._closing)
+        closing = [asyncio.wrap_future(future) for future in pending]
+        if not closing:
+            return True
+        _done, still = await asyncio.wait(closing, timeout=timeout_s)
+        if still:
+            logger.warning(
+                "%d calculation(s) did not end their parse process within %.0f s",
+                len(still),
+                timeout_s,
+            )
+        return not still
+
+    def _forget(self, closed: Future[None]) -> None:
+        """Done callback of a calculation's ``closed`` future (in its worker thread)."""
+        with self._closing_lock:
+            self._closing.discard(closed)
 
     def reserve(self) -> Slot | None:
         """Take a slot; None when ``max_concurrent`` calculations already run."""
@@ -363,11 +428,16 @@ class CalculationService:
 
         executor: ThreadPoolExecutor | None = None
         reader: _Reader | None = None
+        closed: Future[None] | None = None  # done once the reader's parse process has ended
         try:
             try:
                 async with asyncio.timeout(remaining()):
                     parsed = await parse_request(
-                        question, self.settings.research, self.config, client=self._client
+                        question,
+                        self.settings.research,
+                        self.config,
+                        documents=total,
+                        client=self._client,
                     )
             except TimeoutError:
                 raise _TimeLimit from None
@@ -399,8 +469,14 @@ class CalculationService:
             loop = asyncio.get_running_loop()
             executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="polder-calculation")
             reader = _Reader(self, paths, request)
+            closed = Future()
+            with self._closing_lock:
+                self._closing.add(closed)
+            closed.add_done_callback(self._forget)
             rows: list[Row] = []
             for done, document_id in enumerate(document_ids, start=1):
+                if self.stop_event.is_set():
+                    raise _Stopped
                 if await is_disconnected():
                     logger.info(
                         "Project %s: calculation stopped: client gone after %d of %d document(s)",
@@ -425,6 +501,7 @@ class CalculationService:
                 display_decimals=self.config.display_decimals,
                 percent_decimals=self.config.percent_decimals,
                 language=language,
+                measure_named=request.measure is not None,
             )
             explanation: str | None = None
             if outcome.refusal is None:
@@ -471,13 +548,16 @@ class CalculationService:
                 self.config.time_limit_s,
             )
             yield {"type": "error", "code": ERROR_TIME_LIMIT}
+        except _Stopped:
+            logger.info("Project %s: calculation stopped: the agent is stopping", project_id)
+            yield {"type": "error", "code": ERROR_STOPPED}
         except Exception as exc:
             logger.error("Project %s: calculation failed (%s)", project_id, type(exc).__name__)
             yield {"type": "error", "code": ERROR_INTERNAL}
         finally:
             if executor is not None:
-                if reader is not None:
+                if reader is not None and closed is not None:
                     # In the worker thread, after a read still running (its parse process
-                    # has its own time limit); the thread ends after that.
-                    executor.submit(reader.close)
+                    # has its own time limit, and stop() ends it); the thread ends after that.
+                    executor.submit(_close, reader, closed)
                 executor.shutdown(wait=False)

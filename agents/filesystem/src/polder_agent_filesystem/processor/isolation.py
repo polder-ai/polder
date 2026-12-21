@@ -33,10 +33,11 @@ which a signal to the child's process group does not reach. A child is therefore
 ``SIGTERM`` first: it then kills the process group of every conversion it still runs
 (``end_live_trees``) and ends; ``SIGKILL`` follows after ``_TERM_WAIT_S`` for a child that does
 not get to its handler (a C call that holds the GIL). A process that runs parse children wraps its
-work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (an incognito session that
-ends, ``polder stop``) reaches its children before it ends: on Linux its end would kill them at
-once (``PR_SET_PDEATHSIG``), before they ended their conversions. Tesseract stays in the child's
-process group and runs with its own time limit (``parsers.ocr.timeout_s``).
+work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (a project or incognito
+job that is cancelled or stopped, ``polder stop`` during a pipeline run) reaches its children
+before it ends: on Linux its end would kill them at once (``PR_SET_PDEATHSIG``), before they ended
+their conversions. Tesseract stays in the child's process group and runs with its own time limit
+(``parsers.ocr.timeout_s``).
 
 Every child gets a private temporary directory, made by the parent (``tempfile.mkdtemp``, so only
 this user can read it) and set as ``TMPDIR``/``TEMP``/``TMP`` and ``tempfile.tempdir`` in the
@@ -59,6 +60,16 @@ a :class:`_RestrictedUnpickler` that refuses every class except the ones the cal
 results. A child that sends anything else is ended and its task fails. The parent reads a bounded
 number of messages at a time, so a child that floods the pipe cannot keep it from its deadlines.
 
+A caller that must be able to stop its work early (the agent server's own pipeline run and its
+calculations, which run in a thread that no signal reaches) passes a ``stop`` event. Once it is
+set, :class:`ParseProcesses` starts no task, ends its busy children as above (``SIGTERM`` first,
+so they end their conversions) within ``_STOP_POLL_S`` plus their exit, and raises
+:class:`ParseStopped`. A child that ended by a ``SIGTERM`` this module did not send (a stop of the
+whole process group) raises it too once the caller's ``stop`` is set within ``_SIGNAL_WAIT_S``:
+the task was not at fault, so it gets no outcome. Without a ``stop`` event, or when it stays
+unset, such a child counts as crashed. Parse children ignore ``SIGINT`` (and ``SIGBREAK`` on
+Windows), which reach the whole process group or console: the parent decides when they end.
+
 Reasons in :class:`Stopped` never name the file: the caller logs them at INFO and up and stores
 them as the file's error.
 """
@@ -73,6 +84,7 @@ import os
 import pickle
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -112,6 +124,13 @@ _EXIT_WAIT_S = 5.0
 #: Seconds a child gets after ``SIGTERM`` to end its conversions before it gets ``SIGKILL``. Below
 #: ``polder_sdk.libreoffice.TERM_GRACE_S``, the grace the server gives an ingest job.
 _TERM_WAIT_S = 1.0
+#: Seconds between two looks at a forwarded child (:func:`sigterm_reaches`) while it ends.
+_FORWARD_POLL_S = 0.02
+#: Seconds at most between two looks at the caller's ``stop`` event while children work.
+_STOP_POLL_S = 0.1
+#: Seconds a child ended by a ``SIGTERM`` from outside waits for the caller's ``stop`` event,
+#: set by the same stop of the server (see :meth:`ParseProcesses._stopping`).
+_SIGNAL_WAIT_S = 1.0
 
 #: Log records one task may send to the parent; the rest are dropped and counted (issue #244).
 _MAX_RECORDS_PER_TASK = 1000
@@ -153,6 +172,14 @@ class Stopped:
 
 class ParseProcessError(RuntimeError):
     """A child process could not be started: no task can run, so the caller's run fails."""
+
+
+class ParseStopped(ParseProcessError):
+    """The work was stopped: the caller's ``stop`` event (also with a ``SIGTERM`` from outside).
+
+    No outcome exists for the tasks that were in progress; their children have ended. A caller
+    that catches :class:`ParseProcessError` treats it as a system fault, never as the task's.
+    """
 
 
 def stopped_message(kind: str, limits: ParseLimits, detail: str = "") -> str:
@@ -464,14 +491,95 @@ def _end_conversions_on_sigterm() -> None:
     signal.signal(signal.SIGTERM, on_term)
 
 
-@contextlib.contextmanager
-def children_end_first_on_sigterm(wait_s: float = _TERM_WAIT_S) -> Iterator[None]:
-    """POSIX, main thread: on ``SIGTERM`` pass it to the parse children, wait, then end by it.
+#: Other child processes (not parse children) that a ``SIGTERM`` to this process is passed on to
+#: by :func:`children_end_first_on_sigterm`, by process id. Plain dict operations only, so the
+#: signal handler can read it at any moment.
+_FORWARD_TERM: dict[int, subprocess.Popen[bytes]] = {}
 
-    The children end their conversions on ``SIGTERM`` (:func:`_end_conversions_on_sigterm`). This
-    process waits up to ``wait_s`` for them before it ends: on Linux its end kills them at once
-    (``PR_SET_PDEATHSIG``), which would leave their conversions running. The previous handler is
-    back when the block ends. Elsewhere (Windows, another thread) it changes nothing.
+
+@contextlib.contextmanager
+def sigterm_reaches(process: subprocess.Popen[bytes]) -> Iterator[None]:
+    """While the block runs, :func:`children_end_first_on_sigterm` passes ``SIGTERM`` on to it.
+
+    For a child that is not a parse child, such as the index rebuild the pipeline command
+    starts: a ``SIGTERM`` to the command alone would otherwise leave it running.
+    """
+    _FORWARD_TERM[process.pid] = process
+    try:
+        yield
+    finally:
+        _FORWARD_TERM.pop(process.pid, None)
+
+
+def _watch_parent(stop: threading.Event, interval_s: float, parent: int) -> None:
+    """Send ``SIGTERM`` to this process once its parent is no longer ``parent`` (until ``stop``).
+
+    A parent that ends hands its children to another process (``init``, ``launchd`` or a
+    subreaper), so a parent process id other than ``parent`` means it is gone. The first check
+    runs at once: a parent that was gone before the watch started is caught too.
+    """
+    while os.getppid() == parent:
+        if stop.wait(interval_s):
+            return
+    if not stop.is_set():
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _has_ended(process: subprocess.Popen[bytes]) -> bool:
+    """True once ``process`` (a child of this one) has ended; it is not reaped here.
+
+    For a ``SIGTERM`` handler: the main thread may be inside ``process.wait()``, which holds the
+    lock that ``Popen.wait(timeout)`` and ``Popen.poll()`` need, so they would only report it as
+    running. Linux asks the kernel without reaping (``waitid`` with ``WNOWAIT``), so the id cannot
+    pass to another process before the ``SIGKILL`` that may follow. Elsewhere ``kill(pid, 0)``
+    sees an ended child that was not reaped as running: the grace runs out, and the ``SIGKILL``
+    then reaches a child that has ended (no effect).
+    """
+    if process.returncode is not None:
+        return True  # reaped: its id may be another process's now
+    try:
+        if sys.platform == "linux":
+            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
+            return os.waitid(os.P_PID, process.pid, flags) is not None
+        os.kill(process.pid, 0)
+    except (ChildProcessError, ProcessLookupError, PermissionError):
+        return True  # reaped already, gone, or the id is another user's: never signal it
+    except OSError:
+        return False  # cannot tell: the grace runs out, then SIGKILL as for a running one
+    return False
+
+
+def _end_forwarded(others: tuple[subprocess.Popen[bytes], ...], deadline: float) -> None:
+    """Wait until ``deadline`` for ``others`` to end after ``SIGTERM``, then ``SIGKILL`` the rest.
+
+    ``Popen.kill`` sends nothing to a process it has already reaped.
+    """
+    running = [other for other in others if not _has_ended(other)]
+    while running and time.monotonic() < deadline:
+        time.sleep(_FORWARD_POLL_S)
+        running = [other for other in running if not _has_ended(other)]
+    for other in running:
+        with contextlib.suppress(OSError):
+            other.kill()
+
+
+@contextlib.contextmanager
+def children_end_first_on_sigterm(
+    wait_s: float = _TERM_WAIT_S, *, parent: int | None = None
+) -> Iterator[None]:
+    """POSIX, main thread: on ``SIGTERM`` pass it to the children, wait, then end by it.
+
+    The parse children end their conversions on ``SIGTERM``
+    (:func:`_end_conversions_on_sigterm`); the processes registered with :func:`sigterm_reaches`
+    get it too. This process waits up to ``wait_s`` for all of them before it ends: on Linux its
+    end kills the parse children at once (``PR_SET_PDEATHSIG``), which would leave their
+    conversions running. A registered process still running after ``wait_s`` gets ``SIGKILL``.
+    With ``parent`` (a process id) this process also sends itself ``SIGTERM`` once its parent is
+    not ``parent`` (checked at once, then every ``_WATCH_INTERVAL_S``): a project ingest job runs
+    in a process group of its own, which a kill of the server's group does not reach, and the
+    server's process id comes from the server, so a server that was gone before this block
+    started is noticed too. The previous handler is back when the block ends. Elsewhere
+    (Windows, another thread) it changes nothing.
     """
     if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
         yield
@@ -483,18 +591,32 @@ def children_end_first_on_sigterm(wait_s: float = _TERM_WAIT_S) -> Iterator[None
             for child in children:
                 with contextlib.suppress(OSError, ValueError):
                     child.terminate()
+            others = tuple(_FORWARD_TERM.values())
+            for other in others:
+                with contextlib.suppress(OSError):
+                    other.terminate()
             deadline = time.monotonic() + wait_s
             for child in children:
                 with contextlib.suppress(OSError, ValueError, AssertionError):
                     child.join(max(0.0, deadline - time.monotonic()))
+            _end_forwarded(others, deadline)
         finally:  # whatever failed above, this process still ends
             signal.signal(signum, signal.SIG_DFL)
             os.kill(os.getpid(), signum)
 
     previous = signal.signal(signal.SIGTERM, on_term)
+    stop = threading.Event()
+    if parent is not None:
+        threading.Thread(
+            target=_watch_parent,
+            args=(stop, _WATCH_INTERVAL_S, parent),
+            name="polder-parent-watch",
+            daemon=True,
+        ).start()
     try:
         yield
     finally:
+        stop.set()
         signal.signal(signal.SIGTERM, previous)
 
 
@@ -505,6 +627,10 @@ def _child_main(
     _die_with_parent()
     # Ctrl+C reaches the whole process group; the parent decides what happens to its children.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if sys.platform == "win32":
+        # So does run-all's CTRL_BREAK on Windows: without this the child would end at once
+        # and its file would count as crashed while the parent stops the work.
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     _end_conversions_on_sigterm()
     _use_temp_dir(temp_dir)
     channel = _ChildChannel(conn)
@@ -632,6 +758,7 @@ class ParseProcesses[T, R]:
     ``functools.partial`` of one). ``fn``'s results must be plain data or instances of the
     classes in ``result_types``; a result with any other class fails its task. Use it as a
     context manager, so its children end, and from one thread only (``PR_SET_PDEATHSIG``).
+    ``stop`` may be set from any thread: the work then ends with :class:`ParseStopped`.
     """
 
     def __init__(
@@ -640,6 +767,8 @@ class ParseProcesses[T, R]:
         limits: ParseLimits,
         workers: int = 1,
         result_types: Iterable[type] = (),
+        *,
+        stop: threading.Event | None = None,
     ) -> None:
         self._ctx = multiprocessing.get_context("spawn")
         self._fn = fn
@@ -647,6 +776,7 @@ class ParseProcesses[T, R]:
         self._children: list[_Child | None] = [None] * max(1, workers)
         self._allowed = {(t.__module__, t.__qualname__): t for t in result_types}
         self._warned_cap = False
+        self._stop = stop
 
     def __enter__(self) -> ParseProcesses[T, R]:
         return self
@@ -667,7 +797,7 @@ class ParseProcesses[T, R]:
 
         At most twice as many tasks as children are ahead of the one yielded next, so a slow
         file does not make the finished ones pile up. Raises :class:`ParseProcessError` when a
-        child cannot start.
+        child cannot start, and :class:`ParseStopped` once the work is stopped.
         """
         pending = deque(enumerate(tasks))
         total = len(pending)
@@ -682,14 +812,26 @@ class ParseProcesses[T, R]:
                     next_out += 1
                 if next_out >= total:
                     break
+                if self._stop is not None and self._stop.is_set():
+                    raise ParseStopped("the parse work was stopped")
                 self._dispatch(pending, next_out + window)
                 self._collect(done)
             finished = True
         finally:
             if not finished:  # the caller stopped early or something raised: end busy children
-                for slot, child in enumerate(self._children):
-                    if child is not None and child.busy:
-                        self._end(slot, kill=True)
+                busy = [
+                    slot
+                    for slot, child in enumerate(self._children)
+                    if child is not None and child.busy
+                ]
+                # SIGTERM to all of them first, so they end their conversions at the same time.
+                for slot in busy:
+                    child = self._children[slot]
+                    if child is not None and child.process.is_alive():
+                        with contextlib.suppress(OSError):
+                            child.process.terminate()
+                for slot in busy:
+                    self._end(slot, kill=True)
 
     def close(self) -> None:
         """End every child: idle ones are asked to stop, busy ones are killed."""
@@ -789,7 +931,10 @@ class ParseProcesses[T, R]:
         now = time.monotonic()
         until = min(c.deadline if c.ready else c.started + _START_TIMEOUT_S for c in busy)
         handles: list[Any] = [c.conn for c in busy] + [c.process.sentinel for c in busy]
-        wait(handles, max(0.0, until - now))
+        timeout = max(0.0, until - now)
+        if self._stop is not None:  # an Event cannot be waited on with the pipes: look often
+            timeout = min(timeout, _STOP_POLL_S)
+        wait(handles, timeout)
         for slot, child in enumerate(self._children):
             if child is None or not child.busy:
                 continue
@@ -886,6 +1031,10 @@ class ParseProcesses[T, R]:
         index = child.index
         assert index is not None
         self._end(slot, kill=False)
+        if code == -signal.SIGTERM and self._stopping():
+            # Not sent here (a kill here settles the task first): the process group is being
+            # stopped (`polder stop`), and the child ended its conversions. Not the file's fault.
+            raise ParseStopped("a parse process was stopped from outside")
         if not child.ready:
             raise ParseProcessError(f"the parse process could not start (exit code {code})")
         if code == _EXIT_OVER_MEMORY:
@@ -894,6 +1043,16 @@ class ParseProcesses[T, R]:
             done[index] = Stopped(
                 CRASHED, stopped_message(CRASHED, self._limits, f"exit code {code}")
             )
+
+    def _stopping(self) -> bool:
+        """True when the caller's ``stop`` is set, or gets set within ``_SIGNAL_WAIT_S``.
+
+        A ``SIGTERM`` to the server's process group reaches the parse child and the server at
+        the same time; the server sets ``stop`` when its own handler runs, which may be just
+        after this thread saw the child end. Without a ``stop`` event, or when it stays unset
+        (the child alone was ended), the task counts as crashed, as any other ended child.
+        """
+        return self._stop is not None and self._stop.wait(_SIGNAL_WAIT_S)
 
     def _note_cap(self, cap: str) -> None:
         if cap == CAP_UNAVAILABLE and not self._warned_cap:

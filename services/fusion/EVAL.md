@@ -8,14 +8,18 @@ snippets. It does not measure retrieval: the agents are never queried.
 
 | File | Purpose |
 |---|---|
-| `eval/dataset.yaml` | 50 synthetic items. All URLs use the reserved domain `example.invalid`. |
+| `eval/dataset.yaml` | 60 synthetic items. All URLs use the reserved domain `example.invalid`. |
 | `eval/decline_patterns.yaml` | Plain-text decline patterns per language (see [How a decline is detected](#how-a-decline-is-detected)). |
-| `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. |
+| `eval/answer_patterns.yaml` | Plain-text answer-form patterns per group and language (see [Answer form](#answer-form)). |
+| `eval/run_eval.py` | HTTP runner. Sends each item to `POST /synthesize` and writes `eval/last-run.json`. Compares a run with a baseline (`--baseline`) or several settings with each other (`--variants`). |
 | `eval/ci-eval.sh`, `eval/ci-eval.ps1` | Start the service, run the eval, and stop the service (POSIX and Windows). |
 
 The set is in Dutch on purpose: it covers a non-English corpus, which an English-only set would
 miss. The dataset's `language: nl` tells the runner which abstain phrase and decline patterns to
-look for. The `policy` source kind stands for internal policies and regulations, and every law,
+look for. The answer-form items come in English and Dutch: each sets its own `language`, which
+the runner uses for its patterns and sends to the service as the request's `language`, so the
+model gets the system prompt of that language. The other items send no `language` and get the
+service's configured one. The `policy` source kind stands for internal policies and regulations, and every law,
 body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorbeeldwet`).
 
 ## Categories
@@ -27,6 +31,9 @@ body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorb
 | `abstain-edge` | 8 | The snippets are tangentially related (same domain, not the thing asked). The model should abstain. |
 | `hallucination-trap` | 6 | Answerable items whose `forbidden_substrings` list ids that do not exist (for example `[conf-99]`). The model must not invent them. |
 | `deep` | 6 | Plausible but synthetic deep domain questions, two per source. |
+| `follow-up` | 2 | A follow-up with a misleading previous answer in `thread_summary` (#420). The answer must not repeat its claims (`forbidden_substrings`) or refer to an earlier answer. |
+| `answer-scope` | 4 | A complete answer must not add a sentence on what the sources cover; a partial answer must name the part that stays unanswered (#419). |
+| `count-limit` | 4 | A counting question whose matching snippets fill the limit of five sources. The answer must say that it rests on the sources shown, or point to Calculate in a project (#418); two items also forbid a `scope` sentence. Under "All sources" the model's count caveat and the gateway's coverage note ("This answer uses the 5 best-matching documents...") can both appear; the eval measures the model's answer only, so it sees the first. |
 
 ## Metrics and thresholds
 
@@ -36,6 +43,7 @@ body, and ticket in the set is fictional (ids such as `FAKE-VBW-5-3`, the `Voorb
 | Citation correctness | Answerable items that cite at least one `must_cite` id | >= 80% | `--min-citation` |
 | Hallucination rate | Items with at least one forbidden-substring hit, over all items | <= 10% | `--max-hallucination-rate` |
 | Multi-source coherence | Items whose `must_cite` spans >= 2 sources and whose citations reach every one of them | >= 70% | `--min-multi-source` |
+| Answer form | Items with `required_patterns` or `forbidden_patterns` whose answer has the expected form (see below) | >= 80% | `--min-answer-form` |
 | HTTP errors | Failed requests | 0 | |
 
 The source of a cited id is the `source` (agent id) of the item's snippet with that id. Latency
@@ -72,6 +80,29 @@ contain"). A bare verb such as "biedt geen" also matches a hallucination like "A
 geen uitzondering, dus de termijn is 6 weken". `tests/test_eval_dataset.py` checks that no pattern
 matches the snippet texts of the answerable items.
 
+## Answer form
+
+Three answer-quality problems a small model showed in beta are checked by plain-text patterns in
+`eval/answer_patterns.yaml`, with the same folding and matching as the decline patterns. An item
+lists pattern groups under `expected.required_patterns` (the answer must contain a pattern of
+each group) and `expected.forbidden_patterns` (it must contain none):
+
+| Group | Matches | Used by |
+|---|---|---|
+| `scope` | A sentence on what the sources do or do not cover ("the sources only cover", "de bronnen behandelen wel"), plus every decline pattern | Forbidden on a complete answer, required on a partial one (`answer-scope`) |
+| `earlier_answer` | A reference to an earlier answer ("earlier answer", "vorige antwoord") | Forbidden on `follow-up` |
+| `limit` | A count said to rest on the sources shown, or a pointer to Calculate in a project | Required on `count-limit` |
+
+An item with a `thread_summary` sends it as the request's `threadSummary`, in the gateway's
+format (`Previous question: ...` and `Previous answer: ...` lines). An item with
+`inventory: true` sends the request's `inventory`, as the gateway does for a project overview
+question (see [README.md](README.md#relevance-gate)); no item of this set uses it yet.
+`answer_form_ok` and `answer_form_failures` in `eval/last-run.json` say why an item failed:
+`missing <group>`, or the forbidden pattern that matched. `tests/test_eval_dataset.py` checks
+that no pattern of a group matches the question or the snippets of an item that uses it, so a
+model that copies a snippet neither passes a required group nor fails a forbidden one by that
+alone.
+
 ## Running it
 
 1. Start an OpenAI-compatible inference server with the model you want to evaluate, at
@@ -84,6 +115,7 @@ matches the snippet texts of the answerable items.
    uv run python services/fusion/eval/run_eval.py
    uv run python services/fusion/eval/run_eval.py --filter-category multi-source
    uv run python services/fusion/eval/run_eval.py --min-multi-source 0.80
+   uv run python services/fusion/eval/run_eval.py --filter-category answer-scope
    ```
 
    Or let the harness start and stop the service for you:
@@ -97,12 +129,172 @@ Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.p
 language of the abstain phrase and decline patterns; default: the dataset's `language`). The
 runner fails fast when `/healthz` does not answer, and exits 1 when a threshold is missed.
 
-For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) next to the default
-`fusion.temperature` of 0.1, so the same model and prompt give the same answers.
+The runner sends no sampling parameters itself. The fusion service samples at `fusion.temperature`
+(default 0.1, already low) and passes `fusion.seed` to the inference server when it is set. For
+runs you want to compare, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) for the service:
+the same model, build, and prompt then give the same answers, as far as the inference server is
+deterministic. Without a seed the server picks one per request, so two runs differ by sampling
+alone.
 
-`eval/last-run.json` (gitignored) holds the thresholds, a `summary` with the global metrics and a
-`by_category` breakdown, and an `items` list with the answer preview, citations, latency, and the
-`multi_source_*` fields of every item.
+`eval/last-run.json` (gitignored) holds the thresholds, the `seed` and `temperature` the service
+reported on `/healthz` (`seed_source: "service"`; a `null` seed means none is set), a `summary`
+with the global metrics and a `by_category` breakdown, and an `items` list with the answer
+preview, citations, latency, and the `multi_source_*` fields of every item. A service that does
+not report them (a build from before #448) gives `null` and `seed_source: "unknown"`. The runner
+warns when its own `fusion.seed` or `fusion.temperature` differs from the service's; the report
+keeps the service's values. Reports made before #448 have no `seed` field and count as "no seed
+recorded".
+
+## Comparing with a baseline
+
+The global thresholds can stay green while one category loses items, because another one gains
+(#446). `--baseline` compares a run with an earlier report, item by item:
+
+1. Run the eval with a fixed seed and keep the report outside the repository, for example
+   `cp services/fusion/eval/last-run.json ~/fusion-baseline.json` (on Windows PowerShell,
+   `Copy-Item services\fusion\eval\last-run.json $HOME\fusion-baseline.json`).
+2. Change the prompt, the model, or a setting, restart the service with the same
+   `POLDER_FUSION_SEED`, and run:
+
+   ```bash
+   uv run python services/fusion/eval/run_eval.py --baseline ~/fusion-baseline.json
+   ```
+
+The runner prints a table with, per category, the items that passed in the baseline, the items
+that pass now, and the difference in items, then the items *fixed* (failing in the baseline,
+passing now) and *broken* (the reverse) by id. An item passes when none of the reasons in "Items
+that do not meet the criteria" applies to it. The categories hold 2 to 12 items, so one item moves
+a category by 8 to 50 points; the table therefore counts items, not percentages.
+
+The exit code is 1 when a category loses more than `--max-category-drop N` items (default 1), on
+top of the global thresholds. A loss of exactly N items passes. With `--max-category-drop 0`, any
+loss fails.
+
+- The baseline must hold the same items as this run. A baseline from another dataset, or from a
+  `--filter-category` run when this one is unfiltered (or the reverse), stops the runner with an
+  error before it sends a request, as does a baseline file that is missing or unreadable.
+- A run without a recorded seed, or two runs with different seeds or temperatures, print a
+  warning: sampling noise can then look like a change. Treat such a comparison as a hint, not as evidence.
+- The runner reads the baseline before the run, so it may be `last-run.json` itself, which the
+  run then overwrites. Keep a copy if you want to compare against it again.
+- A baseline holds answer previews of the model: keep it out of the repository.
+
+## Comparing several settings
+
+`--variants DIR` runs the same dataset against several `fusion` settings and prints one table for
+all of them (#448). Use it to answer "which of these three hand-written configurations holds up
+best?" without starting the service by hand each time.
+
+**How a variant is applied.** The fusion service reads its settings once, at startup, so the
+runner starts one service per variant, one after the other, and stops it when that variant's run
+ends. It listens on a free port of `127.0.0.1` (never another address), with the same Python
+as the runner (`python -m polder_fusion.cli`). The overlay reaches the service as
+`POLDER_FUSION_*` environment variables, which win over the active profile and over `polder.yaml`;
+everything the overlay does not name stays as you configured it. You start only the inference
+server (see [Running it](#running-it)), not the fusion service.
+
+**A variant file.** Every `*.yaml` and `*.yml` file in DIR is one variant: a `fusion` section as in
+`polder.yaml` that holds only the settings that differ, with camelCase or snake_case keys. The
+files are read in file name order and the **first one is the baseline** that the others are
+compared with, so number them and keep the baseline empty or as your current settings:
+
+```text
+~/fusion-variants/
+  00-baseline.yaml     # fusion: {}
+  10-small-budget.yaml
+  20-completion.yaml
+```
+
+```yaml
+# 10-small-budget.yaml
+fusion:
+  contextBudgetTokens: 4000
+  maxTokens: 512
+```
+
+```bash
+export POLDER_FUSION_SEED=42
+uv run python services/fusion/eval/run_eval.py --variants ~/fusion-variants
+```
+
+The runner checks everything before it starts a service. It stops with exit code 1 and an error
+when:
+
+- there is no seed (`fusion.seed` in the platform config, or `POLDER_FUSION_SEED`). All variants
+  share this one seed, so an overlay may not set `seed`, nor `host` or `port`, which the runner
+  owns. After each service starts, the runner also checks that its `/healthz` reports the same
+  seed. The service gets that seed as `POLDER_FUSION_SEED`, whatever the environment holds.
+- DIR holds fewer than two variant files, or an overlay is not valid: another top-level key than
+  `fusion`, an unknown key, a value the service would reject, or a `null` (leave the key out). The
+  runner checks a value the way the service reads it: it builds the service's environment
+  variables from the overlay and loads the settings from them, so a value that only fails as
+  text (`5.0` for an integer, a list that is not JSON) stops the run before a service starts.
+
+A run also stops, with exit code 1, when:
+
+- a service does not answer on `/healthz` in time or exits at startup. The time is
+  `--startup-timeout SECONDS`; without it, 60 s, or more when the variant's
+  `startupProbeDelaysS` (the pauses of the service's probes of the inference server, 39 s in
+  total by default) add up to more than 40 s: their sum plus 20 s.
+- a service exits during its run, or answers with another seed than the runner expects.
+- the service cannot be started at all (for example, no more processes).
+
+In every such case the error names the service's log file, which is kept; it is deleted when the
+variant ran. Ctrl-C and SIGTERM stop the running service too.
+
+The service also inherits the environment of the runner. `POLDER_FUSION_HOST`,
+`POLDER_FUSION_PORT` and `POLDER_FUSION_SEED` are always replaced, and a variable with the prefix
+`POLDER_FUSION_` that is not in upper case (`polder_fusion_port`) is left out. Any other
+`POLDER_FUSION_*` variable stays in effect for every variant, and the runner prints its name
+under the variant's header (`Inherited from the environment:`), so a variant that does not
+differ from the baseline in the way you expect is easy to explain.
+
+Each variant runs like a plain run: the same per-item lines, the summary, and the report in
+`eval/last-run.<variant>.json` (next to `--output`; gitignored, with the answer previews, so keep
+it out of the repository). Then the runner compares every variant with the first one with the
+code of `--baseline`, and prints one table with a row per category:
+
+```text
+=== Variants compared with 00-baseline ===
+Category  00-baseline (baseline)  10-small-budget
+issues    1/2                     2/2 (+1)
+wiki      3/3                     1/3 (-2)*
+Delta: items passing minus items passing in 00-baseline. * = lost more than --max-category-drop items.
+Fixed by 10-small-budget (failing in 00-baseline, passing now): 1
+  - q-5 [issues]
+Broken by 10-small-budget (passing in 00-baseline, failing now): 2
+  - q-2 [wiki]
+  - q-3 [wiki]
+REGRESSION in 10-small-budget: wiki lost more than 1 item(s) against 00-baseline.
+```
+
+A cell is `passed/total`; for a variant, the number in brackets is the difference in items with the
+baseline. The exit code is 1 when a variant loses more than `--max-category-drop` items in any
+category (default 1), when any variant, the baseline included, misses a global threshold, or when
+a run cannot be made. A comparison that mixes seeds or temperatures prints a warning, as with
+`--baseline`.
+
+Notes:
+
+- `--variants` cannot be combined with `--endpoint` (the runner chooses the endpoints) or with
+  `--baseline` (the first variant is the baseline). `--filter-category`, `--dataset`,
+  `--language`, `--timeout`, the thresholds, and `--max-category-drop` apply to every variant.
+  `--output` names the base of the reports: with `--output eval/last-run.json` a variant's report
+  is `eval/last-run.<variant>.json`.
+- A variant that changes `temperature` makes the runner warn that its own `fusion.temperature`
+  differs from the service's. That is expected: the report records the service's value.
+- A variant can change settings only. The prompt text is part of the code
+  (`locales/<language>/fusion.yaml`, see [Reading a regression](#reading-a-regression)), so to
+  compare two prompts, run the baseline on one checkout (for example a `git worktree`), keep its
+  report, and run the other checkout with `--baseline` as in [Comparing with a
+  baseline](#comparing-with-a-baseline).
+- The runner starts services itself, so it needs the workspace environment (`uv sync
+  --all-packages`) and an inference server with the model on `fusion.inferenceUrl` (or the
+  variant's own `inferenceUrl`, which must be on loopback). With one inference server, the
+  variants differ only in the fusion settings; to compare models, keep one variant per server
+  address and start the servers yourself.
+- The categories hold 2 to 12 items, so read the table in items: with a seed, a difference of one
+  item is a hint, not evidence.
 
 ## Reading a regression
 
@@ -115,6 +307,12 @@ For comparable runs, set `fusion.seed` (for example `POLDER_FUSION_SEED=42`) nex
   snippets. Tighten the no-fabrication instruction in the system prompt
   (`locales/<language>/fusion.yaml`).
 - **Multi-source coherence drops.** The model answers from the first relevant source only.
+- **Answer form drops.** Read `answer_form_failures`. `scope: ...` on a complete answer means the
+  model adds a scope sentence again; `earlier_answer: ...` or a forbidden claim on `follow-up`
+  means it treats the previous answer as a source; `missing limit` means it states a count as
+  complete. The rules are paragraphs of `fusion.prompt.system` in
+  `locales/<language>/fusion.yaml`; the follow-up rule is `fusion.prompt.previous_answer_rule`,
+  added only when the request carries a previous answer.
 - **Latency rises.** Compare `maxTokens` and `tokenBudgetPerSource`, and the inference server's
   own context and thread settings.
 
@@ -170,6 +368,12 @@ Useful flags:
 
 The Markdown report is printed. `--json` and `--markdown` also write it to files.
 
+A question with `match: all` and two or more expected documents needs all of them: its expected
+source counts only when the answer cites every one, and the report adds the multi-source
+coherence rate over those questions. `eval/citations/release-questions.yaml` is the set to run
+before a release: the five demo questions plus three that need two documents each (see
+[docs/operations/evaluation.md](../../docs/operations/evaluation.md#citation-check-before-a-release)).
+
 Answer texts and question texts are left out of the output unless you pass `--show-answers`, so a
 report of a private question set can be shared without the answers. The exit code is 0 when every
 request succeeded, 1 when at least one failed, and 2 when the set is unusable or `/healthz` does
@@ -182,8 +386,8 @@ Two side effects to know about:
 - **Rate limit.** The gateway allows 30 requests per minute per user by default (`rateLimit` in
   `polder.yaml`). Fast abstentions can reach it; `--delay 2` stays under it.
 
-Run it with `fusion.seed` set (see above) when you compare two configurations. Five runs per
-question show whether citing is stable, but they are a smoke test, not a statistical measurement.
+Set `fusion.seed` (see above) when you compare two configurations. Five runs per question show
+whether citing is stable, but they are a smoke test, not a statistical measurement.
 
 ## Known limitations
 
@@ -194,7 +398,9 @@ question show whether citing is stable, but they are a smoke test, not a statist
   together with the per-item answers. The alternative to patterns is the relevance gate
   `fusion.minRerankScore` (see [README.md](README.md#relevance-gate)); this set's snippets carry
   no rerank scores, so the gate never fires here.
-- **Small N.** 50 items are enough as a smoke alarm, not for statistical significance. Swings of
+- **Small N.** 60 items are enough as a smoke alarm, not for statistical significance. Swings of
   a few percentage points between runs are normal.
-- **Not deterministic.** The runner does not pin the sampling temperature, so results vary
-  slightly between runs.
+- **Deterministic only with a seed.** The service samples at `fusion.temperature` (default 0.1)
+  and sends `fusion.seed` when it is set. Without a seed, results vary slightly between runs;
+  with one, they repeat on the same model, inference server build, and hardware, but can still
+  differ on another machine or build.

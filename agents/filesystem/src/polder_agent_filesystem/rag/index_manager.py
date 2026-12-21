@@ -36,9 +36,9 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from tqdm import tqdm  # type: ignore[import-untyped, unused-ignore]
 
 from polder_agent_filesystem.config import EmbeddingsConfig
+from polder_agent_filesystem.rag.diagram_chunks import chunk_text as chunk_document
 from polder_agent_filesystem.rag.embedder import get_corpus_embedder
 from polder_sdk import faiss_io
-from polder_sdk.chunking import chunk_paragraphs
 from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_shard_metadata,
@@ -263,12 +263,14 @@ class IndexManager:
             base_meta = _public_metadata(doc.get("metadata", {}))
             images_by_name = doc.get("_images_by_name") or {}
             # Split, don't truncate: `para[:max_chars]` used to drop the tail
-            # of every long paragraph instead of making it a second chunk.
-            paragraphs = chunk_paragraphs(
+            # of every long paragraph instead of making it a second chunk. A
+            # Mermaid diagram stays in one chunk (diagram_chunks, #362).
+            paragraphs = chunk_document(
                 text,
                 self.config.chunk_max_chars,
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
+                getattr(self.config, "chunk_diagram_max_chars", 0) or 0,
             )
             doc_key = self.doc_key_fn(base_meta)
             for i, para in enumerate(paragraphs):

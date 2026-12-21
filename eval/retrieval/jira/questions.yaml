@@ -1,0 +1,64 @@
+# Retrieval evaluation set for the Jira agent (tools/eval_retrieval.py).
+#
+# The corpus is issues.yaml; tools/eval_build_exports.py writes the backup ZIP that the agent
+# indexes. Document ids are issue keys. Format: docs/operations/evaluation.md.
+agent: jira
+questions:
+  - id: jira-csv-night-shifts
+    question: Why are night shifts missing from the schedule export?
+    relevant:
+      ROTA-101: 3
+
+  - id: jira-payroll-cutoff
+    question: What is the deadline for changes to the salary run?
+    relevant:
+      HR-302: 3
+
+  - id: jira-vpn-keys
+    question: How often are the keys of the VPN gateway rotated?
+    relevant:
+      OPS-203: 3
+
+  - id: jira-code-rw4417
+    kinds: [exact-term]
+    question: Is there an issue about RW-4417 showing up for a shift below the maximum?
+    relevant:
+      ROTA-102: 3
+
+  - id: jira-key-rota104
+    kinds: [exact-term]
+    question: What was decided in ROTA-104?
+    relevant:
+      ROTA-104: 3
+
+  - id: jira-period-march-outage
+    kinds: [period]
+    question: Which outage did we have in March 2026?
+    relevant:
+      OPS-201: 3
+
+  - id: jira-period-july-incident
+    kinds: [period]
+    question: What went wrong in the incident of July 2026?
+    relevant:
+      OPS-202: 3
+
+  - id: jira-followup-certificate
+    kinds: [follow-up]
+    history:
+      - Which incident was caused by an expired certificate?
+    question: How long did it take to fix it?
+    standalone: How long did it take to fix the expired TLS certificate on the API?
+    relevant:
+      OPS-202: 3
+
+  - id: jira-span-perf-plan
+    kinds: [multi-chunk]
+    question: >-
+      What load target and what rollback criterion does the performance test plan for release
+      5.2 set?
+    relevant:
+      ROTA-105: 3
+    span:
+      - 250 concurrent schedulers
+      - error rate above 2 percent for 10 minutes

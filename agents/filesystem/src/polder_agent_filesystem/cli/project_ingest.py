@@ -13,6 +13,9 @@ It parses the project's queued documents and brings its shard up to date (see
 Exit code 0 also when documents failed: their status says why. 2 for an invalid id, 1 for an
 unexpected error.
 
+The server sets ``POLDER_JOB_PARENT_PID`` to its own process id: the job ends itself once its
+parent is another process. Run by hand, the parent at start counts.
+
 With ``--ephemeral`` the id names an incognito session under ``projects.ephemeral_dir``
 (ADR 0020) instead of a project. The server then also points ``TMPDIR``, ``TEMP`` and ``TMP``
 into the session directory, so no parser leaves a temporary copy in the system's temporary
@@ -23,11 +26,25 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 
 from polder_agent_filesystem.cli.rebuild_index import _prepare_environment
 
 logger = logging.getLogger("filesystem.projects.ingest")
+
+
+def _expected_parent(name: str) -> int:
+    """The process id of the server that started this job (``name``), else of the parent now.
+
+    Taken out of the environment, so the job's own child processes do not see it.
+    """
+    value = os.environ.pop(name, "")
+    try:
+        pid = int(value)
+    except ValueError:
+        return os.getppid()  # run by hand
+    return pid if pid > 0 else os.getppid()
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -54,6 +71,9 @@ def main(argv: list[str] | None = None) -> None:
     from polder_agent_filesystem.processor.isolation import children_end_first_on_sigterm
     from polder_agent_filesystem.projects import is_valid_id
     from polder_agent_filesystem.projects.ingest import ingest_project
+    from polder_agent_filesystem.projects.jobs import PARENT_PID_ENV
+
+    parent = _expected_parent(PARENT_PID_ENV)
 
     if not is_valid_id(args.project):
         print("[error] --project must be a lowercase UUIDv4", file=sys.stderr)
@@ -66,8 +86,11 @@ def main(argv: list[str] | None = None) -> None:
         settings = session_settings(settings)
     setup_logging(settings.logging)
     try:
-        # A cancelled job gets SIGTERM: the parse children end their LibreOffice runs first.
-        with children_end_first_on_sigterm():
+        # A cancelled job gets SIGTERM: the parse children end their LibreOffice runs first. The
+        # job runs in a process group of its own, so it also ends that way once its parent is not
+        # the server that started it (a kill of the server's group does not reach it), also when
+        # the server was gone before this point.
+        with children_end_first_on_sigterm(parent=parent):
             ingest_project(settings, args.project)
     except Exception as exc:
         if args.ephemeral:

@@ -67,7 +67,17 @@ START_ATTEMPTS = 3
 
 
 class BenchStepError(Exception):
-    """Why the benchmark cannot run or failed; safe to show (no key, no prompt)."""
+    """Why the benchmark cannot run or failed; safe to show (no key, no prompt).
+
+    ``code`` names the reason for a page in another language (``setup.job.errors.<code>`` in
+    the wizard), ``params`` the values it names; the message stays the English text, the
+    fallback. Without a code, ``code`` is None.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
 
 
 class ServerExitedError(BenchStepError):
@@ -222,7 +232,9 @@ def started_server(
     """
     host, _port = _bind_args(cmd)
     if host != LOOPBACK:
-        raise BenchStepError("the inference server for the test must bind to 127.0.0.1")
+        raise BenchStepError(
+            "the inference server for the test must bind to 127.0.0.1", "benchmark_not_loopback"
+        )
     proc = popen(
         list(cmd),
         env=dict(env),
@@ -245,11 +257,19 @@ def _kill_on_close(pid: int) -> int:
     """A kill-on-close job object holding ``pid``; BenchStepError when it cannot be made."""
     handle, reason = win_supervision.create_kill_on_close_job()
     if handle is None:
-        raise BenchStepError(f"the test server cannot be tied to this test ({reason}); not run")
+        raise BenchStepError(
+            f"the test server cannot be tied to this test ({reason}); not run",
+            "benchmark_server_not_tied",
+            reason=reason,
+        )
     ok, why = win_supervision.assign_pid_to_job(handle, pid)
     if not ok:
         win_supervision.close_handle(handle)
-        raise BenchStepError(f"the test server cannot be tied to this test ({why}); not run")
+        raise BenchStepError(
+            f"the test server cannot be tied to this test ({why}); not run",
+            "benchmark_server_not_tied",
+            reason=why,
+        )
     return handle
 
 
@@ -291,7 +311,9 @@ def wait_ready(
         if proc is not None and proc.poll() is not None:
             raise ServerExitedError(
                 f"the inference server stopped while it loaded the model (exit code "
-                f"{proc.returncode}); the model may not fit this computer"
+                f"{proc.returncode}); the model may not fit this computer",
+                "benchmark_server_exited",
+                exit_code=proc.returncode,
             )
         try:
             server.health()
@@ -300,7 +322,8 @@ def wait_ready(
             if time.monotonic() >= deadline:
                 raise BenchStepError(
                     "the inference server did not get ready in time (the model may be too "
-                    "large for this computer)"
+                    "large for this computer)",
+                    "benchmark_server_not_ready",
                 ) from exc
         time.sleep(HEALTH_POLL_S)
 
@@ -321,7 +344,9 @@ def measure_once(bench: ModuleType, server: Any, config: BenchConfig) -> Measure
     planned = [step for step in steps if isinstance(step, bench.Planned)]
     if not planned:
         raise BenchStepError(
-            f"a {config.prompt_tokens}-token prompt does not fit the server's context"
+            f"a {config.prompt_tokens}-token prompt does not fit the server's context",
+            "benchmark_prompt_too_large",
+            tokens=config.prompt_tokens,
         )
     [result] = bench.measure(server, planned, 1, config.output_tokens, run_id)
     return Measured(
@@ -358,7 +383,11 @@ def inference_spec(root: Path, profile_id: str) -> dict[str, Any]:
     services = raw.get("services") if isinstance(raw, dict) else None
     spec = services.get(INFERENCE_SERVICE) if isinstance(services, dict) else None
     if not isinstance(spec, dict) or spec.get("type") != "llama-server":
-        raise BenchStepError(f"{path.name} has no llama-server `{INFERENCE_SERVICE}` service")
+        raise BenchStepError(
+            f"{path.name} has no llama-server `{INFERENCE_SERVICE}` service",
+            "benchmark_no_inference_service",
+            file=path.name,
+        )
     return spec
 
 
@@ -452,16 +481,18 @@ def run_benchmark(
         return measure_once(bench, server, config), "running"
     if found == "other":
         raise BenchStepError(
-            "Polder's inference server runs another model; stop Polder or test the profile it runs"
+            "Polder's inference server runs another model; stop Polder or test the profile it runs",
+            "benchmark_other_model_running",
         )
     if found == "unknown":
         raise BenchStepError(
             "something answers on Polder's inference port, but it could not be checked (still "
             "loading, or it wants another key); the test does not start a second model next to "
-            "it. Try again once Polder is up, or stop Polder first"
+            "it. Try again once Polder is up, or stop Polder first",
+            "benchmark_port_answers",
         )
     if command is None:
-        raise BenchStepError("no llama-server to start")
+        raise BenchStepError("no llama-server to start", "benchmark_no_server")
     key = secrets.token_urlsafe(24)
     env = {**os.environ, **(server_env or {}), key_env: key}
     progress("loading")
@@ -484,7 +515,9 @@ def run_benchmark(
             if attempt == START_ATTEMPTS or time.monotonic() >= deadline:
                 raise ServerExitedError(
                     f"the inference server for the test could not start: port {port} is taken "
-                    "by another program. Close that program, or try again"
+                    "by another program. Close that program, or try again",
+                    "benchmark_port_taken",
+                    port=port,
                 ) from exc
             command = _with_port(command, pick_port())
     raise AssertionError("unreachable")  # pragma: no cover

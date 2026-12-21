@@ -1,6 +1,7 @@
 """FastAPI server of the Confluence agent.
 
-An asyncio job queue guarantees the LLM is never called in parallel. The query encoder is
+An asyncio job queue, and a lock it shares with ``POST /v1/ask``, guarantee the LLM is never
+called in parallel. The query encoder is
 loaded synchronously at server startup (before the worker loop starts). The HTML UI is built
 in, so the server runs standalone without static files.
 
@@ -10,7 +11,13 @@ Endpoints:
     POST /search            — retrieval only: the source list without an LLM answer
     GET  /status            — server-wide busy status
     GET  /media/{media_id}  — a harvested image from the MediaStore (contract C3)
+    GET  /healthz           — liveness: agent id, version, contract, and the spaces with a shard
     GET  /                  — HTML interface (browser)
+
+The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
+unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask
+(synchronous: ``{answer, sources}``, no job), and GET /v1/media/{media_id}. Each runs the same
+logic as its unversioned twin; polder_agent_confluence.server.v1 maps the hits to the v1 shapes.
 
 The UI text comes from the message catalog of ``settings.language``. Every value interpolated
 into the HTML is escaped, and the page script inserts data (answers, source titles, snippets)
@@ -25,7 +32,7 @@ import re
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from html import escape
@@ -38,13 +45,25 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from polder_agent_confluence.config import Settings, message_catalog
+from polder_agent_confluence.server.v1 import (
+    AGENT_ID,
+    ASK_TOP_K_MAX,
+    CONTRACT,
+    SEARCH_TOP_K_MAX,
+    AskRequestV1,
+    SearchRequestV1,
+    agent_version,
+    resolve_top_k,
+    to_v1_hits,
+)
 from polder_sdk.locale import Catalog
 from polder_sdk.mediastore import VARIANT_MIME, MediaStore, mime_for_extension, parse_variant_width
 
 logger = logging.getLogger("confluence.server")
 
-# Contract C3: media ids are sha256 hex digests; nothing else gets through.
-MEDIA_ID_RE = re.compile(r"^[a-f0-9]{64}$")
+# Contract C3: media ids are sha256 hex digests; nothing else gets through (fullmatch: a
+# trailing newline is not a digit).
+MEDIA_ID_RE = re.compile(r"[a-f0-9]{64}")
 
 # Immutable: the bytes are content-addressed, so the content behind a
 # media_id never changes by definition.
@@ -125,6 +144,9 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
     pending_cv = asyncio.Condition()
     current_job_id: list[str | None] = [None]  # mutable ref for use in closures
     worker_task_ref: list[asyncio.Task | None] = [None]
+    # Held by the job worker and by POST /v1/ask: one answer at a time, whichever route asked.
+    llm_lock = asyncio.Lock()
+    agent_package_version = agent_version()
 
     # ---------------------------------------------------------------------------
     # Worker loop
@@ -154,7 +176,8 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
             )
 
             try:
-                result = await asyncio.to_thread(_run_query, job.question, settings, root)
+                async with llm_lock:
+                    result = await _to_thread_held(_run_query, job.question, settings, root)
                 job.answer = result.get("answer", "")
                 job.sources = result.get("sources", [])
                 job.status = "done"
@@ -288,6 +311,51 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         )
         return {"sources": sources}
 
+    @app.post("/v1/search")
+    async def post_search_v1(req: SearchRequestV1) -> dict[str, Any]:
+        # ``shards`` has the meaning ``space_keys`` has: null routes, [] searches every space.
+        k = resolve_top_k(req.top_k, settings.research.top_k, SEARCH_TOP_K_MAX)
+        chunks, sources = await asyncio.to_thread(
+            _search_with_sources, req.query.strip(), settings, root, k, req.shards
+        )
+        return {"hits": to_v1_hits(chunks, sources)}
+
+    @app.post("/v1/ask")
+    async def post_ask_v1(req: AskRequestV1) -> Any:
+        """Search and synthesize in the request, without the job queue (the contract is
+        synchronous); the LLM lock still keeps answers one at a time."""
+        k = resolve_top_k(req.top_k, settings.research.top_k, ASK_TOP_K_MAX)
+        try:
+            async with llm_lock:
+                result, chunks = await _to_thread_held(
+                    _run_ask, req.question.strip(), settings, root, k, req.shards
+                )
+        except Exception as exc:
+            # The type only: the message may quote the prompt, which holds document text.
+            logger.error("v1 ask failed | %s", type(exc).__name__)
+            return JSONResponse({"detail": _INFERENCE_UNAVAILABLE}, status_code=503)
+        if result.get("error"):
+            # synthesize() puts the exception text into the answer; it must not reach the caller.
+            return JSONResponse({"detail": _INFERENCE_UNAVAILABLE}, status_code=503)
+        sources = result.get("sources") or []
+        # synthesize() numbers one source per chunk; with no sources (research disabled, or no
+        # hits) the answer cites nothing.
+        hits = to_v1_hits(chunks, sources) if len(sources) == len(chunks) else []
+        return {"answer": str(result.get("answer") or ""), "sources": hits}
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        from polder_agent_confluence.rag.search import discover_shards
+
+        return {
+            "status": "ok",
+            # Contract v1: the gateway compares agent and contract with the manifest.
+            "agent": AGENT_ID,
+            "version": agent_package_version,
+            "contract": CONTRACT,
+            "shards": discover_shards(settings.embeddings),
+        }
+
     @app.get("/status")
     async def get_status():
         return {
@@ -306,34 +374,45 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         already smaller — falls back to the original instead of failing, so a
         stray query parameter can never break an <img>.
         """
-        if not MEDIA_ID_RE.match(media_id):
+        if not MEDIA_ID_RE.fullmatch(media_id):
             return JSONResponse({"error": "invalid media id"}, status_code=404)
-
-        path = _find_media_file(settings, root, media_id)
-        if path is None:
+        response = _media_response(settings, root, media_id, w)
+        if response is None:
             return JSONResponse({"error": "media not found"}, status_code=404)
+        return response
 
-        media_type = _media_mime(settings, root, media_id, path)
-        etag = media_id
-        variant = _media_variant(settings, root, media_id, w)
-        if variant is not None:
-            path, media_type, etag = variant
-
-        return FileResponse(
-            path,
-            media_type=media_type,
-            headers={
-                "ETag": etag,
-                "Cache-Control": MEDIA_CACHE_CONTROL,
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+    @app.get("/v1/media/{media_id}")
+    async def get_media_v1(media_id: str, w: str | None = None):
+        """``GET /media/{media_id}`` with the contract's error: an unknown and a malformed id
+        give the same 404 ``{"detail": ...}``, so probing tells a caller nothing."""
+        response = _media_response(settings, root, media_id, w)
+        if response is None:
+            return JSONResponse({"detail": "Unknown media id"}, status_code=404)
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
         return HTMLResponse(ui_html)
 
     return app
+
+
+_INFERENCE_UNAVAILABLE = "inference backend unavailable"
+
+
+async def _to_thread_held[T](func: Callable[..., T], *args: Any) -> T:
+    """``asyncio.to_thread`` that survives cancellation of the caller until the thread is done.
+
+    A cancelled await would leave the worker thread generating while the caller's ``llm_lock``
+    is released, so the next answer would start in parallel. Waiting here keeps the lock held
+    until the thread ends; the cancellation is then re-raised.
+    """
+    fut = asyncio.ensure_future(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(fut)
+    except asyncio.CancelledError:
+        await asyncio.gather(fut, return_exceptions=True)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +424,33 @@ def _resolve_agent_path(project_root: Path, value: str | Path) -> Path:
     """Resolve a config path against the agent root when it is relative."""
     path = Path(value)
     return path if path.is_absolute() else project_root / path
+
+
+def _media_response(
+    settings: Settings, project_root: Path, media_id: str, requested_width: str | None
+) -> FileResponse | None:
+    """The image response for a media id; ``None`` when the id is malformed or unknown."""
+    if not MEDIA_ID_RE.fullmatch(media_id):
+        return None
+    path = _find_media_file(settings, project_root, media_id)
+    if path is None:
+        return None
+
+    media_type = _media_mime(settings, project_root, media_id, path)
+    etag = media_id
+    variant = _media_variant(settings, project_root, media_id, requested_width)
+    if variant is not None:
+        path, media_type, etag = variant
+
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={
+            "ETag": etag,
+            "Cache-Control": MEDIA_CACHE_CONTROL,
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 def _find_media_file(settings: Settings, project_root: Path, media_id: str) -> Path | None:
@@ -424,20 +530,32 @@ def _preload_models(settings: Settings) -> None:
 
 
 def _run_query(question: str, settings: Settings, project_root: Path) -> dict:
-    """Search for relevant chunks and synthesize an answer."""
+    """Search for relevant chunks and synthesize an answer (the job queue's ``/ask``)."""
+    result, _chunks = _run_ask(question, settings, project_root, settings.research.top_k, None)
+    return result
+
+
+def _run_ask(
+    question: str,
+    settings: Settings,
+    project_root: Path,
+    k: int,
+    space_keys: list[str] | None,
+) -> tuple[dict, list[dict]]:
+    """Search and synthesize; returns the answer payload and the chunks its sources number."""
     from polder_agent_confluence.rag.search import search
     from polder_agent_confluence.rag.synthesize import synthesize
 
-    chunks = search(question, settings, k=settings.research.top_k)
+    chunks = search(question, settings, k=k, space_keys=space_keys)
 
     if not chunks:
         return {
             "answer": message_catalog(settings.language).get("rag.synthesize.no_sources"),
             "sources": [],
-        }
+        }, []
 
     result = synthesize(question, chunks, settings, project_root=project_root)
-    return result
+    return result, chunks
 
 
 def _run_search(
@@ -448,13 +566,24 @@ def _run_search(
     space_keys: list[str] | None,
 ) -> list[dict]:
     """Search relevant chunks and return the numbered source list, no LLM."""
+    return _search_with_sources(query, settings, project_root, k, space_keys)[1]
+
+
+def _search_with_sources(
+    query: str,
+    settings: Settings,
+    project_root: Path,
+    k: int,
+    space_keys: list[str] | None,
+) -> tuple[list[dict], list[dict]]:
+    """The chunks search returned and the source list built from them, one entry per chunk."""
     from polder_agent_confluence.rag.search import search
     from polder_agent_confluence.rag.synthesize import build_sources
 
     chunks = search(query, settings, k=k, space_keys=space_keys)
     if not chunks:
-        return []
-    return build_sources(chunks, settings, project_root)
+        return [], []
+    return chunks, build_sources(chunks, settings, project_root)
 
 
 # ---------------------------------------------------------------------------

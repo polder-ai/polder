@@ -24,12 +24,22 @@ import type {
   AgentSource,
 } from '@polder-ai/shared-types';
 
-/** User-facing names of the sources, as in the web app's source list. */
-const SOURCE_LABELS: Readonly<Record<AgentSource, string>> = {
+/**
+ * User-facing names of the built-in agents, as in the web app's source list. Any other agent is
+ * named by its manifest's display name.
+ */
+const BUILTIN_SOURCE_LABELS: Readonly<Record<string, string>> = {
   confluence: 'Confluence',
   jira: 'Jira',
   filesystem: 'Files',
 };
+
+/** A source's English name: the built-in label, else `displayName`, else the id. */
+export function sourceLabel(source: AgentSource, displayName?: string): string {
+  return Object.hasOwn(BUILTIN_SOURCE_LABELS, source)
+    ? (BUILTIN_SOURCE_LABELS[source] ?? source)
+    : (displayName ?? source);
+}
 
 const FEATURE_DENIED: Readonly<Record<AccessFeature, string>> = {
   localChat: 'Your role does not grant access to local questions.',
@@ -74,8 +84,9 @@ export class AccessDeniedException extends ForbiddenException {
     });
   }
 
-  static source(source: AgentSource): AccessDeniedException {
-    const label = SOURCE_LABELS[source] ?? String(source);
+  /** `displayName`: the agent's manifest name, used when `source` is not a built-in agent. */
+  static source(source: AgentSource, displayName?: string): AccessDeniedException {
+    const label = sourceLabel(source, displayName);
     return new AccessDeniedException({
       statusCode: 403,
       code: 'source_not_granted',

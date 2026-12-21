@@ -26,6 +26,7 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
+import type { Language } from '../common/answer-texts';
 import type { FusionService } from '../fusion/fusion.service';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -97,7 +98,7 @@ describe('AskController — project questions', () => {
     if (ds?.isInitialized) await ds.destroy();
   });
 
-  function build(enabled = true): void {
+  function build(enabled = true, language?: Language): void {
     projects = projectsOn(ds, agent, threads, { enabled });
     const g = gatewayWithoutAgents();
     agents = g.agents;
@@ -114,7 +115,7 @@ describe('AskController — project questions', () => {
       fusion,
       passthroughRerank,
       threads,
-      undefined,
+      language,
       undefined,
       projects,
     );
@@ -177,17 +178,66 @@ describe('AskController — project questions', () => {
       [expected],
       expect.any(String),
       undefined,
+      false,
     );
     expect(res.snippets).toEqual([expected]);
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
     expect(Object.keys(res.meta.agentLatencies)).toEqual(['project']);
-    expect(typeof res.meta.agentLatencies.project).toBe('number');
+    expect(typeof res.meta.agentLatencies['project']).toBe('number');
     expect(res.meta.agentErrors).toBeUndefined();
     expect(res.answerCode).toBeUndefined();
 
     // The thread stores the project snippets like agent snippets.
     const assistant = await ds.getRepository(MessageEntity).findOneByOrFail({ role: 'assistant' });
     expect(JSON.parse(assistant.snippets)).toEqual([expected]);
+  });
+
+  describe('an overview question asks fusion to skip its relevance gate (#455)', () => {
+    const OVERVIEW = 'List all documents in this project with one sentence each';
+
+    it('sends inventory for a project overview question', async () => {
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await controller.post({ question: OVERVIEW, projectId }, req(USER_A));
+
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(true);
+    });
+
+    it('does not send it for a project content question', async () => {
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(false);
+    });
+
+    it('does not send it for the same question under All sources', async () => {
+      agents.confluence.mockResolvedValue([
+        {
+          id: 'conf-1',
+          source: 'confluence',
+          title: 'Synthetic page',
+          url: 'https://wiki.example.test/synthetic',
+          score: 0.8,
+          text: SYNTHETIC_TEXT,
+          metadata: {},
+        },
+      ]);
+
+      await controller.post({ question: OVERVIEW }, req(USER_A));
+
+      expect(agents.confluence).toHaveBeenCalled();
+      expect(synthesize).toHaveBeenCalledTimes(1);
+      expect(synthesize.mock.calls[0][4]).toBe(false);
+    });
   });
 
   it('keeps every project hit through rerank and says when the answer used fewer documents (#318)', async () => {
@@ -215,6 +265,96 @@ describe('AskController — project questions', () => {
     );
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
   });
+
+  it('counts only the documents the model read when fusion left snippets out (#381)', async () => {
+    const { projectId, documentId } = await seedProject(projects, USER_A);
+    const second = await projects.upload(USER_A, projectId, {
+      originalName: 'Synthetic second.txt',
+      buffer: syntheticFile('txt', 'second'),
+    });
+    agent.search.mockResolvedValue([
+      { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      { documentId: second.document.id, chunkId: 5, text: SYNTHETIC_TEXT, score: 0.7 },
+    ]);
+    // An older fusion without the field: both documents count as used, no note.
+    const old = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+    expect(old.answer).toBe('The budget is fictional [prj-0-3].');
+    expect(old.snippets).toHaveLength(2);
+
+    synthesize.mockImplementationOnce(async (_q: string, snippets: Snippet[]) => ({
+      response: {
+        answer: `The budget is fictional [${snippets[0].id}].`,
+        citations: [{ snippetId: snippets[0].id, positions: [24] }],
+        droppedSnippetIds: [snippets[1].id],
+      },
+      fusionLatencyMs: 7,
+    }));
+    const res = await controller.post({ question: 'What is the budget?', projectId }, req(USER_A));
+
+    expect(synthesize.mock.calls[1][1]).toHaveLength(2);
+    expect(res.answer).toBe(
+      'The budget is fictional [prj-0-3].\n\nThis answer uses 1 of the 2 documents in this project.',
+    );
+    // The source list and the thread hold what the model read, not the snippet it never saw.
+    expect(res.snippets.map((s) => s.id)).toEqual(['prj-0-3']);
+    const message = await ds
+      .getRepository(MessageEntity)
+      .findOneByOrFail({ role: 'assistant', content: res.answer });
+    expect((JSON.parse(message.snippets) as Snippet[]).map((s) => s.id)).toEqual(['prj-0-3']);
+  });
+
+  it.each([
+    [
+      'en' as const,
+      '\n\nThe answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+      '\n\nThis answer uses 1 of the 2 documents in this project.',
+    ],
+    [
+      'nl' as const,
+      '\n\nHet antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik ' +
+        'Berekenen in een project.',
+      '\n\nDit antwoord gebruikt 1 van de 2 documenten in dit project.',
+    ],
+  ])(
+    'says under an answer fusion cut off at the length limit that it was cut off (%s, #447)',
+    async (language, cutOff, coverage) => {
+      build(true, language);
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      await projects.upload(USER_A, projectId, {
+        originalName: 'Synthetic second.txt',
+        buffer: syntheticFile('txt', 'second'),
+      });
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+      const answer = (finishReason: 'stop' | 'length' | null) =>
+        synthesize.mockImplementationOnce(async (_q: string, snippets: Snippet[]) => ({
+          response: {
+            answer: `The first report [${snippets[0].id}], the sec`,
+            citations: [{ snippetId: snippets[0].id, positions: [17] }],
+            finishReason,
+          },
+          fusionLatencyMs: 7,
+        }));
+
+      answer('length');
+      const res = await controller.post({ question: 'List the reports.', projectId }, req(USER_A));
+      // The cut-off note first, next to the broken line, then the coverage note.
+      expect(res.answer).toBe(`The first report [prj-0-3], the sec${cutOff}${coverage}`);
+      await ds
+        .getRepository(MessageEntity)
+        .findOneByOrFail({ role: 'assistant', content: res.answer });
+
+      for (const reason of ['stop', null] as const) {
+        answer(reason);
+        const ended = await controller.post(
+          { question: 'List the reports.', projectId },
+          req(USER_A),
+        );
+        expect(ended.answer).toBe(`The first report [prj-0-3], the sec${coverage}`);
+      }
+    },
+  );
 
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
     const { projectId, documentId } = await seedProject(projects, USER_A);
@@ -250,7 +390,7 @@ describe('AskController — project questions', () => {
     expect(JSON.stringify(res)).not.toContain('127.0.0.1');
     expect(synthesize).not.toHaveBeenCalled();
     expectNoAgentQueried();
-    expect(warn).toHaveBeenCalledWith('agent project failed: project_agent_unavailable');
+    expect(warn).toHaveBeenCalledWith('agent project failed: Error: project_agent_unavailable');
     // Question and fixed answer are stored as for agents.
     expect(await stored()).toEqual({ threads: 1, messages: 2 });
   });

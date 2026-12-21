@@ -5,10 +5,10 @@
  * validate manually in the controller; the global throttler already
  * protects the endpoint from abuse.
  *
- * `sources` accepts every agent source (AGENT_SOURCES, filesystem
- * included); an unknown name is a 400 here. Whether the user may query a
- * known source is the controller's check against their access (roles and
- * permissions), a 403.
+ * `sources` accepts the enabled agents (`ParseAskOptions.knownSources`, the
+ * registry of ADR 0025, filesystem included); any other name, a disabled agent
+ * included, is a 400 here. Whether the user may query a known source is the
+ * controller's check against their access (roles and permissions), a 403.
  *
  * `projectId` (ADR 0017) must have the shape of a project id
  * (PROJECT_ID_PATTERN), else a 400 `invalid_request`. Together with `sources`
@@ -22,21 +22,34 @@
  * answer where it asked for a calculation. `calculate` without `projectId` is a 400
  * `calculation_requires_project`. `answer` is the default and is not copied into the result.
  *
+ * `language` (#319) is the language of the page that asks, one of APP_LANGUAGES, else a 400
+ * `invalid_request`. Only a calculation uses it (CalculationStreamService); it is accepted with
+ * every mode, so a client may always send it.
+ *
  * A validation failure is a 400 ApiErrorBody with code `invalid_request`
  * (or `project_sources_conflict`, `calculation_requires_project`) and `field` set (see
  * invalidRequestBody).
  */
 
-import { AGENT_SOURCES, PROJECT_ID_PATTERN, isAskMode } from '@polder-ai/shared-types';
-import type { AgentSource, ApiErrorBody, ApiErrorCode, AskRequest } from '@polder-ai/shared-types';
+import { APP_LANGUAGES, PROJECT_ID_PATTERN, isAskMode } from '@polder-ai/shared-types';
+import type {
+  AgentSource,
+  ApiErrorBody,
+  ApiErrorCode,
+  AppLanguage,
+  AskRequest,
+} from '@polder-ai/shared-types';
 
 /** What a route accepts beyond the ordinary question. */
 export interface ParseAskOptions {
   /** The route answers `mode: 'calculate'`; without it that mode is a 400 `invalid_request`. */
   calculate?: boolean;
+  /**
+   * The enabled agent ids (AccessPolicyService.agentIds), the only names `sources` may hold.
+   * Absent: none, so any `sources` is a 400 (fail closed).
+   */
+  knownSources?: readonly AgentSource[];
 }
-
-const VALID_SOURCES: ReadonlySet<string> = new Set<string>(AGENT_SOURCES);
 
 export class AskRequestValidationError extends Error {
   constructor(
@@ -113,8 +126,9 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
       );
     }
     const sources = b['sources'] as unknown[];
+    const known = new Set<string>(options.knownSources ?? []);
     for (const s of sources) {
-      if (typeof s !== 'string' || !VALID_SOURCES.has(s)) {
+      if (typeof s !== 'string' || !known.has(s)) {
         throw new AskRequestValidationError('sources', `unknown source: ${String(s)}`);
       }
     }
@@ -157,6 +171,17 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
       }
       out.mode = mode;
     }
+  }
+
+  if (b['language'] !== undefined) {
+    const language = b['language'];
+    if (typeof language !== 'string' || !(APP_LANGUAGES as readonly string[]).includes(language)) {
+      throw new AskRequestValidationError(
+        'language',
+        `language must be one of ${APP_LANGUAGES.join(', ')}`,
+      );
+    }
+    out.language = language as AppLanguage;
   }
 
   return out;

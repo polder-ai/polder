@@ -17,7 +17,9 @@
  * The access itself is published through CURRENT_ACCESS (`access.util.ts`),
  * for the parts of the app that must not depend on this load; the
  * assistant's name (`assistantName`) likewise through ASSISTANT_NAME
- * (`assistant.util.ts`). A failed load keeps the last name.
+ * (`assistant.util.ts`), and the enabled agents (`agents`) through
+ * AGENT_REGISTRY (`access.util.ts`). A failed load keeps the last name and
+ * agents.
  */
 
 import { DOCUMENT, DestroyRef, Service, computed, inject, signal, untracked } from '@angular/core';
@@ -26,7 +28,13 @@ import { rxResource } from '@angular/core/rxjs-interop';
 import type { CapabilitiesResponse, EffectiveAccess } from '@polder-ai/shared-types';
 import { catchError, of, tap } from 'rxjs';
 
-import { CURRENT_ACCESS, accessDeniedBody, onAccessDenied } from './access.util';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  accessDeniedBody,
+  agentsOf,
+  onAccessDenied,
+} from './access.util';
 import { ApiService } from './api.service';
 import { ASSISTANT_NAME, assistantNameOf } from './assistant.util';
 import { onGatewayReconnect } from './gateway-reconnect.util';
@@ -42,6 +50,7 @@ export class CapabilitiesService {
   private readonly doc = inject(DOCUMENT);
   private readonly currentAccess = inject(CURRENT_ACCESS);
   private readonly assistantName = inject(ASSISTANT_NAME);
+  private readonly agentRegistry = inject(AGENT_REGISTRY);
   /** True when the last load failed; a gateway comeback loads them again. */
   private failed = false;
   /** The last capabilities the gateway answered; a failed reload keeps them. */
@@ -59,6 +68,7 @@ export class CapabilitiesService {
           this.lastGood = caps;
           this._noAccess.set(false);
           this.assistantName.set(assistantNameOf(caps));
+          this.agentRegistry.set(agentsOf(caps));
           this.settle(caps.access ?? null);
         }),
         catchError((err: unknown) => {

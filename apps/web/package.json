@@ -5,7 +5,7 @@
   "description": "Polder web app (Angular): chat over the local agents, document analysis, and access administration.",
   "scripts": {
     "dev": "ng serve",
-    "build": "ng build && node scripts/precompress.mjs",
+    "build": "ng build && node scripts/check-no-bare-elkjs.mjs && node scripts/precompress.mjs",
     "lint": "eslint \"src/**/*.ts\"",
     "test": "ng test --watch=false && node --test scripts/precompress.test.mjs"
   },
@@ -19,9 +19,11 @@
     "@jsverse/transloco": "^8.4.0",
     "@material/material-color-utilities": "0.3.0",
     "@polder-ai/shared-types": "workspace:*",
+    "dompurify": "3.5.1",
     "highlight.js": "^11.10.0",
     "marked": "^18.3.0",
     "marked-highlight": "^2.2.4",
+    "mermaid": "12.4.1",
     "rxjs": "~7.8.0",
     "tslib": "^2.9.1"
   },

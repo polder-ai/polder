@@ -72,6 +72,7 @@ import {
   uploadChanged,
   uploadFileTooSmall,
   uploadNotFound,
+  uploadTargetNetworkShare,
   uploadTargetUnavailable,
 } from './uploads.errors';
 
@@ -293,12 +294,18 @@ export class UploadsService {
  * The folder cannot take the file (`target_unavailable`, `name_taken`) or the disk write failed
  * (`write_failed`: 507 when the disk or quota is full, 409 otherwise, e.g. no permission): all
  * are 503 `upload_target_unavailable`, since retrying later or fixing the folder is the remedy.
- * A file below the agent's `parsers.min_file_size_bytes` (422 `too_small`) is 422
- * `upload_file_too_small`: the index run would skip it.
+ * A folder on a network share (409 `remote_root`) is refused by design: 409
+ * `upload_target_network_share`, which says so (#424). An agent that predates that detail
+ * answers `target_unavailable` for it, which stays the 503. A file below the agent's
+ * `parsers.min_file_size_bytes` (422 `too_small`) is 422 `upload_file_too_small`: the index run
+ * would skip it.
  */
 function mapUploadAgentError(err: unknown): HttpException {
   if (err instanceof ProjectsAgentHttpError && err.status === 422 && err.detail === 'too_small') {
     return uploadFileTooSmall();
+  }
+  if (err instanceof ProjectsAgentHttpError && err.status === 409 && err.detail === 'remote_root') {
+    return uploadTargetNetworkShare();
   }
   if (
     err instanceof ProjectsAgentHttpError &&

@@ -176,6 +176,21 @@ describe('MediaController', () => {
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
+    it.each(['sharepoint', 'wiki'])(
+      'flag on: a user without access gets 403 no_access_role for the unknown source %s too',
+      async (source) => {
+        // Unknown and disabled ids answer like an enabled one: nothing to tell them apart by.
+        const { controller, service } = build({}, on.policy);
+        const err = await controller
+          .get(source, VALID_MEDIA_ID, undefined, requestAs(['Other']), fakeRes())
+          .catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(AccessDeniedException);
+        expect((err as AccessDeniedException).code).toBe('no_access_role');
+        expect(service.validate).not.toHaveBeenCalled();
+        expect(service.getMedia).not.toHaveBeenCalled();
+      },
+    );
+
     it('flag off: every configured source is allowed for any group', async () => {
       const { controller, service } = build();
       service.getMedia.mockResolvedValueOnce(ok);

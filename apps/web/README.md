@@ -66,11 +66,22 @@ its error limit. Angular counts raw (minified, not compressed) bytes, with 1 kB 
 | Budget                  | Warning | Error  | Why                                                                                     |
 | ----------------------- | ------- | ------ | --------------------------------------------------------------------------------------- |
 | `initial`               | 420 kB  | 500 kB | The code and styles every visit downloads: 17% (warning) and 39% (error) above baseline |
-| `anyScript`             | 430 kB  | 500 kB | A backstop per script; it also covers `main`, the largest one                           |
-| `bundle` `chat-routes`  | 290 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
+| `anyScript`             | 700 kB  | 800 kB | A backstop per script, sized for the largest Mermaid chunk (see below)                  |
+| `bundle` `chat-routes`  | 320 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
 | `bundle` `admin-routes` | 150 kB  | 170 kB | The lazy administration chunk has its own limit                                         |
 
 The lazy limits are the measured size times 1.2 (warning) and 1.4 (error), rounded up to 10 kB.
+The `chat-routes` limits are the exception: the chunk grew from 240 kB to 306 kB (marked 69 kB,
+highlight.js 50 kB with five languages, the rest the chat components), so its warning was raised
+to 320 kB and its error stays at 340 kB (#398). Lower the warning again when the chunk shrinks.
+The `anyScript` limits were 430 kB and 500 kB until Mermaid diagrams (#362). Mermaid, DOMPurify,
+and the libraries Mermaid uses are lazy chunks of their own that load only when an answer holds a
+closed Mermaid block, and none is in `chat-routes` (which grew by 3.7 kB). The largest, Mermaid's
+parser for the newer diagram types, is 654 kB raw (114 kB brotli); the limits are its size times
+about 1.07 and 1.22, so a Mermaid update that grows it shows up. `initial` still covers `main`.
+Mermaid's optional ELK layout is left out: `elkjs` (1.5 MB, EPL-2.0 OR GPL-3.0-or-later) is
+removed in the `pnpm-workspace.yaml` overrides and listed under `externalDependencies`, so a
+diagram that asks for that layout stays a code block.
 The production build also writes `dist/web/browser-stats.json`, next to `browser/` and not inside
 it, so the web server never serves it. A `bundle` budget matches a chunk by name, and the name
 comes from the entry file (`chat.routes.ts` becomes `chat-routes`); when a route file is renamed,
@@ -93,6 +104,7 @@ Baseline, measured on 2026-12-02 with Angular 22:
 | Initial (`main` + `styles`) |    357.2 |        97.5 |
 | `chat-routes` (lazy)        |    240.0 |        58.6 |
 | `admin-routes` (lazy)       |    121.1 |        28.6 |
+
 ## For contributors new to Angular
 
 You do not need to know Angular to fix a text, a style, or a small bug. This section shows where
@@ -101,14 +113,14 @@ recorded in [ADR 0018](../../docs/adr/0018-web-ui-framework.md).
 
 ### Where things live
 
-| You want to change | Look here |
-|---|---|
-| A screen and its URL | `src/app/app.routes.ts` lists the top-level routes. Each area has its own routes file and folder: `src/app/pages/chat/`, `pages/projects/`, `pages/admin/`, `pages/setup/` |
-| A piece of a screen | `src/app/components/<name>.component.ts` |
-| Logic that talks to the gateway or holds shared state | `src/app/services/<name>.service.ts` |
-| A text users read | `public/i18n/<lang>/<area>.json` (see [Adding translations](#adding-translations)) |
-| A color or spacing token | `src/styles/tokens.css` |
-| A test | Next to the file it tests: `<name>.spec.ts` |
+| You want to change                                    | Look here                                                                                                                                                                  |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A screen and its URL                                  | `src/app/app.routes.ts` lists the top-level routes. Each area has its own routes file and folder: `src/app/pages/chat/`, `pages/projects/`, `pages/admin/`, `pages/setup/` |
+| A piece of a screen                                   | `src/app/components/<name>.component.ts`                                                                                                                                   |
+| Logic that talks to the gateway or holds shared state | `src/app/services/<name>.service.ts`                                                                                                                                       |
+| A text users read                                     | `public/i18n/<lang>/<area>.json` (see [Adding translations](#adding-translations))                                                                                         |
+| A color or spacing token                              | `src/styles/tokens.css`                                                                                                                                                    |
+| A test                                                | Next to the file it tests: `<name>.spec.ts`                                                                                                                                |
 
 Pages load lazily. `app.routes.ts` points at a `*.routes.ts` file with `loadChildren`, so a screen
 only downloads when someone opens it. The route's `title` is a translation key under

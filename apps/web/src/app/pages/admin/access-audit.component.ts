@@ -25,6 +25,7 @@ import type {
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { AGENT_REGISTRY } from '../../services/access.util';
 import { AdminAccessService } from '../../services/admin-access.service';
 import { onGatewayReconnect } from '../../services/gateway-reconnect.util';
 import {
@@ -247,6 +248,7 @@ import { errorDetail, injectTranslate, lastLoaded, loadFailure, reloadFailed } f
 })
 export class AccessAuditPageComponent {
   private readonly svc = inject(AdminAccessService);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly tr = injectTranslate();
 
   private readonly statusRes = resource({ loader: () => this.svc.status() });
@@ -323,7 +325,7 @@ export class AccessAuditPageComponent {
   }
 
   protected lines(e: AccessAuditEntry): string[] {
-    return auditLines(e, this.tr);
+    return auditLines(e, this.tr, this.agents());
   }
 
   /** A role in the filter: system roles by their kind, custom roles by their label. */

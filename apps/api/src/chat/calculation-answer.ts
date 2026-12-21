@@ -20,7 +20,9 @@
  *   4. "Used 12 of 13 documents. Not used: name (reason)."
  *
  * A refusal (mixed currencies, no values, an unclear question …) is one sentence instead, with
- * no figures and no table.
+ * no figures and no table. When no document gave a value (or too few for a change), the sentence
+ * is followed by "Not used: name (reason)." for the documents that had a figure the agent could
+ * not use; documents that do not mention the item are not listed.
  *
  * Every answer, a refusal too, ends with an italic note that calculations are a first version.
  *
@@ -33,8 +35,10 @@
 import {
   type CalculationOperation,
   type CalculationResult,
+  type CalculationRefusal,
   type CalculationRow,
   type CalculationSummary,
+  type CalculationUnitKind,
   type Citation,
   type Snippet,
   isSnippetId,
@@ -56,6 +60,9 @@ const MAX_LABEL = 120;
 
 /** Currency codes shown as their sign. Others are shown as written. */
 const CURRENCY_SIGNS: Readonly<Record<string, string>> = { EUR: '€', USD: '$', GBP: '£' };
+
+/** The word before a unit the values are given per: "2.40 per kg". The same in en and nl. */
+const PER = 'per';
 
 /** Display names a line names at most; the rest is "and N more". */
 const MAX_NAMES = 3;
@@ -133,13 +140,23 @@ export function formatDecimal(value: string, language: Language): string {
 }
 
 /**
- * A row's value as the table shows it: "€ 0.205", "€ 0.205 / kg", "12.5 kg". With `markdown`
- * false the currency and unit stay as written (for a snippet's plain text).
+ * A number and its unit without a currency: "2.40 per kg" when the values are given per the unit
+ * (`unitKind` `per`, #452), else "12.5 kg" (a quantity, or an agent that sent no kind).
+ */
+function withUnit(amount: string, unit: string, unitKind: CalculationUnitKind | undefined): string {
+  return unitKind === 'per' && unit !== '%' ? `${amount} ${PER} ${unit}` : `${amount} ${unit}`;
+}
+
+/**
+ * A row's value as the table shows it: "€ 0.205", "€ 0.205 / kg", "2.40 per kg", "12.5 kg".
+ * With `markdown` false the currency and unit stay as written (for a snippet's plain text). A row
+ * without a kind of its own shows the `outcomeKind` of the result it was counted in.
  */
 export function formatRowValue(
   row: AgentCalculationRow,
   language: Language,
   markdown = true,
+  outcomeKind?: CalculationUnitKind,
 ): string {
   const label = (text: string): string =>
     markdown ? markdownText(text) : text.slice(0, MAX_LABEL);
@@ -148,18 +165,29 @@ export function formatRowValue(
   const unit = row.unit ?? '';
   const amount = currency ? `${label(currency)} ${number}` : number;
   if (!unit) return amount;
-  return currency ? `${amount} / ${label(unit)}` : `${amount} ${label(unit)}`;
+  const kind = row.unitKind ?? outcomeKind;
+  return currency ? `${amount} / ${label(unit)}` : withUnit(amount, label(unit), kind);
 }
 
-/** Currency, sign, unit around a shown number: "€ 0.214 / kg", "+€ 0.007", "12.5 kg". */
-function formatAmount(shown: string, currency: string | null, unit: string | null): string {
+/**
+ * Currency, sign, unit around a shown number: "€ 0.214 / kg", "+€ 0.007", "2.40 per kg",
+ * "12.5 kg".
+ */
+function formatAmount(
+  shown: string,
+  currency: string | null,
+  unit: string | null,
+  unitKind: CalculationUnitKind | undefined,
+): string {
   const sign = /^[+-]/.test(shown) ? shown[0] : '';
   const digits = markdownText(sign ? shown.slice(1) : shown);
   const symbol = currency ? markdownText(CURRENCY_SIGNS[currency.toUpperCase()] ?? currency) : '';
   const amount = symbol ? `${sign}${symbol} ${digits}` : `${sign}${digits}`;
   if (!unit) return amount;
   if (unit === '%') return `${amount}%`;
-  return currency ? `${amount} / ${markdownText(unit)}` : `${amount} ${markdownText(unit)}`;
+  return currency
+    ? `${amount} / ${markdownText(unit)}`
+    : withUnit(amount, markdownText(unit), unitKind);
 }
 
 /** Display names of `ids`, escaped, at most MAX_NAMES and then "and N more". */
@@ -185,7 +213,7 @@ function figureLine(
   language: Language,
 ): string {
   const texts = CALCULATION_TEXTS[language];
-  const amount = `**${formatAmount(figure.display, result.currency, result.unit)}**`;
+  const amount = `**${formatAmount(figure.display, result.currency, result.unit, result.unitKind)}**`;
   if (figure.operation === 'change') {
     const label =
       figure.fromDocumentId && figure.toDocumentId
@@ -281,11 +309,12 @@ export function buildCalculationAnswer(
     rows: rows.map((row) => summaryRow(row)),
     notes: [...result.notes],
   };
+  if (result.unit !== null && result.unitKind !== undefined) summary.unitKind = result.unitKind;
 
   if (result.refusal !== null) {
     summary.refusal = result.refusal;
     const refusal = fillText(texts.refusals[result.refusal], { item, total: String(total) });
-    const text = `${refusal}\n\n${firstVersionNote(language)}`;
+    const text = `${refusal}${leftOutAfterRefusal(result.refusal, rows, names, language)}\n\n${firstVersionNote(language)}`;
     return { text, snippets: [], citations: [], summary };
   }
 
@@ -294,7 +323,7 @@ export function buildCalculationAnswer(
   for (const row of used) {
     const id = `prj-${snippets.length}-0`;
     const name = names.get(row.documentId) ?? '';
-    const value = formatRowValue(row, language);
+    const value = formatRowValue(row, language, true, result.unitKind);
     snippets.push({
       id,
       source: 'project',
@@ -303,7 +332,7 @@ export function buildCalculationAnswer(
       score: 1,
       // The excerpt is document text: it goes to the snippet only, which the web app shows as
       // text. Without one, the snippet shows the value.
-      text: row.excerpt ?? formatRowValue(row, language, false),
+      text: row.excerpt ?? formatRowValue(row, language, false, result.unitKind),
       metadata: { projectId, documentId: row.documentId },
     });
     const summaryEntry = summary.rows.find((r) => r.documentId === row.documentId);
@@ -366,14 +395,48 @@ function coverageLine(
 ): string {
   const texts = CALCULATION_TEXTS[language];
   const coverage = fillText(texts.coverage, { used: String(used), total: String(total) });
-  const notUsed = rows
-    .filter((row) => !(row.status === 'used' && row.value !== null))
-    .map((row) => {
-      const reason = row.status === 'used' ? texts.reasons.unreadable : texts.reasons[row.status];
-      return `${markdownText(names.get(row.documentId) ?? '', 255)} (${reason})`;
-    });
+  const notUsed = notUsedEntries(
+    rows.filter((row) => !(row.status === 'used' && row.value !== null)),
+    names,
+    language,
+  );
   if (notUsed.length === 0) return coverage;
   return `${coverage} ${fillText(texts.notUsed, { list: notUsed.join(', ') })}`;
+}
+
+/** "name (reason)" for each of `rows`, which are the rows that gave no value. */
+function notUsedEntries(
+  rows: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string[] {
+  const texts = CALCULATION_TEXTS[language];
+  return rows.map((row) => {
+    const reason = row.status === 'used' ? texts.reasons.unreadable : texts.reasons[row.status];
+    return `${markdownText(names.get(row.documentId) ?? '', 255)} (${reason})`;
+  });
+}
+
+/**
+ * After a refusal for lack of values, " Not used: name (reason)." for the documents that had a
+ * figure Polder could not use, so "no document gives a value" is not the whole story. A document
+ * that does not mention the item (`not_found`) is left out: it has nothing to explain. Empty
+ * for other refusals and when every document simply lacks the item.
+ */
+function leftOutAfterRefusal(
+  refusal: CalculationRefusal,
+  rows: readonly AgentCalculationRow[],
+  names: ReadonlyMap<string, string>,
+  language: Language,
+): string {
+  if (refusal !== 'no_values' && refusal !== 'change_needs_two_values') return '';
+  const list = notUsedEntries(
+    rows.filter((row) => row.status !== 'used' && row.status !== 'not_found'),
+    names,
+    language,
+  );
+  if (list.length === 0) return '';
+  return ` ${fillText(CALCULATION_TEXTS[language].notUsed, { list: list.join(', ') })}`;
 }
 
 function summaryResult(figure: AgentCalculationFigure): CalculationResult {

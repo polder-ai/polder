@@ -136,8 +136,12 @@ export class MediaService {
     this.validate(source, mediaId);
     // Safe cast: validate() above already confirmed `source` is one of the
     // configured allowedSources, which is itself checked at boot to only
-    // ever contain keys present in `agents` (config/configuration.ts).
+    // ever contain enabled agents (config/configuration.ts). The check below
+    // keeps a disabled agent unreachable should the two ever disagree.
     const agentCfg = this.agents[source as AgentSource];
+    if (agentCfg === undefined) {
+      throw new MediaValidationError(`Unknown media source "${source}".`);
+    }
 
     let fetched;
     try {

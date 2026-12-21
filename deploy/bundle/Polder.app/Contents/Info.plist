@@ -18,7 +18,8 @@
   <string>Polder</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
-  <!-- Placeholders: tools/build-bundle.py sets both to the release's numeric version. -->
+  <!-- Placeholders: tools/build-bundle.py sets the short version to the release's numeric version
+       and the build number from its pre-release (see app_build). -->
   <key>CFBundleShortVersionString</key>
   <string>0.0.0</string>
   <key>CFBundleVersion</key>

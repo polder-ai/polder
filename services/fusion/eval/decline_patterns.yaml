@@ -61,6 +61,25 @@ languages:
     - can't answer
     - unable to answer
     - not possible to answer
+    - documents do not specify
+    - documents don't specify
+    - documents do not state
+    - documents don't state
+    - documents do not say
+    - documents don't say
+    - available documents do not
+    - available documents don't
+    - provided documents do not
+    - provided documents don't
+    - not mentioned in the available documents
+    - not mentioned in the provided documents
+    - not specified in the available documents
+    - not specified in the provided documents
+    - not stated in the available documents
+    - not stated in the provided documents
+    - not available in the provided documents
+    - not available in the available documents
+    - snippets only define
   nl:
     - geen informatie in de bronnen
     - geen relevante informatie in de bronnen
@@ -99,3 +118,35 @@ languages:
     - kan ik geen antwoord
     - kan niet beantwoord worden
     - niet te beantwoorden
+    - niet vermeld in de beschikbare documenten
+    - niet vermeld in de verstrekte documenten
+    - niet genoemd in de beschikbare documenten
+    - niet genoemd in de verstrekte documenten
+    - niet beschikbaar in de beschikbare documenten
+    - niet beschikbaar in de verstrekte documenten
+    - beschikbare documenten bevatten geen
+    - verstrekte documenten bevatten geen
+    - beschikbare documenten vermelden geen
+    - verstrekte documenten vermelden geen
+    - niet worden beantwoord op basis van de beschikbare documenten
+    - niet worden beantwoord op basis van de verstrekte documenten
+    - niet worden bepaald op basis van de beschikbare documenten
+    - niet worden bepaald op basis van de verstrekte documenten
+    - bronnen die zijn verstrekt bevatten geen
+    - bronnen dekken niet
+    - maar bevatten geen informatie over
+    - maar geven geen informatie over
+    - maar geeft geen informatie over
+    - maar ze geven geen informatie over
+    - maar geven geen specifieke
+    - maar ze specificeren geen
+    - in de beschikbare bronnen niet
+    - beschikbare documenten vermelden niet
+    - niet beschreven in de beschikbare documenten
+    - niet beschreven in de verstrekte documenten
+    - niet gevonden in de beschikbare documenten
+    - niet gevonden in de verstrekte documenten
+    - in de beschikbare documenten niet genoemd
+    - in de verstrekte documenten niet genoemd
+    - in de beschikbare documenten niet vermeld
+    - in de verstrekte documenten niet vermeld

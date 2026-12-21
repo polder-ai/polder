@@ -54,7 +54,10 @@ network share (a `\\server\share` path or a mapped network drive), because it ca
 folder being swapped on the server during the write. A folder in a OneDrive or similar
 cloud-synced location can show up as a link to Polder, and is then refused as well. A remote
 file system that is mounted as a local disk (for example through WinFsp or Dokan) is not
-recognized as a network share; do not use one as the documents folder for uploads.
+recognized as a network share; do not use one as the documents folder for uploads. A file that
+reaches such a folder anyway, for example from an earlier view of the page, is refused with a
+message that says the folder is on a network share. That does not change by trying again: copy the
+file into the folder yourself, or add it to a chat or a project.
 
 ## What to know first
 

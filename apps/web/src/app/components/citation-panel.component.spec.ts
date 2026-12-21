@@ -25,6 +25,8 @@ import { Component, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { Snippet } from '@polder-ai/shared-types';
 
+import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
+import { LanguageService } from '../i18n/language.service';
 import { CitationPanelComponent } from './citation-panel.component';
 import { ImageLightboxComponent, type SnippetImageRef } from './image-lightbox.component';
 
@@ -142,7 +144,10 @@ describe('CitationPanelComponent', () => {
     await render();
   });
 
-  afterEach(() => fixture.destroy());
+  afterEach(() => {
+    fixture.destroy();
+    localStorage.removeItem(LANG_STORAGE_KEY);
+  });
 
   it('renders nothing while no snippet is bound', () => {
     expect(root.querySelector('.panel')).toBeNull();
@@ -182,6 +187,30 @@ describe('CitationPanelComponent', () => {
     expect(root.querySelector('img')).toBeNull();
     expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
   });
+
+  it.each([
+    ['en', 'Incognito files'],
+    ['nl', 'Incognitobestanden'],
+  ] as const)(
+    'shows a file of an incognito chat (#385) with its own %s label, no link, path or images',
+    async (lang, label) => {
+      TestBed.inject(LanguageService).set(lang);
+      host.snippet.set({
+        ...PROJECT_DOC,
+        id: 'inc-1-4',
+        source: 'incognito',
+        metadata: { uploadId: 'up-a' },
+      });
+      await render();
+      expect(q('.snippet-title').textContent?.trim()).toBe('Contract.pdf');
+      expect(q('.snippet-source').textContent?.trim()).toBe(label);
+      expect(root.querySelector('.snippet-link')).toBeNull();
+      expect(root.querySelector('[href]')).toBeNull();
+      expect(root.querySelector('.snippet-path')).toBeNull();
+      expect(root.querySelector('img')).toBeNull();
+      expect(root.querySelector('[data-testid="image-unavailable"]')).toBeNull();
+    },
+  );
 
   it('clears the bound snippet when the close button is clicked', () => {
     host.snippet.set(SNIPPET);

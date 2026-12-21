@@ -75,7 +75,17 @@ dm = _load_download_models()
 
 
 class PackError(Exception):
-    """The pack cannot be built, or is refused on import."""
+    """The pack cannot be built, or is refused on import.
+
+    ``code`` names the reason for the setup wizard, which says it in the page language
+    (``setup.job.errors.<code>``), and ``params`` the values it names; the message stays the
+    English text. An import error without a code is reported as ``pack_damaged``.
+    """
+
+    def __init__(self, message: str, code: str | None = None, **params: Any) -> None:
+        super().__init__(message)
+        self.code = code
+        self.params: dict[str, Any] = params
 
 
 @dataclass(frozen=True)
@@ -294,7 +304,7 @@ def check_member(info: zipfile.ZipInfo) -> None:
 
 def _pack_file(raw: Any) -> PackFile:
     if not isinstance(raw, dict):
-        raise PackError("manifest.json: a `files` item is not an object")
+        raise PackError("manifest.json: a `files` item is not an object", "pack_not_a_pack")
     try:
         record = PackFile(
             member=str(raw["member"]),
@@ -305,9 +315,11 @@ def _pack_file(raw: Any) -> PackFile:
             sha256=str(raw["sha256"]).lower(),
         )
     except (KeyError, TypeError, ValueError) as exc:
-        raise PackError(f"manifest.json: invalid file record {raw!r}: {exc}") from None
+        raise PackError(
+            f"manifest.json: invalid file record {raw!r}: {exc}", "pack_not_a_pack"
+        ) from None
     if record.kind not in ("gguf", "hf") or record.size < 0 or not SHA256_RE.match(record.sha256):
-        raise PackError(f"manifest.json: invalid file record {raw!r}")
+        raise PackError(f"manifest.json: invalid file record {raw!r}", "pack_not_a_pack")
     return record
 
 
@@ -321,21 +333,27 @@ def read_pack(archive: zipfile.ZipFile) -> tuple[dict[str, Any], list[PackFile]]
         check_member(info)
     by_name = {info.filename: info for info in infos}
     if MANIFEST_NAME not in by_name:
-        raise PackError("the pack has no manifest.json")
+        raise PackError("the pack has no manifest.json", "pack_not_a_pack")
     if by_name[MANIFEST_NAME].file_size > MANIFEST_LIMIT:
-        raise PackError("manifest.json is larger than any pack needs")
+        raise PackError("manifest.json is larger than any pack needs", "pack_not_a_pack")
     try:
         manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
     except zipfile.BadZipFile as exc:
-        raise PackError(f"manifest.json is damaged: {exc}") from None
+        raise PackError(f"manifest.json is damaged: {exc}", "pack_not_a_pack") from None
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-        raise PackError(f"manifest.json is not valid JSON: {exc}") from None
+        raise PackError(f"manifest.json is not valid JSON: {exc}", "pack_not_a_pack") from None
     if not isinstance(manifest, dict) or manifest.get("format") != PACK_FORMAT:
-        raise PackError("this is not a Polder model pack (manifest.json `format`)")
+        raise PackError(
+            "this is not a Polder model pack (manifest.json `format`)", "pack_not_a_pack"
+        )
     if manifest.get("version") != PACK_VERSION:
-        raise PackError(f"unsupported pack version {manifest.get('version')!r}")
+        raise PackError(
+            f"unsupported pack version {manifest.get('version')!r}",
+            "pack_version_unsupported",
+            version=str(manifest.get("version"))[:64],
+        )
     if not isinstance(manifest.get("files"), list) or not isinstance(manifest.get("models"), list):
-        raise PackError("manifest.json needs `models` and `files` lists")
+        raise PackError("manifest.json needs `models` and `files` lists", "pack_not_a_pack")
     files = [_pack_file(item) for item in manifest["files"]]
     listed = {record.member for record in files}
     unknown = sorted(set(by_name) - listed - {MANIFEST_NAME})
@@ -428,7 +446,11 @@ def plan_import(
     for entry in dm.refused_by_license([local[name] for name in seen], accepted):
         problems.append(dm.license_refusal_message(entry))
     if problems:
-        raise PackError("the pack is refused; nothing was imported:\n  " + "\n  ".join(problems))
+        raise PackError(
+            "the pack is refused; nothing was imported:\n  " + "\n  ".join(problems),
+            "pack_refused",
+            detail="; ".join(problems)[:500],
+        )
     return plan, unpinned
 
 
@@ -471,7 +493,7 @@ def space_problems(plan: Sequence[tuple[PackFile, Any, str]]) -> list[str]:
         free = shutil.disk_usage(anchor).free
         if total > free:
             problems.append(
-                f"{anchor}: the pack needs {total / 1e9:.2f} GB, {free / 1e9:.2f} GB are free"
+                f"{anchor}: the pack needs {total / 1e9:.2f} GB, {free / 1e9:.2f} GB is free"
             )
     return problems
 
@@ -483,8 +505,9 @@ def _destination_ok(entry: Any, record: PackFile, expected: str) -> bool:
 
 def _extract_one(
     archive: zipfile.ZipFile, record: PackFile, entry: Any, expected: str
-) -> str | None:
-    """Extract, verify, and move one file into place; return None or why it failed."""
+) -> tuple[str, str, dict[str, Any]] | None:
+    """Extract, verify, and move one file into place; return None, or why it failed as
+    ``(English text, code, values)`` (the code is the wizard's, ``setup.job.errors.<code>``)."""
     if entry.kind == "gguf":
         part = entry.target_path.with_name(entry.target_path.name + ".part")
     else:
@@ -496,13 +519,21 @@ def _extract_one(
             size, digest = _copy_hashed(source, target, limit=record.size)
     except (OSError, zipfile.BadZipFile, PackError) as exc:
         dm.discard_part(part)
-        return f"cannot extract it: {exc}"
+        return (
+            f"cannot extract it: {exc}",
+            "pack_cannot_extract",
+            {"reason": str(exc)[:500]},
+        )
     except KeyboardInterrupt:
         dm.discard_part(part)
         raise
     if size != record.size or digest != expected:
         dm.discard_part(part)
-        return f"SHA256 MISMATCH (expected {expected}, got {digest}); nothing was written"
+        return (
+            f"SHA256 MISMATCH (expected {expected}, got {digest}); nothing was written",
+            "pack_checksum_mismatch",
+            {"expected": expected, "actual": digest},
+        )
     if entry.kind == "gguf":
         os.replace(part, entry.target_path)
     else:
@@ -524,6 +555,12 @@ def import_pack(
         archive = zipfile.ZipFile(pack)
     except (OSError, zipfile.BadZipFile) as exc:
         print(f"[model-pack] ERROR: cannot open {pack}: {exc}", file=sys.stderr)
+        progress.error(
+            f"cannot open {pack}: {exc}",
+            "pack_cannot_open",
+            path=str(pack),
+            reason=(getattr(exc, "strerror", None) or str(exc))[:200],
+        )
         return 1
     with archive:
         try:
@@ -533,9 +570,18 @@ def import_pack(
             )
             space = space_problems(plan)
             if space:
-                raise PackError("not enough free disk space:\n  " + "\n  ".join(space))
+                raise PackError(
+                    "not enough free disk space:\n  " + "\n  ".join(space),
+                    "pack_no_space",
+                    detail="; ".join(space)[:500],
+                )
         except PackError as exc:
             print(f"[model-pack] ERROR: {exc}", file=sys.stderr)
+            progress.error(
+                str(exc)[:1000],
+                exc.code or "pack_damaged",
+                **(exc.params if exc.code else {"detail": str(exc)[:500]}),
+            )
             return 1
         if unpinned:
             print(
@@ -559,9 +605,17 @@ def import_pack(
             progress.event("start", model=entry.name, file=record.path, total=record.size)
             problem = _extract_one(archive, record, entry, expected)
             if problem:
+                message, code, params = problem
                 failed.add(entry.name)
-                print(f"[model-pack] {entry.name}: {record.path}: {problem}", file=sys.stderr)
-                progress.event("failed", model=entry.name, file=record.path, message=problem)
+                print(f"[model-pack] {entry.name}: {record.path}: {message}", file=sys.stderr)
+                progress.event(
+                    "failed",
+                    model=entry.name,
+                    file=record.path,
+                    message=message,
+                    code=code,
+                    params=params,
+                )
                 continue
             print(f"[model-pack] {entry.name}: {record.path} verified and installed")
             progress.event(
@@ -649,6 +703,7 @@ def _run(args: argparse.Namespace, progress: Any) -> int:
             selected = dm.select_entries(entries, profile, args.only)
     except dm.ModelConfigError as exc:
         print(f"[model-pack] ERROR: {exc}", file=sys.stderr)
+        progress.error(str(exc), "models_config_error", detail=str(exc)[:500])
         return 1
     dm.use_models_location(models_dir)
     if args.command == "create":

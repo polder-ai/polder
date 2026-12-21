@@ -442,13 +442,15 @@ def _alive(pid: int) -> bool:
     except ProcessLookupError:
         return False
     stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        try:
-            state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
-        except (OSError, IndexError):
-            return False
-        return state != "Z"
-    return True
+    try:
+        # The process can end between the kill above and here: /proc then answers ESRCH, which
+        # Path.exists() raises as ProcessLookupError instead of returning False.
+        if not stat.exists():
+            return True
+        state = stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
 
 
 def _gone(pid: int, timeout: float = 10.0) -> bool:
@@ -486,6 +488,84 @@ def test_end_process_tree_sends_sigterm_first_and_sigkill_after_the_grace(tmp_pa
     assert marker.read_text(encoding="utf-8").strip() == "term"
     assert time.monotonic() - started >= 1.0
     assert process.returncode == -9
+
+
+@posix_only
+def test_end_process_tree_never_signals_the_callers_own_group(monkeypatch):
+    """A process whose id names this process's group is killed alone (#396 review)."""
+    signalled: list[tuple[int, int]] = []
+    monkeypatch.setattr(libreoffice.os, "killpg", lambda pgid, sig: signalled.append((pgid, sig)))
+
+    class Leader:
+        pid = os.getpgrp()
+        killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+    leader = Leader()
+    libreoffice.end_process_tree(leader, grace_s=0.1)  # type: ignore[arg-type]
+    assert signalled == []
+    assert leader.killed
+
+
+SYSTEM_TASKKILL = "fake-system-directory\\taskkill.exe"
+
+
+class _Leader:
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.killed = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def test_end_process_tree_runs_taskkill_by_absolute_path_on_windows(monkeypatch):
+    """The Windows tool comes from the system directory, never from PATH (#453)."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(libreoffice.sys, "platform", "win32")
+    monkeypatch.setattr(libreoffice, "system_taskkill", lambda: SYSTEM_TASKKILL)
+    monkeypatch.setattr(
+        libreoffice.subprocess,
+        "run",
+        lambda argv, **kwargs: ran.append(argv),  # type: ignore[arg-type]
+    )
+    leader = _Leader()
+
+    libreoffice.end_process_tree(leader)  # type: ignore[arg-type]
+
+    assert ran == [[SYSTEM_TASKKILL, "/PID", "4242", "/T", "/F"]]
+    assert leader.killed
+
+
+def test_end_process_tree_kills_alone_when_the_system_directory_is_unknown(monkeypatch):
+    """No taskkill is run from PATH instead: the process itself is killed."""
+
+    def unknown() -> str:
+        raise OSError("no system directory")
+
+    def must_not_run(*args: object, **kwargs: object) -> None:
+        raise AssertionError("no program may be started without its absolute path")
+
+    monkeypatch.setattr(libreoffice.sys, "platform", "win32")
+    monkeypatch.setattr(libreoffice, "system_taskkill", unknown)
+    monkeypatch.setattr(libreoffice.subprocess, "run", must_not_run)
+    leader = _Leader()
+
+    libreoffice.end_process_tree(leader)  # type: ignore[arg-type]
+
+    assert leader.killed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the system directory is Windows-only")
+def test_the_system_taskkill_is_the_one_in_the_system_directory():
+    found = Path(libreoffice.system_taskkill())
+
+    assert found.is_absolute()
+    assert found.name.lower() == "taskkill.exe"
+    assert found.is_file()
 
 
 @posix_only
@@ -672,6 +752,52 @@ def test_windows_has_no_network_block():
     assert "Windows" in (status.problem or "")
     with pytest.raises(LibreOfficeError, match="Windows"):
         libreoffice.wrapper("win32")
+
+
+def test_the_reasons_have_codes_for_a_page_in_another_language(tmp_path):
+    """Each refusal names its reason as a code, so the setup pages can translate it (#261)."""
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.check_binary(str(tmp_path / "soffice"))
+    assert (caught.value.code, caught.value.params) == ("libreoffice_not_found", {})
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.check_binary(str(tmp_path / "word.exe"))
+    assert caught.value.code == "libreoffice_wrong_name"
+    assert caught.value.params == {
+        "names": ", ".join(libreoffice.BINARY_NAMES),
+        "name": "word.exe",
+    }
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.parse_version("nothing")
+    assert caught.value.code == "libreoffice_not_libreoffice"
+
+
+def test_a_missing_block_names_its_problem_as_a_code(monkeypatch):
+    assert libreoffice.self_test("win32").problem_code == "windows"
+    assert libreoffice.self_test("win32").to_dict()["problem_code"] == "windows"
+    monkeypatch.setattr(libreoffice, "_trusted_tool", lambda _candidates: None)
+    assert libreoffice.self_test("linux").problem_code == "bwrap_missing"
+    assert libreoffice.self_test("darwin").problem_code == "sandbox_exec_missing"
+    assert libreoffice.self_test("sunos5").problem_code == "unsupported_system"
+    for code in ("windows", "bwrap_missing", "sandbox_exec_missing", "unsupported_system"):
+        assert code in libreoffice.CONFINEMENT_PROBLEM_CODES
+    # An enforced block says nothing about a problem.
+    assert "problem_code" not in libreoffice.Confinement(True, "bwrap").to_dict()
+
+
+@posix_only
+def test_a_refusal_without_a_block_carries_the_blocks_problem_code(tmp_path, monkeypatch):
+    status = libreoffice.Confinement(
+        False, "bwrap", "bwrap is missing", problem_code="bwrap_missing"
+    )
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+    program = _script(tmp_path / "program", f'echo "{ANSWER}"\n')
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.validate(str(program))
+    assert caught.value.code == "libreoffice_unconfined"
+    assert caught.value.params == {"problem_code": "bwrap_missing"}
+    with pytest.raises(LibreOfficeError) as caught:
+        libreoffice.confine(["soffice"])
+    assert caught.value.code == "libreoffice_unconfined_not_started"
 
 
 def test_linux_runs_bwrap_with_a_new_network_namespace_and_no_new_session(monkeypatch):
@@ -945,3 +1071,30 @@ def test_the_command_line_reports_a_refused_path(tmp_path, capsys):
     assert libreoffice.main(["--config", str(config), "enable", "soffice"]) == 1
     assert "absolute" in capsys.readouterr().err
     assert not libreoffice.choice_file(config).exists()
+
+
+def test_a_damaged_choice_has_a_code_with_the_file(tmp_path):
+    file = tmp_path / "libreoffice.json"
+    file.write_text("{", encoding="utf-8")
+
+    with pytest.raises(LibreOfficeError) as damaged:
+        libreoffice.read_choice(file)
+
+    assert damaged.value.code == "libreoffice_choice_damaged"
+    assert damaged.value.params == {"path": str(file)}
+
+
+def test_a_choice_that_cannot_be_read_has_a_code_with_the_file(tmp_path, monkeypatch):
+    file = tmp_path / "libreoffice.json"
+    file.write_text("{}", encoding="utf-8")
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+
+    with pytest.raises(LibreOfficeError) as unreadable:
+        libreoffice.read_choice(file)
+
+    assert unreadable.value.code == "libreoffice_choice_unreadable"
+    assert unreadable.value.params == {"path": str(file)}

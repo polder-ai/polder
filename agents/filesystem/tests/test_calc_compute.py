@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -111,6 +112,30 @@ def test_two_currencies_are_refused():
 def test_two_units_are_refused():
     rows = [*_rows()[:5], Row("doc-t", "used", Decimal("214"), "EUR", "t")]
     assert _run(rows).refusal == REFUSAL_MIXED_UNIT
+
+
+def test_one_kind_of_unit_is_carried_to_the_outcome():
+    rows = [replace(r, unit_kind="per") for r in _rows(["2.40", "2.60"], currency=None)]
+    outcome = _run(rows, ("average",))
+    assert (outcome.refusal, outcome.unit, outcome.unit_kind) == (None, "kg", "per")
+    assert _run(_rows(["1", "2"], currency=None, unit=None), ("sum",)).unit_kind is None
+
+
+def test_a_price_per_kg_and_a_quantity_in_kg_are_refused():
+    rows = _rows(["2.40", "2.60"], currency=None)
+    mixed = [replace(rows[0], unit_kind="per"), replace(rows[1], unit_kind="quantity")]
+    outcome = _run(mixed, ("average",))
+    assert (outcome.refusal, outcome.results) == (REFUSAL_MIXED_UNIT, [])
+
+
+def test_a_kind_of_unit_on_a_value_not_counted_does_not_mix():
+    # The second value has no currency, so it is not counted: its kind mixes nothing.
+    priced = replace(_rows(["2.40"])[0], unit_kind="per")
+    other = replace(_rows(["9.99"], currency=None)[0], document_id="doc-02", unit_kind="quantity")
+    outcome = _run([priced, other], ("average",))
+    assert (outcome.refusal, outcome.used, outcome.unit_kind) == (None, 1, "per")
+    assert [r.status for r in outcome.rows] == ["used", CURRENCY_UNKNOWN]
+    assert outcome.results[0].value == Decimal("2.40")
 
 
 def test_a_value_without_the_currency_or_unit_of_the_others_is_excluded():

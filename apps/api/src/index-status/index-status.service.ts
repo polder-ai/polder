@@ -1,6 +1,7 @@
 /**
- * The index status (issue #225): the `index` block of the filesystem agent's `GET /status`,
- * checked strictly and translated to IndexStatusResponse (packages/shared-types).
+ * The index status (issue #225): the `index` block of `GET /v1/status` of the agent with the
+ * `index-status` capability (ADR 0025), checked strictly and translated to IndexStatusResponse
+ * (packages/shared-types).
  *
  * Agent block (snake_case):
  *   index: { roots: [{ key, path }],
@@ -11,9 +12,9 @@
  * Mapping: `phase`, `filesDone` and `filesTotal` are the run's values while it is `running`,
  * else null; `failed` is the run's `files_failed` (0 without a run); `lastRun` the run with a
  * string id; `uploadsFolder` the agent's `uploads_folder` (ADR 0020), cleaned like a root path,
- * and left out when an older agent does not send it. Every other key of `/status` (`last_run`, `stats`, ...) and of the block is
- * dropped. The run's `error` is a plain text: control and bidi characters become spaces, and
- * it is cut to ERROR_MAX_CHARS characters.
+ * and left out when an older agent does not send it. Every other key of `/v1/status`
+ * (`last_run`, `stats`, ...) and of the block is dropped. The run's `error` is a plain text:
+ * control and bidi characters become spaces, and it is cut to ERROR_MAX_CHARS characters.
  *
  * Anything unexpected (a missing block, an unknown state or phase, a wrong type, a negative
  * count, a timestamp that is not ISO 8601) makes the whole answer `agent: 'error'`; an agent
@@ -165,7 +166,7 @@ function parseUploadsFolder(index: Record<string, unknown>): Pick<IndexStatus, '
   return { uploadsFolder: cleanRootText(nonEmptyString(folder, 'index.uploads_folder')) };
 }
 
-/** The agent's `GET /status` body as IndexStatus; MalformedStatusError on any other shape. */
+/** The agent's `GET /v1/status` body as IndexStatus; MalformedStatusError on any other shape. */
 export function parseIndexStatus(body: unknown): IndexStatus {
   if (!isRecord(body)) throw new MalformedStatusError('the body');
   const index = body['index'];

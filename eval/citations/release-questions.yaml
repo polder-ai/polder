@@ -1,0 +1,42 @@
+# Pre-release citation check: tools/eval_citations.py --questions <this file>.
+#
+# Runs against a gateway whose filesystem agent indexes the sample corpus in examples/corpus, as a
+# fresh checkout does. The first five questions are the demo questions of examples/README.md (a
+# test keeps them in step with the tool's default set). The multi-source questions need two
+# documents each (`match: all`); they give the multi-source coherence rate of the report.
+# Everything here is fictional. See docs/operations/evaluation.md.
+questions:
+  - id: q1-sev1-ack
+    question: How quickly must the on-call engineer acknowledge a SEV1 page?
+    expected: oncall-runbook.md
+  - id: q2-meal-allowance
+    question: Hoeveel mag ik per dag declareren aan maaltijden op zakenreis?
+    expected: expense-policy.md
+  - id: q3-vacation-days
+    question: Hoeveel vakantiedagen heb ik en wanneer vervallen meegenomen dagen?
+    expected: verlofregeling.txt
+  - id: q4-trial-workspace
+    question: How long is the Rotawick free trial and how many staff fit in one workspace?
+    expected: product-faq.txt
+  - id: q5-salary
+    question: What is the salary range for a senior engineer?
+    expect: abstain
+
+  - id: ms1-incident-and-page
+    question: >-
+      Within how many hours must a security incident be reported, and how quickly must the
+      on-call engineer acknowledge a SEV1 page?
+    expected: [security-incident-policy.html, oncall-runbook.md]
+    match: all
+  - id: ms2-leave-and-meals
+    question: >-
+      How many vacation days does a full-time employee get, and how much can I claim per day for
+      meals on a business trip?
+    expected: [verlofregeling.txt, expense-policy.md]
+    match: all
+  - id: ms3-trial-and-onboarding
+    question: >-
+      How long is the Rotawick free trial, and within how many working days must a new employee
+      finish the security course?
+    expected: [product-faq.txt, onboarding-guide.md]
+    match: all

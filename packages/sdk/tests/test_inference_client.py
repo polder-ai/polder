@@ -23,6 +23,7 @@ from polder_sdk.inference_client import (
     _completion_payload,
     _completion_text,
     _delta_text,
+    _finish_reason,
     _parse_sse_line,
     _payload,
 )
@@ -353,3 +354,108 @@ def test_the_servers_error_reply_stays_out_of_the_message(call: str, failure: An
     assert "confidential" not in str(err)
     assert "confidential" not in repr(err)
     assert "confidential" not in "".join(str(a) for a in err.args)
+
+
+# --- Finish reason (#447) ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        ({"choices": [{"finish_reason": "length"}]}, "length"),
+        ({"choices": [{"finish_reason": "stop"}]}, "stop"),
+        ({"choices": [{"finish_reason": None, "delta": {"content": "a"}}]}, None),
+        ({"choices": []}, None),
+        ({"stop_type": "limit"}, "length"),
+        ({"stopped_limit": True}, "length"),
+        ({"stop_type": "eos"}, "stop"),
+        ({"stop_type": "word"}, "stop"),
+        ({"stop_type": "none"}, None),
+        # ``truncated`` reports a cut prompt, not a cut answer.
+        ({"truncated": True}, None),
+        ("not a dict", None),
+    ],
+)
+def test_finish_reason_reads_openai_and_native_fields(data: object, expected: str | None) -> None:
+    assert _finish_reason(data) == expected
+
+
+def _finish_frames(endpoint: str, reason: str) -> list[dict]:
+    if endpoint == "chat":
+        return [
+            *_CHAT_FRAMES,
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+        ]
+    return [*_COMPLETION_FRAMES, {"choices": [{"index": 0, "text": "", "finish_reason": reason}]}]
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+@pytest.mark.parametrize("reason", ["length", "stop"])
+def test_streams_report_the_finish_reason(endpoint: str, reason: str) -> None:
+    frames = _finish_frames(endpoint, reason)
+    sync_seen: list[str] = []
+    async_seen: list[str] = []
+    http = httpx.Client(transport=httpx.MockTransport(_sse_handler(frames, [])))
+    client = InferenceClient("http://inference.example.test", client=http)
+    if endpoint == "chat":
+        stream = client.chat_completion_stream(
+            [{"role": "user", "content": "q"}], on_finish=sync_seen.append
+        )
+    else:
+        stream = client.completion_stream("q", on_finish=sync_seen.append)
+    assert list(stream) == ["According", " [conf-1]"]
+
+    async def collect() -> list[str]:
+        ahttp = httpx.AsyncClient(transport=httpx.MockTransport(_sse_handler(frames, [])))
+        aclient = AsyncInferenceClient("http://inference.example.test", client=ahttp)
+        if endpoint == "chat":
+            astream = aclient.chat_completion_stream(
+                [{"role": "user", "content": "q"}], on_finish=async_seen.append
+            )
+        else:
+            astream = aclient.completion_stream("q", on_finish=async_seen.append)
+        out = [token async for token in astream]
+        await ahttp.aclose()
+        return out
+
+    assert asyncio.run(collect()) == ["According", " [conf-1]"]
+    assert sync_seen == [reason]
+    assert async_seen == [reason]
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "completion"])
+def test_non_streaming_calls_report_the_finish_reason(endpoint: str) -> None:
+    choice: dict[str, object] = {"finish_reason": "length"}
+    choice.update({"message": {"content": "ok"}} if endpoint == "chat" else {"text": "ok"})
+    transport = httpx.MockTransport(lambda _r: httpx.Response(200, json={"choices": [choice]}))
+    sync_seen: list[str] = []
+    async_seen: list[str] = []
+    client = InferenceClient("http://127.0.0.1:8005", client=httpx.Client(transport=transport))
+    messages = [{"role": "user", "content": "hi"}]
+    if endpoint == "chat":
+        assert client.chat_completion(messages, on_finish=sync_seen.append) == "ok"
+    else:
+        assert client.completion("p", on_finish=sync_seen.append) == "ok"
+
+    async def run() -> str:
+        aclient = AsyncInferenceClient(
+            "http://127.0.0.1:8005", client=httpx.AsyncClient(transport=transport)
+        )
+        if endpoint == "chat":
+            return await aclient.chat_completion(messages, on_finish=async_seen.append)
+        return await aclient.completion("p", on_finish=async_seen.append)
+
+    assert asyncio.run(run()) == "ok"
+    assert sync_seen == ["length"]
+    assert async_seen == ["length"]
+
+
+def test_no_finish_reason_means_no_callback() -> None:
+    seen: list[str] = []
+    http = httpx.Client(transport=httpx.MockTransport(_sse_handler(_CHAT_FRAMES, [])))
+    client = InferenceClient("http://inference.example.test", client=http)
+    stream = client.chat_completion_stream(
+        [{"role": "user", "content": "q"}], on_finish=seen.append
+    )
+    assert list(stream) == ["According", " [conf-1]"]
+    assert seen == []

@@ -159,9 +159,9 @@ def search(
         target_spaces = [s for s in routed if s in available]
         if not target_spaces and routed:
             logger.info(
-                "search: requested spaces %s not among the available shards %s",
-                routed,
-                available,
+                "search: %d requested space(s) not among the %d available shard(s)",
+                len(routed),
+                len(available),
             )
             return []
 

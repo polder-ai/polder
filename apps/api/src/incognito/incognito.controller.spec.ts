@@ -16,6 +16,7 @@ import { AccessPolicyService } from '../access/access-policy.service';
 import type { IncognitoConfig, ProjectsConfig } from '../config/configuration';
 import type { ProjectsAgentClient } from '../projects/projects.client';
 import { syntheticFile } from '../projects/projects.test-utils';
+import { UploadMemoryBudget, UploadMemoryInterceptor } from '../projects/upload-budget';
 import { testConfig } from '../settings/settings.test-utils';
 
 import { IncognitoChatService } from './incognito-chat.service';
@@ -124,6 +125,8 @@ describe('/api/incognito over HTTP', () => {
         IncognitoEnabledGuard,
         IncognitoSessionGuard,
         IncognitoUploadLimitInterceptor,
+        { provide: UploadMemoryBudget, useValue: new UploadMemoryBudget({}) },
+        UploadMemoryInterceptor,
         IncognitoTrustedRequestGuard,
       ],
     })

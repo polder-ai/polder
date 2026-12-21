@@ -116,6 +116,27 @@ markdown blockquote {
   padding-left: 12px;
   color: var(--pl-fg-muted);
 }
+/*
+ * Mermaid diagrams (components/mermaid-diagrams.service.ts). The diagram is drawn in the app's
+ * theme and brand colors; the service sets the canvas background inline to the background the
+ * drawing was made for, so the two match while a redraw after a theme switch is pending.
+ */
+markdown figure.pl-mermaid {
+  margin: 8px 0 16px;
+}
+markdown .pl-mermaid-canvas {
+  background: var(--pl-bg);
+  border: 1px solid var(--pl-border);
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+}
+markdown .pl-mermaid-code summary {
+  cursor: pointer;
+  margin-top: 6px;
+  font-size: 0.85rem;
+  color: var(--pl-fg-muted);
+}
 
 /*
  * highlight.js token palette for code blocks in chat answers (highlighting

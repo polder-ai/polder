@@ -3,7 +3,8 @@
  * UploadsService, UploadsController (/api/uploads/**) and its guards.
  *
  * From ProjectsModule: ProjectsService (enabled, the size cap), ProjectsAgentClient (the agent's
- * /uploads routes, behind the projects token), and the upload limit interceptor's service. From
+ * /uploads routes, behind the projects token), the upload limit interceptor's service, and the
+ * shared memory budget of uploads in flight (UploadMemoryInterceptor, #386). From
  * IndexStatusModule: IndexStatusClient (whether the agent reports a writable documents folder,
  * for the capability). The `uploads` repository comes from the global PersistenceModule,
  * AdminSessionService (the mode and the admin cookie, for RoleGuard) from the global

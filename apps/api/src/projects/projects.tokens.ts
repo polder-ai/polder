@@ -5,7 +5,10 @@
 /** The `projects` section of polder.yaml (ProjectsConfig). */
 export const PROJECTS_CONFIG = Symbol('PROJECTS_CONFIG');
 
-/** The filesystem agent's address: `agents.filesystem` (AgentEndpointConfig). */
+/**
+ * The address of the agent that serves projects (AgentEndpointConfig), or null when none does
+ * (ADR 0025).
+ */
 export const PROJECTS_AGENT_CONFIG = Symbol('PROJECTS_AGENT_CONFIG');
 
 /**

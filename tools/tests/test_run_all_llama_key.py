@@ -9,7 +9,7 @@ without a key every web page in the browser can use the local models. run-all:
   and to no other child;
 - never logs it, and writes it only to the owner-only run.json, next to the control
   token, for the programs it does not start (a pipeline in a second terminal);
-- adds --no-slots, --no-webui and --no-cors-credentials to the llama-server argv,
+- adds --no-slots, --no-ui and --no-cors-credentials to the llama-server argv,
   before `extra_args`.
 
     uv run pytest tools/tests/test_run_all_llama_key.py -q
@@ -137,7 +137,7 @@ def test_llama_server_gets_the_hardening_flags_and_no_key_on_argv(binaries) -> N
     port = resolved.cmd.index("--port")
     assert resolved.cmd[port + 2 : port + 5] == [
         "--no-slots",
-        "--no-webui",
+        "--no-ui",
         "--no-cors-credentials",
     ]
     assert resolved.cmd[-1] == "--embedding", "extra_args come after the hardening flags"
@@ -148,12 +148,12 @@ def test_llama_server_gets_the_hardening_flags_and_no_key_on_argv(binaries) -> N
 
 
 def test_extra_args_can_turn_the_slots_and_the_web_ui_back_on(binaries) -> None:
-    own = ["--slots", "--webui", "--cors-credentials"]
+    own = ["--slots", "--ui", "--cors-credentials"]
     cmd = run_all.resolve_command("inference", _llama(own)).cmd
 
     # llama-server applies the last of two opposite flags.
     assert cmd.index("--slots") > cmd.index("--no-slots")
-    assert cmd.index("--webui") > cmd.index("--no-webui")
+    assert cmd.index("--ui") > cmd.index("--no-ui")
     assert cmd.index("--cors-credentials") > cmd.index("--no-cors-credentials")
 
 

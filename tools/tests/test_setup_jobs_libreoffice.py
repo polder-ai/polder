@@ -165,6 +165,33 @@ def test_a_missing_program_fails_with_a_message(config, capsys):
     assert "no LibreOffice program" in capsys.readouterr().out
 
 
+def _error_event(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    return [line for line in lines if "error" in line][-1]
+
+
+def test_a_refused_program_names_its_reason_as_a_code(config, capsys):
+    """The step's error event carries a code, so the page can say it in its language (#261)."""
+    missing = config.parent / "soffice"
+    assert setup_jobs.main(["libreoffice", "--on", str(missing)]) == 1
+    event = _error_event(capsys)
+    assert event["error"] == "no LibreOffice program at that path"
+    assert event["code"] == "libreoffice_not_found"
+    assert event["params"] == {}
+
+
+@posix_only
+def test_a_refusal_without_a_network_block_names_why_as_a_code(config, capsys, monkeypatch):
+    status = libreoffice.Confinement(False, "none", "Windows offers no way", problem_code="windows")
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+    program = _soffice(config.parent.parent / "lo")
+    assert setup_jobs.main(["libreoffice", "--on", str(program)]) == 1
+    event = _error_event(capsys)
+    assert "cannot be switched on" in event["error"]
+    assert event["code"] == "libreoffice_unconfined"
+    assert event["params"] == {"problem_code": "windows"}
+
+
 def test_switching_off_stores_off(config, capsys):
     assert setup_jobs.main(["libreoffice", "--off"]) == 0
     assert _result(capsys)["enabled"] is False
@@ -189,6 +216,9 @@ def test_find_libreoffice_lists_what_is_found_with_its_version_and_the_choice(
                 "path": str(program),
                 "version": None,
                 "error": "the program did not answer like LibreOffice",
+                # The reason as a code, for the page language (#261).
+                "error_code": "libreoffice_not_libreoffice",
+                "error_params": {},
             }
         ]
     assert result["current"]["enabled"] is False
@@ -202,6 +232,16 @@ def test_find_libreoffice_reports_a_damaged_choice_instead_of_failing(config, ca
     assert result["installations"] == []
     assert result["current"] is None
     assert "not a valid LibreOffice choice" in result["problem"]
+    assert result["problem_code"] == "libreoffice_choice_damaged"
+    assert result["problem_params"] == {"path": str(config.parent / "libreoffice.json")}
+
+
+def test_find_libreoffice_gives_no_problem_code_when_the_choice_reads(config, capsys, monkeypatch):
+    monkeypatch.setattr(libreoffice, "detect", lambda *a, **k: [])
+    assert setup_jobs.main(["find-libreoffice"]) == 0
+    result = _result(capsys)
+    assert "problem" not in result
+    assert "problem_code" not in result
 
 
 def test_find_libreoffice_reports_whether_the_network_can_be_blocked(config, capsys, monkeypatch):

@@ -122,17 +122,31 @@ export function isBundleRoot(root: string): boolean {
   return isFile(join(root, BUNDLE_MARKER));
 }
 
+/** How the project root was found: see resolveProjectRoot(). */
+export type RootOrigin = 'env' | 'marker' | 'cwd';
+
+/** The project root and how it was found. */
+export interface ResolvedRoot {
+  root: string;
+  /**
+   * `env`: `POLDER_ROOT`; `marker`: the nearest ancestor of the working directory with a root
+   * marker; `cwd`: neither, the working directory itself. A `cwd` root is a folder the gateway
+   * merely started in, not an installation, so agent discovery skips it (ADR 0025).
+   */
+  origin: RootOrigin;
+}
+
 /**
  * Root of the Polder installation: `POLDER_ROOT`, else the nearest ancestor of the working
  * directory with a root marker (`profiles/`, `polder.yaml`, `polder.example.yaml`), else the
- * working directory. Relative paths in the config resolve against it.
+ * working directory; with the rule that found it.
  */
-export function projectRoot(options: Pick<LookupOptions, 'env' | 'cwd'> = {}): string {
+export function resolveProjectRoot(options: Pick<LookupOptions, 'env' | 'cwd'> = {}): ResolvedRoot {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
   const override = (env[ENV_ROOT] ?? '').trim();
   if (override) {
-    return resolve(cwd, expandHome(override));
+    return { root: resolve(cwd, expandHome(override)), origin: 'env' };
   }
   const origin = realPath(cwd);
   for (let candidate = origin; ; candidate = dirname(candidate)) {
@@ -140,12 +154,20 @@ export function projectRoot(options: Pick<LookupOptions, 'env' | 'cwd'> = {}): s
       isDir(join(candidate, ROOT_DIR_MARKER)) ||
       ROOT_FILE_MARKERS.some((marker) => isFile(join(candidate, marker)))
     ) {
-      return candidate;
+      return { root: candidate, origin: 'marker' };
     }
     if (dirname(candidate) === candidate) {
-      return origin;
+      return { root: origin, origin: 'cwd' };
     }
   }
+}
+
+/**
+ * Root of the Polder installation (resolveProjectRoot() without the origin). Relative paths in
+ * the config resolve against it.
+ */
+export function projectRoot(options: Pick<LookupOptions, 'env' | 'cwd'> = {}): string {
+  return resolveProjectRoot(options).root;
 }
 
 const warnedExamplePaths = new Set<string>();

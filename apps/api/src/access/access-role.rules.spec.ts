@@ -58,6 +58,51 @@ describe('checkRoleWrite', () => {
     });
   });
 
+  describe('grants of agents that are not enabled (any more)', () => {
+    const stored: AccessExportRole = {
+      kind: 'custom',
+      groupName: 'Team_Finance',
+      label: 'Finance',
+      description: '',
+      enabled: true,
+      sources: ['filesystem', 'wiki'],
+      features: { localChat: true, documents: false },
+    };
+
+    it('keeps one the stored role already holds, so an unrelated edit still saves', () => {
+      const out = checkRoleWrite(
+        customRole({ label: 'Finance team', sources: ['filesystem', 'wiki'] }),
+        ctx({ stored }),
+      );
+      expect(out.sources).toEqual(['filesystem', 'wiki']);
+    });
+
+    it('cannot add one', () => {
+      expect(refused({ sources: ['filesystem', 'archive'] }, ctx({ stored }))).toMatchObject({
+        code: 'invalid',
+        field: 'sources[1]',
+      });
+      expect(refused({ sources: ['filesystem', 'wiki'] })).toMatchObject({ field: 'sources[1]' });
+    });
+
+    it('does not count it as a source for local chat', () => {
+      expect(
+        refused(
+          { sources: ['wiki'], features: { localChat: true, documents: false } },
+          ctx({ stored }),
+        ),
+      ).toMatchObject({ code: 'invalid', field: 'sources' });
+    });
+
+    it('accepts an enabled agent that is not built in (ADR 0025 step 4b)', () => {
+      const out = checkRoleWrite(
+        customRole({ sources: ['wiki'] }),
+        ctx({ agents: ['confluence', 'jira', 'filesystem', 'wiki'] }),
+      );
+      expect(out.sources).toEqual(['wiki']);
+    });
+  });
+
   it('keeps only the known keys', () => {
     const out = checkRoleWrite(
       { ...customRole(), features: { localChat: true, documents: false, extra: true } } as never,

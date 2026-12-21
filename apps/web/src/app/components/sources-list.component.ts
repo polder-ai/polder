@@ -26,7 +26,12 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { LanguageService } from '../i18n/language.service';
-import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  sourceGranted,
+  sourceNameText,
+} from '../services/access.util';
 import type { SnippetImageRef } from './image-lightbox.component';
 import {
   filesystemHref,
@@ -64,6 +69,7 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
   filesystem: 'chat.sources.type.filesystem',
   project: 'chat.sources.type.project',
   conversation: 'chat.sources.type.conversation',
+  incognito: 'chat.sources.type.incognito',
 };
 
 @Component({
@@ -387,6 +393,7 @@ export class SourcesListComponent {
   readonly copiedKey = signal<string | null>(null);
 
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
 
@@ -445,8 +452,11 @@ export class SourcesListComponent {
   label(s: Snippet): string {
     // Read the language so the badge follows a language switch.
     this.language.lang();
-    const key = SOURCE_LABEL_KEY[s.source];
-    return key ? this.i18n.translate(key) : s.source;
+    const key = Object.hasOwn(SOURCE_LABEL_KEY, s.source) ? SOURCE_LABEL_KEY[s.source] : undefined;
+    // Any other agent (ADR 0025): its display name from the registry.
+    return key
+      ? this.i18n.translate(key)
+      : sourceNameText((k) => this.i18n.translate(k), s.source, this.agents());
   }
 
   /** Secondary line per source type: issue key, file path, or none. */
@@ -513,12 +523,12 @@ export class SourcesListComponent {
   /**
    * What makes two snippets the same document: its link or path, else its
    * title. A project document (also a file of this chat) has neither link nor
-   * path, and two documents may share a name: its id (metadata.documentId)
-   * tells them apart.
+   * path, and two documents may share a name: its id (metadata.documentId, or
+   * metadata.uploadId for an incognito file) tells them apart.
    */
   private groupKey(s: Snippet): string {
     if (isOwnDocument(s)) {
-      return `${s.source}|${s.metadata?.['documentId'] ?? s.title}`;
+      return `${s.source}|${s.metadata?.['documentId'] ?? s.metadata?.['uploadId'] ?? s.title}`;
     }
     return `${s.source}|${s.url || this.path(s) || s.title}`;
   }

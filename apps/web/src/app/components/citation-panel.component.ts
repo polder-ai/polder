@@ -50,7 +50,12 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { LanguageService } from '../i18n/language.service';
-import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  sourceGranted,
+  sourceNameText,
+} from '../services/access.util';
 import { currentFocus, restoreFocus, trapTabKey } from './dialog-focus.util';
 import type { SnippetImageRef } from './image-lightbox.component';
 import {
@@ -417,6 +422,7 @@ export class CitationPanelComponent {
   private readonly document = inject(DOCUMENT);
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   private readonly access = inject(CURRENT_ACCESS);
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
@@ -479,8 +485,11 @@ export class CitationPanelComponent {
         return this.i18n.translate('common.sources.project');
       case 'conversation':
         return this.i18n.translate('common.sources.conversation');
+      case 'incognito':
+        return this.i18n.translate('common.sources.incognito');
       default:
-        return s.source;
+        // Any other agent (ADR 0025): its display name from the registry.
+        return sourceNameText((k) => this.i18n.translate(k), s.source, this.agents());
     }
   });
 

@@ -11,11 +11,15 @@ Notes:
 - ``skip_dirs`` (the projects directory) is never entered, whatever the root:
   a user may pick a documents folder that contains Polder's data directory,
   and private project uploads must never land in the shared index
+- a ``stop`` event (the agent server's shutdown) ends the walk with
+  :class:`ScanStopped`, never with a partial list: a caller would take the files
+  not walked yet for deleted ones
 """
 
 import fnmatch
 import logging
 import os
+import threading
 from pathlib import Path, PurePath
 
 from polder_agent_filesystem.config import SourceRootConfig, SourcesConfig
@@ -26,6 +30,10 @@ logger = logging.getLogger("filesystem.fetcher")
 
 class RootUnavailableError(RuntimeError):
     """Raised when a configured (enabled) source root cannot be reached."""
+
+
+class ScanStopped(Exception):
+    """The caller's ``stop`` event was set during the walk; no result is returned."""
 
 
 def _is_excluded(name: str, patterns: list[str]) -> bool:
@@ -138,8 +146,11 @@ def scan_root(
     glob_hits: dict[str, int] | None = None,
     skipped_unsupported: dict[str, int] | None = None,
     skip_dirs: list[str] | None = None,
+    stop: threading.Event | None = None,
 ) -> list[ScannedFile]:
     """Walk one source root and return all candidate files.
+
+    Raises :class:`ScanStopped` once ``stop`` is set (checked before each directory).
 
     ``skip_dirs`` are never entered (the projects directory): a root inside one
     yields no files at all, and one met during the walk is pruned with its subtree.
@@ -179,6 +190,8 @@ def scan_root(
     unsupported: dict[str, int] = {} if skipped_unsupported is None else skipped_unsupported
 
     while stack:
+        if stop is not None and stop.is_set():
+            raise ScanStopped
         current = stack.pop()
         try:
             entries = os.scandir(current)
@@ -302,10 +315,12 @@ def scan_all_roots(
     *,
     include_globs: dict[str, list[str]] | None = None,
     skip_dirs: list[str] | None = None,
+    stop: threading.Event | None = None,
 ) -> dict[str, list[ScannedFile]]:
     """Scan every enabled root. Returns {root_key: [ScannedFile, ...]}.
 
-    ``skip_dirs`` are never entered under any root (see :func:`scan_root`).
+    ``skip_dirs`` are never entered under any root, and ``stop`` ends the scan with
+    :class:`ScanStopped` (see :func:`scan_root`).
     """
     out: dict[str, list[ScannedFile]] = {}
     glob_hits: dict[str, int] = {}
@@ -323,6 +338,7 @@ def scan_all_roots(
             glob_hits=glob_hits,
             skipped_unsupported=skipped_unsupported,
             skip_dirs=skip_dirs,
+            stop=stop,
         )
     log_unsupported_summary(skipped_unsupported)
 

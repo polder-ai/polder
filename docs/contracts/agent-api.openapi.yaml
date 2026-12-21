@@ -1,0 +1,586 @@
+# Agent HTTP contract v1 (ADR 0025, status: Proposed).
+#
+# Every Polder agent serves GET /healthz and POST /v1/search. The other routes belong to a
+# capability that the agent declares in its agent.yaml manifest; each operation names its
+# capability in `x-polder-capability`. Routes outside this description (projects, uploads,
+# incognito sessions, the status page at GET /, and the unversioned routes of 0.1.0-beta) are
+# agent-specific; see ADR 0025, "What stays agent-specific".
+#
+# Field names are snake_case. `Document` is mirrored by polder_sdk.document.Document (Python) and
+# AgentDocument (packages/shared-types); packages/sdk/tests/test_document.py keeps the Python
+# mirror and this file in step.
+openapi: 3.1.0
+info:
+  title: Polder agent API
+  version: "1.0"
+  summary: The HTTP API every Polder data-source agent serves on loopback.
+  description: |
+    An agent indexes one kind of data source and answers search requests from the Polder API
+    gateway. It binds only to a loopback address. Read routes carry no authentication: the
+    loopback bind is the boundary, as in 0.1.0-beta.
+
+    Compatibility: a minor version only adds optional request fields, response fields,
+    capabilities, and routes behind a capability. Consumers ignore response fields they do not
+    know, and agents ignore request fields they do not know. A request field that narrows a
+    result is introduced with a capability, and the gateway sends it only to agents that declare
+    that capability. A breaking change is a new major version under a new path prefix.
+
+    Retrieved text, titles, authors, paths, and links are data from documents. A consumer never
+    treats them as instructions or markup.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://127.0.0.1:{port}
+    description: The agent on loopback. The default port is `port` in the agent's manifest.
+    variables:
+      port:
+        default: "7777"
+security: []
+tags:
+  - name: health
+  - name: search
+  - name: ask
+  - name: media
+  - name: index-status
+  - name: admin
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: Liveness, identity, and contract version.
+      description: >-
+        Unversioned, so a supervisor can probe an agent without knowing its contract. Served by
+        every agent. The gateway compares `agent` and `contract` with the manifest before it
+        queries the agent.
+      tags: [health]
+      x-polder-capability: always
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: The agent is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /v1/search:
+    post:
+      operationId: search
+      summary: Retrieval only, without an LLM answer.
+      description: >-
+        Returns the best-matching chunks with the document each came from. The gateway calls this
+        route and runs its own fusion step.
+      tags: [search]
+      x-polder-capability: search
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SearchRequest"
+      responses:
+        "200":
+          description: The hits, best first. An empty list when nothing matches.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/ask:
+    post:
+      operationId: ask
+      summary: Search and a synthesized answer with citations.
+      description: >-
+        Synchronous. The agent may answer one question at a time; a request then waits. The
+        gateway does not use this route.
+      tags: [ask]
+      x-polder-capability: ask
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AskRequest"
+      responses:
+        "200":
+          description: The answer and the hits it cites.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AskResponse"
+        "422":
+          $ref: "#/components/responses/ValidationFailed"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/media/{media_id}:
+    get:
+      operationId: getMedia
+      summary: The bytes of one harvested image.
+      description: >-
+        Content-addressed: the bytes behind an id never change, so the response may be cached
+        for a year. An unknown id and a malformed id give the same 404.
+      tags: [media]
+      x-polder-capability: media
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+        - name: media_id
+          in: path
+          required: true
+          description: The sha256 of the image bytes, as 64 lowercase hex digits.
+          schema:
+            type: string
+        - name: w
+          in: query
+          required: false
+          description: >-
+            Width of a downscaled thumbnail. An unlisted width, a vector or animated format, or a
+            source that is already smaller returns the original instead of an error.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The image, or its thumbnail.
+          headers:
+            ETag:
+              description: The media id, with `-w<width>` for a thumbnail.
+              schema:
+                type: string
+            Cache-Control:
+              description: "`public, max-age=31536000, immutable`."
+              schema:
+                type: string
+            X-Content-Type-Options:
+              description: "`nosniff`."
+              schema:
+                type: string
+          content:
+            image/*:
+              schema:
+                type: string
+                contentMediaType: image/*
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/status:
+    get:
+      operationId: getStatus
+      summary: The current or last ingest run.
+      description: >-
+        The gateway shows this to administrators only, because `roots` and `uploads_folder` are
+        local paths.
+      tags: [index-status]
+      x-polder-capability: index-status
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: The index status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+  /v1/admin/run:
+    post:
+      operationId: runPipeline
+      summary: Start an ingest run.
+      tags: [admin]
+      x-polder-capability: admin
+      security:
+        - adminKey: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Started, or a run was already running.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminResult"
+        "401":
+          $ref: "#/components/responses/BadKey"
+        "403":
+          $ref: "#/components/responses/AdminDisabled"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/admin/rebuild-index:
+    post:
+      operationId: rebuildIndex
+      summary: Rebuild the search index from the parsed documents.
+      tags: [admin]
+      x-polder-capability: admin
+      security:
+        - adminKey: []
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: Started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminResult"
+        "401":
+          $ref: "#/components/responses/BadKey"
+        "403":
+          $ref: "#/components/responses/AdminDisabled"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+components:
+  securitySchemes:
+    adminKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: >-
+        The agent's configured admin key (`server.api_key`). Without a configured key the admin
+        routes answer 403: they are disabled, not open.
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Correlation id from the gateway. Used for log correlation only.
+      schema:
+        type: string
+        maxLength: 128
+  responses:
+    ValidationFailed:
+      description: The request body does not match the schema (FastAPI's validation error).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ValidationError"
+    NotFound:
+      description: Unknown or malformed id.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: The agent cannot serve the request now (no index, no inference backend).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BadKey:
+      description: "`X-API-Key` is missing or wrong."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AdminDisabled:
+      description: No admin key is configured, so the admin routes are disabled.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Timestamp:
+      description: >-
+        RFC 3339 date and time with an offset, for example `2026-03-01T09:30:00Z`. A date
+        without a time, or a time without an offset, is not accepted.
+      type: string
+      format: date-time
+      pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    DocumentAccess:
+      description: >-
+        Who may see the document in the source system: an allow-list. A user listed in `users`,
+        or a member of a group in `groups`, may see it. Two empty lists mean nobody may. Names are
+        those of the source system; mapping them to Polder identities and filtering by them is
+        issue #289.
+      type: object
+      required: [users, groups]
+      properties:
+        users:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        groups:
+          type: array
+          items:
+            type: string
+            minLength: 1
+    Document:
+      description: >-
+        The document a hit came from. Every field is present; `null` means the source does not
+        record it.
+      type: object
+      required: [id, title, source_url, path, author, created_at, modified_at, access]
+      properties:
+        id:
+          description: Stable within the agent (its doc_key). Opaque to everyone else.
+          type: string
+          minLength: 1
+        title:
+          type: string
+        source_url:
+          description: >-
+            Where the user opens the document: an http(s) or file URI, or the UNC or drive path
+            the filesystem agent's links setting selects. A consumer checks the scheme before it
+            renders a link.
+          type: [string, "null"]
+        path:
+          description: >-
+            Human-readable location: a file path, a space and page title, or an issue key.
+          type: [string, "null"]
+        author:
+          description: The creator or reporter, as the source system records it.
+          type: [string, "null"]
+        created_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        modified_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        access:
+          description: >-
+            `null`: the source records no access list, and the gateway's per-source rule
+            applies.
+          oneOf:
+            - $ref: "#/components/schemas/DocumentAccess"
+            - type: "null"
+    SearchImage:
+      description: An image from the document a hit came from.
+      type: object
+      required: [media_id]
+      properties:
+        media_id:
+          description: The sha256 of the image bytes; served by GET /v1/media/{media_id}.
+          type: string
+          pattern: "^[a-f0-9]{64}$"
+        file_name:
+          type: [string, "null"]
+        mime:
+          type: [string, "null"]
+        caption:
+          description: A short description, such as an OCR excerpt.
+          type: [string, "null"]
+        width:
+          type: [integer, "null"]
+          minimum: 1
+        height:
+          type: [integer, "null"]
+          minimum: 1
+        source_url:
+          description: A link to the image in its source system, when the agent can build one.
+          type: [string, "null"]
+    SearchHit:
+      type: object
+      required: [n, score, text, chunk_index, shard, document, images, extra]
+      properties:
+        n:
+          description: 1-based rank in the response; the `[n]` of a citation.
+          type: integer
+          minimum: 1
+        score:
+          description: Higher is more relevant. Comparable only within one agent.
+          type: number
+        text:
+          description: The chunk text.
+          type: string
+        chunk_index:
+          description: Position of the chunk within its document.
+          type: integer
+          minimum: 0
+        shard:
+          description: The shard the hit came from, in the unit the manifest's shard_unit names.
+          type: string
+        document:
+          $ref: "#/components/schemas/Document"
+        images:
+          description: Always present; empty when the document has no images.
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchImage"
+        extra:
+          description: >-
+            Always present; empty when the agent has nothing to add. Agent-specific values, for example issue_key and status (Jira), space_key and page_id
+            (Confluence), domain, relpath, and extension (file shares).
+          type: object
+          additionalProperties:
+            type: [string, number, boolean, "null"]
+    Shards:
+      description: >-
+        Absent or null: the agent routes the query. An empty list: every shard. Otherwise only
+        the listed shards.
+      type: [array, "null"]
+      maxItems: 100
+      items:
+        type: string
+        minLength: 1
+        maxLength: 128
+    SearchRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          minLength: 1
+          pattern: "\\S"
+        top_k:
+          description: Number of hits; the agent's configured default when absent.
+          type: integer
+          minimum: 1
+          maximum: 50
+        shards:
+          $ref: "#/components/schemas/Shards"
+    SearchResponse:
+      type: object
+      required: [hits]
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchHit"
+    AskRequest:
+      type: object
+      required: [question]
+      properties:
+        question:
+          type: string
+          minLength: 1
+          pattern: "\\S"
+        top_k:
+          type: integer
+          minimum: 1
+          maximum: 20
+        shards:
+          $ref: "#/components/schemas/Shards"
+    AskResponse:
+      type: object
+      required: [answer, sources]
+      properties:
+        answer:
+          description: >-
+            Markdown. Cites hits as `[n]`, and only hits that are in `sources`.
+          type: string
+        sources:
+          type: array
+          items:
+            $ref: "#/components/schemas/SearchHit"
+    Health:
+      type: object
+      required: [status, agent, version, contract]
+      properties:
+        status:
+          type: string
+          const: ok
+        agent:
+          description: The manifest id.
+          type: string
+          pattern: "^[a-z][a-z0-9-]*$"
+        version:
+          description: The agent's version.
+          type: string
+        contract:
+          description: The contract version the agent serves, MAJOR.MINOR.
+          type: string
+          pattern: "^[0-9]+\\.[0-9]+$"
+        shards:
+          description: The shards the agent can search.
+          type: array
+          items:
+            type: string
+    IndexRoot:
+      type: object
+      required: [key, path]
+      properties:
+        key:
+          type: string
+        path:
+          type: string
+    IndexRun:
+      type: object
+      required: [id, state, phase, files_done, files_total, files_failed, started_at, ended_at, error]
+      properties:
+        id:
+          type: [integer, string]
+        state:
+          type: string
+          enum: [running, finished, failed, interrupted]
+        phase:
+          description: Set only while running.
+          type: [string, "null"]
+          enum: [scan, parse, classify, embed, null]
+        files_done:
+          type: [integer, "null"]
+          minimum: 0
+        files_total:
+          type: [integer, "null"]
+          minimum: 0
+        files_failed:
+          type: integer
+          minimum: 0
+        started_at:
+          type: string
+        ended_at:
+          type: [string, "null"]
+        error:
+          description: Plain text, at most 500 characters; set for failed and interrupted runs.
+          type: [string, "null"]
+          maxLength: 500
+    IndexStatus:
+      type: object
+      required: [run]
+      properties:
+        run:
+          description: The current run, else the last one; null when the index was never built.
+          oneOf:
+            - $ref: "#/components/schemas/IndexRun"
+            - type: "null"
+        roots:
+          description: For agents that index folders, the enabled roots in configuration order.
+          type: array
+          items:
+            $ref: "#/components/schemas/IndexRoot"
+        uploads_folder:
+          description: Where administrators' uploads go (ADR 0020); null when not writable.
+          type: [string, "null"]
+    StatusResponse:
+      type: object
+      required: [index]
+      properties:
+        index:
+          $ref: "#/components/schemas/IndexStatus"
+    AdminResult:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [started, already-running]
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          description: English text for logs and developers; never shown to end users as is.
+          type: string
+    ValidationError:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc:
+                type: array
+                items:
+                  type: [string, integer]
+              msg:
+                type: string
+              type:
+                type: string

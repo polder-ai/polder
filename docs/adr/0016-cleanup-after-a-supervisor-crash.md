@@ -96,6 +96,14 @@ Security rules:
 - A process that a service moves into a process group of its own can survive a normal
   `polder stop` while the supervisor is alive. This gap predates this ADR. After a crash, the
   session lets the cleanup reach such a process anyway.
+
+  > **Update (2026-12-14):** The file-share agent's project and incognito ingest jobs are such
+  > processes, and they no longer survive a stop
+  > ([#396](https://github.com/polder-ai/polder/issues/396)). Each job ends itself, its parse
+  > processes and their LibreOffice conversions once the agent that started it is gone: it checks
+  > its parent about ten times a second against the process id the agent passed it. `polder stop`
+  > can return while a job still runs for up to about a second. The jobs stay in the service's
+  > session, so the cleanup after a crash still reaches them.
 - Pid reuse is unlikely to fool the check. Within one boot and one pid namespace, the kernel never
   reuses a pid while a process group or session with that id still exists, so while the leftovers
   live, their session cannot be someone else's. A reboot or another pid namespace could reuse the

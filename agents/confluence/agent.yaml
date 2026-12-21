@@ -1,5 +1,4 @@
-# Agent manifest (draft). The schema follows the agent contract draft in
-# docs/architecture/overview.md and may change before v0.1.
+# Agent manifest. The fields follow ADR 0025 (docs/adr/0025-agent-contract-v1-and-registry.md).
 id: confluence
 version: 0.1.0b4
 display_name: Confluence wiki
@@ -7,15 +6,20 @@ description: >-
   Indexes Confluence space exports (XML/ZIP backups, PDF spaces, and loose documents, with
   page images and OCR) into one vector shard per space and answers search and ask requests
   over HTTP.
+# The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
+# and /v1/search, /v1/ask (synchronous), and /v1/media/{media_id}, per capability.
+contract: "1.0"
+# No index-status (GET /status reports the answer queue, not an index run) and no admin routes.
 capabilities: [search, ask, ingest, media]
+default_enabled: true
 shard_unit: space
 # Default of server.port in config.example.yaml (agents.confluence.endpoint in
 # polder.example.yaml); the server only binds to a loopback address.
 port: 8888
-# Served by server/app.py. There is no /healthz yet: /status reports whether the answer
-# queue is busy. The other endpoints are still unversioned (/search, /ask, /job/{job_id},
-# /media/{media_id}) until the v1 HTTP contract lands.
-health: /status
+# Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
+# for readers that predate it. The unversioned routes (/search, the queued /ask with
+# /job/{job_id}, /media/{media_id}, /status) stay next to /v1 until the gateway calls only /v1.
+health: /healthz
 entrypoints:
   server: polder_agent_confluence.cli.run_server:main
   ingest: polder_agent_confluence.cli.run_pipeline:main

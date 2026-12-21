@@ -89,9 +89,14 @@ version only. If the filesystem agent cannot delete an old document, it stays in
 page says so, and you can delete it yourself. **Keep both** adds the file next to the old
 document. **Cancel** adds nothing.
 
-Replace checks the [limits](#limits) as if the old documents were already gone. If one of them
-cannot be deleted and the project or your storage is then over a limit, the new file is removed
-again and the page shows the limit message.
+Replace checks the [limits](#limits) as if the old documents were already gone. If none of them
+can be deleted and the project or your storage is then over a limit, the new file is removed
+again and the page shows the limit message. If some were deleted and another stayed, the new
+file stays too, so a replace never leaves you with less than you had. The same holds when Polder
+cannot tell whether an old document was deleted, for example when the filesystem agent did not
+answer in time and its document list cannot be read either. The project can then hold more
+documents than `projects.maxDocumentsPerProject`, or your storage can be over
+`projects.maxBytesPerUser`: delete the old document that stayed before you add more.
 
 Two names count as the same when they differ only in upper and lower case or in how the
 characters are encoded (Unicode NFKC, so an accented letter typed as one character or as a letter
@@ -173,13 +178,37 @@ A question about a whole project, such as "what is the average price over the ye
 passage from every document. Polder therefore takes the best passage of each document first, and
 only then a second passage of any document. It takes up to `projects.maxSources` passages (16 by
 default), and the fusion service shares the model's context among them
-(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many.
+(`fusion.contextBudgetTokens`), so each passage gets a shorter excerpt when there are many. An
+excerpt is never shorter than `fusion.minTokenBudgetPerSource` (200 tokens, about 600 characters
+of text, by default). When the context cannot give every passage that much, the model gets only
+the best-ranked passages, and the source list shows only those.
 
 When the answer used fewer documents than the project holds, it ends with a sentence such as
-"This answer uses 8 of the 13 documents in this project." Documents that are still being read or
-that failed count in that total too. For a question about a larger project, raise
-`projects.maxSources` (at most 50), and on a profile with a larger context (`ctx_size` 16384)
-raise `fusion.contextBudgetTokens` as well, for example to 12000.
+"This answer uses 8 of the 13 documents in this project." It counts the documents the model
+actually read. Documents that are still being read or that failed count in that total too.
+
+For a question about a larger project, raise `projects.maxSources` (at most 50). How many passages
+the model can read depends on its context. With the default of 8192 tokens, about 20 passages fit.
+The system profiles for Macs with 32 GB or more run the model with 16384 tokens and raise
+`fusion.contextBudgetTokens` to 12800 to match, which fits about 45 to 50 passages. A long
+previous answer in the chat leaves room for fewer. On such a profile
+the value from the profile applies, not the one in `polder.yaml`. Set
+`POLDER_FUSION_CONTEXT_BUDGET_TOKENS` to override it.
+
+The same profiles also raise the answer's length limit (`fusion.maxTokens`) from 1024 to 1536
+tokens, so a list over many documents runs half as long again before the note that the answer was
+cut off. The profile's value wins over `polder.yaml` here too, and `POLDER_FUSION_MAX_TOKENS`
+overrides it. The limit and the budget together must leave an eighth of the context free: raise
+the limit only together with a lower budget.
+
+Under "All sources", Polder keeps only the best passages of all sources together
+(`rerank.topKAfterRerank`, 5 by default). Each agent is asked for more hits than that
+(`agents.<id>.topK`, 10 by default), so rerank has a document to leave out. When that leaves out
+documents the search found, the answer ends with a sentence such as "This answer uses the 5
+best-matching documents; more documents were found." How many documents match in all is not known
+there, so a count, a total, or a maximum in such an answer can be incomplete. Ask it in a project
+instead, or use a
+[calculation](#calculations).
 
 As with every answer, check what matters: a small local model can be wrong, and it can answer
 without a citation. See [Known issues](known-issues.md#answers-and-sources).
@@ -198,14 +227,20 @@ periods is not possible. Check the figures against the sources.
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
    selected project the item is unavailable.
 3. Ask your question, for example "What is the average price of Example grain A?" or "How much did
-   it rise from the first period to the last?"
+   it rise from the first period to the last?" Name the figure you mean ("the average *price* of
+   Example grain A"): when a document holds more than one figure for the item, such as a price per
+   kg and a price per ton, Polder cannot choose one for you and asks you to name it.
 
 While Polder reads the documents, the chat shows how far it is, such as "7 of 13 read". Stop
 cancels the calculation. The label applies to one question: the next one is an ordinary question
 again, unless you choose **Calculate** once more.
 
 Polder can calculate the average, the total, the lowest and the highest value (with the
-documents it is in), and the change from the first to the last period. The order of the periods
+documents it is in), and the change from the first to the last period. A calculation always
+covers every document in the project. A question that names them all in other words, such as
+"over all periods" or "over de vier periodes" in a project of four documents, is calculated as
+usual; one that counts fewer periods or lists than the project holds ("over the first three
+periods") is refused. The order of the periods
 comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
 `periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
 a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
@@ -219,6 +254,10 @@ shift the values; hidden sheets, rows and columns are not read. In text, Dutch n
 `1.234,5`) and English notation (`0.214`, `1,234.5`) are both read; each document's other numbers
 tell which one it uses. Negative amounts such as `-500`, `500-` and `(500)` are read as
 negative.
+
+The answer is in the answer language an administrator chose (in the setup wizard or under
+**Administration → Settings**). While none is chosen, it is in the language of the page you ask
+from, with the numbers written that way too: `0,214` on a Dutch page, `0.214` on an English one.
 
 The answer has three parts:
 
@@ -254,6 +293,9 @@ Polder gives no result, and says why, when:
 - the question does not say clearly what to calculate;
 - the documents give the values in different currencies or different units;
 - no document has a value;
+- the question does not name the figure ("the average of Example grain A") and the documents hold
+  more than one figure for the item, such as a price per kg and a price per ton: name the figure,
+  for example "the average price of Example grain A";
 - the question asks about some of the periods only (not possible yet: ask about all documents);
 - only the change was asked, and the documents' names do not give the order of the periods, or
   fewer than two documents have a value;
@@ -322,6 +364,8 @@ for how the copy works), then restart Polder.
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
+| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files, incognito chats and document analysis (`/api/documents/extract`). One user's uploads may hold at most half of it. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this (or than half of it, for one user) is accepted only while no other upload runs (of that user). The logo upload under **Administration** is not counted: it is small and for administrators only. |
+| `projects.uploadTimeoutMs` | `120000` | Milliseconds a client has to send the whole of one upload once it was accepted into `projects.maxUploadMemoryMb`. A slower upload is cut off (the connection is closed) and its memory freed, so a slow client cannot hold its share for long. |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |
 | `projects.maxSources` | `16` | A project with more documents than `topK` gets up to this many passages, so each document can be represented (1 to 50) |

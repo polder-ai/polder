@@ -41,4 +41,12 @@ module.exports = {
   // runner that takes longer than Jest's 5 s default, so they flaked there.
   testTimeout: 30_000,
   clearMocks: true,
+  // Every worker holds its own TypeScript program and the Nest modules of the specs it ran, so
+  // the memory of the run grows with the number of workers. By default Jest starts one worker
+  // per core minus one, and with other test runs active on the same machine that ran out of
+  // memory. Half the cores is enough to keep the run short; a worker that grew past the limit
+  // is restarted between two spec files instead of growing further. `--maxWorkers` on the
+  // command line still wins.
+  maxWorkers: '50%',
+  workerIdleMemoryLimit: '1GB',
 };

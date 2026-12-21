@@ -252,6 +252,44 @@ def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
     assert not any(elsewhere.iterdir())
 
 
+def _refuse_as_network_share(monkeypatch: pytest.MonkeyPatch, *, only_create: bool) -> None:
+    """``resolve_target`` refuses like a root on a network share (on any platform)."""
+    real = uploads_store.resolve_target
+
+    def refuse(settings: Any, *, create: bool) -> Any:
+        if create or not only_create:
+            raise uploads_store.TargetUnavailable("remote_root")
+        return real(settings, create=create)
+
+    monkeypatch.setattr(uploads_api, "resolve_target", refuse)
+
+
+def test_a_network_share_is_refused_with_its_own_detail_before_the_body(
+    client, settings, scheduler, monkeypatch
+):
+    _refuse_as_network_share(monkeypatch, only_create=False)
+    response = _put(client)
+    assert response.status_code == 409
+    # Refused by design (#251), not for now: the gateway tells the user so (#424).
+    assert response.json() == {"detail": "remote_root"}
+    assert not _folder(settings).exists()
+    assert not _staging(settings).exists()
+    assert scheduler.requests == 0
+
+
+@dir_fd_only
+def test_a_network_share_at_the_write_is_refused_with_its_own_detail(
+    client, settings, scheduler, monkeypatch
+):
+    _refuse_as_network_share(monkeypatch, only_create=True)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "remote_root"}
+    assert not _folder(settings).exists()
+    assert not any(_staging(settings).iterdir())
+    assert scheduler.requests == 0
+
+
 # --- a folder swapped for a link during the write or the delete -----------------------------------
 
 
@@ -370,6 +408,67 @@ def test_a_failed_write_is_refused_without_the_path_in_the_log(
     assert response.json() == {"detail": "write_failed"}
     assert not any(_folder(settings).iterdir())  # the partial file is removed
     assert not any(_staging(settings).iterdir())
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(errno.errorcode[code] in message for message in messages)
+    assert not any("secret-share" in message for message in messages)
+    assert not any(record.exc_info for record in caplog.records)
+
+
+@dir_fd_only
+def test_a_file_at_the_staging_path_is_a_write_failure_not_an_existing_upload(
+    client, settings, caplog
+):
+    staging = _staging(settings)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    staging.write_bytes(b"not a folder")
+    caplog.set_level(logging.DEBUG)
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "write_failed"}
+    assert any("the write to the staging folder failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("code", "status"), [(errno.ENOSPC, 507), (errno.EIO, 409), (errno.EACCES, 409)]
+)
+@pytest.mark.parametrize("step", ["mkdir", "open", "sniff"])
+@dir_fd_only
+def test_a_failed_staging_write_is_refused_without_the_path_in_the_log(
+    client, settings, monkeypatch, caplog, code, status, step
+):
+    secret = "/srv/secret-share/staging/4fad7e92.part"
+
+    def fail(*args, **kwargs):
+        raise OSError(code, os.strerror(code), secret)
+
+    if step == "mkdir":
+        real_mkdir = Path.mkdir
+        staging_path = _staging(settings)
+
+        def failing_mkdir(self, *args, **kwargs):
+            if self == staging_path:
+                fail()
+            return real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", failing_mkdir)
+    elif step == "open":
+        real_open = open
+
+        def failing_open(path, mode="r", *args, **kwargs):
+            if str(path).endswith(".part"):
+                fail()
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(uploads_api, "open", failing_open, raising=False)
+    else:
+        monkeypatch.setattr(uploads_api, "sniff_matches_extension", fail)
+    caplog.set_level(logging.DEBUG)
+    response = _put(client)
+    assert response.status_code == status
+    assert response.json() == {"detail": "write_failed"}
+    assert not _folder(settings).exists()  # nothing reached the documents folder
+    staging = _staging(settings)
+    assert not staging.exists() or not any(staging.iterdir())  # no staging file stays
     messages = [record.getMessage() for record in caplog.records]
     assert any(errno.errorcode[code] in message for message in messages)
     assert not any("secret-share" in message for message in messages)
@@ -1011,7 +1110,9 @@ def test_a_root_on_a_network_share_is_refused(client, settings, monkeypatch):
     with pytest.raises(_win.Unavailable) as walk:
         _win.Folder.open(Path(settings.sources.roots[1].path), ["Polder uploads"], create=True)
     assert walk.value.reason == "remote_root"
-    assert _put(client).status_code == 409
+    response = _put(client)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "remote_root"}
     assert not _folder(settings).exists()
 
 

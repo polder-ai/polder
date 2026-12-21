@@ -455,7 +455,9 @@ export function changedSettings(
           <button type="button" class="pl-btn" data-testid="settings-sign-out" (click)="signOut()">
             {{ 'admin.settings.signOut' | transloco }}
           </button>
-          <small class="hint">{{ 'admin.settings.signOutHint' | transloco }}</small>
+          <small class="hint">{{
+            'admin.settings.signOutHint' | transloco: { product: branding.name() }
+          }}</small>
           @if (signOutError(); as err) {
             <div class="banner banner-error" role="alert">{{ err | plText }}</div>
           }
@@ -579,7 +581,7 @@ export function changedSettings(
 })
 export class SettingsPageComponent {
   private readonly api = inject(AppSettingsService);
-  private readonly branding = inject(BrandingService);
+  protected readonly branding = inject(BrandingService);
   private readonly capabilities = inject(CapabilitiesService);
   private readonly router = inject(Router);
   private readonly language = inject(LanguageService);

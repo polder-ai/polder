@@ -13,6 +13,7 @@ import type { StreamPhase } from '@polder-ai/shared-types';
 
 import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { LanguageService } from '../i18n/language.service';
+import { AGENT_REGISTRY } from '../services/access.util';
 import { ThinkingIndicatorComponent } from './thinking-indicator.component';
 
 describe('ThinkingIndicatorComponent', () => {
@@ -68,6 +69,35 @@ describe('ThinkingIndicatorComponent', () => {
       const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
       expect(label.textContent, phase).toContain(text);
     }
+  });
+
+  it('names any other agent by its display name from the registry (ADR 0025)', () => {
+    TestBed.inject(AGENT_REGISTRY).set([
+      { id: 'confluence', displayName: 'Confluence wiki' },
+      { id: 'wiki', displayName: 'Team wiki' },
+    ]);
+    const expected: [StreamPhase, string][] = [
+      ['agent.wiki.fetching', 'Searching Team wiki...'],
+      ['agent.wiki.done', 'Team wiki read'],
+      ['agent.wiki.skipped', 'Team wiki skipped'],
+      // A built-in agent keeps its own label, not the manifest name.
+      ['agent.confluence.fetching', 'Searching Confluence...'],
+    ];
+    fixture.componentRef.setInput('active', true);
+    for (const [phase, text] of expected) {
+      fixture.componentRef.setInput('phase', phase);
+      fixture.detectChanges();
+      const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
+      expect(label.textContent?.trim(), phase).toBe(text);
+    }
+  });
+
+  it('names an agent the registry does not list by its id', () => {
+    fixture.componentRef.setInput('active', true);
+    fixture.componentRef.setInput('phase', 'agent.team-wiki.fetching');
+    fixture.detectChanges();
+    const label = fixture.nativeElement.querySelector('.label-rotating') as HTMLElement;
+    expect(label.textContent?.trim()).toBe('Searching team-wiki...');
   });
 
   it('says "Reading the file…" while a question waits for the files of this chat (#413)', () => {

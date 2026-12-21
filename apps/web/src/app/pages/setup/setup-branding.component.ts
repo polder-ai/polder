@@ -323,7 +323,9 @@ export class SetupBrandingComponent {
     const saved = this.stored();
     const values = this.values();
     return (
-      saved !== null && values !== null && Object.keys(changedSettings(saved, values, this.overridden())).length > 0
+      saved !== null &&
+      values !== null &&
+      Object.keys(changedSettings(saved, values, this.overridden())).length > 0
     );
   });
 

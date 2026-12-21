@@ -1711,7 +1711,16 @@ def test_a_download_that_does_not_fit_stops_before_anything_is_fetched(
     err = capsys.readouterr().err
     assert "not enough free disk space" in err
     assert "5.0 GB" in err
-    assert "1.0 GB are free" in err
+    assert "1.0 GB is free" in err
+
+
+def test_space_problems_names_the_folder_and_both_figures(tmp_path, monkeypatch):
+    entry = _gguf(tmp_path, size=5_000_000_000)
+    monkeypatch.setattr(dm.shutil, "disk_usage", _usage(1_000_000_000))
+
+    [shortfall] = dm.space_shortfalls([entry])
+
+    assert dm.space_problems([entry]) == [f"{shortfall[0]}: the models need 5.0 GB, 1.0 GB is free"]
 
 
 def test_the_space_check_counts_only_what_is_still_missing(tmp_path, monkeypatch):

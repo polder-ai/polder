@@ -8,12 +8,19 @@ more (the most common count among them), so ``0.214`` is not shown as ``0.21``.
 Currencies and units are never mixed:
 
 - values in two different currencies refuse the whole calculation (``mixed_currency``), and so
-  do two different units (``mixed_unit``);
+  do two different units (``mixed_unit``), or, among the values counted, one unit as a price
+  per it in one document and as an amount of it in another (``unit_kind``: "Prijs per kg" and
+  "Gewicht (kg)"). A value whose document does not say which goes with either;
 - next to values with a currency, a value without one is not counted: its document becomes
   ``currency_unknown`` (likewise ``unit_unknown``). The figures then hold only values that
   name the same currency and unit.
 
-Without any value left there is nothing to compute (``no_values``).
+When the request named no measure and any document held more than one value that could be
+meant (``ambiguous``: a row with a price per kg and a price per ton), the refusal is
+``measure_missing``, even when other documents gave a single value: the values are there, but
+the question did not say which one to take, and figures over the other documents only would
+look complete while they are not. Otherwise, without any value left there is nothing to
+compute (``no_values``).
 
 "change" is the last used value minus the first, with the percentage against the first value
 (none when that is 0). It needs the documents in a known order (``ordered``: the gateway sorted
@@ -32,6 +39,7 @@ from typing import Final
 
 from polder_agent_filesystem.projects.calculation.numbers import decimals_of, display
 from polder_agent_filesystem.projects.calculation.rows import (
+    AMBIGUOUS,
     CURRENCY_UNKNOWN,
     UNIT_UNKNOWN,
     USED,
@@ -47,6 +55,7 @@ PRECISION: Final = 50
 REFUSAL_MIXED_CURRENCY: Final = "mixed_currency"
 REFUSAL_MIXED_UNIT: Final = "mixed_unit"
 REFUSAL_NO_VALUES: Final = "no_values"
+REFUSAL_MEASURE_MISSING: Final = "measure_missing"
 
 #: Notes, and refusals when change was the only operation.
 NOTE_CHANGE_ORDER_UNCLEAR: Final = "change_order_unclear"
@@ -65,6 +74,9 @@ class Row:
     currency: str | None = None
     unit: str | None = None
     excerpt: str | None = None
+    #: ``per`` (a price per ``unit``) or ``quantity`` (an amount of it); None without a unit or
+    #: when the document does not say which.
+    unit_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +104,7 @@ class Outcome:
     results: list[Figure] = field(default_factory=list)
     currency: str | None = None
     unit: str | None = None
+    unit_kind: str | None = None
     used: int = 0
     decimals: int = 0
     refusal: str | None = None
@@ -131,8 +144,15 @@ def compute(
     display_decimals: int,
     percent_decimals: int,
     language: str,
+    measure_named: bool = True,
 ) -> Outcome:
-    """The results of ``operations`` over the ``used`` rows (see the module docstring)."""
+    """The results of ``operations`` over the ``used`` rows (see the module docstring).
+
+    ``measure_named``: the request named the measure; without one, any document with several
+    values refuses the calculation with ``measure_missing``.
+    """
+    if not measure_named and any(r.status == AMBIGUOUS for r in rows):
+        return Outcome(list(rows), refusal=REFUSAL_MEASURE_MISSING)
     first_used = [r for r in rows if r.status == USED and r.value is not None]
     currencies = {r.currency for r in first_used if r.currency}
     units = {r.unit for r in first_used if r.unit}
@@ -142,12 +162,18 @@ def compute(
         return Outcome(list(rows), refusal=REFUSAL_MIXED_UNIT)
     checked = _exclude_unlabelled(list(rows))
     used = [r for r in checked if r.status == USED and r.value is not None]
+    # Only the values counted: one excluded for its missing currency does not mix kinds.
+    unit_kinds = {r.unit_kind for r in used if r.unit and r.unit_kind}
+    if len(unit_kinds) > 1:
+        return Outcome(list(rows), refusal=REFUSAL_MIXED_UNIT)
     outcome = Outcome(checked, used=len(used))
     if not used:
         outcome.refusal = REFUSAL_NO_VALUES
         return outcome
     outcome.currency = next(iter(currencies), None)
     outcome.unit = next(iter(units), None)
+    # At most one kind here: two were refused above.
+    outcome.unit_kind = next(iter(unit_kinds), None)
 
     values: list[Decimal] = [r.value for r in used if r.value is not None]
     decimals = common_decimals(values, display_decimals)

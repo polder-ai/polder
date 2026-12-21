@@ -71,14 +71,17 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   answers the panel shows the path with a copy button. Unless you map it, that is the server's own
   directory layout. Set `links.path_map` in the filesystem agent's `config.yaml` to show the share
   path your users know.
+- **A diagram in a PDF or an image is not read.** Polder reads the text layer of a PDF, so a
+  diagram drawn in it gives no text or only loose labels. When the PDF was made from a Markdown
+  file with a Mermaid diagram, add that file next to it. See [Diagrams in answers](diagrams.md).
 
 ## Indexing
 
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
-  `chunk_overlap_chars`, or `chunk_pack_chars` in the `embeddings` section. After you change one,
-  run `uv run polder-filesystem-rebuild-index --force-full` with `POLDER_PROFILE` set. Chunks
-  with unchanged text keep their vectors.
+  `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
+  section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
+  `POLDER_PROFILE` set. Chunks with unchanged text keep their vectors.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
   `.xls` extract no images, and for a `.doc` only the main body. Password-protected files, Word
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice

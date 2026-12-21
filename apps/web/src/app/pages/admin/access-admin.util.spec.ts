@@ -36,6 +36,7 @@ import {
   prefixList,
   renderText,
   roleName,
+  sourceOptionLabel,
   sourcesError,
 } from './access-admin.util';
 import type { I18nText } from '../../i18n/i18n-text';
@@ -185,6 +186,21 @@ describe('access-admin.util', () => {
       // An agent that no longer exists at all keeps its raw name.
       expect(sources(['wiki'], false)).toBe('wiki is no longer a configured source; untick it.');
     });
+
+    it('lets a grant the stored role holds stay while its agent is off, as the API does', () => {
+      const agents = ['confluence', 'jira'] as const;
+      const stored = ['jira', 'filesystem'];
+      const sources = (list: string[], localChat: boolean): string | null =>
+        say(sourcesError(list, localChat, agents, undefined, stored));
+      expect(sources(['jira', 'filesystem'], true)).toBeNull();
+      // It cannot be added: wiki is not in the stored role.
+      expect(sources(['jira', 'wiki'], false)).toBe(
+        'wiki is no longer a configured source; untick it.',
+      );
+      // A stale grant alone does not satisfy local chat.
+      expect(sources(['filesystem'], true)).toBe('Choose at least one source for local chat.');
+      expect(sources(['filesystem'], false)).toBeNull();
+    });
   });
 
   describe('labels', () => {
@@ -194,6 +210,17 @@ describe('access-admin.util', () => {
       );
       expect(roleName(tr, { kind: 'default', label: 'Anything the API stored' })).toBe('Standard');
       expect(roleName(tr, { kind: 'custom', label: 'HSE-manager' })).toBe('HSE-manager');
+    });
+
+    it('shows the id next to the display name of an agent that is not built in', () => {
+      const agents = [
+        { id: 'filesystem', displayName: 'File shares' },
+        { id: 'wiki', displayName: 'Files' },
+      ];
+      expect(sourceOptionLabel(tr, 'filesystem', agents)).toBe('Files');
+      expect(sourceOptionLabel(tr, 'wiki', agents)).toBe('Files (wiki)');
+      // An agent the registry no longer lists is its id already.
+      expect(sourceOptionLabel(tr, 'archive', agents)).toBe('archive');
     });
 
     it('names the audit actions, and keeps the code of an unknown one', () => {
@@ -281,6 +308,22 @@ describe('access-admin.util', () => {
           tr,
         ),
       ).toEqual(['Label: HSE-manager', 'Sources: none', 'Features: none']);
+    });
+
+    it('names and orders agents beyond the built-in ones by the registry (ADR 0025)', () => {
+      const agents = [
+        { id: 'jira', displayName: 'Jira issues' },
+        { id: 'filesystem', displayName: 'File shares' },
+        { id: 'wiki', displayName: 'Team wiki' },
+      ];
+      expect(describeRole({ ...HSE, sources: ['wiki', 'old', 'jira'] }, tr, agents)).toContain(
+        'Sources: Jira, Team wiki, old',
+      );
+      expect(diffRoles(HSE, { ...HSE, sources: ['jira', 'wiki'] }, tr, agents)).toEqual([
+        'Sources: + Team wiki, − Files',
+      ]);
+      // Without the registry an agent the app has no text for keeps its id.
+      expect(describeRole({ ...HSE, sources: ['wiki'] }, tr)).toContain('Sources: wiki');
     });
 
     it('turns each kind of audit row into lines', () => {

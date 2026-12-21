@@ -73,6 +73,7 @@ import {
 } from '../projects/projects.errors';
 import { PROJECT_MAX_FILE_SIZE_MB, PROJECTS_CONFIG } from '../projects/projects.tokens';
 import { stripCoverageNote } from '../common/answer-texts';
+import { isRepeatQuestion } from '../threads/repeat-question';
 
 import {
   incognitoDisabled,
@@ -486,10 +487,16 @@ export class IncognitoService implements OnApplicationBootstrap, OnModuleDestroy
     return snippets;
   }
 
-  /** The follow-up history in the format of ThreadsService.buildThreadSummary; undefined when empty. */
-  historySummary(sessionId: string): string | undefined {
+  /**
+   * The follow-up history in the format of ThreadsService.buildThreadSummary; undefined when
+   * empty, or when `question` repeats the previous question (#420, see repeat-question.ts).
+   */
+  historySummary(sessionId: string, question?: string): string | undefined {
     const session = this.sessions.get(sessionId);
     if (!session || session.history.length === 0 || this.historyTurns <= 0) return undefined;
+    if (question !== undefined && isRepeatQuestion(question, session.history.at(-1)?.question)) {
+      return undefined;
+    }
     return session.history
       .slice(-this.historyTurns)
       .flatMap((t) => [

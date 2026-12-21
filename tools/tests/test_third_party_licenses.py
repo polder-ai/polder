@@ -168,6 +168,28 @@ def test_parse_pnpm_licenses_flattens_sorts_and_drops_first_party():
     assert got[2].homepage == "h1"
 
 
+def test_parse_pnpm_licenses_takes_a_license_file_override_for_the_exact_version(monkeypatch):
+    monkeypatch.setattr(tpl, "LICENSE_FILE_OVERRIDES", {("khroma", "2.1.0"): "MIT"})
+    data = {
+        "Unknown": [
+            {"name": "khroma", "versions": ["2.1.0"], "license": "Unknown"},
+            {"name": "khroma-next", "versions": ["2.1.0"]},
+        ],
+        "": [{"name": "khroma", "versions": ["2.1.0", "3.0.0"]}],
+    }
+    got = tpl.parse_pnpm_licenses(data)
+    assert [(p.name, p.versions, p.license) for p in got] == [
+        ("khroma", "2.1.0", "MIT"),
+        # A version the override does not name is checked again: UNKNOWN until it is.
+        ("khroma", "2.1.0, 3.0.0", tpl.UNKNOWN),
+        ("khroma-next", "2.1.0", tpl.UNKNOWN),
+    ]
+
+
+def test_khroma_override_is_listed():
+    assert tpl.LICENSE_FILE_OVERRIDES[("khroma", "2.1.0")] == "MIT"
+
+
 def _render(**overrides):
     kwargs = {
         "default": [

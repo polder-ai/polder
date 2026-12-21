@@ -201,43 +201,59 @@ agent adds evaluation and maintenance work, so start with a
 shows the questions it will answer that existing agents can't. New agents are disabled by default.
 
 > [!IMPORTANT]
-> Agents are not yet plain plugins. The gateway and the web app still list the three built-in
-> agents by name, so adding one touches the files below. Removing these steps is the next
-> milestone (see the [architecture overview](docs/architecture/overview.md#agents-and-the-agent-contract)).
-> Use the `jira` agent as the reference: `git grep -il jira -- ':!agents/jira'` shows every place.
+> Since ADR 0025 step 4b the gateway, the shared types, and the web app take the agents from the
+> registry: every valid manifest under `agents/` is admitted, and the web app names an agent by its
+> manifest's `display_name`. A new agent needs no change there, only the few rows of the table
+> below. Use the `jira` agent as the reference for the agent itself.
 
 ### 1. The agent itself (`agents/<id>/`)
 
 Copy the structure of `agents/jira` (the smallest agent):
 
-- `agent.yaml`: id, port, entry points, `config_env` (`POLDER_<ID>_CONFIG`), languages.
+- `agent.yaml`: id, port, entry points, `config_env` (`POLDER_<ID>_CONFIG`), languages, `contract`
+  (`"1.0"`), `default_enabled` (`false` for a new agent), `capabilities` (`media`, `index-status`,
+  `projects`, and so on; it must include `search`, or the gateway skips the manifest), and `auth`
+  (`token_env` and `paths`) when routes need a token. The gateway reads it at startup and takes
+  the default port from it. `tools/run-all.py` reads it too: it starts the console script whose
+  target is `entrypoints.server` (`module:function`, so it must equal the `polder-<id>-server`
+  script in `pyproject.toml`), on the manifest's `port`, and counts `config_env` only when it is
+  `POLDER_<ID>_CONFIG`.
 - `pyproject.toml`: package `polder-agent-<id>`, depends on `polder-sdk`, console scripts
   `polder-<id>-server`, `polder-<id>-pipeline`, `polder-<id>-rebuild-index`.
 - `src/polder_agent_<id>/`: config loader (same load order as the other agents), fetcher and
   parser, `rag/` (embedder, index manager, search, synthesize), `server/app.py` (loopback only,
-  `POST /search`, `POST /ask`, `GET /healthz`, `GET /media/{id}`), `cli/`, and `locales/en` plus
+  `POST /v1/search`, `GET /v1/media/{media_id}` if the agent serves media, `GET /healthz` with
+  `agent` and `contract`, plus the unversioned `POST /search`, `POST /ask`, and `GET /media/{id}`),
+  `cli/`, and `locales/en` plus
   `locales/nl`.
 - `config.example.yaml`: complete and runnable, `${ENV_VAR}` for secrets.
 - `tests/`: offline unit tests; `README.md`: what it indexes, configuration, limitations.
 
-The Python tooling picks the new directory up automatically: the uv workspace, pytest, mypy, and
-ruff all use `agents/*` globs.
+Add `agents/<id>` to `members` under `[tool.uv.workspace]` in the root `pyproject.toml` and run
+`uv lock`; a test fails until the list and the folders match. pytest, mypy, and ruff pick the new
+directory up through their `agents/*` globs.
 
-### 2. Platform wiring (still required by hand)
+### 2. Platform wiring
 
 | Where | What to add |
 |---|---|
-| `packages/shared-types/src/index.ts` | The id in `AGENT_SOURCES` and the `agent.<id>.fetching/done/skipped` stream phases |
-| `apps/api/src/gateway/<id>.client.ts` | A client that calls the agent's `POST /search` and maps hits to `Snippet`s with ids `<prefix>-…` |
-| `apps/api/src/gateway/gateway.tokens.ts`, `gateway.module.ts`, `gateway.service.ts` | Register and call the client |
-| `apps/api/src/config/configuration.ts` | The `agents.<id>` section (endpoint, timeout, `topK`) and its default port |
-| `apps/api/src/access/access.errors.ts` | The display label in `SOURCE_LABELS` |
-| `apps/web/public/i18n/{en,nl}/common.json` | `common.sources.<id>` |
-| `apps/web/public/i18n/{en,nl}/chat.json` | `chat.thinking.phase.<id>Fetching/Done/Skipped` |
-| `apps/web/src/app/components/sources-list.component.ts`, `thinking-indicator.component.ts` | The source label and phase keys |
-| `polder.example.yaml` | `agents.<id>` with endpoint, `timeoutMs`, and `topK` |
-| `tools/run-all.yaml` | A service entry: `type: uv`, `command: polder-<id>-server`, `port`, `restart: on-failure` |
+| `polder.yaml` | An `agents.<id>` block with `enabled: true` (and `endpoint`, `timeoutMs`, `topK` where the defaults do not fit) enables the agent: `default_enabled` counts only for the built-in agents, and a block without `enabled: true` leaves it off. In `polder.example.yaml`, add the block commented out, so the agent stays off by default. The environment overrides are `POLDER_AGENTS_<ID>_*`, with the hyphens of the id as underscores |
+| `tools/run-all.yaml` | Nothing: once `polder.yaml` enables the agent, run-all starts it from its manifest as `<id>-agent` ([Agents and their manifests](docs/operations/run-all.md#agents-and-their-manifests)). Add an entry with `agent: <id>` only for what the defaults do not cover, such as `roles`, `index`, or an `env` |
 | `tools/eval-media.py` | Only if the agent serves media: its request protocol in `SOURCES` |
+
+An id must match `AGENT_ID_PATTERN`, be at most `AGENT_ID_MAX_LENGTH` (40) characters, and must
+not be one of `RESERVED_SOURCE_IDS` (`project`, `incognito`, `conversation`, `prj`, `inc`, `cnv`,
+`gateway`, `fusion`, `fatal`, `manifests`, `constructor`); the gateway skips such a manifest. Roles grant the new agent like any other: an administrator adds it to the roles
+that should see it.
+
+Only an agent that ships with Polder as a built-in one, on by default and with translated names,
+also adds its id to `BUILTIN_AGENT_IDS` in `packages/shared-types/src/index.ts` and in
+`apps/api/src/config/agent-manifests.ts` (a spec pins them equal), its English label to
+`BUILTIN_SOURCE_LABELS` in `apps/api/src/access/access.errors.ts`, and its texts to the web app:
+`common.sources.<id>` in `apps/web/public/i18n/{en,nl}/common.json` (and those names to
+`RESERVED_DISPLAY_NAMES` in `agent-manifests.ts`; a spec pins it),
+`chat.thinking.phase.<id>Fetching/Done/Skipped` in `chat.json`, and the keys in
+`thinking-indicator.component.ts` and `sources-list.component.ts`.
 
 Optional: add the agent's overrides to the system profiles in `profiles/`, and list its modules in
 the gradual-typing override in `pyproject.toml` (`[[tool.mypy.overrides]]`) if they are not yet
@@ -321,8 +337,21 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
    new section by hand to collapse the branch diary: one initiative is one entry, a regression
    fixed before the release is dropped, and dependency bumps are stated as the net change. Stage
    the result, including the deletions, with `git add CHANGELOG.md changelog.d`.
-5. Run the [checks](#running-the-checks-locally), commit with `git commit -s -m "chore(release): X.Y.Z"`,
-   and open a pull request with the same title.
+5. Run the [checks](#running-the-checks-locally) and the pre-release citation check. The citation
+   check needs Polder running from this branch with the sample corpus indexed, as a fresh checkout
+   does (see [Evaluation](docs/operations/evaluation.md#citation-check-before-a-release)):
+
+   ```bash
+   uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+     --runs 5 --delay 2 --markdown "${TMPDIR:-/tmp}/citations.md"
+   ```
+
+   It must exit 0 (no failed request). Paste its Overall table and its multi-source coherence line
+   into the pull request and compare them with the previous release. When retrieval changed since
+   the last release, also run the
+   [retrieval evaluation](docs/operations/evaluation.md#retrieval-evaluation-per-agent) and
+   compare it with the baseline of the profile. Then commit with
+   `git commit -s -m "chore(release): X.Y.Z"` and open a pull request with the same title.
 6. After the squash merge, tag the merge commit and push the tag:
 
    ```bash
@@ -335,9 +364,9 @@ notations are the same. Leave the workspace root `pyproject.toml` (`0.0.0`, not 
 Pushing the tag runs `.github/workflows/release.yml`. It builds the per-OS bundles and creates a
 **draft** GitHub release with the ZIPs, their `.sha256` files, and the build provenance bundle
 (`polder-X.Y.Z.intoto.jsonl`, which OpenSSF Scorecard counts as signed provenance). It publishes nothing: a
-maintainer reviews the draft and publishes it. Publishing waits for a legal review of the
-Microsoft redistribution clause in CPython's Windows license (see
-`deploy/bundle/licenses/cpython/manifest.yaml`). The workflow also checks that the tag is on
+maintainer reviews the draft and publishes it. The Windows bundle must keep CPython's
+`LICENSE.txt`, which passes the conditions for the Microsoft runtime on to users (see
+`deploy/bundle/licenses/cpython/manifest.yaml` and #426). The workflow also checks that the tag is on
 `main` and that it still points at the commit it built.
 
 Write the release notes on the draft by hand, in two languages: US English (en-US) as the main

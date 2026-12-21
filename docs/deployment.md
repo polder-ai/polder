@@ -133,8 +133,11 @@ uv run python tools/setup-ollama.py --profile cpu-16gb              # optional: 
   warning. To keep large models fast, run-all hashes a file once and then keeps a stamp beside it
   (`.<file>.verified.json`: pin, size, modification and change time, inode, device); it hashes
   again when the stamp is missing or differs. The stamp is a speed-up, not a signature: whoever
-  can write the models folder can write the stamp. The check also runs only when a server is
-  started by run-all, not again when the restart policy brings a crashed server back.
+  can write the models folder can write the stamp. The check runs at every start by run-all,
+  also when the restart policy brings a crashed server back: a model that changed meanwhile is
+  refused, and the service stays down until the model is replaced and Polder is started again or
+  its configuration is reloaded (a model that cannot be read at that moment goes through the usual
+  backoff).
 - `hf` snapshots go into the Hugging Face cache at a pinned revision, file by file, each checked
   against the SHA256 its `files:` list pins. Downloads contact only an allow-list of Hugging
   Face hosts and resume after an interruption; a machine without internet imports an offline
@@ -283,7 +286,7 @@ model verification and then `llama-server` on loopback. By default the tasks sta
 the S4U logon type (no stored password, no network credentials), and the script adds a Windows
 Firewall rule that blocks outbound traffic for `llama-server.exe`; loopback traffic is not
 filtered, so local consumers still connect. Like the systemd unit, the tasks pass `--no-slots`,
-`--no-webui`, and `--no-cors-credentials`, as `tools/run-all.py` does.
+`--no-ui`, and `--no-cors-credentials`, as `tools/run-all.py` does.
 
 ```powershell
 uv sync --all-packages

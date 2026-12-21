@@ -8,8 +8,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
+from .llm import FinishReason
 from .persona import normalize_assistant_name
 
 #: Agent ids are lowercase: a letter, then letters, digits, and hyphens.
@@ -91,6 +92,11 @@ class FusionRequest(BaseModel):
     # Absent or null: the configured language (see config.FusionSettings.language). A closed
     # set that selects a shipped catalog, never a path or prompt text.
     language: RequestLanguage | None = None
+    # True for a question about a project's documents as a whole (#455): the relevance gate then
+    # asks the model even below ``min_rerank_score``, because such a question scores low against
+    # every chunk. The gateway sets it only for a project question it recognizes as one. Strict:
+    # anything but a JSON boolean (a string "true", 1, null) is a 422, never a skipped gate.
+    inventory: StrictBool = False
 
 
 class FusionResponse(BaseModel):
@@ -102,6 +108,15 @@ class FusionResponse(BaseModel):
     # True when the answer is a model answer (not empty, not the abstain answer) that kept no
     # valid citation after all repairs; the web app then warns that it is not linked to a source.
     uncited: bool = False
+    # Ids of the snippets left out of the prompt (#381): the lowest-ranked ones, when the context
+    # budget could not give every snippet ``min_token_budget_per_source`` tokens. The model never
+    # read them, so the answer cannot cite them; the gateway counts the documents the answer used
+    # without them. None when every snippet was read (and from a fusion that predates the field).
+    droppedSnippetIds: list[str] | None = None
+    # Why the model stopped (#447): ``length`` when the answer reached ``fusion.max_tokens`` and is
+    # cut off (the gateway then says so under it), ``stop`` when it ended by itself. None when the
+    # inference server reported no reason, and on the abstain answer the relevance gate gives.
+    finishReason: FinishReason | None = None
 
 
 class FusionStreamChunk(BaseModel):
@@ -111,7 +126,10 @@ class FusionStreamChunk(BaseModel):
     the field alias. ``uncited`` is set on ``done`` only (see ``FusionResponse.uncited``); it is
     None, and so left out of the frame, on the other event types. ``code`` is set on an ``error``
     event that the model caused (see ``FusionErrorCode``); ``message`` is then fixed text, never
-    the inference server's reply.
+    the inference server's reply. ``dropped_snippet_ids`` (``droppedSnippetIds`` on the wire) is
+    set on ``done`` only, and only when snippets were left out (see
+    ``FusionResponse.droppedSnippetIds``). ``finish_reason`` (``finishReason`` on the wire) is set
+    on ``done`` only, when the inference server reported one (see ``FusionResponse.finishReason``).
     """
 
     type: Literal["token", "done", "error"]
@@ -119,6 +137,8 @@ class FusionStreamChunk(BaseModel):
     citations: list[Citation] | None = None
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
     uncited: bool | None = None
+    dropped_snippet_ids: list[str] | None = Field(default=None, alias="droppedSnippetIds")
+    finish_reason: FinishReason | None = Field(default=None, alias="finishReason")
     message: str | None = None
     code: FusionErrorCode | None = None
 

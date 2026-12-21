@@ -16,6 +16,11 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   OCR'd with Tesseract (optionally with a second pass by a local vision model). A marker at the
   image position, `[image: name — OCR excerpt]`, puts the OCR text in place in the document
   text; PDF text is split into `[page N]` blocks.
+- **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
+  in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
+  block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
+  chunked like other text. See `rag/diagram_chunks.py` and
+  [Diagrams in answers](../../docs/diagrams.md).
 - **Metadata:** modification and creation dates, the root-relative path, and a link back to the
   file (`file://`, UNC, or drive path).
 
@@ -248,9 +253,11 @@ tokens); conversions pass `--headless --norestore --nolockcheck --nodefault --no
 **LibreOffice runs without network.** A document can link to an image or a style sheet on a
 server, and LibreOffice would fetch it. So Polder starts LibreOffice only behind a network block
 from the operating system: `sandbox-exec` on macOS (which also blocks host-name lookups), and
-`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages). Each
-parse process checks once that the block works. Where it doesn't (Windows, Linux without
-bubblewrap), LibreOffice can't be switched on, and a switch that is already on is ignored: the
+`bwrap --unshare-net` on Linux (install `bubblewrap` from your distribution's packages; on
+Ubuntu 23.10 and later also allow it in AppArmor, see
+[below](#libreoffice-on-ubuntu-2310-and-later-apparmor)). Each parse process checks once that the
+block works. Where it doesn't (Windows, Linux without bubblewrap or with `bwrap` blocked),
+LibreOffice can't be switched on, and a switch that is already on is ignored: the
 built-in readers run after one warning. Only a real Word 97 or Excel file reaches LibreOffice, as
 a private copy with an explicit import filter. RTF or HTML saved as `.doc` goes to the built-in
 reader. The profile also points every proxy at a closed local port. See
@@ -290,6 +297,72 @@ and the 20 MB cap of the current example, set `method: "native"` and `max_bytes_
 With `native`, files parsed from then on have no image markers. If you never changed
 that `config.yaml`, choosing the documents folder in the setup wizard replaces it with the current
 example and that folder, which sets all of this.
+
+### LibreOffice on Ubuntu 23.10 and later (AppArmor)
+
+On Ubuntu 23.10 and later, installing `bubblewrap` is not enough. AppArmor limits what a program
+may do in a user namespace it creates, so `bwrap --unshare-net` can't set up its private network
+and the check fails. `detect` and the Administration page then say:
+
+```text
+Polder cannot block LibreOffice's network access on this computer (bwrap did not run the check
+(status 1: bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted)) ...
+```
+
+Polder keeps the built-in readers in that case, which is a valid choice. To use LibreOffice, an
+administrator allows `bwrap` its user namespace with an AppArmor profile for that one program.
+Polder never changes AppArmor itself. Read what the profile allows, at the end of this section,
+before you add it.
+
+1. Check that the limit is on. `1` means it is:
+
+   ```bash
+   sysctl kernel.apparmor_restrict_unprivileged_userns
+   ```
+
+2. If your distribution ships its own AppArmor profile for `bwrap`, use that one instead. Ubuntu
+   24.04 does not. Otherwise, create `/etc/apparmor.d/bwrap` with this content. The profile names
+   `/usr/bin/bwrap`, the program Polder runs; leave it as is unless
+   `readlink -f "$(command -v bwrap)"` shows another path under `/usr/bin` or `/bin`:
+
+   ```text
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile bwrap /usr/bin/bwrap flags=(unconfined) {
+     userns,
+
+     include if exists <local/bwrap>
+   }
+   ```
+
+3. Load it. It stays loaded after a reboot:
+
+   ```bash
+   sudo apparmor_parser -r /etc/apparmor.d/bwrap
+   ```
+
+   If you later upgrade to a release that ships its own profile for `bwrap` (such as
+   `bwrap-userns-restrict` in `/etc/apparmor.d/`), unload and remove this one as described below,
+   so that two profiles don't claim the same program.
+
+4. Check the block, then Polder's view of it. The first command prints `ok`. `detect` no longer
+   shows the message above:
+
+   ```bash
+   bwrap --unshare-net --ro-bind / / true && echo ok
+   uv run python -m polder_sdk.libreoffice detect
+   ```
+
+**What this allows.** With this profile, every local account can use `bwrap` to run any program
+in a new user namespace with full capabilities inside it, as on Linux without this limit, not only
+Polder's LibreOffice. Ubuntu added the limit because those capabilities reach kernel code that has
+had privilege-escalation bugs. On a computer that only trusted people log in to, that is a small
+change. On a shared server with accounts you don't trust, weigh it first: without the profile,
+Polder keeps working with the built-in readers. Don't switch the limit off for the whole system
+(`kernel.apparmor_restrict_unprivileged_userns=0`): that gives every program this access. To undo
+the profile, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and remove the file. Verified on
+Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
 
 ## Endpoints
 
@@ -337,8 +410,13 @@ example and that folder, which sets all of this.
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
   nothing.
 
-The agent manifest is [`agent.yaml`](agent.yaml). These endpoints move under `/v1/` when the
-agent contract in `docs/architecture/overview.md` is finalized.
+The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
+`POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
+`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), and `POST /v1/admin/run` and
+`POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The unversioned endpoints above stay
+until the API gateway calls only `/v1`.
 
 ## Projects
 
@@ -425,9 +503,14 @@ routes. Calculations are a first version and **on by default**; set
 1. **Request.** The local inference server (`research.qa_inference_url`, loopback only) turns the
    question into an item, a measure, and operations, in one schema-constrained call that carries
    only the question. Code checks the answer: the item and any measure must occur in the
-   question (a measure that does not is refused as `request_unclear`, never dropped), and a
-   question about only some periods is refused (`period_unsupported`), because this version
-   computes over every document it is given.
+   question (a measure that does not is refused as `request_unclear`, never dropped; one of only
+   calculation words, such as "gemiddelde", is no measure), and a question about only some
+   periods is refused (`period_unsupported`), because this version computes over every document
+   it is given. Code also reads the question itself: a count of periods, lists, documents or
+   weeks that equals the number of documents ("over de vier periodes" with four), or "all
+   periods" without a year, month or numbered period, covers every document, whatever the model
+   said; a count of periods, lists, documents or files that does not is refused, also when the
+   model missed it.
 2. **Values, without a model.** Only documents with status `ready` are read; the others get
    `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
    (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,
@@ -459,9 +542,13 @@ routes. Calculations are a first version and **on by default**; set
    and not added to plain figures. This is read from the table header, the value's own row or
    line, titles above them, and a note anywhere that says it about the amounts ("All amounts
    x 1.000").
-3. **Result and explanation.** Code computes the figures. Two currencies or units are refused; a
-   value without a currency or unit next to values with one is left out (`currency_unknown`,
-   `unit_unknown`). `change` is computed only when the gateway sends `ordered: true` (the
+3. **Result and explanation.** Code computes the figures. Two currencies or units are refused, and
+   so is one unit on a per-unit basis in one counted document ("Prijs per kg") and a quantity in
+   another ("Gewicht (kg)"); a value without a currency or unit next to values with one is left out
+   (`currency_unknown`, `unit_unknown`). With no value left the refusal is `no_values`, or
+   `measure_missing` when the request named no measure and a document held more than one value
+   that could be meant (a price per kg and a price per ton): the answer then asks to name the
+   figure. `change` is computed only when the gateway sends `ordered: true` (the
    documents are in period order); otherwise it is left out with the note
    `change_order_unclear`. The gateway always writes the figures itself. With `explain` on (off
    by default), one more model call gets only the computed figures, never a document name, and
@@ -499,17 +586,29 @@ A result holds:
 - `rows`: one per document, in the request's order, with `documentId`, `status` (`used`,
   `not_found`, `ambiguous`, `ambiguous_number`, `currency_unknown`, `unit_unknown`, `scaled`,
   `unsupported_type`, `unreadable`, `truncated`, or `not_ready`), `value` (exact decimal string), `display`,
-  `currency`, `unit`, and `excerpt` (the matched row or line, at most 200 characters, for a `used`
-  row only).
+  `currency`, `unit`, `unitKind`, and `excerpt` (the matched row or line, at most 200 characters,
+  for a `used` row only). `unitKind` says what the unit stands for: `per` when the value is on a
+  per-unit basis (a price per kg: "per kg" or "/kg" in the header or line, or in the value cell
+  or the row's unit cell unless the header states an amount; a value with a currency; a header
+  that names a price, such as "Prijs" next to a unit column holding `kg`, unless the unit stands
+  right after the value; or a title's "per kg" when the value is a price, or when the unit comes
+  from the title and the header names no amount), `quantity` when the header or line says it is
+  an amount ("Gewicht", "Voorraad (kg)"), and `null` without a unit or when nothing says which
+  ("Appels: 2,40 kg"). Other cells of the row, such as a note "levering per kg", say nothing. A
+  value whose kind is `null` goes with either kind, and the gateway shows it with the kind of
+  the result; a value without a kind in a result without one, and a kind the gateway does not
+  know, show as "2.40 kg". The same value given per kg and as an amount in one document is two
+  values: `ambiguous`.
 - `results`: one per operation, with `operation`, `value` (exact decimal string), and `display`
   (the rounded number, without currency). `min` and `max` add `documentIds`, every document with
   that value. `change` is the last used value minus the first, signed (`+0.007`), with
   `fromDocumentId`, `toDocumentId`, `percent` and `percentDisplay` against the first value
   (`null` when that is 0).
-- `currency`, `unit`, `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
+- `currency`, `unit`, `unitKind` (the kind of the used rows' unit, or `null` when none says),
+  `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
   `change_order_unclear` or `change_needs_two_values` when the change was left out.
 - `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
-  `no_values`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
+  `no_values`, `measure_missing`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
   `change_needs_two_values` (the last two when only the change was asked). A refusal before the
   documents are read has no rows.
 
@@ -557,7 +656,9 @@ the write:
   reparse point below the root is refused, including cloud-file placeholders (OneDrive). A root
   on a network share (a UNC path or a mapped network drive) is refused on Windows
   (`remote_root`): the file server, not this machine, keeps the share modes, and an SMB server
-  need not. A platform with neither refuses (`unsupported_platform`).
+  need not. Since that refusal is permanent, `PUT /uploads/{id}` answers it as 409 `remote_root`;
+  every other folder refusal is 409 `target_unavailable`. A platform with neither refuses
+  (`unsupported_platform`).
 - **Too small.** A body shorter than `parsers.min_file_size_bytes` is refused before it is read
   (`422 too_small`), since the scanner would skip it.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
@@ -650,6 +751,8 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 - The memory cap on parsing is best effort on macOS, and on Linux and macOS a stopped parse does
   not end a LibreOffice or Tesseract process it started (see
   [Parse limits and failed files](#parse-limits-and-failed-files)).
+- A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
+  find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
 - OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
   also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
 

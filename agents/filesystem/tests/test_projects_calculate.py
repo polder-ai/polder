@@ -12,6 +12,9 @@ import asyncio
 import io
 import json
 import logging
+import os
+import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -23,6 +26,7 @@ from openpyxl import Workbook
 from pytest_httpx import HTTPXMock
 
 from polder_agent_filesystem.projects.calculation import service as service_module
+from polder_agent_filesystem.projects.calculation.compute import Row, compute
 from polder_agent_filesystem.projects.calculation.model import (
     REFUSAL_PERIOD_UNSUPPORTED,
     REFUSAL_REQUEST_UNCLEAR,
@@ -352,6 +356,37 @@ def test_a_number_whose_notation_the_document_does_not_decide_is_excluded(settin
     assert result["rows"][1]["value"] == "1234"
 
 
+@pytest.mark.parametrize(
+    ("header", "measure", "suffix", "kind", "unit_line"),
+    [
+        ("Prijs per kg", "prijs", "", "per", "Unit: per kg"),
+        ("Gewicht (kg)", "gewicht", "", "quantity", "Unit: kg"),
+        # Nothing says which: no kind, and the unit reads as before #452.
+        ("Kosten", "kosten", " kg", None, "Unit: kg"),
+    ],
+)
+def test_the_result_says_whether_its_unit_is_a_basis_or_a_quantity(
+    settings, client, model, header, measure, suffix, kind, unit_line
+):
+    # #452: "Average: 2.40 kg" read as a weight for a column "Prijs per kg".
+    for n, value in enumerate(["2,40", "2,60"], start=1):
+        add_document(
+            settings,
+            doc_id(n),
+            f"| Product | {header} |\n|---|---|\n| Appels | {value}{suffix} |",
+        )
+    model.request = {**REQUEST, "item": "Appels", "measure": measure, "operations": ["average"]}
+    model.explanation = "Het gemiddelde was 2,50 over 2 van de 2 documenten."
+    question = f"Wat is de gemiddelde {measure} van appels?"
+    result = _result(_events(_post(client, ids=IDS[:2], question=question, language="nl")))
+    assert result["refusal"] is None
+    assert (result["unit"], result["unitKind"]) == ("kg", kind)
+    assert [(r["unit"], r["unitKind"]) for r in result["rows"]] == [("kg", kind)] * 2
+    assert _figures(result)["average"]["display"] == "2,50"
+    figures_call = model.bodies[1]["messages"][1]["content"]
+    assert unit_line in figures_call.splitlines()
+
+
 def test_one_missing_period_is_named_not_skipped(settings, client, model):
     add_price_workbooks(settings, PRICES[:4])
     paths = ProjectStore(settings.projects).paths(PID)
@@ -366,6 +401,7 @@ def test_one_missing_period_is_named_not_skipped(settings, client, model):
         "value": None,
         "display": None,
         "unit": None,
+        "unitKind": None,
         "currency": None,
         "excerpt": None,
     }
@@ -483,11 +519,114 @@ def test_change_needs_the_period_order(settings, client, model):
         ({**REQUEST, "clear": False}, REFUSAL_REQUEST_UNCLEAR),
         ({**REQUEST, "operations": "average"}, REFUSAL_REQUEST_UNCLEAR),
         (None, REFUSAL_REQUEST_UNCLEAR),  # no JSON at all
-        ({**REQUEST, "period_filter": True}, REFUSAL_PERIOD_UNSUPPORTED),
     ],
 )
 def test_requests_that_cannot_be_computed_are_refused(answer, expected):
     assert validate_request(answer, QUESTION) == expected
+
+
+#: The request of a question about the average price of Example grain A, with a period filter.
+FILTERED = {**REQUEST, "measure": "", "operations": ["average"], "period_filter": True}
+
+
+@pytest.mark.parametrize(
+    ("question", "period_filter", "documents"),
+    [
+        # Every document, counted (#319: "over de vier periodes" in a project of four).
+        ("Wat is de gemiddelde prijs van Example grain A over de vier periodes?", True, 4),
+        ("What is the average price of Example grain A over the four periods?", True, 4),
+        ("What is the average price of Example grain A over all 13 price lists?", True, 13),
+        ("Wat is de gemiddelde prijs van Example grain A in beide periodes?", True, 2),
+        # Every document, in other words.
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes?", True, 4),
+        ("What is the average price of Example grain A over all the periods?", True, 4),
+        ("Wat is de gemiddelde prijs van Example grain A in elke periode?", True, 4),
+        # A count of months need not be one per document: the model's "no filter" stands.
+        ("Wat is de gemiddelde prijs van Example grain A over 12 maanden?", False, 13),
+        # A year in the item's name is no period, and the item goes as whole words only.
+        ("What is the average price of Example grain 2024 over all periods?", True, 4),
+        ("What is the average price of P over each period?", True, 4),
+    ],
+)
+def test_a_question_over_every_document_is_not_a_selection(question, period_filter, documents):
+    answer = {**FILTERED, "period_filter": period_filter}
+    if "2024" in question:
+        answer["item"] = "Example grain 2024"
+    elif " P " in question:
+        answer["item"] = "P"
+    request = validate_request(answer, question, documents)
+    assert isinstance(request, CalculationRequest), request
+
+
+@pytest.mark.parametrize(
+    ("question", "period_filter", "documents"),
+    [
+        # The model saw a filter, and the question names a period.
+        ("What is the total of Example grain A in April?", True, 13),
+        ("Wat is de gemiddelde prijs van Example grain A in periode 3?", True, 13),
+        # "All periods", but of one year.
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes van 2024?", True, 13),
+        ("What is the average price of Example grain A over all periods?", True, None),
+        # A count that is not every document, even when the model missed it.
+        ("Wat is de gemiddelde prijs van Example grain A over de drie periodes?", False, 4),
+        ("What is the average price of Example grain A over the first 3 periods?", False, 13),
+        ("What is the average price of Example grain A over the last two lists?", True, 13),
+        # Weeks that are not one per document, and the model saw a filter.
+        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 13),
+        # A count of weeks never makes it every document, even when it matches (one
+        # four-weekly list has four weeks too): the model's filter stands.
+        ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 4),
+        ("What is the average price of Example grain A over the four months?", True, 4),
+        ("What is the average price of Example grain A in every week?", True, 4),
+        # "All periods", narrowed: the model's filter stands.
+        (
+            "Wat is de gemiddelde prijs van Example grain A over alle periodes behalve de eerste?",
+            True,
+            4,
+        ),
+        ("What is the average price of Example grain A for each week in Q3?", True, 13),
+        (
+            "Wat is de gemiddelde prijs van Example grain A over alle periodes tot periode drie?",
+            True,
+            4,
+        ),
+        ("What is the average price of Example grain A over all periods except the last?", True, 4),
+        (
+            "What is the average price of Example grain A over the four periods since the 2nd?",
+            True,
+            4,
+        ),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes in de zomer?", True, 4),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes van H1?", True, 4),
+        (
+            "What is the average price of Example grain A in the third of all periods listed?",
+            True,
+            4,
+        ),
+        ("Wat is de gemiddelde prijs van Example grain A over alle periodes na de 3e?", True, 4),
+    ],
+)
+def test_a_question_about_some_periods_is_refused(question, period_filter, documents):
+    answer = {**FILTERED, "period_filter": period_filter}
+    if "all periods?" in question:
+        # Without the number of documents a count cannot be checked; "all periods" still is.
+        assert isinstance(validate_request(answer, question, documents), CalculationRequest)
+        return
+    assert validate_request(answer, question, documents) == REFUSAL_PERIOD_UNSUPPORTED
+
+
+def test_over_the_four_periods_of_four_documents_is_calculated(settings, client, model):
+    for n, price in enumerate(PRICES[:4], start=1):
+        add_document(settings, doc_id(n), text_list(price.replace(".", ",")), ext="pdf")
+    model.request = {**REQUEST, "period_filter": True}
+    question = "Wat is de gemiddelde prijs per kg van Example grain A over de vier periodes?"
+    result = _result(_events(_post(client, ids=IDS[:4], question=question, language="nl")))
+    assert result["refusal"] is None
+    assert result["documentsUsed"] == 4
+    # Three of the four is a selection, refused before any document is read.
+    events = _events(_post(client, ids=IDS[:3], question=question, language="nl"))
+    assert [e["type"] for e in events] == ["result"]
+    assert _result(events)["refusal"] == "period_unsupported"
 
 
 def test_a_valid_request_is_cleaned_up():
@@ -506,6 +645,86 @@ def test_a_valid_request_is_cleaned_up():
     assert validate_request({**REQUEST, "measure": "  "}, QUESTION) == CalculationRequest(
         "Example grain A", None, ("average", "min", "max", "change")
     )
+
+
+@pytest.mark.parametrize(
+    ("question", "measure"),
+    [
+        ("Wat is het gemiddelde van Example grain A?", "gemiddelde"),
+        ("What is the average of Example grain A?", "average"),
+        ("What are the lowest and the highest of Example grain A?", "lowest highest"),
+    ],
+)
+def test_a_measure_of_calculation_words_only_is_no_measure(question, measure):
+    answer = {**REQUEST, "measure": measure, "operations": ["average"]}
+    assert validate_request(answer, question) == CalculationRequest(
+        "Example grain A", None, ("average",)
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "language", "measure"),
+    [
+        ("Wat is het gemiddelde van Example grain A?", "nl", ""),
+        ("Wat is het gemiddelde van Example grain A?", "nl", "gemiddelde"),
+        ("What is the average of Example grain A?", "en", ""),
+    ],
+)
+def test_a_question_that_does_not_name_the_figure_asks_for_it(
+    settings, client, model, question, language, measure
+):
+    # Every list holds a price per kg and a price per ton for the item (#319, Windows check):
+    # without a measure no column can be chosen, which is not "no document gives a value".
+    add_price_workbooks(settings)
+    model.request = {**REQUEST, "measure": measure, "operations": ["average"]}
+    result = _result(_events(_post(client, question=question, language=language)))
+    assert result["refusal"] == "measure_missing"
+    assert [r["status"] for r in result["rows"]] == ["ambiguous"] * 13
+    assert (result["results"], result["documentsUsed"]) == ([], 0)
+    # Named, the same lists give the average.
+    model.request = {**REQUEST, "operations": ["average"]}
+    result = _result(_events(_post(client, question=QUESTION, language=language)))
+    assert (result["refusal"], _figures(result)["average"]["value"]) == (None, "0.214")
+
+
+def test_without_a_measure_a_document_with_one_value_is_used(settings, client, model):
+    add_document(settings, doc_id(1), "Example grain A: € 0,205 per kg", ext="txt")
+    model.request = {**REQUEST, "measure": "", "operations": ["average"]}
+    question = "Wat is het gemiddelde van Example grain A?"
+    result = _result(_events(_post(client, ids=IDS[:1], question=question, language="nl")))
+    assert (result["refusal"], _figures(result)["average"]["value"]) == (None, "0.205")
+
+
+def _row(status: str, value: str | None = None) -> Row:
+    return Row(doc_id(1), status, Decimal(value) if value else None)
+
+
+@pytest.mark.parametrize(
+    ("rows", "measure_named", "expected"),
+    [
+        ([_row("ambiguous"), _row("not_found")], False, "measure_missing"),
+        ([_row("ambiguous")], True, "no_values"),  # the measure was named: not the cause
+        ([_row("not_found"), _row("unreadable")], False, "no_values"),  # no value at all
+        # One document with several values is enough: figures over the others would look
+        # complete while they are not.
+        ([_row("ambiguous"), _row("used", "0.2")], False, "measure_missing"),
+        ([_row("used", "0.2"), _row("used", "0.3"), _row("ambiguous")], False, "measure_missing"),
+        ([_row("ambiguous"), _row("used", "0.2")], True, None),  # named: a result, with a reason
+    ],
+)
+def test_measure_missing_only_without_a_measure_and_with_several_values(
+    rows, measure_named, expected
+):
+    outcome = compute(
+        rows,
+        ["average"],
+        ordered=True,
+        display_decimals=2,
+        percent_decimals=1,
+        language="en",
+        measure_named=measure_named,
+    )
+    assert outcome.refusal == expected
 
 
 @pytest.mark.parametrize(
@@ -709,6 +928,91 @@ async def test_a_client_that_goes_away_stops_the_reading(settings, model, monkey
             break
     await stream.aclose()
     assert reads == ids[:1]
+
+
+def _reported_pid(parse_fakes: Any, timeout: float = 60.0) -> int:
+    deadline = time.monotonic() + timeout
+    while not parse_fakes.calls(parse_fakes.log):
+        assert time.monotonic() < deadline, "the parse process did not report its process id"
+        time.sleep(0.05)
+    return int(parse_fakes.calls(parse_fakes.log)[0])
+
+
+def _gone(pid: int, timeout: float = 10.0) -> bool:
+    """POSIX: True once ``pid`` no longer exists (the parse process was ended and reaped)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+
+
+@pytest.mark.asyncio
+async def test_an_agent_shutdown_ends_the_parse_process_of_a_calculation(
+    settings, model, monkeypatch, parse_fakes
+):
+    """rc.1 finding 1: the xlsx read in progress ends at once, and so does the calculation."""
+    settings.projects.calculation.time_limit_s = 30.0  # only bounds a calculation that cannot stop
+    add_price_workbooks(settings, PRICES[:2])
+    monkeypatch.setattr(service_module, "read_xlsx_value", parse_fakes.record_pid_then_hang)
+    service = CalculationService(settings)
+    paths = ProjectStore(settings.projects).paths(PID)
+
+    async def never() -> bool:
+        return False
+
+    async def events() -> list[dict[str, Any]]:
+        return [e async for e in service.run(paths, QUESTION, "en", IDS[:2], never)]
+
+    stream = asyncio.create_task(events())
+    pid = await asyncio.to_thread(_reported_pid, parse_fakes)
+    started = time.monotonic()
+    assert await service.stop(timeout_s=10.0)
+    assert time.monotonic() - started < 10.0
+    got = await asyncio.wait_for(stream, 10)
+    assert [e["type"] for e in got] == ["request", "error"]
+    assert got[-1] == {"type": "error", "code": "stopped"}
+    if sys.platform != "win32":
+        assert _gone(pid), "the parse process outlived the shutdown"
+
+
+@pytest.mark.asyncio
+async def test_the_stop_signal_ends_an_open_calculation_stream_before_the_shutdown(
+    settings, model, monkeypatch, parse_fakes
+):
+    """rc.1 review M2: uvicorn runs the shutdown only after open streams end, so the signal ends
+    them: the server's handler sets the stop event, and the stream ends with ``stopped``."""
+    import signal
+
+    import uvicorn
+
+    from polder_agent_filesystem.cli import run_server
+
+    settings.projects.calculation.time_limit_s = 30.0  # only bounds a calculation that cannot stop
+    add_price_workbooks(settings, PRICES[:2])
+    monkeypatch.setattr(service_module, "read_xlsx_value", parse_fakes.record_pid_then_hang)
+    service = CalculationService(settings)
+    paths = ProjectStore(settings.projects).paths(PID)
+    server = run_server.stopping_server(uvicorn.Config(app=lambda *_: None), service.stop_event.set)
+
+    async def never() -> bool:
+        return False
+
+    async def events() -> list[dict[str, Any]]:
+        return [e async for e in service.run(paths, QUESTION, "en", IDS[:2], never)]
+
+    stream = asyncio.create_task(events())
+    pid = await asyncio.to_thread(_reported_pid, parse_fakes)
+    server.handle_exit(signal.SIGTERM, None)  # what the signal does; no shutdown runs here
+    got = await asyncio.wait_for(stream, 10)
+    assert [e["type"] for e in got] == ["request", "error"]
+    assert got[-1] == {"type": "error", "code": "stopped"}
+    if sys.platform != "win32":
+        assert _gone(pid), "the parse process outlived the stop"
 
 
 # --- access ------------------------------------------------------------------------------------

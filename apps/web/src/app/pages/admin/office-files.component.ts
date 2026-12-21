@@ -54,6 +54,14 @@ import {
 
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
+import { LanguageService } from '../../i18n/language.service';
+import { BrandingService } from '../../services/branding.service';
+import {
+  confinementProblemText,
+  installationErrorText,
+  libreOfficeProblemText,
+  refusalText,
+} from '../setup/setup-texts';
 import { SetupApiError, SetupApiService, serverText } from '../setup/setup-api.service';
 import { SetupJobComponent } from '../setup/setup-job.component';
 import {
@@ -109,10 +117,10 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
   template: `
     <section class="office" aria-labelledby="office-title" data-testid="office">
       <h2 id="office-title">{{ 'admin.libreoffice.title' | transloco }}</h2>
-      <p class="hint">{{ 'admin.libreoffice.intro' | transloco }}</p>
+      <p class="hint">{{ 'admin.libreoffice.intro' | transloco: product() }}</p>
       <details class="why" data-testid="office-why">
         <summary>{{ 'admin.libreoffice.why.title' | transloco }}</summary>
-        <p>{{ 'admin.libreoffice.why.body' | transloco }}</p>
+        <p>{{ 'admin.libreoffice.why.body' | transloco: product() }}</p>
         <ul>
           <li>{{ 'admin.libreoffice.why.parts' | transloco }}</li>
           <li>{{ 'admin.libreoffice.why.images' | transloco }}</li>
@@ -136,27 +144,34 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
           } @else if (unreadable()) {
             {{ 'admin.libreoffice.stateDamaged' | transloco }}
           } @else if (c?.enabled && noNetworkBlock()) {
-            <span data-testid="office-not-used">{{ 'admin.libreoffice.notUsed' | transloco }}</span>
+            <span data-testid="office-not-used">{{
+              'admin.libreoffice.notUsed' | transloco: product()
+            }}</span>
             <code data-testid="office-current-path">{{ c?.path }}</code>
           } @else if (c?.enabled) {
-            {{ 'admin.libreoffice.stateOn' | transloco: { version: c?.version || '?' } }}
+            {{
+              'admin.libreoffice.stateOn'
+                | transloco: { version: c?.version || '?', product: branding.name() }
+            }}
             <code data-testid="office-current-path">{{ c?.path }}</code>
           } @else {
-            {{ 'admin.libreoffice.stateOff' | transloco }}
+            {{ 'admin.libreoffice.stateOff' | transloco: product() }}
           }
         </p>
         @if (noNetworkBlock(); as block) {
           <p class="note" data-testid="office-no-network-block">
-            {{ 'admin.libreoffice.noNetworkBlock' | transloco }}
-            @if (block.problem) {
-              <span class="muted server-text">({{ block.problem }})</span>
+            {{ 'admin.libreoffice.noNetworkBlock' | transloco: product() }}
+            @if (blockProblem(); as why) {
+              <span class="muted server-text" data-testid="office-block-problem"
+                >({{ why | plText }})</span
+              >
             }
           </p>
         }
         @if (problem(); as p) {
           <p class="error" role="alert" data-testid="office-problem">
             {{ 'admin.libreoffice.problem' | transloco }}
-            <span class="server-text">{{ p }}</span>
+            <span class="server-text">{{ p | plText }}</span>
           </p>
         }
 
@@ -168,7 +183,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
             tabindex="-1"
             data-testid="office-outcome"
           >
-            {{ key | transloco }}
+            {{ key | transloco: product() }}
             @if (outcomeServer(); as server) {
               <span class="server-text" data-testid="office-outcome-server">{{ server }}</span>
             }
@@ -221,7 +236,9 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
                       {{ 'admin.libreoffice.foundVersion' | transloco: { version: item.version } }}
                     } @else {
                       {{ 'admin.libreoffice.foundUnusable' | transloco }}
-                      <span class="server-text">{{ item.error }}</span>
+                      <span class="server-text" data-testid="office-found-error">{{
+                        unusableText(item) | plText
+                      }}</span>
                     }
                   </span>
                   @if (item.version) {
@@ -261,7 +278,7 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
               (input)="typePath($event)"
             />
             <small class="hint" id="office-path-hint">{{
-              'admin.libreoffice.pathHint' | transloco
+              'admin.libreoffice.pathHint' | transloco: product()
             }}</small>
             @if (pathError(); as e) {
               <small class="field-error" id="office-path-error" data-testid="office-path-error">{{
@@ -287,8 +304,8 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
         @if (error(); as e) {
           <div class="error" role="alert" tabindex="-1" data-testid="office-error">
             <p>{{ e.text | plText }}</p>
-            @if (e.server) {
-              <p class="server-text">{{ e.server }}</p>
+            @if (e.server; as server) {
+              <p class="server-text">{{ server | plText }}</p>
             }
           </div>
         }
@@ -378,6 +395,8 @@ function result<T>(job: SetupJob, kind: SetupJob['kind']): Partial<T> | null {
 })
 export class OfficeFilesComponent {
   private readonly api = inject(SetupApiService);
+  private readonly language = inject(LanguageService);
+  protected readonly branding = inject(BrandingService);
   private readonly intervals = inject(SETUP_POLL_INTERVALS);
   private readonly abort = new AbortController();
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
@@ -395,6 +414,9 @@ export class OfficeFilesComponent {
   /** The `run` of the search started on load; its "busy" answer is not an error to show. */
   private loadRun = -1;
 
+  /** The product name for the texts that say it (`{{ product }}`); follows a rename. */
+  protected readonly product = computed(() => ({ product: this.branding.name() }));
+
   /** What the last search found; null until one answered. */
   protected readonly found = signal<SetupFindLibreOfficeResult | null>(null);
   /** The stored choice: undefined until known, null when none was ever made. */
@@ -406,7 +428,7 @@ export class OfficeFilesComponent {
   protected readonly busy = signal<Action | null>(null);
   protected readonly job = signal<SetupJob | null>(null);
   protected readonly outcome = signal<OfficeOutcome | null>(null);
-  protected readonly error = signal<{ text: I18nText; server: string | null } | null>(null);
+  protected readonly error = signal<{ text: I18nText; server: I18nText | null } | null>(null);
   protected readonly pathError = signal<I18nText | null>(null);
   protected readonly typed = signal('');
   /** The setup routes do not exist here: sign-in is on. */
@@ -422,9 +444,24 @@ export class OfficeFilesComponent {
     return block !== undefined && block.enforced === false ? block : null;
   });
 
-  protected readonly problem = computed(() =>
-    this.unreadable() ? (this.found()?.problem ?? null) : null,
-  );
+  /** Why the network block is not enforced, in the page language where its code is known. */
+  protected readonly blockProblem = computed(() => {
+    const block = this.noNetworkBlock();
+    return block ? confinementProblemText(block, this.language.lang()) : null;
+  });
+
+  /** Why a found program cannot be used, in the page language where its code is known (#261). */
+  protected unusableText(item: LibreOfficeInstallation): I18nText | null {
+    return installationErrorText(item, this.language.lang());
+  }
+
+  /** Why the stored choice cannot be read, in the page language where its code is known (#261). */
+  protected readonly problem = computed(() => {
+    const found = this.found();
+    return this.unreadable() && found?.problem
+      ? libreOfficeProblemText(found, this.language.lang())
+      : null;
+  });
 
   /** The job to show: while it runs, or when it failed (its error text). */
   protected readonly showJob = computed(() => {
@@ -502,7 +539,7 @@ export class OfficeFilesComponent {
       if (isAbort(err) || run !== this.run) return;
       this.error.set(
         err instanceof SetupApiError
-          ? { text: err.text, server: err.serverMessage }
+          ? { text: err.text, server: this.refusal(err) }
           : { text: i18nText('errors.network'), server: null },
       );
     }
@@ -595,7 +632,13 @@ export class OfficeFilesComponent {
         this.found.set({
           installations: Array.isArray(found.installations) ? found.installations : [],
           current: found.current ?? null,
-          ...(found.problem ? { problem: found.problem } : {}),
+          ...(found.problem
+            ? {
+                problem: found.problem,
+                ...(found.problem_code ? { problem_code: found.problem_code } : {}),
+                ...(found.problem_params ? { problem_params: found.problem_params } : {}),
+              }
+            : {}),
           ...(found.confinement ? { confinement: found.confinement } : {}),
         });
         this.current.set(found.current ?? null);
@@ -634,7 +677,9 @@ export class OfficeFilesComponent {
     }
     if (job.state === 'failed' && job.progress?.step === 'restart') {
       // The program was checked and the choice is saved; only the restart failed. Read it back.
-      this.outcome.set({ kind: 'restart-failed', server: serverText(job.error) });
+      // A known code says no more than the outcome's own text: run-all's English is left out.
+      const known = job.errorCode === 'libreoffice_restart_failed';
+      this.outcome.set({ kind: 'restart-failed', server: known ? null : serverText(job.error) });
       this.focusResult();
       void this.search();
       return;
@@ -670,7 +715,12 @@ export class OfficeFilesComponent {
       this.focusResult();
       return;
     }
-    this.error.set({ text: err.text, server: err.serverMessage });
+    this.error.set({ text: err.text, server: this.refusal(err) });
     if (change) this.focusResult();
+  }
+
+  /** Why run-all refused the request, in the page language where its code is known (#261). */
+  private refusal(err: SetupApiError): I18nText | null {
+    return refusalText(err.reason, err.serverMessage, this.language.lang());
   }
 }

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -111,7 +112,13 @@ def test_a_same_size_edit_with_the_old_mtime_is_caught_by_the_change_time(model)
         pytest.skip("Windows has no change time")
     model_pin.verify_model(model, PIN)
     st = model.stat()
-    model.write_bytes(b"x" * len(CONTENT))  # same size, new content
+    # Linux before 6.13 stamps files from a coarse clock, so a write right after the stamp can keep
+    # the same change time. Write again until the change time moves, as a later edit would.
+    for _ in range(200):
+        model.write_bytes(b"x" * len(CONTENT))  # same size, new content
+        if model.stat().st_ctime_ns != st.st_ctime_ns:
+            break
+        time.sleep(0.005)
     os.utime(model, ns=(st.st_atime_ns, st.st_mtime_ns))  # old modification time back
     with pytest.raises(model_pin.ModelPinError):
         model_pin.verify_model(model, PIN)
@@ -243,3 +250,145 @@ def test_run_all_starts_a_model_no_entry_covers_with_a_warning(tmp_path, monkeyp
     resolved = run_all.resolve_command("inference", {**spec, "model": "models/own.gguf"})
     assert str(models / "own.gguf") in resolved.cmd
     assert any("is not in tools/models.yaml" in w for w in warnings)
+
+
+class _Child:
+    """A Popen stand-in that stays running with no output."""
+
+    def __init__(self, cmd, **_kwargs):
+        self.cmd = cmd
+        self.stdout = iter(())
+        self.pid = 4242
+
+    def poll(self):
+        return None
+
+
+def test_every_restart_of_llama_server_checks_the_pin_again(tmp_path, monkeypatch, capsys):
+    run_all, models, _inventory, spec = _run_all_with_model(
+        tmp_path, monkeypatch, f'    sha256: "{PIN}"\n'
+    )
+    started: list[_Child] = []
+    monkeypatch.setattr(
+        run_all.subprocess,
+        "Popen",
+        lambda cmd, **kw: started.append(_Child(cmd, **kw)) or started[-1],
+    )
+    checks: list[str] = []
+    real = run_all.verify_model_pin
+
+    def counting(name, model, path, inventory=None):
+        checks.append(name)
+        return real(name, model, path, inventory)
+
+    monkeypatch.setattr(run_all, "verify_model_pin", counting)
+    resolved = run_all.resolve_command("inference", spec)
+    service = run_all.Service("inference", resolved)
+    assert checks == ["inference"], "resolving checks the pin once"
+
+    assert service.start()
+    assert checks == ["inference"], "the first start does not hash the model a second time"
+
+    # A restart after a crash: the cached command is reused, the model is checked again.
+    assert service.start()
+    assert checks == ["inference", "inference"]
+    assert len(started) == 2
+
+    # The model was replaced while llama-server ran: the restart is refused.
+    (models / "m.gguf").write_bytes(b"tampered bytes")
+    capsys.readouterr()
+    assert not service.start()
+    assert len(started) == 2, "no llama-server was started on the changed model"
+    assert service.proc is None
+    err = capsys.readouterr().err
+    assert "inference: m.gguf does not match its pinned SHA-256" in err
+    assert "inference is not restarted" in err
+
+    # The file is the pinned one again: the next restart goes through.
+    (models / "m.gguf").write_bytes(CONTENT)
+    assert service.start()
+    assert len(started) == 3
+
+
+def _crashed_service(tmp_path, monkeypatch):
+    """A llama-server service that started once, with its model pinned, then crashed."""
+    run_all, models, _inventory, spec = _run_all_with_model(
+        tmp_path, monkeypatch, f'    sha256: "{PIN}"\n'
+    )
+    started: list[_Child] = []
+    monkeypatch.setattr(
+        run_all.subprocess,
+        "Popen",
+        lambda cmd, **kw: started.append(_Child(cmd, **kw)) or started[-1],
+    )
+    now = [0.0]
+    policy = run_all.parse_restart_policy("inference", {"restart": "on-failure"})
+    service = run_all.Service(
+        "inference", run_all.resolve_command("inference", spec), policy, clock=lambda: now[0]
+    )
+    assert service.start()
+    service.proc = None  # the child crashed
+    run_all._on_exit(service, 1, lambda: now[0])
+    assert service.restart_pending
+    return run_all, models, service, started, now
+
+
+def test_a_restart_refused_for_a_mismatch_stays_down_without_backoff(tmp_path, monkeypatch):
+    run_all, models, service, started, now = _crashed_service(tmp_path, monkeypatch)
+    service.last_error = "ERROR: the crash line of the first start"
+    (models / "m.gguf").write_bytes(b"tampered bytes")
+    hashed: list[Path] = []
+    real_hash = run_all.model_pin.verify_model
+    monkeypatch.setattr(
+        run_all.model_pin,
+        "verify_model",
+        lambda path, pin: hashed.append(path) or real_hash(path, pin),
+    )
+
+    now[0] = 3600.0
+    run_all.supervise_tick([service], lambda: False, clock=lambda: now[0])
+
+    assert len(started) == 1, "the restart did not start llama-server"
+    assert service.gave_up, "a mismatch does not heal by waiting"
+    assert not service.restart_pending, "no backoff is scheduled for it"
+    last_error, previous = service.last_error_report()
+    assert "inference: m.gguf does not match its pinned SHA-256" in last_error
+    assert not previous, "/status shows the refusal, not the crash line of the first start"
+
+    # Later ticks neither hash the multi-GB model again nor start anything.
+    now[0] = 7200.0
+    run_all.supervise_tick([service], lambda: False, clock=lambda: now[0])
+    assert len(hashed) == 1
+    assert len(started) == 1
+
+
+def test_a_restart_refused_for_an_unreadable_model_goes_through_the_crash_backoff(
+    tmp_path, monkeypatch
+):
+    run_all, models, service, started, now = _crashed_service(tmp_path, monkeypatch)
+    (models / "m.gguf").unlink()  # a share that is not mounted yet may come back
+
+    now[0] = 3600.0
+    run_all.supervise_tick([service], lambda: False, clock=lambda: now[0])
+
+    assert len(started) == 1
+    assert not service.gave_up
+    assert service.restart_pending, "the refusal is a failed start: the next backoff is scheduled"
+    assert "cannot be read for verification" in service.last_error_report()[0]
+
+
+def test_a_service_run_all_refuses_to_plan_carries_the_prefix_polder_start_reads(
+    tmp_path, monkeypatch
+):
+    from polder_launcher import cli
+
+    run_all, models, _inventory, spec = _run_all_with_model(
+        tmp_path, monkeypatch, f'    sha256: "{PIN}"\n'
+    )
+    (models / "m.gguf").unlink()
+
+    planned = run_all.plan_services([("inference", spec)], detached=False)
+
+    assert planned.runners == []
+    assert planned.skip_reasons["inference"].startswith(cli.CONFIG_PROBLEM_PREFIX)
+    assert run_all.CONFIG_PROBLEM_PREFIX == cli.CONFIG_PROBLEM_PREFIX

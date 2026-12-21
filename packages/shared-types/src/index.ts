@@ -10,24 +10,23 @@
  */
 
 /**
- * Every agent source, in display order — the runtime list that request
- * validators (ask.dto, the access-admin import) and the role form derive
- * from, so a fourth agent cannot be forgotten in one of them.
+ * The agents that ship with Polder, in display order. The gateway lists them
+ * first, then any other enabled agent by id (ADR 0025). Every other part of
+ * the platform reads the enabled agents from the registry
+ * (CapabilitiesResponse.agents, AccessStatusResponse.agents) instead of a
+ * fixed list, so a new agent needs no change here.
  */
-export const AGENT_SOURCES = ['confluence', 'jira', 'filesystem'] as const;
+export const BUILTIN_AGENT_IDS = ['confluence', 'jira', 'filesystem'] as const;
 
-export type AgentSource = (typeof AGENT_SOURCES)[number];
+/** One of BUILTIN_AGENT_IDS. */
+export type BuiltinAgentId = (typeof BUILTIN_AGENT_IDS)[number];
 
 /**
- * Where a snippet came from: an agent source, `project` for a user's own
- * project documents (see "Projects" below), `incognito` for the files of
- * the caller's incognito session (ADR 0020), or `conversation` for the files
- * added to the chat (thread) the question belongs to (#413; see "Files of a
- * chat" below). Deliberately not part of AGENT_SOURCES: none is something a
- * role grants, so role forms, the access import/export and EffectiveAccess
- * keep using AgentSource.
+ * @deprecated Since ADR 0025 step 4b the agents come from the registry; use
+ * BUILTIN_AGENT_IDS for the agents that ship with Polder, and
+ * CapabilitiesResponse.agents for the enabled ones.
  */
-export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversation';
+export const AGENT_SOURCES = BUILTIN_AGENT_IDS;
 
 /**
  * Agent ids are lowercase: a letter, then letters, digits, and hyphens. Same
@@ -36,9 +35,77 @@ export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversat
 export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 /**
+ * The longest agent id, so a snippet id built from it (`<id>-<n>-<i>`) stays
+ * well below MAX_SNIPPET_ID_LENGTH.
+ */
+export const AGENT_ID_MAX_LENGTH = 40;
+
+/**
+ * Ids no agent may take: the retrieval sources that are not agents
+ * (RetrievalSource), their snippet id prefixes (`prj-1-4`, `inc-1-4`,
+ * `cnv-1-4`), and the non-agent origins of an ErrorEvent. An agent with one
+ * of these ids would be mistaken for them in snippets, stream phases, and
+ * errors, so the gateway skips its manifest. `manifests` is a key the
+ * gateway keeps for its own `agents` section, and `constructor` is the one
+ * Object.prototype name the id pattern admits.
+ */
+export const RESERVED_SOURCE_IDS = [
+  'project',
+  'incognito',
+  'conversation',
+  'prj',
+  'inc',
+  'cnv',
+  'gateway',
+  'fusion',
+  'fatal',
+  'manifests',
+  'constructor',
+] as const;
+
+/**
+ * True when `value` can be an agent id: it matches AGENT_ID_PATTERN, is at
+ * most AGENT_ID_MAX_LENGTH characters, and is not reserved.
+ */
+export function isAgentId(value: unknown): value is AgentSource {
+  return (
+    typeof value === 'string' &&
+    value.length <= AGENT_ID_MAX_LENGTH &&
+    AGENT_ID_PATTERN.test(value) &&
+    !(RESERVED_SOURCE_IDS as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * An agent id (isAgentId): one of BUILTIN_AGENT_IDS or the id of any other
+ * agent with a manifest. Which ids are valid depends on the installation, so
+ * it is a string checked against the registry at runtime, not a fixed union.
+ */
+export type AgentSource = string;
+
+/**
+ * Where a snippet came from: an agent source, `project` for a user's own
+ * project documents (see "Projects" below), `incognito` for the files of
+ * the caller's incognito session (ADR 0020), or `conversation` for the files
+ * added to the chat (thread) the question belongs to (#413; see "Files of a
+ * chat" below). None of the last three is an agent (RESERVED_SOURCE_IDS):
+ * none is something a role grants, so role forms, the access import/export
+ * and EffectiveAccess keep using AgentSource.
+ */
+export type RetrievalSource = AgentSource | 'project' | 'incognito' | 'conversation';
+
+/** A registry entry as the web app gets it: the id and the manifest's display name. */
+export interface AgentInfo {
+  /** The agent id (isAgentId). */
+  id: AgentSource;
+  /** The manifest's `display_name`. */
+  displayName: string;
+}
+
+/**
  * Shape of a snippet id, and so of a `[id]` citation marker in an answer: an
  * id prefix in agent-id form, a hyphen, optional alphanumeric segments, and a
- * numeric tail (`conf-1`, `fs-2-19`, `jira-ABC-385-0`). Any prefix matches, so
+ * numeric tail (`confluence-1-0`, `filesystem-2-19`, `jira-3-0`). Any prefix matches, so
  * a new agent needs no change here. Same rule as `CITATION_ID` in
  * services/fusion (citations.py).
  */
@@ -54,8 +121,8 @@ export function isSnippetId(token: string): boolean {
 
 export interface Snippet {
   /**
-   * Synthetic id assigned by the gateway, e.g. "conf-1", "jira-PROJ-12-0",
-   * "fs-2-19", "prj-1-4", "inc-1-4", "cnv-1-4". Always matches SNIPPET_ID_PATTERN.
+   * Synthetic id assigned by the gateway, e.g. "confluence-1-0", "jira-3-0",
+   * "filesystem-2-19", "prj-1-4", "inc-1-4", "cnv-1-4". Always matches SNIPPET_ID_PATTERN.
    */
   id: string;
   source: RetrievalSource;
@@ -162,6 +229,17 @@ export interface AskRequest {
   projectId?: string;
   /** See AskMode; `answer` when omitted. `calculate` needs `projectId`. */
   mode?: AskMode;
+  /**
+   * The language of the page that asks (#319). Only a calculation (`mode`
+   * `calculate`) uses it, for its fixed texts and its number notation (`0,214`
+   * in `nl`), and only while no answer language is saved (Administration →
+   * Settings, or the setup wizard): a saved one wins, and without either the
+   * platform `language` of polder.yaml applies. A fixed answer of `mode`
+   * `answer` is shown in the page language by its `answerCode` already. One of
+   * APP_LANGUAGES, else a 400 `invalid_request` (`field` `language`). An older
+   * gateway ignores it.
+   */
+  language?: AppLanguage;
 }
 
 export interface Citation {
@@ -260,6 +338,14 @@ export interface CapabilitiesResponse {
    * predates them; the web app then offers no incognito chat.
    */
   incognito?: IncognitoCapability;
+  /**
+   * The enabled agents (ADR 0025), in registry order: the built-in agents in
+   * BUILTIN_AGENT_IDS order, then the others by id. The web app orders and
+   * names sources by it: its own text for a built-in id, else `displayName`.
+   * Every enabled agent, whatever this user's role grants (EffectiveAccess
+   * says that). Absent from a gateway that predates it.
+   */
+  agents?: AgentInfo[];
 }
 
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
@@ -344,6 +430,13 @@ export interface Thread {
 export interface ThreadMessage {
   id: string;
   threadId: string;
+  /**
+   * `error`: the answer to the question before it failed before its first
+   * token (#389); `content` is the StreamErrorCode of the stream's `error`
+   * event (`fusion_unavailable`, `stream_failed`, ...), never upstream text.
+   * A question with neither an answer nor this row was stopped, is still
+   * being answered, or predates the row: it is no failure.
+   */
   role: 'user' | 'assistant' | 'error';
   content: string;
   createdAt: number;
@@ -510,6 +603,16 @@ export interface FusionRequest {
    * `fusion.language`. Any other value is a 422.
    */
   language?: AppLanguage;
+  /**
+   * True for a question about a project's documents as a whole ("list all
+   * documents with one sentence each", #455): fusion then asks the model even
+   * when the best rerank score is below `fusion.minRerankScore`, because such a
+   * question scores low against every chunk. The gateway sends it only for a
+   * project question it recognizes as one, never for All sources, a
+   * conversation or incognito. Optional: absent or false, the gate applies.
+   * Anything but a boolean is a 422.
+   */
+  inventory?: boolean;
 }
 
 /**
@@ -532,11 +635,45 @@ export interface FusionResponse {
    * predates the flag omits it, which reads as false.
    */
   uncited?: boolean;
+  /**
+   * Ids of the snippets fusion left out of the prompt (#381): the last ones
+   * of `snippets` (the lowest-ranked), when its context budget could not give
+   * each snippet `fusion.minTokenBudgetPerSource` tokens. The model never read
+   * them, so the answer cites none of them and the gateway counts the
+   * documents the answer used without them. Absent or null when every snippet
+   * was read, and from a fusion service that predates the field.
+   */
+  droppedSnippetIds?: string[] | null;
+  /**
+   * Why the model stopped (#447): see FusionFinishReason. Absent or null when
+   * the inference server reported no reason, on the relevance-gate answer,
+   * and from a fusion service that predates the field.
+   */
+  finishReason?: FusionFinishReason | null;
 }
+
+/**
+ * Why the fusion model stopped (#447), as the inference server reports it:
+ *   - `length`: the answer reached fusion's `maxTokens` (or the end of the
+ *     context) and is cut off; the gateway adds a note under it;
+ *   - `stop`: the answer ended by itself or at a stop string.
+ * Mirrors `FinishReason` in services/fusion (llm.py).
+ */
+export type FusionFinishReason = 'stop' | 'length';
 
 /* ------------------------------------------------------------------ */
 /* Streaming SSE event contract for /api/chat/stream                   */
 /* ------------------------------------------------------------------ */
+
+/** The steps of one retrieval source in the stream. */
+export const AGENT_PHASE_STEPS = ['fetching', 'done', 'skipped'] as const;
+export type AgentPhaseStep = (typeof AGENT_PHASE_STEPS)[number];
+
+/**
+ * The phase of one retrieval source: `agent.<source>.<step>`, with an agent
+ * id from the registry (ADR 0025) or `project`, `incognito`, `conversation`.
+ */
+export type AgentStreamPhase = `agent.${string}.${AgentPhaseStep}`;
 
 /**
  * Stable phase identifiers emitted by the gateway during a streaming
@@ -552,18 +689,15 @@ export interface FusionResponse {
  * `calculation.*` phases: `calculation.start` once, `calculation.reading`
  * per document read with meta `{done, total}` (numbers), and
  * `calculation.explaining` once every document is read.
+ *
+ * The agent phases follow the registry, not a fixed list: an enabled agent
+ * `wiki` streams `agent.wiki.fetching` and so on (AgentStreamPhase). The web
+ * app names a source it has no text for by its CapabilitiesResponse.agents
+ * display name.
  */
 export type StreamPhase =
   | 'gateway.start'
-  | 'agent.confluence.fetching'
-  | 'agent.confluence.done'
-  | 'agent.confluence.skipped'
-  | 'agent.jira.fetching'
-  | 'agent.jira.done'
-  | 'agent.jira.skipped'
-  | 'agent.filesystem.fetching'
-  | 'agent.filesystem.done'
-  | 'agent.filesystem.skipped'
+  | AgentStreamPhase
   | 'agent.project.fetching'
   | 'agent.project.done'
   | 'agent.project.skipped'
@@ -709,13 +843,32 @@ export function isCalculationNote(value: unknown): value is CalculationNote {
 }
 
 /**
+ * What a calculation's unit stands for (CalculationSummary.unitKind):
+ *   - `per`: the values are given per that unit, such as a price per kg
+ *     ("2.40 per kg");
+ *   - `quantity`: the values are an amount of that unit, such as a weight in
+ *     kg ("2.40 kg").
+ */
+export const CALCULATION_UNIT_KINDS = ['per', 'quantity'] as const;
+export type CalculationUnitKind = (typeof CALCULATION_UNIT_KINDS)[number];
+
+/** True when `value` is a CalculationUnitKind. */
+export function isCalculationUnitKind(value: unknown): value is CalculationUnitKind {
+  return typeof value === 'string' && (CALCULATION_UNIT_KINDS as readonly string[]).includes(value);
+}
+
+/**
  * Why a calculation gave no result:
  *   - `request_unclear`: the question did not say clearly what to calculate;
  *   - `mixed_currency`, `mixed_unit`: the values are in different currencies
  *     or units, which are never mixed;
  *   - `no_values`: no document had a value for the item;
+ *   - `measure_missing`: the question named no measure ("the average of X"),
+ *     and documents hold more than one value for the item (a price per kg and
+ *     a price per ton), so none could be chosen; the answer asks to name it;
  *   - `period_unsupported`: the question limits the calculation to some
- *     periods, which v1 does not do;
+ *     periods, which v1 does not do (a question that counts every document,
+ *     "over the four periods" of four, is not such a limit);
  *   - `too_many_documents`: the project holds more documents than one
  *     calculation reads (the agent's limit);
  *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
@@ -726,6 +879,7 @@ export const CALCULATION_REFUSALS = [
   'mixed_currency',
   'mixed_unit',
   'no_values',
+  'measure_missing',
   'period_unsupported',
   'too_many_documents',
   'change_order_unclear',
@@ -774,6 +928,8 @@ export interface CalculationSummary {
   results: CalculationResult[];
   currency: string | null;
   unit: string | null;
+  /** With a `unit`: whether the values are per that unit or an amount of it. Absent: not known. */
+  unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
   rows: CalculationRow[];
@@ -867,6 +1023,10 @@ export interface FusionStreamChunk {
   invalidCitations?: string[];
   /** On `done`: see FusionResponse.uncited. */
   uncited?: boolean;
+  /** On `done`, only when snippets were left out: see FusionResponse.droppedSnippetIds. */
+  droppedSnippetIds?: string[];
+  /** On `done`, when the inference server reported one: see FusionResponse.finishReason. */
+  finishReason?: FusionFinishReason;
   /** Present on `error`: fixed text, never the inference server's reply. */
   message?: string;
   /** On an `error` the model caused; absent on other errors. */
@@ -1720,7 +1880,7 @@ export interface EffectiveAccess {
    * matched custom roles; `default` → the default role; `none` → [].
    */
   roles: AccessRoleRef[];
-  /** Granted sources that are configured agents, in AGENT_SOURCES order. The admin role's 'all' is expanded here. */
+  /** Granted sources that are enabled agents, in registry order (CapabilitiesResponse.agents). The admin role's 'all' is expanded here. */
   sources: AgentSource[];
   /**
    * Effective switches, after the corrections: localChat is false without a
@@ -1828,9 +1988,11 @@ export interface AccessRolesResponse {
  * - label — required, ≤ ACCESS_LABEL_MAX_LENGTH chars, unique across all
  *   roles, case-insensitive (409 `duplicate`).
  * - description — ≤ ACCESS_DESCRIPTION_MAX_LENGTH chars; '' allowed.
- * - sources — distinct entries of AccessStatusResponse.agents; at least one
- *   when features.localChat is true. 'all' is valid only for, and required
- *   on, the admin role.
+ * - sources — distinct entries of AccessStatusResponse.agents, plus any
+ *   source the stored role already holds whose agent is not enabled (any
+ *   more): such a grant may stay, but cannot be added. At least one enabled
+ *   agent when features.localChat is true. 'all' is valid only for, and
+ *   required on, the admin role.
  * - features — both keys.
  * - admin role — any difference from the stored role is 400 `immutable`.
  * - default role — enabled must stay true.
@@ -1943,7 +2105,7 @@ export interface AccessStatusResponse {
   enabled: boolean;
   admission: AccessAdmission;
   roleGroupPrefixes: string[];
-  /** Agents configured under `agents`, in AGENT_SOURCES order: the only sources a role can grant. */
+  /** The enabled agents, in registry order (CapabilitiesResponse.agents): the only sources a role can grant. */
   agents: AgentSource[];
   /** The configured requiredGroup; null when SSO is off. */
   requiredGroup: string | null;
@@ -2194,12 +2356,28 @@ export interface AccessAdminErrorBody {
  *   - `upload_target_unavailable` (503): the filesystem agent has no
  *     documents folder it can write to (no reachable first root, or its
  *     `uploads.subfolder` is a link, outside the root, or read-only), or
- *     writing the file there failed (disk full, no permission);
+ *     writing the file there failed (disk full, no permission); try again
+ *     after the folder is fixed;
+ *   - `upload_target_network_share` (409): the first folder of the index is
+ *     on a network share, where the filesystem agent never writes uploads (on
+ *     Windows; #251). Permanent: copy the file there by hand, or add it to a
+ *     chat or a project instead;
  *   - `upload_changed` (409): DELETE /api/uploads/:id while the file in the
  *     documents folder no longer has the uploaded content; it is not deleted;
  *   - `upload_file_too_small` (422): POST /api/uploads with a file below the
  *     filesystem agent's `parsers.min_file_size_bytes`, which the index run
  *     would skip; nothing was written;
+ *   - `upload_busy` (503): an upload to /api/projects/:pid/documents,
+ *     /api/uploads, /api/incognito/sessions/:sid/uploads or
+ *     /api/documents/extract while the uploads in flight already hold the
+ *     gateway's memory budget for them (`projects.maxUploadMemoryMb`), or the
+ *     caller's uploads already hold half of it; nothing was read or stored,
+ *     try again in a moment. On those routes a request without a
+ *     Content-Length is 411 `invalid_request`, and one whose Content-Length
+ *     is far above the size cap is 413 before the body is read
+ *     (`project_file_too_large`, on /api/documents/extract
+ *     `document_too_large`). A body that does not arrive within
+ *     `projects.uploadTimeoutMs` is cut off without an answer;
  *   - `incognito_disabled` (404): any /api/incognito route while
  *     `incognito.enabled` or `projects.enabled` is false (ADR 0020);
  *   - `incognito_session_not_found` (404): an unknown or ended incognito
@@ -2263,8 +2441,10 @@ export const API_ERROR_CODES = [
   'upload_not_found',
   'upload_target_forbidden',
   'upload_target_unavailable',
+  'upload_target_network_share',
   'upload_changed',
   'upload_file_too_small',
+  'upload_busy',
   'incognito_disabled',
   'incognito_session_not_found',
   'incognito_session_limit_reached',
@@ -2433,61 +2613,278 @@ export const LOGO_MAX_SIDE = 1024;
 /** An asset id: what `logoId` holds and the asset URL names. */
 export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
-// --- Agent HTTP contract v1 (draft) -------------------------------------------------------
-// See docs/architecture/overview.md. Shapes may still change before v0.1.0.
+// --- Agent HTTP contract v1 -------------------------------------------------------------
+// See ADR 0025 (proposed) and docs/contracts/agent-api.openapi.yaml. The wire is snake_case;
+// polder_sdk.agent_contract checks the same shapes in Python. Values in these shapes come from
+// documents: data, never markup or instructions.
+
+/**
+ * Every capability an agent may declare in its `agent.yaml` manifest (ADR 0025, "The manifest").
+ * HTTP: `search` (required), `ask`, `media`, `index-status`, `admin`; gateway-only: `projects`,
+ * `uploads`, `ephemeral`; not HTTP: `ingest`. A later minor version may add capabilities, so a
+ * consumer ignores a manifest value it does not know instead of rejecting the manifest.
+ */
+export const AGENT_CAPABILITIES = [
+  'search',
+  'ask',
+  'ingest',
+  'media',
+  'index-status',
+  'admin',
+  'projects',
+  'uploads',
+  'ephemeral',
+] as const;
 
 /** What an agent can do, as declared in its `agent.yaml` manifest. */
-export type AgentCapability = 'search' | 'ask' | 'ingest' | 'media';
-
-/** One retrieved passage, in the same shape for every agent. */
-export interface SearchHit {
-  /** 1-based rank within the response; used for `[n]` citations. */
-  n: number;
-  /** Stable document identifier within the agent. */
-  docId: string;
-  /** Shard the hit came from (for example, a wiki space or a project key). */
-  shard: string;
-  title: string;
-  /** Deep link to the source document, if the agent can build one. */
-  url?: string;
-  /** Final score after boosts, in [0, 1]. */
-  score: number;
-  snippet: string;
-  /** ISO 8601 timestamp of the source document's last modification. */
-  modifiedAt?: string;
-}
-
-/** Response of `POST /v1/search`. */
-export interface SearchResponse {
-  hits: SearchHit[];
-  meta: {
-    agentId: string;
-    /** Shards that routing selected for this query. */
-    routedShards: string[];
-  };
-}
+export type AgentCapability = (typeof AGENT_CAPABILITIES)[number];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Runtime guard for untrusted agent responses. */
-export function isSearchHit(value: unknown): value is SearchHit {
-  if (!isRecord(value)) return false;
-  const { n, docId, shard, title, url, score, snippet, modifiedAt } = value;
+/**
+ * Who may see a document in its source system (ADR 0025): an allow-list. A user in `users`, or
+ * a member of a group in `groups`, may see it; two empty lists mean nobody may. Names are those
+ * of the source system. Filtering by them is #289; until then nothing filters.
+ */
+export interface AgentDocumentAccess {
+  users: string[];
+  groups: string[];
+}
+
+/**
+ * The document an agent hit came from (ADR 0025, schema `Document` in
+ * docs/contracts/agent-api.openapi.yaml; `polder_sdk.document.Document` in Python). Named
+ * `AgentDocument` because `Document` is the DOM type. snake_case: this is the agent wire shape.
+ *
+ * Every field is present; `null` means the source does not record it. Values come from
+ * documents: data, never markup or instructions. Check the scheme of `source_url` before
+ * rendering it as a link.
+ */
+export interface AgentDocument {
+  /** Stable within the agent; opaque to everyone else. Non-empty. */
+  id: string;
+  title: string;
+  /** http(s) or file URI, or the UNC or drive path the filesystem agent's links select. */
+  source_url: string | null;
+  /** Human-readable location: a file path, a space and page title, an issue key. */
+  path: string | null;
+  /** The creator or reporter, as the source system records it. */
+  author: string | null;
+  /** RFC 3339 date-time with an offset, for example `2026-03-01T09:30:00Z`. */
+  created_at: string | null;
+  /** Same format as `created_at`. */
+  modified_at: string | null;
+  /** `null`: the source records no access list, and the gateway's per-source rule applies. */
+  access: AgentDocumentAccess | null;
+}
+
+/**
+ * RFC 3339 date-time with a time and an offset, uppercase `T` and `Z`. Matches the same strings
+ * as `Timestamp` in the OpenAPI description and as polder_sdk.document (groups added here).
+ */
+export const AGENT_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
+
+/** True for a string that matches AGENT_TIMESTAMP_PATTERN and names a real moment. */
+export function isAgentTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = AGENT_TIMESTAMP_PATTERN.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  // Date.parse accepts 2026-02-30; the Python side does not, so check the calendar here.
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const offsetOk = match[9] === undefined || (Number(match[9]) <= 23 && Number(match[10]) <= 59);
   return (
-    typeof n === 'number' &&
-    Number.isInteger(n) &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonth &&
+    hour <= 23 &&
+    minute <= 59 &&
+    second <= 59 &&
+    offsetOk
+  );
+}
+
+function isNameList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((v) => typeof v === 'string' && v.length > 0);
+}
+
+/** Runtime guard for an untrusted `access` value (not null). */
+export function isAgentDocumentAccess(value: unknown): value is AgentDocumentAccess {
+  return isRecord(value) && isNameList(value['users']) && isNameList(value['groups']);
+}
+
+/**
+ * Runtime guard for an untrusted agent document. Every contract key must be present; keys a
+ * later minor version adds are allowed.
+ */
+export function isAgentDocument(value: unknown): value is AgentDocument {
+  if (!isRecord(value)) return false;
+  const nullableString = (key: string): boolean =>
+    key in value && (value[key] === null || typeof value[key] === 'string');
+  const nullableTimestamp = (key: string): boolean =>
+    key in value && (value[key] === null || isAgentTimestamp(value[key]));
+  return (
+    typeof value['id'] === 'string' &&
+    value['id'].length > 0 &&
+    typeof value['title'] === 'string' &&
+    nullableString('source_url') &&
+    nullableString('path') &&
+    nullableString('author') &&
+    nullableTimestamp('created_at') &&
+    nullableTimestamp('modified_at') &&
+    'access' in value &&
+    (value['access'] === null || isAgentDocumentAccess(value['access']))
+  );
+}
+
+/** A media id: the sha256 of the image bytes, as 64 lowercase hex digits. */
+export const AGENT_MEDIA_ID_PATTERN = /^[a-f0-9]{64}$/;
+
+/** A contract version, `MAJOR.MINOR` (for example `1.0`). */
+export const AGENT_CONTRACT_PATTERN = /^[0-9]+\.[0-9]+$/;
+
+/** An image from the document a hit came from (schema `SearchImage`). */
+export interface AgentSearchImage {
+  /** Matches AGENT_MEDIA_ID_PATTERN; served by `GET /v1/media/{media_id}`. */
+  media_id: string;
+  file_name?: string | null;
+  mime?: string | null;
+  /** A short description, such as an OCR excerpt. */
+  caption?: string | null;
+  /** Pixels, at least 1. */
+  width?: number | null;
+  height?: number | null;
+  /** A link to the image in its source system; check its scheme before rendering it. */
+  source_url?: string | null;
+}
+
+/** An agent-specific value in `extra`: a JSON scalar. */
+export type AgentSearchHitExtraValue = string | number | boolean | null;
+
+/** One retrieved chunk with the document it came from (schema `SearchHit`). */
+export interface AgentSearchHit {
+  /** 1-based rank in the response; the `[n]` of a citation. */
+  n: number;
+  /** Higher is more relevant. Comparable only within one agent. */
+  score: number;
+  /** The chunk text. */
+  text: string;
+  /** Position of the chunk within its document, from 0. */
+  chunk_index: number;
+  /** The shard the hit came from, in the unit the manifest's `shard_unit` names. */
+  shard: string;
+  document: AgentDocument;
+  /** Always present; empty when the document has no images. */
+  images: AgentSearchImage[];
+  /** Always present; empty when the agent has nothing to add (issue_key, space_key, ...). */
+  extra: Record<string, AgentSearchHitExtraValue>;
+}
+
+/** Response of `POST /v1/search` (schema `SearchResponse`): the hits, best first. */
+export interface AgentSearchResponse {
+  hits: AgentSearchHit[];
+}
+
+/** Response of `GET /healthz` (schema `Health`). */
+export interface AgentHealth {
+  status: 'ok';
+  /** The manifest id; matches AGENT_ID_PATTERN. */
+  agent: string;
+  /** The agent's own version. */
+  version: string;
+  /** The contract version the agent serves; matches AGENT_CONTRACT_PATTERN. */
+  contract: string;
+  /** The shards the agent can search. */
+  shards?: string[];
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isOptionalNullable(
+  record: Record<string, unknown>,
+  key: string,
+  check: (value: unknown) => boolean,
+): boolean {
+  const value = record[key];
+  return value === undefined || value === null || check(value);
+}
+
+/** Runtime guard for an untrusted image entry of a hit. Unknown keys are allowed. */
+function isAgentSearchImage(value: unknown): value is AgentSearchImage {
+  if (!isRecord(value)) return false;
+  const mediaId = value['media_id'];
+  const isString = (v: unknown): boolean => typeof v === 'string';
+  const isSize = (v: unknown): boolean => isNonNegativeInteger(v) && v >= 1;
+  return (
+    typeof mediaId === 'string' &&
+    AGENT_MEDIA_ID_PATTERN.test(mediaId) &&
+    isOptionalNullable(value, 'file_name', isString) &&
+    isOptionalNullable(value, 'mime', isString) &&
+    isOptionalNullable(value, 'caption', isString) &&
+    isOptionalNullable(value, 'source_url', isString) &&
+    isOptionalNullable(value, 'width', isSize) &&
+    isOptionalNullable(value, 'height', isSize)
+  );
+}
+
+function isExtraValue(value: unknown): value is AgentSearchHitExtraValue {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
+}
+
+/**
+ * Runtime guard for one untrusted agent hit. Every contract key must be present (`images` and
+ * `extra` may be empty, never absent); keys a later minor version adds are allowed. Rank order
+ * across a response (`n` = 1, 2, 3, ...) is the caller's check.
+ */
+export function isAgentSearchHit(value: unknown): value is AgentSearchHit {
+  if (!isRecord(value)) return false;
+  const { n, score, text, chunk_index, shard, document, images, extra } = value;
+  return (
+    isNonNegativeInteger(n) &&
     n >= 1 &&
-    typeof docId === 'string' &&
-    typeof shard === 'string' &&
-    typeof title === 'string' &&
-    (url === undefined || typeof url === 'string') &&
     typeof score === 'number' &&
-    score >= 0 &&
-    score <= 1 &&
-    typeof snippet === 'string' &&
-    (modifiedAt === undefined || typeof modifiedAt === 'string')
+    Number.isFinite(score) &&
+    typeof text === 'string' &&
+    isNonNegativeInteger(chunk_index) &&
+    typeof shard === 'string' &&
+    isAgentDocument(document) &&
+    Array.isArray(images) &&
+    images.every(isAgentSearchImage) &&
+    isRecord(extra) &&
+    Object.values(extra).every(isExtraValue)
+  );
+}
+
+/** Runtime guard for an untrusted `GET /healthz` body. Unknown keys are allowed. */
+export function isAgentHealth(value: unknown): value is AgentHealth {
+  if (!isRecord(value)) return false;
+  const { status, agent, version, contract, shards } = value;
+  return (
+    status === 'ok' &&
+    typeof agent === 'string' &&
+    AGENT_ID_PATTERN.test(agent) &&
+    typeof version === 'string' &&
+    typeof contract === 'string' &&
+    AGENT_CONTRACT_PATTERN.test(contract) &&
+    (shards === undefined || (Array.isArray(shards) && shards.every((s) => typeof s === 'string')))
   );
 }
 
@@ -2536,8 +2933,23 @@ export const SETUP_JOB_STATES: readonly SetupJobState[] = [
   'cancelled',
 ];
 
+/**
+ * Shape of a code that names a text for the page language: a setup job's `errorCode`, a
+ * warning's `code` (SetupWarningDetail), a LibreOffice `error_code` or `problem_code` (#261).
+ */
+export const SETUP_CODE_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** Shape of the name of a value that goes with a code (SetupCodeParams). */
+export const SETUP_CODE_PARAM_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
+
+/** At most this many values go with a code; run-all's `setup_jobs.MAX_PARAMS`. */
+export const SETUP_MAX_CODE_PARAMS = 8;
+
 /** At most this many entries in a `find-packs` result (SetupFindPacksResult). */
 export const SETUP_MAX_FOUND_PACKS = 20;
+
+/** At most this many names in `SetupStatus.models.missing` (run-all's `MAX_MISSING_MODELS`). */
+export const SETUP_MAX_MISSING_MODELS = 8;
 
 /** At most this many installations in a `find-libreoffice` result (SetupFindLibreOfficeResult). */
 export const SETUP_MAX_FOUND_LIBREOFFICE = 8;

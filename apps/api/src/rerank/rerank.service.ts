@@ -22,6 +22,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Snippet } from '@polder-ai/shared-types';
 
 import type { RerankConfig } from '../config/configuration';
+import { errorSummary } from '../media/error-summary';
 
 import { RerankClient } from './rerank.client';
 import { RERANK_CONFIG } from './rerank.tokens';
@@ -43,7 +44,10 @@ export interface RerankOutcome {
   applied: boolean;
   /** Wall-clock latency in ms; null when rerank was skipped. */
   latencyMs: number | null;
-  /** Reason rerank was skipped or fell back, when applicable. */
+  /**
+   * Reason rerank was skipped or fell back, when applicable: a fixed code, or after a failed call
+   * the error's errorSummary (its name and a capped message, never upstream text it quotes).
+   */
   fallbackReason?: string;
 }
 
@@ -123,13 +127,14 @@ export class RerankService {
       }
       return { snippets: reordered, applied: true, latencyMs };
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`rerank failed (${message}); falling back to raw fan-out`);
+      // The summary, never the whole message: it can carry upstream text (#397).
+      const reason = errorSummary(err);
+      this.logger.warn(`rerank failed (${reason}); falling back to raw fan-out`);
       return {
         snippets,
         applied: false,
         latencyMs: Date.now() - start,
-        fallbackReason: message,
+        fallbackReason: reason,
       };
     }
   }

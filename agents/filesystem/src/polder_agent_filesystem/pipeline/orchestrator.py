@@ -24,6 +24,18 @@ answered with an error for ``classifier.max_failed_classifications`` runs in a r
 fallback domain as final, until its content changes. A pending file is never archived as a
 generation, so a rollback still finds the last classified one.
 
+A run can be stopped through its ``stop`` event (the agent server sets it when its stop signal
+arrives, ``pipeline/scheduler.py``): the scan and the partition stop between two directories or
+files (before any file is marked missing for the root under way), the parse processes end their
+conversions and end, and the classify phase takes no further result. What finished before the
+stop is stored as usual; a file parsed in this run whose classification was not stored yet is
+left for the next run to classify (``mark_classification_pending``), as after an unreachable
+classifier, and the run is recorded as ``interrupted``. Both are written before the run waits
+for the classifier calls already under way (those cannot be interrupted; the calls not started
+yet are dropped), so a server that is killed while it waits has recorded them already. A parse
+process ended by a ``SIGTERM`` to the server's process group does not count its file as failed
+when the stop event is set at the same time (``processor/isolation.py``).
+
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
 the /api/rebuild-index endpoint).
@@ -33,14 +45,14 @@ import logging
 import os
 import threading
 from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
 from polder_agent_filesystem.classifier.domain_classifier import DomainClassifier
 from polder_agent_filesystem.config import Settings
-from polder_agent_filesystem.fetcher.filesystem_fetcher import scan_all_roots
+from polder_agent_filesystem.fetcher.filesystem_fetcher import ScanStopped, scan_all_roots
 from polder_agent_filesystem.pipeline.parse_worker import (
     UNSUPPORTED_TAG,
     ParseOutcome,
@@ -54,8 +66,17 @@ from polder_agent_filesystem.pipeline.versioning import (
     needs_reparse,
     parser_version_for,
 )
-from polder_agent_filesystem.processor.isolation import ParseLimits, ParseProcesses, Stopped
-from polder_agent_filesystem.storage.database import Database, compute_file_hash
+from polder_agent_filesystem.processor.isolation import (
+    ParseLimits,
+    ParseProcesses,
+    ParseStopped,
+    Stopped,
+)
+from polder_agent_filesystem.storage.database import (
+    INTERRUPTED_REASON,
+    Database,
+    compute_file_hash,
+)
 from polder_agent_filesystem.storage.models import (
     ClassificationResult,
     MediaCounters,
@@ -67,6 +88,21 @@ logger = logging.getLogger("filesystem.pipeline")
 
 #: Error tag of a file whose parse process was stopped (time or memory limit, or a crash).
 _STOPPED_TAG = "stopped"
+
+#: Status of a run that was stopped before it finished (also what a killed run is marked).
+INTERRUPTED = "interrupted"
+
+#: Seconds at most between two looks at the ``stop`` event while a classifier call is awaited.
+_STOP_POLL_S = 0.1
+
+
+class RunStopped(Exception):
+    """The run's ``stop`` event was set; raised between two files."""
+
+
+def _raise_if_stopped(stop: threading.Event | None) -> None:
+    if stop is not None and stop.is_set():
+        raise RunStopped
 
 
 @dataclass
@@ -80,6 +116,8 @@ class _WorkItem:
     needs_parse: bool = True
     needs_classify: bool = True
     full_text: str | None = None
+    parsed: bool = False  # new text stored by this run
+    classify_stored: bool = False  # this run stored a classification outcome (or pending)
 
 
 @dataclass
@@ -106,13 +144,18 @@ class PipelineOrchestrator:
     # --- Partition ------------------------------------------------------------
 
     def partition(
-        self, dry_run: bool = False, retry_failed: bool = False
+        self,
+        dry_run: bool = False,
+        retry_failed: bool = False,
+        stop: threading.Event | None = None,
     ) -> tuple[PartitionResult, PipelineRunResult]:
         """Scan all roots and decide per file: new/changed/resume/skip.
 
         With dry_run=True this is READ-ONLY: no row is inserted, updated or
         marked missing. Counts are still exact. With retry_failed=True an
-        unchanged file whose last parse failed is parsed again.
+        unchanged file whose last parse failed is parsed again. Raises
+        :class:`RunStopped` once ``stop`` is set, before the root under way is
+        marked missing.
         """
         result = PipelineRunResult()
         allowed = set(self.settings.parsers.enabled_extensions())
@@ -121,15 +164,19 @@ class PipelineOrchestrator:
             for ext, cfg in self.settings.parsers.extensions.items()
             if cfg.enabled and cfg.include_globs
         }
-        scans = scan_all_roots(
-            self.settings.sources,
-            allowed,
-            self.settings.parsers.min_file_size_bytes,
-            include_globs=include_globs,
-            # Private project uploads and incognito session files never enter the shared
-            # index, whatever the roots say.
-            skip_dirs=[self.settings.projects.dir, self.settings.projects.ephemeral_dir],
-        )
+        try:
+            scans = scan_all_roots(
+                self.settings.sources,
+                allowed,
+                self.settings.parsers.min_file_size_bytes,
+                include_globs=include_globs,
+                # Private project uploads and incognito session files never enter the shared
+                # index, whatever the roots say.
+                skip_dirs=[self.settings.projects.dir, self.settings.projects.ephemeral_dir],
+                stop=stop,
+            )
+        except ScanStopped:
+            raise RunStopped from None
 
         db_index = self.db.get_files_index()
         part = PartitionResult()
@@ -144,6 +191,9 @@ class PipelineOrchestrator:
             rehome: list[tuple[int, str, str]] = []
             orphan_home: list[tuple[int, str, str]] = []
             for sf in files:
+                # Hashing a changed file on a share takes time; a partial `seen` never reaches
+                # mark_missing below.
+                _raise_if_stopped(stop)
                 part.scanned += 1
                 seen.add(sf.abspath)
                 row = db_index.get(sf.abspath)
@@ -384,9 +434,16 @@ class PipelineOrchestrator:
     # --- Run ---------------------------------------------------------------------
 
     def run(
-        self, dry_run: bool = False, rebuild_follows: bool = False, retry_failed: bool = False
+        self,
+        dry_run: bool = False,
+        rebuild_follows: bool = False,
+        retry_failed: bool = False,
+        stop: threading.Event | None = None,
     ) -> PipelineRunResult:
         """Run the pipeline once.
+
+        ``stop``: once set (from any thread), the run stops between two files, ends its parse
+        processes and returns with status ``interrupted`` (see the module docstring).
 
         ``retry_failed``: parse the unchanged files whose last parse failed again (after a
         raised limit, or once OCR is set up); otherwise they wait until they change.
@@ -404,7 +461,15 @@ class PipelineOrchestrator:
         # that the database is writable.
         run_id = None if dry_run else self.db.start_run(os.getpid())
         try:
-            part, result = self.partition(dry_run=dry_run, retry_failed=retry_failed)
+            part, result = self.partition(dry_run=dry_run, retry_failed=retry_failed, stop=stop)
+        except RunStopped:
+            stopped = PipelineRunResult(
+                status=INTERRUPTED, run_id=run_id, error_message=INTERRUPTED_REASON
+            )
+            if run_id is not None:
+                self.db.finish_run(run_id, stopped)
+            logger.info("Pipeline run stopped during the scan, before any file was parsed")
+            return stopped
         except Exception as e:
             logger.error("Scan failed: %s", e, exc_info=True)
             failed = PipelineRunResult(
@@ -424,7 +489,9 @@ class PipelineOrchestrator:
         result.run_id = run_id
         progress = ProgressWriter(self.db, run_id, self.settings.pipeline.progress_interval_s)
         try:
-            return self._process(part, result, progress, rebuild_follows)
+            return self._process(part, result, progress, rebuild_follows, stop)
+        except (RunStopped, ParseStopped):
+            return self._stopped(part, result)
         except Exception as e:
             phase = progress.phase or "parse"
             logger.error("Pipeline run failed during %s: %s", phase, e, exc_info=True)
@@ -436,15 +503,46 @@ class PipelineOrchestrator:
                 logger.error("Could not record the failed run %d", run_id, exc_info=True)
             raise
 
+    def _stopped(self, part: PartitionResult, result: PipelineRunResult) -> PipelineRunResult:
+        """Close a stopped run as interrupted; leave its parsed, unclassified files pending.
+
+        A changed file keeps its old classification version when its new text is stored, so
+        without this the next run would not classify the new text. Idempotent: the classify
+        phase calls it before it waits for the classifier calls under way, and :meth:`run`
+        again once the stop has unwound.
+        """
+        assert result.run_id is not None
+        if result.status == INTERRUPTED:
+            return result
+        fallback = self.settings.domains.fallback_domain
+        left = 0
+        for item in part.work:
+            if item.parsed and not item.classify_stored and item.file_id is not None:
+                self.db.mark_classification_pending(item.file_id, fallback)
+                item.classify_stored = True
+                left += 1
+        result.status = INTERRUPTED
+        result.error_message = INTERRUPTED_REASON
+        self.db.finish_run(result.run_id, result)
+        logger.info(
+            "Pipeline run stopped before it finished: %s; %d parsed file(s) left for the next "
+            "run to classify",
+            result.partition_line(),
+            left,
+        )
+        return result
+
     def _process(
         self,
         part: PartitionResult,
         result: PipelineRunResult,
         progress: ProgressWriter,
         rebuild_follows: bool,
+        stop: threading.Event | None = None,
     ) -> PipelineRunResult:
         """Parse and classify the partitioned work, then close the run row."""
         assert result.run_id is not None
+        _raise_if_stopped(stop)
         keep = self.settings.storage.keep_previous_generations
         # Parse phase: every file is hashed and parsed in a child process
         # (processes, not threads: PyMuPDF is not thread-safe, and only a process
@@ -564,6 +662,7 @@ class PipelineOrchestrator:
                 # claiming them the moment its text no longer marks them.
                 self.db.upsert_media_for_file(sf.abspath, media)
                 item.full_text = text
+                item.parsed = True
 
         limits = ParseLimits(
             timeout_s=self.settings.parsers.file_timeout_s,
@@ -577,6 +676,7 @@ class PipelineOrchestrator:
             limits,
             workers=min(max_workers, max(1, total_parse)),
             result_types=(MediaCounters,),
+            stop=stop,
         ) as parse_pool:
             _consume(parse_pool.map(tasks))
 
@@ -606,6 +706,8 @@ class PipelineOrchestrator:
                 # Set by the parse phase or the resume path for every item here.
                 assert item.file_id is not None
                 assert item.full_text is not None
+                if stop is not None and stop.is_set():
+                    return item, None  # never stored: the loop below stops first
                 args = (item.file_id, sf.relpath, Path(sf.abspath).name, item.full_text)
                 if server_down.is_set():
                     return item, classifier.classify_without_backend(*args)
@@ -614,9 +716,28 @@ class PipelineOrchestrator:
                     server_down.set()
                 return item, cls
 
+            def _stop_now() -> None:
+                # Recorded before the pool waits for the calls under way (finally below): a
+                # classifier call can take minutes, longer than a shutdown waits.
+                if stop is not None and stop.is_set():
+                    self._stopped(part, result)
+                    raise RunStopped
+
+            def _outcome(
+                future: Future[tuple[_WorkItem, ClassificationResult | None]],
+            ) -> tuple[_WorkItem, ClassificationResult | None]:
+                _stop_now()
+                timeout = None if stop is None else _STOP_POLL_S
+                while not wait((future,), timeout=timeout).done:
+                    _stop_now()
+                return future.result()
+
             announced = False
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                for i, (item, cls_result) in enumerate(pool.map(_classify, to_classify), start=1):
+            pool = ThreadPoolExecutor(max_workers=max_workers)
+            try:
+                futures = [pool.submit(_classify, item) for item in to_classify]
+                for i, future in enumerate(futures, start=1):
+                    item, cls_result = _outcome(future)
                     file_id = item.file_id
                     assert file_id is not None  # checked in _classify
                     if server_down.is_set() and not announced:
@@ -626,6 +747,7 @@ class PipelineOrchestrator:
                             "classified by keywords only, the others again on the next run"
                         )
                     pending = cls_result is None or cls_result.method == "fallback"
+                    item.classify_stored = True  # both branches below store an outcome
                     if (
                         cls_result is not None
                         and pending
@@ -686,6 +808,10 @@ class PipelineOrchestrator:
                     if i % 50 == 0 or i == total_cls:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
                     progress.update("classify", i, total_cls, result.files_failed)
+            finally:
+                # After a stop or a failure the calls not started yet are dropped; the ones
+                # under way are waited for (a classifier call cannot be interrupted).
+                pool.shutdown(wait=True, cancel_futures=True)
 
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().

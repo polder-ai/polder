@@ -13,7 +13,8 @@
  *   pronoun, so it reads right for every configured gender.
  * - The languages are the ones fusion ships a catalog for.
  * - CALCULATION_TEXTS are the sentences around a calculation's figures (#319, ADR 0023): see
- *   chat/calculation-answer.ts, which fills them in.
+ *   chat/calculation-answer.ts, which fills them in. A calculation picks its language itself
+ *   (the saved one, else the page's, see CalculationStreamService).
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
  */
@@ -90,21 +91,77 @@ export function coverageText(language: Language, used: number, total: number): s
 }
 
 /**
- * `text` without a trailing coverage note of any language (see coverageText). Used where an
- * answer is fed back to the model as history: the note describes the earlier retrieval, and the
- * model would repeat it.
+ * The note under an answer from All sources when more documents were found than the answer uses
+ * (#418): rerank keeps the best `rerank.topKAfterRerank` snippets, and a count or a total from
+ * them may be incomplete. How many documents match in all is not known (each agent returns its
+ * own top hits only), so the note says "more", not a number. `one` for a single document.
  */
-export function stripCoverageNote(text: string): string {
-  for (const template of Object.values(COVERAGE_TEXTS)) {
-    const pattern = new RegExp(
+const SOURCES_COVERAGE_TEXTS: Readonly<Record<Language, Readonly<{ one: string; other: string }>>> =
+  {
+    en: {
+      one: 'This answer uses the best-matching document; more documents were found.',
+      other: 'This answer uses the {used} best-matching documents; more documents were found.',
+    },
+    nl: {
+      one: 'Dit antwoord gebruikt het best passende document; er zijn meer documenten gevonden.',
+      other:
+        'Dit antwoord gebruikt de {used} best passende documenten; er zijn meer documenten gevonden.',
+    },
+  };
+
+/** The note of SOURCES_COVERAGE_TEXTS for `used` documents, as its own paragraph. */
+export function sourcesCoverageText(language: Language, used: number): string {
+  const texts = SOURCES_COVERAGE_TEXTS[language];
+  const text = used === 1 ? texts.one : texts.other.replace('{used}', String(used));
+  return `\n\n${text}`;
+}
+
+/**
+ * The note under an answer that fusion's model stopped at `fusion.maxTokens` (#447): fusion
+ * reports `finishReason: 'length'`, and the answer ends mid-sentence. "Calculate" is the name of
+ * the composer's Calculate action in the web app (chat.json `calculate`).
+ */
+const CUT_OFF_TEXTS: Readonly<Record<Language, string>> = {
+  en: 'The answer was cut off at the length limit; ask about fewer documents or use Calculate in a project.',
+  nl: 'Het antwoord is afgebroken bij de lengtegrens; vraag naar minder documenten of gebruik Berekenen in een project.',
+};
+
+/**
+ * The note of CUT_OFF_TEXTS, as its own paragraph. It goes right after the model's text, before
+ * a coverage note, so it is read next to the broken last line.
+ */
+export function cutOffText(language: Language): string {
+  return `\n\n${CUT_OFF_TEXTS[language]}`;
+}
+
+/** Each note the gateway appends to an answer, as a pattern for its trailing paragraph. */
+const NOTE_PATTERNS: readonly RegExp[] = [
+  ...Object.values(COVERAGE_TEXTS),
+  ...Object.values(SOURCES_COVERAGE_TEXTS).flatMap((t) => [t.one, t.other]),
+  ...Object.values(CUT_OFF_TEXTS),
+].map(
+  (template) =>
+    new RegExp(
       `\\n\\n${template
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         .replace('\\{used\\}', '\\d+')
         .replace('\\{total\\}', '\\d+')}$`,
-    );
-    if (pattern.test(text)) return text.replace(pattern, '');
+    ),
+);
+
+/**
+ * `text` without the trailing notes the gateway appended, in any language: the coverage note
+ * (see coverageText and sourcesCoverageText) and the cut-off note (see cutOffText), which can
+ * both be there. Used where an answer is fed back to the model as history: the notes describe
+ * the earlier answer, and the model would repeat them.
+ */
+export function stripCoverageNote(text: string): string {
+  let stripped = text;
+  for (;;) {
+    const pattern = NOTE_PATTERNS.find((p) => p.test(stripped));
+    if (pattern === undefined) return stripped;
+    stripped = stripped.replace(pattern, '');
   }
-  return text;
 }
 
 /**
@@ -166,7 +223,7 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       ambiguous: 'more than one possible value',
       ambiguous_number: 'the number can be read in two ways',
       currency_unknown: 'no currency, where the others have one',
-      unit_unknown: 'no unit, where the others have one',
+      unit_unknown: 'no clear unit: missing, or a price for more than one',
       scaled: 'the value is in thousands or millions',
       unsupported_type: 'this file type is not read for calculations yet',
       unreadable: 'could not be read',
@@ -188,6 +245,10 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
         'The documents give {item} in different currencies, so I did not calculate a result.',
       mixed_unit: 'The documents give {item} in different units, so I did not calculate a result.',
       no_values: 'None of the {total} documents in this project gives a value for {item}.',
+      measure_missing:
+        'The documents give more than one figure for {item}, and the question does not say ' +
+        'which one to calculate. Name the figure, for example: "What is the average price of ' +
+        '{item}?"',
       period_unsupported:
         'A calculation over some of the periods is not possible yet. Ask about all documents ' +
         'in the project instead.',
@@ -230,7 +291,7 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       ambiguous: 'meer dan één mogelijke waarde',
       ambiguous_number: 'het getal is op twee manieren te lezen',
       currency_unknown: 'geen valuta, waar de andere er een hebben',
-      unit_unknown: 'geen eenheid, waar de andere er een hebben',
+      unit_unknown: 'geen duidelijke eenheid: ontbreekt, of een prijs voor meer dan één',
       scaled: 'de waarde staat in duizenden of miljoenen',
       unsupported_type: 'dit bestandstype wordt nog niet gelezen voor berekeningen',
       unreadable: 'kon niet worden gelezen',
@@ -253,6 +314,9 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
       mixed_unit:
         'De documenten geven {item} in verschillende eenheden, dus ik heb geen uitkomst berekend.',
       no_values: 'Geen van de {total} documenten in dit project geeft een waarde voor {item}.',
+      measure_missing:
+        'De documenten geven meer dan één getal voor {item}, en de vraag zegt niet welk ik moet ' +
+        'berekenen. Noem het getal, bijvoorbeeld: "Wat is de gemiddelde prijs van {item}?"',
       period_unsupported:
         'Een berekening over een deel van de perioden kan nog niet. Vraag het over alle ' +
         'documenten in het project.',

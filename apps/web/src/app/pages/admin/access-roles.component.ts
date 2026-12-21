@@ -40,7 +40,6 @@ import { FormField, disabled, form, readonly, validate } from '@angular/forms/si
 import { TranslocoPipe } from '@jsverse/transloco';
 import {
   ACCESS_MAX_CUSTOM_ROLES,
-  AGENT_SOURCES,
   type AccessExport,
   type AccessImportResult,
   type AccessImportRoleChange,
@@ -56,6 +55,7 @@ import { ConfirmDialogComponent } from '../../components/confirm-dialog.componen
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
 import { I18nTextPipe } from '../../i18n/i18n-text.pipe';
 import { LanguageService } from '../../i18n/language.service';
+import { AGENT_REGISTRY } from '../../services/access.util';
 import { AdminAccessError, AdminAccessService } from '../../services/admin-access.service';
 import { onGatewayReconnect } from '../../services/gateway-reconnect.util';
 import {
@@ -72,7 +72,7 @@ import {
   rawText,
   renderText,
   roleName,
-  sourceLabel,
+  sourceOptionLabel,
   sourcesError,
 } from './access-admin.util';
 import { AccessPreviewComponent } from './access-preview.component';
@@ -945,6 +945,8 @@ function byLabel(locale: string): (a: AccessRole, b: AccessRole) => number {
 })
 export class AccessRolesPageComponent {
   private readonly svc = inject(AdminAccessService);
+  /** Display names of the enabled agents (capabilities); the checkboxes follow `status().agents`. */
+  private readonly agents = inject(AGENT_REGISTRY);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly injector = inject(Injector);
   private readonly document = inject(DOCUMENT);
@@ -1039,9 +1041,17 @@ export class AccessRolesPageComponent {
     );
     validate(role.sources, ({ value, valueOf }) => {
       const agents = this.status()?.agents;
+      // A grant the stored role holds may stay while its agent is off, as the API allows.
+      const stored = this.opened()?.role?.sources;
       return this.rule(
         !isAdmin() && agents
-          ? sourcesError(value(), valueOf(role.features.localChat), agents)
+          ? sourcesError(
+              value(),
+              valueOf(role.features.localChat),
+              agents,
+              this.agents(),
+              Array.isArray(stored) ? stored : [],
+            )
           : null,
       );
     });
@@ -1071,7 +1081,7 @@ export class AccessRolesPageComponent {
     const extra = this.model().sources.filter((s) => !agents.includes(s));
     return [...agents, ...extra].map((value) => ({
       value,
-      label: sourceLabel(this.tr, value),
+      label: sourceOptionLabel(this.tr, value, this.agents()),
       configured: agents.includes(value),
     }));
   });
@@ -1182,7 +1192,13 @@ export class AccessRolesPageComponent {
       label: m.label.trim(),
       description: m.description.trim(),
       enabled: kind === 'custom' ? m.enabled : true,
-      sources: kind === 'admin' ? 'all' : AGENT_SOURCES.filter((s) => m.sources.includes(s)),
+      // In checkbox order: the registry's agents (status().agents), then any no longer enabled.
+      sources:
+        kind === 'admin'
+          ? 'all'
+          : this.sourceOptions()
+              .map((o) => o.value)
+              .filter((s) => m.sources.includes(s)),
       features: kind === 'admin' ? { localChat: true, documents: true } : { ...m.features },
     };
   }
@@ -1343,7 +1359,7 @@ export class AccessRolesPageComponent {
   }
 
   protected importLines(change: AccessImportRoleChange): string[] {
-    return importChangeLines(change, this.tr);
+    return importChangeLines(change, this.tr, this.agents());
   }
 
   protected notice(notice: AccessRoleNotice): I18nText {
