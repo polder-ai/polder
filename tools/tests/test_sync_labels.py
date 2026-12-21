@@ -42,6 +42,7 @@ REQUIRED = {
     "pr-open", "kind/bug", "kind/feature", "area/agents", "area/profiles", "needs-triage",
     "sev/blocker", "sev/major", "sev/minor", "os/windows", "os/macos", "os/linux",
     "hw/amd-unified", "hw/apple", "hw/cpu", "hw/gpu",
+    "sp/1", "sp/2", "sp/3", "sp/5", "sp/8", "sp/13", "next-up",
 }  # fmt: skip
 
 
