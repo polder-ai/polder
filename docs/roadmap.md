@@ -334,6 +334,10 @@ In detail:
 - [x] The Microsoft Distributable Code conditions in CPython's license: the Windows bundle ships
       CPython's `LICENSE.txt`, which passes them on, and no further legal review is needed
       ([#426](https://github.com/polder-ai/polder/issues/426))
+- [x] Manual checks left from beta.4: a second review of the last calculation fixes, Windows and
+      Linux checks ([#359](https://github.com/polder-ai/polder/issues/359)), and an iPhone-sized
+      screen, an input method, Word and Excel files, an upgrade, and uploads to a shared folder
+      ([#417](https://github.com/polder-ai/polder/issues/417))
 - [x] The macOS bundle passes the install guide in a clean standard account, moved from beta.4
       ([#277](https://github.com/polder-ai/polder/issues/277))
 - [x] After an update, the setup wizard offers the missing model of the recorded profile, so a Mac
@@ -481,10 +485,6 @@ release; a profile nobody could measure ships marked as not measured.
           are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
           no hidden PowerShell, `whoami`, or `icacls` runs
           ([#453](https://github.com/polder-ai/polder/issues/453))
-    - [ ] Manual checks left: a second review of the last calculation fixes
-          ([#359](https://github.com/polder-ai/polder/issues/359)), and on an iPhone, with an input
-          method, after an upgrade, and for uploads to a shared folder. Word and Excel files passed
-          on Windows for rc.1 ([#417](https://github.com/polder-ai/polder/issues/417))
     - [ ] A better OpenSSF Scorecard result. The OpenSSF Best Practices badge is passing since
           2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
           badge ([#217](https://github.com/polder-ai/polder/issues/217))
