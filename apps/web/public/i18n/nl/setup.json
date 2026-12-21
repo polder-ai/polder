@@ -80,7 +80,9 @@
         "apple-silicon-32gb": "draaien het taalmodel en de embeddings op de grafische processor via Metal.",
         "apple-silicon-48gb": "draaien een groot taalmodel en de embeddings op de grafische processor via Metal.",
         "apple-silicon-64gb": "draaien een groot taalmodel en de embeddings op de grafische processor via Metal, en blijft er ruimte over voor je andere apps.",
-        "cpu-16gb": "draait het taalmodel op de processor (op een Mac op de grafische processor via Metal); dit profiel werkt op elke computer met 16 GB geheugen of meer."
+        "cpu-16gb": "draait het taalmodel op de processor (op een Mac op de grafische processor via Metal); dit profiel werkt op elke computer met 16 GB geheugen of meer.",
+        "cpu-32gb": "draait een groter taalmodel op de processor, wat het geheugen van deze computer toelaat.",
+        "cpu-48gb": "draait een groot taalmodel op de processor, wat het geheugen van deze computer toelaat."
       },
       "warnings": {
         "tie": "De profielen {{ profiles }} passen even goed bij deze computer; {{ profile }} wordt gebruikt. Maak er een specifieker.",

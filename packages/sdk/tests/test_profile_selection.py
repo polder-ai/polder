@@ -183,6 +183,82 @@ def vm_without_gpu() -> HardwareReport:
     )
 
 
+def cpu_only_pc(memory_gb: float) -> HardwareReport:
+    """A Linux PC with no GPU at all and the given visible memory."""
+    return HardwareReport(
+        os="linux",
+        platform="Linux",
+        arch="x86_64",
+        cpu=CpuInfo(name="Intel(R) Core(TM) Example Desktop CPU @ 3.00GHz"),
+        memory=MemoryInfo(visible_bytes=_gb(memory_gb)),
+    )
+
+
+def ryzen_8845hs_radeon_780m_64gb() -> HardwareReport:
+    """A Windows laptop: Ryzen 7 8845HS, Radeon 780M iGPU, 64 GB installed, 4 GB carved out.
+
+    The DXGI carve-out rule marks the iGPU as unified memory, so only the CPU name keeps it
+    out of amd-unified-64gb. It is the hardware class of issue #429.
+    """
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD Ryzen 7 8845HS w/ Radeon 780M Graphics"),
+        memory=MemoryInfo(visible_bytes=_gb(59.8), installed_bytes=_gb(64)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon(TM) 780M Graphics",
+                vendor="amd",
+                vendor_id="0x1002",
+                dedicated_memory_bytes=_gb(4),
+                shared_memory_bytes=_gb(29.9),
+            )
+        ],
+    )
+
+
+def intel_mac(memory_gb: int) -> HardwareReport:
+    """An Intel Mac with an AMD discrete GPU: no Apple Silicon profile applies."""
+    return HardwareReport(
+        os="macos",
+        platform="Darwin",
+        arch="x86_64",
+        cpu=CpuInfo(name="Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz"),
+        memory=MemoryInfo(visible_bytes=_gb(memory_gb), installed_bytes=_gb(memory_gb)),
+        gpus=[
+            GpuInfo(
+                source="system_profiler",
+                name="AMD Radeon Pro 5500M",
+                vendor="amd",
+                dedicated_memory_bytes=_gb(8),
+            )
+        ],
+    )
+
+
+def intel_arc_laptop(memory_gb: float) -> HardwareReport:
+    """A Windows laptop with an Intel Arc iGPU."""
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="Intel(R) Core(TM) Ultra 7 155H"),
+        memory=MemoryInfo(visible_bytes=_gb(memory_gb), installed_bytes=_gb(32)),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="Intel(R) Arc(TM) Graphics",
+                vendor="intel",
+                vendor_id="0x8086",
+                dedicated_memory_bytes=_gb(0.5),
+                shared_memory_bytes=_gb(15.7),
+            )
+        ],
+    )
+
+
 def ryzen_desktop_with_small_igpu() -> HardwareReport:
     """AMD unified memory in the 64 GB range, but a desktop CPU with a 2-CU iGPU."""
     return HardwareReport(
@@ -279,6 +355,18 @@ FIXTURES = {
     "cpu-only-12gb": cpu_only_laptop_12gb(),
     "vm-no-gpu": vm_without_gpu(),
     "ryzen-desktop-igpu": ryzen_desktop_with_small_igpu(),
+    "cpu-only-16gb": cpu_only_pc(15.6),
+    "cpu-only-29gb": cpu_only_pc(29.9),
+    "cpu-only-30gb": cpu_only_pc(30.0),
+    "cpu-only-32gb": cpu_only_pc(31.4),
+    "cpu-only-45gb": cpu_only_pc(45.9),
+    "cpu-only-46gb": cpu_only_pc(46.0),
+    "cpu-only-47gb": cpu_only_pc(46.1),
+    "cpu-only-64gb": cpu_only_pc(62.8),
+    "cpu-only-256gb": cpu_only_pc(250.0),
+    "ryzen-8845hs-radeon-780m-64gb": ryzen_8845hs_radeon_780m_64gb(),
+    "intel-mac-32gb": intel_mac(32),
+    "intel-arc-laptop-32gb": intel_arc_laptop(31.5),
 }
 
 
@@ -316,13 +404,27 @@ def with_community(monkeypatch) -> list[Profile]:
         ("ryzen-ai-max-windows", "amd-unified-64gb"),
         ("ryzen-ai-max-linux-llama", "amd-unified-64gb"),
         ("ryzen-ai-max-windows-llama", "amd-unified-64gb"),
-        ("discrete-radeon", "cpu-16gb"),
-        ("discrete-radeon-llama", "cpu-16gb"),
-        ("ryzen-ai-max-96gb-carve-out", "cpu-16gb"),
-        ("nvidia-8gb", "cpu-16gb"),
+        ("discrete-radeon", "cpu-48gb"),
+        ("discrete-radeon-llama", "cpu-48gb"),
+        # 128 GB installed, 96 GB carved out for the iGPU: 31.6 GB visible, below amd-unified-64gb
+        ("ryzen-ai-max-96gb-carve-out", "cpu-32gb"),
+        ("nvidia-8gb", "cpu-32gb"),
         ("cpu-only-12gb", "cpu-16gb"),
         ("vm-no-gpu", "cpu-16gb"),
-        ("ryzen-desktop-igpu", "cpu-16gb"),
+        ("ryzen-desktop-igpu", "cpu-48gb"),
+        # The CPU-only classes (#429)
+        ("cpu-only-16gb", "cpu-16gb"),
+        ("cpu-only-29gb", "cpu-16gb"),
+        ("cpu-only-30gb", "cpu-32gb"),
+        ("cpu-only-32gb", "cpu-32gb"),
+        ("cpu-only-45gb", "cpu-32gb"),
+        ("cpu-only-46gb", "cpu-32gb"),
+        ("cpu-only-47gb", "cpu-48gb"),
+        ("cpu-only-64gb", "cpu-48gb"),
+        ("cpu-only-256gb", "cpu-48gb"),
+        ("ryzen-8845hs-radeon-780m-64gb", "cpu-48gb"),
+        ("intel-mac-32gb", "cpu-32gb"),
+        ("intel-arc-laptop-32gb", "cpu-32gb"),
     ],
 )
 def test_the_shipped_profiles_pick_the_expected_class(fixture, expected):
@@ -333,6 +435,58 @@ def test_the_shipped_profiles_pick_the_expected_class(fixture, expected):
     assert not selection.needs_confirmation
     assert selection.reason.startswith(f"Recommended: {expected}. This computer has ")
     assert ", so " in selection.reason
+
+
+CPU_CLASSES = ("cpu-32gb", "cpu-48gb")
+
+
+@pytest.mark.parametrize("fixture", sorted(f for f in FIXTURES if f.startswith("m-series")))
+def test_an_apple_silicon_mac_is_never_a_candidate_for_a_cpu_class(fixture):
+    selection = select_profile(FIXTURES[fixture], shipped())
+
+    assert not {c.profile_id for c in selection.candidates} & set(CPU_CLASSES)
+    assert not {c.profile_id for c in smaller_alternatives(FIXTURES[fixture], shipped())} & set(
+        CPU_CLASSES
+    )
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    ["ryzen-ai-max-windows", "ryzen-ai-max-linux-llama", "ryzen-ai-max-windows-llama"],
+)
+def test_a_ryzen_ai_max_keeps_its_own_profile_over_the_cpu_classes(fixture):
+    selection = select_profile(FIXTURES[fixture], shipped())
+    scores = {c.profile_id: c.score for c in selection.candidates}
+
+    assert selection.profile_id == "amd-unified-64gb"
+    assert scores["amd-unified-64gb"] > scores["cpu-48gb"] > scores["cpu-16gb"]
+
+
+def test_the_radeon_780m_laptop_of_issue_429_gets_the_large_cpu_class():
+    selection = select_profile(FIXTURES["ryzen-8845hs-radeon-780m-64gb"], shipped())
+
+    assert machine_facts(FIXTURES["ryzen-8845hs-radeon-780m-64gb"]).gpus[0].unified is True
+    assert selection.profile_id == "cpu-48gb"
+    assert not selection.fallback
+    assert selection.reason.startswith("Recommended: cpu-48gb. This computer has 60 GB of memory")
+    assert ", so it runs a large language model on the processor" in selection.reason
+    assert not any("meant for at least" in warning for warning in selection.warnings)
+
+
+def test_a_cpu_class_names_the_next_larger_one_it_just_misses():
+    selection = select_profile(FIXTURES["cpu-only-29gb"], shipped())
+
+    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert any(
+        warning.startswith("cpu-32gb fits this computer except for its memory")
+        for warning in selection.warnings
+    )
+
+
+def test_the_cpu_classes_are_smaller_alternatives_on_a_bigger_computer():
+    facts = [c.profile_id for c in smaller_alternatives(FIXTURES["cpu-only-64gb"], shipped())]
+
+    assert facts == ["cpu-32gb"]
 
 
 def test_a_16_gb_mac_gets_the_apple_silicon_profile_and_says_why():
@@ -420,7 +574,7 @@ def test_the_reason_names_a_discrete_gpu_with_its_own_memory():
 
     assert (
         "This computer has 32 GB of memory and a graphics processor with 8 GB of its own "
-        "memory (NVIDIA GeForce RTX 4060), so it runs the language model on the processor"
+        "memory (NVIDIA GeForce RTX 4060), so it runs a larger language model on the processor"
     ) in selection.reason
 
 
@@ -808,7 +962,7 @@ def test_a_hardware_change_the_recorded_profile_no_longer_fits_needs_confirmatio
 
     selection = select_profile(ryzen_ai_max_windows(carve_out_gb=96), shipped(), state=state)
 
-    assert selection.profile_id == FALLBACK_PROFILE_ID
+    assert selection.profile_id == "cpu-32gb"
     assert selection.needs_confirmation
     assert selection.profile_to_use is None
     assert selection.hardware_changed
@@ -1034,7 +1188,7 @@ def test_a_uma_0_from_llama_cpp_outranks_the_carve_out_inference():
 
     # The inference is undone, and the device's reported value applies to its GPU.
     assert machine_facts(report).gpus[0].unified is False
-    assert select_profile(report, shipped()).profile_id == "cpu-16gb"
+    assert select_profile(report, shipped()).profile_id == "cpu-48gb"
 
 
 # ---------------------------------------------------------------------------

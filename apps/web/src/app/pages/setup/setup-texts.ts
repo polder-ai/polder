@@ -173,6 +173,8 @@ export const PROFILE_REASON_IDS: readonly string[] = [
   'apple-silicon-48gb',
   'apple-silicon-64gb',
   'cpu-16gb',
+  'cpu-32gb',
+  'cpu-48gb',
 ];
 
 /**

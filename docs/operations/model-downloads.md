@@ -1,7 +1,7 @@
 # Model downloads and offline model packs
 
 Polder needs model files that the installer does not contain: about 4 to 7 GB for most profiles,
-and about 25 GB for `apple-silicon-48gb` and `apple-silicon-64gb` (the 22.1 GB language model,
+and about 25 GB for `apple-silicon-48gb`, `apple-silicon-64gb`, and `cpu-48gb` (the 22.1 GB language model,
 `bge-m3`, and the reranker). It gets them in exactly one networked phase: setup,
 which you start yourself
 ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)). After setup the services run

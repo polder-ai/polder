@@ -321,6 +321,8 @@ profile has a placeholder. These are to measure first:
 |---|---|
 | `apple-silicon-32gb` | to measure |
 | `cpu-16gb` | to measure |
+| `cpu-32gb` | to measure |
+| `cpu-48gb` | to measure |
 | `apple-silicon-64gb` | to measure |
 | `amd-unified-64gb` | to measure |
 

@@ -30,7 +30,7 @@ In the repository today:
       `pdf-fallback-agpl` extra
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
-- [x] System profiles: CPU-only (`cpu-16gb`), Apple Silicon (`apple-silicon-16gb`,
+- [x] System profiles: CPU-only (`cpu-16gb`, `cpu-32gb`, `cpu-48gb`), Apple Silicon (`apple-silicon-16gb`,
       `apple-silicon-32gb`, `apple-silicon-48gb`, `apple-silicon-64gb`, `apple-silicon-36gb`),
       AMD unified memory (`amd-unified-64gb`, `strix-halo-128gb`). Only `cpu-16gb` has been run end
       to end, on macOS and Windows 11
@@ -440,7 +440,8 @@ blocking the release; a profile nobody could measure ships marked as not measure
           replaces the current model only if the fusion evaluation does not regress
           ([#288](https://github.com/polder-ai/polder/issues/288))
     - [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
-          4B model of `cpu-16gb` ([#429](https://github.com/polder-ai/polder/issues/429))
+          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in, marked not measured; measuring
+          both on real hardware is open ([#429](https://github.com/polder-ai/polder/issues/429))
     - [ ] llama-server shares one 16k KV cache across 4 slots: measure two long answers at once,
           then set the slots or queue requests ([#464](https://github.com/polder-ai/polder/issues/464))
     - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token

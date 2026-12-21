@@ -240,6 +240,28 @@ def _ryzen_ai_max() -> HardwareReport:
     )
 
 
+def _pc(memory_gb: float) -> HardwareReport:
+    """A Windows PC with an AMD iGPU and no profile of its own besides the CPU classes (#429)."""
+    size = int(memory_gb * GIB)
+    return HardwareReport(
+        os="windows",
+        platform="Windows",
+        arch="x86_64",
+        cpu=CpuInfo(name="AMD Ryzen 7 8845HS w/ Radeon 780M Graphics"),
+        memory=MemoryInfo(visible_bytes=size, installed_bytes=size),
+        gpus=[
+            GpuInfo(
+                source="dxgi",
+                name="AMD Radeon(TM) 780M Graphics",
+                vendor="amd",
+                vendor_id="0x1002",
+                dedicated_memory_bytes=GIB // 2,
+                shared_memory_bytes=size // 2,
+            )
+        ],
+    )
+
+
 FAST = (0.5, 500.0)
 SLOW = (500.0, 0.5)
 
@@ -258,8 +280,23 @@ SLOW = (500.0, 0.5)
         (_mac(48), "apple-silicon-32gb", FAST, ("larger", "apple-silicon-48gb")),
         (_mac(32), "apple-silicon-32gb", SLOW, ("smaller", "apple-silicon-16gb")),
         (_mac(16), "apple-silicon-16gb", FAST, ("keep", "apple-silicon-16gb")),
-        (_ryzen_ai_max(), "amd-unified-64gb", SLOW, ("keep", "amd-unified-64gb")),
-        (_ryzen_ai_max(), "cpu-16gb", FAST, ("keep", "cpu-16gb")),
+        # CPU-only computers (#429): a slow answer steps down one class at a time, and the
+        # smallest class, cpu-16gb, is where the wizard ends up.
+        (_pc(64), "cpu-48gb", SLOW, ("smaller", "cpu-32gb")),
+        (_pc(64), "cpu-32gb", SLOW, ("smaller", "cpu-16gb")),
+        (_pc(64), "cpu-16gb", SLOW, ("keep", "cpu-16gb")),
+        (_pc(64), "cpu-16gb", FAST, ("larger", "cpu-32gb")),
+        (_pc(64), "cpu-32gb", FAST, ("larger", "cpu-48gb")),
+        (_pc(64), "cpu-48gb", FAST, ("keep", "cpu-48gb")),
+        (_pc(32), "cpu-32gb", SLOW, ("smaller", "cpu-16gb")),
+        (_pc(32), "cpu-32gb", FAST, ("keep", "cpu-32gb")),
+        (_pc(16), "cpu-16gb", FAST, ("keep", "cpu-16gb")),
+        # A Ryzen AI Max also runs the CPU classes, which the ladder lists by memory floor. A
+        # profile that excludes the Ryzen AI Max (a negative rule) would keep them out; the
+        # match rules cannot say it yet.
+        (_ryzen_ai_max(), "amd-unified-64gb", SLOW, ("smaller", "cpu-48gb")),
+        (_ryzen_ai_max(), "amd-unified-64gb", FAST, ("keep", "amd-unified-64gb")),
+        (_ryzen_ai_max(), "cpu-16gb", FAST, ("larger", "cpu-32gb")),
     ],
 )
 def test_the_job_never_advises_a_profile_with_the_same_model(

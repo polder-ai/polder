@@ -8,6 +8,8 @@ runnable on its own; a profile changes only what it names.
 | Profile | Role | Hardware class |
 |---|---|---|
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
+| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows, Linux, or Intel Mac; llama.cpp on the CPU with Qwen3.5-9B. Not measured yet. |
+| [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Not measured yet. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
 | [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
 | [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 to 36 GB unified memory, Metal |
@@ -18,8 +20,10 @@ runnable on its own; a profile changes only what it names.
 
 **Which one?** Let Polder choose: `python3 tools/setup.py --profile auto` detects the hardware and
 picks the serving profile that fits (see [Automatic selection](#automatic-selection)). By hand:
-one laptop, any platform: `cpu-16gb`; an AMD Ryzen AI Max or an Apple Silicon Mac with enough
-memory: the serving profile for that class (an Apple Silicon Mac with 8 GB has none, see
+one laptop, any platform: `cpu-16gb`, or `cpu-32gb` and `cpu-48gb` with 32 GB or 48 GB and more
+of memory (see [CPU-only computers with more memory](#cpu-only-computers-with-more-memory)); an
+AMD Ryzen AI Max or an Apple Silicon Mac with enough memory: the serving profile for that class (an
+Apple Silicon Mac with 8 GB has none, see
 [Apple Silicon: model and memory budget per class](#apple-silicon-model-and-memory-budget-per-class)).
 The two ingest profiles build indexes for larger corpora.
 
@@ -83,6 +87,43 @@ is the fusion eval on 50 Dutch questions, three runs each.
   ([#310](https://github.com/polder-ai/polder/issues/310)).
 - On a 16 GB Mac the measured stack comes close to the 10 GiB budget, so little room is left for
   other large apps.
+
+## CPU-only computers with more memory
+
+A Windows or Linux computer without an Apple Silicon or Ryzen AI Max GPU path ran `cpu-16gb`
+however much memory it had. Two more CPU profiles use that memory. They run llama.cpp on the CPU
+(`llama.backend: cpu`, no layers offloaded): a small integrated GPU (a Ryzen with a Radeon 780M, an
+Intel Arc or Iris Xe) runs llama.cpp no faster than the CPU cores, and no profile uses a discrete
+NVIDIA card yet.
+
+| Visible memory | Profile | Language model | Context | Budget |
+|---|---|---|---|---|
+| under 30 GB | `cpu-16gb` | Qwen3.5-4B Q4_K_M | 8192 tokens | up to 9 GiB |
+| 30 to 46 GB | `cpu-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 12 GiB |
+| 46 GB or more | `cpu-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 28 GiB |
+
+- **They are not measured.** Both ship with `measured: {}`. The models and the context come from the
+  Apple Silicon profiles of the same memory class; the speed on a CPU is the open question: the
+  9B model is dense and may answer at about half the speed of the 4B model, while the 35B model
+  activates about 3 billion parameters per token, so memory bandwidth, not the parameter count,
+  limits it. Measure both before a release calls them verified (issue #429).
+- **The wizard's speed test still offers the smaller profile.** If the answers on `cpu-48gb` are too
+  slow, the test advises `cpu-32gb`, and from there `cpu-16gb`: the profiles that run on this
+  computer are ordered by memory floor, one per language model.
+- **Why 48 GB for the 35B model.** The model file is 20.6 GiB and has to sit in memory next to the
+  rest of the stack: the check needs 30 GB for it (see
+  [Memory: the models must fit](#memory-the-models-must-fit)), which leaves too little for the
+  operating system and your apps below 48 GB. A 64 GB computer with 4 GB reserved for its iGPU
+  shows about 60 GB and gets `cpu-48gb`.
+- **Which computers match.** `match.gpu_vendor: [none, amd, intel, nvidia]` holds for every
+  computer except an Apple Silicon Mac, which keeps its own profiles. The Ryzen AI Max profile and
+  the Apple Silicon profiles have more rules, so they win on their hardware; the CPU profiles
+  apply where those do not match, for example a Ryzen AI Max with so large a firmware carve-out
+  that it shows less than 62 GB. Visible memory counts, as for the other profiles, with 2 GB of
+  slack below each minimum. A 32 GB computer that reserves more than 2 GB for its iGPU shows less
+  than 30 GB and still gets `cpu-16gb`, with a warning that names `cpu-32gb`.
+- **The ranges meet without a gap.** `cpu-32gb` stops at 46 GB, where the slack of `cpu-48gb` starts,
+  so no computer falls back to `cpu-16gb` between them.
 
 ## Roles
 

@@ -128,6 +128,8 @@ models:
     profiles:
       [
         cpu-16gb,
+        cpu-32gb,
+        cpu-48gb,
         strix-halo-128gb,
         strix-halo-serving,
         amd-unified-64gb,
@@ -192,7 +194,7 @@ models:
   # token window, and refuses to index without it. The indexer runs with HF_HUB_OFFLINE=1
   # and loads "BAAI/bge-m3" without a revision, hence `cache_ref: main`. Machines that
   # download the full `bge-m3` snapshot above already have these files. Serving profiles that
-  # index through the server (cpu-16gb, strix-halo-serving, amd-unified-64gb,
+  # index through the server (cpu-16gb, cpu-32gb, cpu-48gb, strix-halo-serving, amd-unified-64gb,
   # apple-silicon-64gb, apple-silicon-48gb, apple-silicon-32gb, apple-silicon-16gb) need only these.
   - name: bge-m3-tokenizer
     kind: hf
@@ -221,6 +223,8 @@ models:
     profiles:
       [
         cpu-16gb,
+        cpu-32gb,
+        cpu-48gb,
         strix-halo-serving,
         amd-unified-64gb,
         apple-silicon-64gb,
@@ -251,7 +255,8 @@ models:
     license: Apache-2.0
     profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-16gb]
 
-  # The language model of apple-silicon-32gb (32 to 36 GB Macs), same family as the 4B above.
+  # The language model of apple-silicon-32gb (32 to 36 GB Macs) and cpu-32gb (CPU-only computers
+  # with 32 to 45 GB), same family as the 4B above.
   # Its chat template thinks only when enable_thinking is true; run-all passes
   # --reasoning off to every llama-server and the classifier sends enable_thinking=false per
   # request.
@@ -268,10 +273,10 @@ models:
     # heads, head_dim 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 32768
     license: Apache-2.0
-    profiles: [apple-silicon-32gb]
+    profiles: [apple-silicon-32gb, cpu-32gb]
 
-  # The language model of apple-silicon-48gb and apple-silicon-64gb: a mixture-of-experts model
-  # (35B parameters, about 3B active per token), so it is much faster than its size suggests but
+  # The language model of apple-silicon-48gb, apple-silicon-64gb, and cpu-48gb: a mixture-of-experts
+  # model (35B parameters, about 3B active per token), so it is much faster than its size suggests but
   # needs all of the file in memory. An A/B against UD-Q6_K on a 64 GB Mac (Dutch fusion eval,
   # 3 runs each) showed no difference in answer quality, while Q6_K was about 5% slower and took
   # 7 GB more memory, so both profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
@@ -292,7 +297,7 @@ models:
     # heads, head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 20480
     license: Apache-2.0
-    profiles: [apple-silicon-48gb, apple-silicon-64gb]
+    profiles: [apple-silicon-48gb, apple-silicon-64gb, cpu-48gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).
@@ -333,6 +338,8 @@ models:
     profiles:
       [
         cpu-16gb,
+        cpu-32gb,
+        cpu-48gb,
         strix-halo-serving,
         amd-unified-64gb,
         apple-silicon-64gb,
@@ -360,6 +367,8 @@ models:
         apple-silicon-64gb,
         apple-silicon-48gb,
         apple-silicon-32gb,
+        cpu-32gb,
+        cpu-48gb,
       ]
 
   # The smaller classifier the 16 GB profiles (cpu-16gb, apple-silicon-16gb) select for
