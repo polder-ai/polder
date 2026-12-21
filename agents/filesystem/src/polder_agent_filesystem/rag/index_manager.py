@@ -20,11 +20,18 @@ unchanged chunk straight out of the previous shard and only embeds the chunks
 of documents whose text actually changed. Each record carries an explicit
 ``doc_key`` (the file's abspath) so that attribution is a lookup rather than an
 assumption.
+
+Next to each shard lies its keyword index (``{prefix}_kw_{domain}.sqlite``, #296): an FTS5
+table over the same records, rowid = record position, written by ``save()`` in the same
+atomic swap as the shard. It carries a fingerprint of the records it was built from; a
+missing or stale file (a shard from before #296, a crash between the two writes) is rebuilt
+in memory from the records on first use and written to disk by the next index rebuild.
 """
 
 import json
 import logging
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +46,8 @@ from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag.diagram_chunks import chunk_text as chunk_document
 from polder_agent_filesystem.rag.embedder import get_corpus_embedder
 from polder_sdk import faiss_io
+from polder_sdk.keyword_index import DEFAULT_MAX_TERMS, KeywordIndex
+from polder_sdk.keyword_index import fingerprint as keyword_fingerprint
 from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_shard_metadata,
@@ -124,6 +133,16 @@ def _shard_paths(config: EmbeddingsConfig, domain: str) -> tuple[Path, Path]:
     )
 
 
+def _keyword_path(config: EmbeddingsConfig, domain: str) -> Path:
+    """Path of one domain shard's keyword index (#296), next to its .faiss file."""
+    return Path(config.index_dir) / f"{config.index_prefix}_kw_{domain}.sqlite"
+
+
+def _record_texts(records: list[dict]) -> list[str]:
+    """The text the keyword index holds for each record, in shard order."""
+    return [str(r.get("chunk") or "") for r in records]
+
+
 @retry(
     retry=retry_if_exception_type(PermissionError),
     stop=stop_after_attempt(3),
@@ -163,6 +182,10 @@ class IndexManager:
         self.max_images_per_chunk = max(0, max_images_per_chunk)
         self.doc_key_fn = doc_key_fn
         self.index_path, self.meta_path = _shard_paths(config, domain)
+        self.keyword_path = _keyword_path(config, domain)
+        # Built or loaded on first keyword search; see the `keyword_index` property.
+        self._keyword_index: KeywordIndex | None = None
+        self._keyword_lock = threading.Lock()
         # Resolved on first use — see the `embedder` property.
         self._embedder: Any = None
         # A faiss.Index once loaded (see _ensure_loaded); typed loosely because
@@ -204,6 +227,7 @@ class IndexManager:
             shard_meta = load_shard_metadata(self.meta_path)
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
+            self._keyword_index = None
             if self._index.ntotal != len(self._metadata):
                 logger.warning(
                     "[%s] Shard desync: index has %d vectors but metadata has "
@@ -228,19 +252,29 @@ class IndexManager:
         written. Metadata is swapped in before the index so search.py's
         shard cache (which invalidates purely on the .faiss file's mtime)
         never observes new metadata paired with a stale index.
+
+        The keyword index is rebuilt from the records and swapped in between
+        the two. Should a crash fall between the swaps, its fingerprint no
+        longer matches the records, and a reader rebuilds it in memory.
         """
         self._ensure_loaded()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_index = self.index_path.with_name(self.index_path.name + ".tmp")
         tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        tmp_keyword = self.keyword_path.with_name(self.keyword_path.name + ".tmp")
+        keyword_index = KeywordIndex.build(_record_texts(self._metadata))
         try:
             faiss_io.write_index(self._index, tmp_index)
             save_shard_metadata(self._metadata, tmp_meta)
+            keyword_index.write(tmp_keyword)
             _replace_shard_file(tmp_meta, self.meta_path)
+            _replace_shard_file(tmp_keyword, self.keyword_path)
             _replace_shard_file(tmp_index, self.index_path)
         finally:
-            for tmp in (tmp_index, tmp_meta):
+            for tmp in (tmp_index, tmp_meta, tmp_keyword):
                 tmp.unlink(missing_ok=True)
+        with self._keyword_lock:
+            self._keyword_index = keyword_index
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         logger.info("[%s] Saved shard (%d vectors)", self.domain, self._index.ntotal)
 
@@ -327,6 +361,7 @@ class IndexManager:
         n_documents: int,
     ) -> RebuildStats:
         """Append prepared chunks, reusing previous vectors where the plan allows."""
+        self._keyword_index = None  # the records change: a cached keyword index is stale
         total = len(chunks)
         if not total:
             stats = RebuildStats(unattributed_records=pool.unattributed_records if pool else 0)
@@ -529,6 +564,10 @@ class IndexManager:
 
     def search_with_embedded_query(self, q_emb: np.ndarray, k: int = 5) -> list[dict]:
         """Search with a pre-embedded query vector."""
+        return [{**self._metadata[row], "score": score} for row, score in self.dense_rows(q_emb, k)]
+
+    def dense_rows(self, q_emb: np.ndarray, k: int) -> list[tuple[int, float]]:
+        """The ``k`` nearest records as ``(row, score)``, best first; row indexes the records."""
         self._ensure_loaded()
         if self._index.ntotal == 0:
             return []
@@ -537,8 +576,97 @@ class IndexManager:
         for score, idx in zip(dists[0], idxs[0], strict=True):
             if idx < 0 or idx >= len(self._metadata):
                 continue
-            results.append({**self._metadata[idx], "score": float(score)})
+            results.append((int(idx), float(score)))
         return results
+
+    def record(self, row: int) -> dict:
+        """The metadata record at ``row`` (a copy, so callers may add fields)."""
+        self._ensure_loaded()
+        return dict(self._metadata[row])
+
+    def record_value(self, row: int, key: str) -> Any:
+        """One field of the record at ``row``, without copying the record (for filters)."""
+        self._ensure_loaded()
+        return self._metadata[row].get(key)
+
+    def similarity(self, q_emb: np.ndarray, row: int) -> float:
+        """The dense score of record ``row`` for the query, as the dense search reports it.
+
+        For a keyword hit the dense side did not return: its ``score`` then means the same
+        as every other hit's, so a score floor downstream treats it alike.
+        """
+        self._ensure_loaded()
+        vector = np.asarray(self._index.reconstruct(int(row)), dtype=np.float32)
+        return float(np.dot(np.asarray(q_emb, dtype=np.float32).reshape(-1), vector))
+
+    @property
+    def keyword_index(self) -> KeywordIndex:
+        """This shard's keyword index: the file on disk when current, else built in memory."""
+        self._ensure_loaded()
+        with self._keyword_lock:
+            if self._keyword_index is None:
+                texts = _record_texts(self._metadata)
+                loaded, reason = KeywordIndex.load(self.keyword_path, keyword_fingerprint(texts))
+                if loaded is None:
+                    logger.info(
+                        "[%s] %s: building the keyword index in memory (%d chunks); "
+                        "the next index rebuild writes it to disk",
+                        self.domain,
+                        reason,
+                        len(texts),
+                    )
+                    loaded = KeywordIndex.build(texts)
+                self._keyword_index = loaded
+            return self._keyword_index
+
+    def keyword_rows(
+        self,
+        query: str,
+        k: int,
+        accept: Callable[[int], bool] | None = None,
+        *,
+        max_terms: int = DEFAULT_MAX_TERMS,
+    ) -> list[tuple[int, float]]:
+        """The ``k`` best BM25 matches as ``(row, bm25 score)``, best first.
+
+        ``accept`` gets a row and filters before the cut, so a chunk the caller would drop
+        never takes the place of one it keeps.
+        """
+        self._ensure_loaded()
+        if not self._metadata:
+            return []
+        rows = len(self._metadata)
+        return self.keyword_index.search(
+            query,
+            k,
+            lambda row: 0 <= row < rows and (accept is None or accept(row)),
+            max_terms=max_terms,
+        )
+
+    def ensure_keyword_index(self) -> tuple[bool, str]:
+        """Write the keyword index of the shard on disk when it is missing or stale.
+
+        Embedding-free: no model is loaded and the shard files are left alone. Returns
+        ``(written, message)`` for the log. A shard that does not exist yet is left alone.
+        """
+        if not self.index_path.exists():
+            return False, "no shard on disk"
+        self._ensure_loaded()
+        texts = _record_texts(self._metadata)
+        loaded, reason = KeywordIndex.load(self.keyword_path, keyword_fingerprint(texts))
+        if loaded is not None:
+            loaded.close()
+            return False, "keyword index is current"
+        index = KeywordIndex.build(texts)
+        tmp = self.keyword_path.with_name(self.keyword_path.name + ".tmp")
+        try:
+            index.write(tmp)
+            _replace_shard_file(tmp, self.keyword_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        with self._keyword_lock:
+            self._keyword_index = index
+        return True, f"{reason}: keyword index written ({len(texts)} chunks)"
 
     @property
     def total_vectors(self) -> int:

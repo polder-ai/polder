@@ -138,6 +138,7 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
     candidates = db.get_files_to_embed_for_domain(domain, EMBEDDING_VERSION)
     mgr = IndexManager(settings.embeddings, domain=domain, max_images_per_chunk=max_images)
     if not candidates:
+        _backfill_keyword_index(mgr, domain)
         logger.info("[%s] up-to-date (%d vectors), skip", domain, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
@@ -155,6 +156,22 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         stats.as_log_fragment(),
     )
     return "incremental", mgr.total_vectors, stats.reused, stats.embedded
+
+
+def _backfill_keyword_index(mgr: Any, domain: str) -> None:
+    """Write the keyword index of an unchanged shard when it lacks one (#296).
+
+    A shard from before hybrid search, or one whose keyword index a crash left stale, gets
+    its keyword index here without embedding anything. A failure is logged and leaves the
+    shard as it is: the search then builds the keyword index in memory.
+    """
+    try:
+        written, message = mgr.ensure_keyword_index()
+    except Exception as exc:  # the dense shard is fine; never fail the domain for this
+        logger.warning("[%s] keyword index not written: %s", domain, type(exc).__name__)
+        return
+    if written:
+        logger.info("[%s] %s", domain, message)
 
 
 def _known_domains_from_disk(settings: Any) -> list[str]:

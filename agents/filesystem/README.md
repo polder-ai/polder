@@ -105,6 +105,7 @@ Key settings:
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
@@ -363,6 +364,31 @@ Polder keeps working with the built-in readers. Don't switch the limit off for t
 (`kernel.apparmor_restrict_unprivileged_userns=0`): that gives every program this access. To undo
 the profile, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and remove the file. Verified on
 Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
+
+## Hybrid search
+
+Dense search finds passages that mean the same as the question, but it misses exact tokens: an
+invoice number, a year, a surname. Next to every shard (each domain shard and each project or
+incognito shard) lies a keyword index, `<prefix>_kw_<domain>.sqlite`: a SQLite FTS5 table over
+the same chunks, ranked with BM25 (#296).
+
+- **Search.** Both sides search the same shards. The dense side returns its best
+  `search.hybrid.dense_top_k` chunks, the keyword side its best `search.hybrid.bm25_top_k`;
+  reciprocal rank fusion (`1 / (rrf_k + rank)`, summed over both lists) orders the union and the
+  best `top_k` are returned. Every filter applies to both sides before candidates are counted: a
+  project or incognito search keeps only documents that are ready, so a keyword match never
+  brings back a deleted document. The `score` of each hit stays the dense similarity (computed
+  from its stored vector for a chunk only the keyword side found), so a gateway `scoreFloor`
+  means what it did; the order follows the fusion. A chunk found only by keywords can be below a
+  strict `scoreFloor`.
+- **Question.** The question is data, never query syntax: it is split into words, every word is
+  quoted, and the terms are joined with `OR`. A code such as `INV-2024-0042` also counts as one
+  phrase. Case and diacritics are ignored (`unicode61 remove_diacritics 2`).
+- **Index.** The rebuild writes the keyword index in the same atomic swap as the shard. It carries
+  a fingerprint of the chunks it was built from; a missing or stale file (a shard from before
+  hybrid search) is rebuilt in memory on the first search, with a log line, and written to disk by
+  the next `rebuild-index` run. No re-embedding is needed, in either direction.
+- **Off.** `search.hybrid.enabled: false` searches dense only, exactly as before.
 
 ## Endpoints
 

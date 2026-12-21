@@ -59,6 +59,9 @@
 1. The web app posts to `/api/chat/stream`. The gateway checks the session and the caller's role.
 2. The gateway calls `POST /v1/search` on every enabled agent the role allows, in parallel, with a
    timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent).
+   Each agent searches its FAISS shards; the filesystem agent also searches a keyword (BM25,
+   SQLite FTS5) index next to each shard and merges both lists with reciprocal rank fusion
+   (hybrid search, `search.hybrid` in its configuration).
 3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
 4. The top hits go to fusion `POST /synthesize/stream`. Fusion escapes every snippet, the
    question, and the previous answer before they reach the prompt, streams tokens from the
@@ -75,7 +78,8 @@
 2. A separate `rebuild-index` process chunks the text (`polder_sdk.chunking`, with optional
    paragraph packing), embeds the chunks (shared embedding server or in-process), and writes one
    FAISS shard plus a metadata sidecar per source unit (domain, space, or project). Vectors of
-   unchanged chunks are reused.
+   unchanged chunks are reused. The filesystem agent writes a keyword index next to each shard
+   in the same step.
 
 ### Projects (today)
 

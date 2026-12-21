@@ -494,8 +494,31 @@ class RecencyBoostConfig:
 
 
 @dataclass
+class HybridSearchConfig:
+    """Keyword (BM25) search next to the dense search, merged by reciprocal rank fusion (#296).
+
+    Dense retrieval misses exact tokens such as invoice numbers, years and surnames; the
+    keyword index of each shard matches them. Both sides return their best candidates, and
+    reciprocal rank fusion orders the union. Off: the search is dense-only, as before.
+    No re-embedding is needed to switch it either way.
+    """
+
+    enabled: bool = True
+    # Candidates the dense side contributes to the fusion (at least the requested top_k).
+    dense_top_k: int = 20
+    # Candidates the keyword side contributes to the fusion (at least the requested top_k).
+    bm25_top_k: int = 20
+    # The constant k of reciprocal rank fusion: score = sum of 1 / (rrf_k + rank). A larger
+    # value flattens the difference between the first places of each list.
+    rrf_k: int = 60
+    # At most this many terms of a question go into the keyword query.
+    max_query_terms: int = 64
+
+
+@dataclass
 class SearchConfig:
     recency_boost: RecencyBoostConfig = field(default_factory=RecencyBoostConfig)
+    hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
 
 
 @dataclass
@@ -1028,6 +1051,20 @@ def _check_ephemeral_dir(
             )
 
 
+def _build_hybrid(data: Any) -> HybridSearchConfig:
+    """Validate ``search.hybrid``: the candidate counts and query terms at least 1, rrf_k 0+."""
+    hybrid = _build_dataclass(HybridSearchConfig, data)
+    if not isinstance(hybrid.enabled, bool):
+        raise ValueError("search.hybrid.enabled must be true or false")
+    for name in ("dense_top_k", "bm25_top_k", "max_query_terms"):
+        value = getattr(hybrid, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"search.hybrid.{name} must be a whole number of at least 1")
+    if isinstance(hybrid.rrf_k, bool) or not isinstance(hybrid.rrf_k, int) or hybrid.rrf_k < 0:
+        raise ValueError("search.hybrid.rrf_k must be a whole number of 0 or more")
+    return hybrid
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -1135,6 +1172,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     search_data = raw.get("search", {}) or {}
     search = SearchConfig(
         recency_boost=_build_dataclass(RecencyBoostConfig, search_data.get("recency_boost")),
+        hybrid=_build_hybrid(search_data.get("hybrid")),
     )
 
     # Anchoring index_dir matters most: a rebuild started from another working

@@ -189,7 +189,7 @@ def _as_index_doc(row: dict[str, Any]) -> dict[str, Any]:
 
 def _remove_shard(mgr: IndexManager) -> None:
     index_path, meta_path = _shard_paths(mgr.config, mgr.domain)
-    for path in (meta_path, index_path):
+    for path in (meta_path, mgr.keyword_path, index_path):
         remove_file(path)
 
 

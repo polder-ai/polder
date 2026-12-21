@@ -17,6 +17,11 @@ over the year") matches each of them about equally, so plain top-k by score woul
 chunks of a few documents and leave others out at random. The best chunk of each document is
 taken first, best document first, then the remaining places go by score. The net widens until
 it holds ``min(top_k, ready documents)`` distinct documents or the shard is exhausted.
+
+With ``search.hybrid.enabled`` (#296) the candidates are the dense and keyword (BM25) hits
+fused by reciprocal rank fusion (``rag.search.hybrid_hits``). The ``ready`` filter applies to
+both sides before their candidates are counted, so a keyword hit can never bring back a deleted
+document, and the fused order (``rrf_score``) decides which chunk of a document comes first.
 """
 
 from __future__ import annotations
@@ -71,9 +76,18 @@ def search_project(
     total = mgr.total_vectors
     wanted_documents = min(top_k, len(ready))
     k = min(total, max(top_k * _OVERSAMPLE, top_k))
+    hybrid = settings.search.hybrid
+    rank_key = "rrf_score" if hybrid.enabled else "score"
+
+    def is_ready(shard: Any, row: int) -> bool:
+        return shard.record_value(row, "document_id") in ready
+
     while True:
-        raw = mgr.search_with_embedded_query(q_emb, k=k)
-        hits = [h for h in raw if h.get("document_id") in ready]
+        if hybrid.enabled:
+            hits = search_mod.hybrid_hits([mgr], query, q_emb, k, hybrid, accept=is_ready)
+        else:
+            raw = mgr.search_with_embedded_query(q_emb, k=k)
+            hits = [h for h in raw if h.get("document_id") in ready]
         documents = {h["document_id"] for h in hits}
         if (len(hits) >= top_k and len(documents) >= wanted_documents) or k >= total:
             break
@@ -87,19 +101,22 @@ def search_project(
             "score": float(h.get("score", 0.0)),
             "metadata": {"extension": h.get("extension", "")},
         }
-        for h in cover_documents(hits, top_k)
+        for h in cover_documents(hits, top_k, key=rank_key)
     ]
     logger.info("Project %s: search returned %d hit(s)", project_id, len(out))
     return out
 
 
-def cover_documents(hits: list[dict[str, Any]], top_k: int) -> list[dict[str, Any]]:
-    """Up to ``top_k`` of ``hits``: the best hit of each document first, then the rest by score.
+def cover_documents(
+    hits: list[dict[str, Any]], top_k: int, *, key: str = "score"
+) -> list[dict[str, Any]]:
+    """Up to ``top_k`` of ``hits``: the best hit of each document first, then the rest by ``key``.
 
-    The result is ordered by score, best first. With fewer documents than ``top_k`` every
-    document is in it; with more, the ``top_k`` documents with the best hits are, one hit each.
+    The result is ordered by ``key`` (the score, or the fused rank score of a hybrid search),
+    best first. With fewer documents than ``top_k`` every document is in it; with more, the
+    ``top_k`` documents with the best hits are, one hit each.
     """
-    ranked = sorted(hits, key=lambda h: h.get("score", 0.0), reverse=True)
+    ranked = sorted(hits, key=lambda h: h.get(key, 0.0), reverse=True)
     chosen: list[int] = []
     seen: set[Any] = set()
     for i, h in enumerate(ranked):

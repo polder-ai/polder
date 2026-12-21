@@ -6,6 +6,16 @@ vector is computed once and fanned out to the selected shards.
 
 Domain selection reuses the SAME keywords as classification (config
 domains.known[*].keywords) — one taxonomy drives both learning and querying.
+
+Hybrid search (``search.hybrid``, #296): next to the dense candidates, the keyword
+index of each selected shard returns its BM25 candidates, and reciprocal rank
+fusion orders the union. Both sides search exactly the same shards, so a keyword
+hit can never come from a shard the dense side would not have searched. Each
+side is one ranking over all selected shards: dense by (recency-boosted) score,
+as before; keyword by BM25 score, whose term statistics are per shard (as with
+shard-local IDF in other sharded engines). Every hit keeps a dense ``score``
+(computed from its stored vector for a keyword-only hit), so a score floor
+downstream means what it did; the fused ``rrf_score`` decides the order.
 """
 
 import logging
@@ -13,13 +23,22 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from polder_agent_filesystem.config import EmbeddingsConfig, RecencyBoostConfig, Settings
+import numpy as np
+
+from polder_agent_filesystem.config import (
+    EmbeddingsConfig,
+    HybridSearchConfig,
+    RecencyBoostConfig,
+    Settings,
+)
 from polder_agent_filesystem.links import build_file_url, display_path
 from polder_agent_filesystem.rag.embedder import get_query_embedder
 from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.keyword_index import rrf_fuse
 
 logger = logging.getLogger("filesystem.rag.search")
 
@@ -206,6 +225,91 @@ def evict_shards_under(directory: str | Path) -> int:
     return evicted
 
 
+#: One chunk across the searched shards: (position of the shard in the list, row in it).
+HitKey = tuple[int, int]
+
+
+def _accepted_dense_rows(
+    mgr: IndexManager,
+    q_emb: np.ndarray,
+    n: int,
+    accept: Callable[[IndexManager, int], bool] | None,
+) -> list[tuple[int, float]]:
+    """The ``n`` best dense rows that ``accept`` keeps; the net widens past filtered rows."""
+    if accept is None:
+        return mgr.dense_rows(q_emb, n)
+    total = mgr.total_vectors
+    ask = min(total, n)
+    while True:
+        rows = [(row, score) for row, score in mgr.dense_rows(q_emb, ask) if accept(mgr, row)]
+        if len(rows) >= n or ask >= total:
+            return rows[:n]
+        ask = min(total, ask * 2)
+
+
+def hybrid_hits(
+    shards: list[IndexManager],
+    query: str,
+    q_emb: np.ndarray,
+    k: int,
+    cfg: HybridSearchConfig,
+    *,
+    boost: Callable[[list[dict]], None] = lambda hits: None,
+    accept: Callable[[IndexManager, int], bool] | None = None,
+) -> list[dict]:
+    """Up to ``k`` hits from ``shards``: dense and keyword candidates fused with RRF.
+
+    ``accept(shard, row)`` filters both sides alike, before their candidates are counted;
+    the caller filters nothing afterwards. ``boost`` adjusts dense scores in place (the
+    recency boost) before the dense ranking is made, and is applied to keyword-only hits
+    too, so every ``score`` means the same. Hits come out in fused order and carry
+    ``rrf_score``, and ``bm25_score`` when the keyword side found them.
+    """
+    n_dense = max(k, cfg.dense_top_k)
+    n_keyword = max(k, cfg.bm25_top_k)
+
+    dense: dict[HitKey, dict] = {}
+    for s, mgr in enumerate(shards):
+        for row, score in _accepted_dense_rows(mgr, q_emb, n_dense, accept):
+            dense[(s, row)] = {**mgr.record(row), "score": score}
+    dense_hits = list(dense.values())
+    boost(dense_hits)
+    dense_ranking = sorted(dense, key=lambda key: dense[key].get("score", 0.0), reverse=True)
+    dense_ranking = dense_ranking[:n_dense]
+
+    keyword: dict[HitKey, float] = {}
+    for s, mgr in enumerate(shards):
+        shard_accept = None if accept is None else (lambda row, m=mgr: accept(m, row))
+        for row, bm25 in mgr.keyword_rows(
+            query, n_keyword, shard_accept, max_terms=cfg.max_query_terms
+        ):
+            keyword[(s, row)] = bm25
+    keyword_ranking = sorted(keyword, key=lambda key: keyword[key], reverse=True)[:n_keyword]
+
+    fused = rrf_fuse([dense_ranking, keyword_ranking], k=cfg.rrf_k)[:k]
+    hits: list[dict] = []
+    keyword_only: list[dict] = []
+    for key, rrf in fused:
+        hit = dense.get(key)
+        if hit is None:
+            mgr = shards[key[0]]
+            hit = {**mgr.record(key[1]), "score": mgr.similarity(q_emb, key[1])}
+            keyword_only.append(hit)
+        hit["rrf_score"] = rrf
+        if key in keyword:
+            hit["bm25_score"] = keyword[key]
+        hits.append(hit)
+    boost(keyword_only)
+    logger.debug(
+        "hybrid search: %d dense + %d keyword candidates -> %d hits (%d keyword-only)",
+        len(dense_ranking),
+        len(keyword_ranking),
+        len(hits),
+        len(keyword_only),
+    )
+    return hits
+
+
 def search(
     query: str, settings: Settings, k: int = 5, domains: list[str] | None = None
 ) -> list[dict]:
@@ -239,16 +343,31 @@ def search(
     embedder = get_query_embedder(config)
     q_emb = embedder.embed([query])
 
-    all_hits: list[dict] = []
-    for domain in targets:
-        mgr = _get_shard(config, domain)
-        if mgr is None or mgr.total_vectors == 0:
-            continue
-        all_hits.extend(mgr.search_with_embedded_query(q_emb, k=k))
+    if settings.search.hybrid.enabled:
+        shards = [
+            mgr
+            for mgr in (_get_shard(config, domain) for domain in targets)
+            if mgr is not None and mgr.total_vectors > 0
+        ]
+        hits = hybrid_hits(
+            shards,
+            query,
+            q_emb,
+            k,
+            settings.search.hybrid,
+            boost=lambda batch: apply_recency_boost(batch, settings.search.recency_boost),
+        )
+    else:
+        all_hits: list[dict] = []
+        for domain in targets:
+            mgr = _get_shard(config, domain)
+            if mgr is None or mgr.total_vectors == 0:
+                continue
+            all_hits.extend(mgr.search_with_embedded_query(q_emb, k=k))
 
-    apply_recency_boost(all_hits, settings.search.recency_boost)
-    all_hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
-    hits = all_hits[:k]
+        apply_recency_boost(all_hits, settings.search.recency_boost)
+        all_hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
+        hits = all_hits[:k]
 
     for h in hits:
         abspath = h.get("abspath", "")

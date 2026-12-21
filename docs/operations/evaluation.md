@@ -328,6 +328,18 @@ When a baseline is recorded, check that no question kind sits at 1.0 on Recall@1
 does cannot show a gain. Changes to retrieval such as #296, #433, #435, #437 and #449 are then
 measured against this set, before and after, on the same profile.
 
+#### Measure hybrid search
+
+Hybrid search (#296) is on by default in the filesystem agent (`search.hybrid.enabled`). Its
+effect is measured on the profile's hardware, with the same corpus and the same set, once with
+`enabled: false` (the dense baseline) and once with `enabled: true`; the agent needs a restart
+in between, no re-embedding. The target from the issue: Recall@10 on `exact-term` questions up by
+10 points or more, and down by at most 2 points on every other kind. No result is recorded yet.
+
+```bash
+uv run python tools/eval_retrieval.py --set large --agent filesystem   # run once per setting
+```
+
 ## Citation check before a release
 
 `tools/eval_citations.py` asks a running gateway the same questions several times and counts
