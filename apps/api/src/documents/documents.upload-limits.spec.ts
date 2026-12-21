@@ -109,7 +109,7 @@ describe('POST /api/documents/extract — multipart limits and errors', () => {
     const reserve = jest.spyOn(budget, 'tryReserve');
     const res = await post().field('tool_id', 'pdf-provenance').attach('file', PDF, 'x.pdf');
     expect(res.status).toBe(201);
-    expect(reserve).toHaveBeenCalledWith(expect.any(Number), 'user-a');
+    expect(reserve).toHaveBeenCalledWith(expect.any(Number), 'user:u1'); // the session's sub (#457)
     expect(budget.uploadsInFlight).toBe(0);
   });
 
