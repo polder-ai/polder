@@ -401,7 +401,12 @@ def _keyword_hits(settings: Any, domain: str, query: str) -> list[dict[str, Any]
     from polder_agent_filesystem.rag.index_manager import IndexManager
 
     mgr = IndexManager(settings.embeddings, domain=domain)
-    return [mgr.record(row) for row, _score in mgr.keyword_rows(query, 5)]
+    rows = mgr.keyword_rows(query, 5)
+    if not rows:
+        # The search never waits for a keyword index it has to build (#296); this check does.
+        mgr.wait_for_keyword_index(timeout=60)
+        rows = mgr.keyword_rows(query, 5)
+    return [mgr.record(row) for row, _score in rows]
 
 
 def _dense_hits(settings: Any, domain: str, query: str) -> list[dict[str, Any]]:
