@@ -39,11 +39,11 @@ instead. It uses a Git checkout.
 
 1. Open the [Polder releases page](https://github.com/polder-ai/polder/releases) and pick the
    newest release. A maintainer builds each release from a version tag with the release workflow
-   and publishes it there. A beta is marked **Pre-release**. Download only from a published
+   and publishes it there. A beta or release candidate is marked **Pre-release**. Download only from a published
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-beta.4`:
+   `0.1.0-rc.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|

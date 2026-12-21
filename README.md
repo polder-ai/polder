@@ -17,12 +17,12 @@ offline when it has to.
   <a href="https://polder-ai.com/#clips"><img src="docs/images/cited-answer.jpg" alt="The Polder web app answers &quot;How quickly must on-call acknowledge a SEV1 page?&quot; with &quot;within 10 minutes&quot;, cites oncall-runbook.md, and lists the sample documents it drew on under Sources." width="800"></a>
   <br>
   <em>A real answer over the bundled sample documents, from a screen recording of 0.1.0-beta.4.
-  <a href="https://polder-ai.com/#clips">Watch five short clips</a>: ask, add a file to a chat, add your own documents, rebrand, and follow indexing.</em>
+  <a href="https://polder-ai.com/#clips">Watch six short clips</a>: ask, add a file to a chat, calculate over your documents, ask for a diagram, rebrand, and follow indexing.</em>
 </p>
 
 > [!IMPORTANT]
-> **Status: beta (0.1.0-beta.4).** All v0.1 components are in the repository and their test suites
-> pass. For you, beta means:
+> **Status: release candidate (0.1.0-rc.1).** All v0.1 components are in the repository and their
+> test suites pass. For you, this pre-release means:
 >
 > - **Downloads.** A ZIP for Windows 11 (x86-64) and one for macOS on Apple silicon, from the
 >   [releases page](https://github.com/polder-ai/polder/releases). They need no Git, Python, or

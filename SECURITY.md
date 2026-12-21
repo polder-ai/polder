@@ -10,7 +10,7 @@ security fixes.
 
 | Version | Supported |
 |---|---|
-| latest `0.x` release (0.1.0-beta.4) | ✅ |
+| latest `0.x` release (0.1.0-rc.1) | ✅ |
 | `main` | ✅ |
 | older releases | ❌ |
 

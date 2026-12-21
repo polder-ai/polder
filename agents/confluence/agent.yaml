@@ -1,6 +1,6 @@
 # Agent manifest. The fields follow ADR 0025 (docs/adr/0025-agent-contract-v1-and-registry.md).
 id: confluence
-version: 0.1.0b4
+version: 0.1.0rc1
 display_name: Confluence wiki
 description: >-
   Indexes Confluence space exports (XML/ZIP backups, PDF spaces, and loose documents, with

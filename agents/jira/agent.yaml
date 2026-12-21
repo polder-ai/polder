@@ -1,6 +1,6 @@
 # Agent manifest. The fields follow ADR 0025 (docs/adr/0025-agent-contract-v1-and-registry.md).
 id: jira
-version: 0.1.0b4
+version: 0.1.0rc1
 display_name: Jira issues
 description: >-
   Indexes Jira Server system XML backups (issues, comments, attachments with OCR, links,
