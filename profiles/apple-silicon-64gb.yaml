@@ -168,3 +168,43 @@ measured:
     compared: "UD-Q6_K (29.3 GB) against UD-Q4_K_M (22.1 GB), same eval, 3 runs each"
     q6_k: "citations 100%, hallucination 2%, multi-source 50-58%, 1 of 50 in English; TTFT 4.7 s at 7445 prompt tokens, 64 tok/s; server about 30 GB"
     outcome: "no visible quality difference; Q4_K_M kept (about 5% faster, 7 GB less memory)"
+  # Two other models tried on 2026-12-22 (#288); neither replaces Qwen3.6-35B-A3B. The runs used one
+  # slot of 24576 tokens and the prompts and scoring from before #503. abstain_by_hand counts the
+  # declines a reader sees; the eval's own patterns missed many wordings of both candidates.
+  model_candidates:
+    date: "2026-12-22"
+    hardware: "Apple M5 Pro, 64 GB"
+    llama_cpp: "b13581-50283ac0e"
+    method: "tools/bench-inference.py at about 4100 prompt tokens; first visible word: median of 7 questions; services/fusion/eval/run_eval.py, 60 items, seeds 42, 43 and 44"
+    results:
+      - model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (shipped)"
+        generation_tokens_per_s: 71.6
+        first_visible_word_s: 2.3
+        all_of_polder_gb: 28.4
+        citation_correctness: "100%"
+        hallucination_rate: "0%"
+        multi_source_coherence: "32 of 36"
+        abstain_rate: "84.6-92.3%"
+        abstain_by_hand: "39 of 39"
+      - model: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf (Mistral 5 Nano, 41.4 GB)"
+        settings: "--reasoning-effort low --reasoning-budget 512; the model always thinks and ignores --reasoning off"
+        generation_tokens_per_s: 43.2
+        first_visible_word_s: 8.9
+        all_of_polder_gb: 46.4
+        citation_correctness: "100%"
+        hallucination_rate: "0%"
+        multi_source_coherence: "33 of 36"
+        abstain_rate: "15.4-23.1%"
+        abstain_by_hand: "39 of 39"
+        outcome: "not adopted: first word later than the limit of 8 s, almost all of the 48 GB budget, no clear gain in answers; its license restricts large companies and model hosting"
+      - model: "Qwen4-35B-A3B-UD-Q4_K_M (35.2 GB with its n-gram table)"
+        generation_tokens_per_s: 55.3
+        first_visible_word_s: 3.5
+        all_of_polder_gb: "29.6 without the n-gram table, 41.1 with it"
+        citation_correctness: "100%"
+        hallucination_rate: "1.7% (one decline that quotes a snippet, counted wrongly)"
+        multi_source_coherence: "33 of 36"
+        abstain_rate: "46.2%"
+        abstain_by_hand: "39 of 39"
+        outcome: "not adopted: 77% of the shipped model's speed (limit 90%), no clear gain in answers"
+    not_measured: "the whole-chain citation check for both candidates; Mistral 5 Flash, whose smallest file of 192 GB is far over the 48 GB budget of this profile"
