@@ -281,6 +281,13 @@
       "button": "Button",
       "focus": "Focused button"
     },
+    "mascot": "Cow on the start screen",
+    "mascotOptions": {
+      "true": "Show",
+      "false": "Hide"
+    },
+    "mascotReset": "Use the server configuration",
+    "mascotHint": "The cow on the question field of a new chat. This applies to everyone; people can also hide the cow in their own browser. The colors are fixed and do not follow the brand colors.",
     "assistant": "Assistant",
     "assistantName": "Assistant name",
     "assistantGender": "Gender of the assistant",

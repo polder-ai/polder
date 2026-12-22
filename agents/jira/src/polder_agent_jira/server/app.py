@@ -10,8 +10,9 @@ Endpoints:
 The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
 unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask, and
 GET /v1/media/{media_id}. Each runs the same handler logic as its unversioned twin;
-polder_agent_jira.server.v1 maps the hits to the v1 shapes. GET /healthz also reports ``agent``,
-``version``, and ``contract``.
+polder_agent_jira.server.v1 maps the hits to the v1 shapes. GET /v1/topics has no twin
+(polder_agent_jira.server.topics). GET /healthz also reports ``agent``, ``version``, and
+``contract``.
 
 The synthesizer is loaded lazily on the first /ask. /search hits FAISS only and skips the
 LLM entirely. Both run their blocking work (embedding, FAISS, SQLite) in a worker thread, so
@@ -365,6 +366,14 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         k = resolve_top_k(req.top_k, settings.research.top_k, SEARCH_TOP_K_MAX)
         hits = await asyncio.to_thread(_search_hits, req.query, k, req.shards)
         return {"hits": to_v1_hits(hits, settings.deeplink.base_url)}
+
+    @app.get("/v1/topics")
+    async def get_topics_v1() -> dict[str, Any]:
+        from polder_agent_jira.rag.media_filter import resolve_database_path
+        from polder_agent_jira.server.topics import topics
+
+        db_path = resolve_database_path(settings, project_root)
+        return {"topics": await asyncio.to_thread(topics, settings, db_path)}
 
     async def _ask(
         question: str, k: int, project_keys: list[str] | None

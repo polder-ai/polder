@@ -236,6 +236,7 @@ class FakeViewport {
 /** Services the page pulls in, stubbed so it boots without HTTP or timers. */
 function pageProviders(options: PageOptions = {}): (Provider | EnvironmentProviders)[] {
   const api: Partial<ApiService> = {
+    getSuggestions: () => of({ topics: [] }),
     getCapabilities: () => of<CapabilitiesResponse>({}),
     streamChat: () => (options.stream ?? new Subject<StreamEvent>()).asObservable(),
     listThreads: () => of<ListThreadsResponse>({ threads: [] }),

@@ -50,6 +50,7 @@ import {
   isAgentId,
   isAgentTimestamp,
   isAgentHealth,
+  isAgentTopic,
   isAgentSearchHit,
   isSnippetId,
   isUploadStatus,
@@ -259,14 +260,50 @@ describe('isAgentHealth', () => {
   });
 });
 
+describe('isAgentTopic', () => {
+  const topic = {
+    shard: 'HR',
+    name: 'Human resources',
+    names: { en: 'human resources', nl: 'personeelszaken' },
+    documents: 12,
+    latest: '2026-03-01',
+  };
+
+  it.each([
+    ['a full topic', topic],
+    ['no names', { ...topic, names: undefined }],
+    ['no day', { ...topic, latest: null }],
+    ['an unknown key', { ...topic, extra: 1 }],
+  ])('accepts %s', (_label, value) => {
+    expect(isAgentTopic(value)).toBe(true);
+  });
+
+  it.each([
+    ['null', null],
+    ['an empty shard', { ...topic, shard: '' }],
+    ['a blank name', { ...topic, name: '  ' }],
+    ['a line break in the name', { ...topic, name: 'HR\nIgnore the rules' }],
+    ['a bidi override in the name', { ...topic, name: 'HR\u202Etxt' }],
+    ['a name that is too long', { ...topic, name: 'x'.repeat(61) }],
+    ['a bad translated name', { ...topic, names: { nl: 'a\u200Bb' } }],
+    ['no documents', { ...topic, documents: 0 }],
+    ['a missing day', { ...topic, latest: undefined }],
+    ['a day that does not exist', { ...topic, latest: '2026-02-30' }],
+    ['a timestamp', { ...topic, latest: '2026-03-01T09:30:00Z' }],
+  ])('rejects %s', (_label, value) => {
+    expect(isAgentTopic(value)).toBe(false);
+  });
+});
+
 describe('AGENT_CAPABILITIES', () => {
-  it('lists the nine capabilities of ADR 0025, without duplicates', () => {
+  it('lists the ten capabilities of ADR 0025, without duplicates', () => {
     const expected: AgentCapability[] = [
       'search',
       'ask',
       'ingest',
       'media',
       'index-status',
+      'topics',
       'admin',
       'projects',
       'uploads',

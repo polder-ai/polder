@@ -211,6 +211,13 @@ class MediaConfig:
 
 
 @dataclass
+class TopicsConfig:
+    # Keys of the projects the start screen of the web app may propose questions about. Everyone who
+    # may search this source sees their names, so the default is none: opt in per project.
+    projects: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ServerConfig:
     # Loopback only: the agent API has no authentication of its own and is
     # reached through the API gateway. load_config() rejects anything else.
@@ -254,6 +261,7 @@ class Settings:
     research: ResearchConfig = field(default_factory=ResearchConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    topics: TopicsConfig = field(default_factory=TopicsConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     # File these settings were loaded from; set by load_config(), never read from YAML.
     # Subprocesses (the index rebuild) receive it so they load the same configuration.
@@ -364,6 +372,17 @@ def _validate_language(value: Any) -> str:
     return language
 
 
+def _build_topics(data: Any) -> TopicsConfig:
+    """The ``topics`` section; a wrong type is refused, so a typo cannot pass for "none"."""
+    topics: TopicsConfig = _build_dataclass(TopicsConfig, data)
+    keys = [] if topics.projects is None else topics.projects
+    # An unquoted NO is false in YAML, hence the check on the type.
+    if not isinstance(keys, list) or not all(isinstance(key, str) and key for key in keys):
+        raise ValueError("topics.projects must be a list of project keys")
+    topics.projects = keys
+    return topics
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -374,8 +393,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     Raises:
         FileNotFoundError: the configuration file is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
-        ValueError: the file is not a mapping, ``language`` has no message catalog, or
-            ``server.host`` is not a loopback address.
+        ValueError: the file is not a mapping, ``language`` has no message catalog,
+            ``topics.projects`` is not a list of keys, or ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -462,6 +481,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         research=research,
         media=media,
         server=server,
+        topics=_build_topics(raw.get("topics")),
         logging=logging_cfg,
         source_path=str(path.resolve()),
     )

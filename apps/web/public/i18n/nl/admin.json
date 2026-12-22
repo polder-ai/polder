@@ -281,6 +281,13 @@
       "button": "Knop",
       "focus": "Knop met focus"
     },
+    "mascot": "Koe op het startscherm",
+    "mascotOptions": {
+      "true": "Tonen",
+      "false": "Verbergen"
+    },
+    "mascotReset": "Serverconfiguratie gebruiken",
+    "mascotHint": "De koe op het invoerveld van een nieuw gesprek. Dit geldt voor iedereen; mensen kunnen de koe ook in hun eigen browser verbergen. De kleuren staan vast en volgen de huisstijlkleuren niet.",
     "assistant": "Assistent",
     "assistantName": "Naam van de assistent",
     "assistantGender": "Gender van de assistent",

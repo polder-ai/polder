@@ -677,6 +677,23 @@ class Database:
         ).fetchall()
         return [r["project_key"] for r in rows]
 
+    def count_searchable_issues(self) -> list[dict]:
+        """Per project: its key, its name, and how many of its issues are in the shard now.
+
+        ``embedded_text_hash`` marks an issue whose current text is in the shard: a new or
+        changed issue has none, and one without text an empty one.
+        """
+        conn = self._get_conn()
+        rows = conn.execute(
+            """
+            SELECT p.project_key, p.name, COUNT(*) AS documents
+            FROM issues i JOIN projects p ON p.project_key = i.project_key
+            WHERE i.full_text IS NOT NULL AND i.embedded_text_hash != ''
+            GROUP BY p.project_key, p.name
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     # --- Pipeline run tracking ---
 
     def start_pipeline_run(self, source: str) -> int:

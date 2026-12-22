@@ -41,9 +41,10 @@ assistant:
   # name rather than a pronoun, so every value reads right; kept for texts that need it later.
   gender: female
 
-# Product name and brand colors of the web app, read by the API gateway (POLDER_BRANDING_*). They
-# are the defaults of the runtime settings: an admin can change them, and the assistant and the
-# language above, in the web app under Administration > Settings, unless settings.locked is true.
+# Product name, brand colors, and mascot of the web app, read by the API gateway
+# (POLDER_BRANDING_*). They are the defaults of the runtime settings: an admin can change them, and
+# the assistant and the language above, in the web app under Administration > Settings, unless
+# settings.locked is true.
 branding:
   # Page titles, the logo's text alternative, and sign-in texts. 1 to 60 characters on one line.
   productName: Polder AI
@@ -58,6 +59,9 @@ branding:
     dark:
       accent: "#9ad3a9"
       secondary: "#e3c26b"
+  # true: the web app shows the Polder cow on the start screen. On or off only: her looks are
+  # fixed and take no brand color.
+  mascot: true
 
 # Runtime settings and the single-user admin, read by the API gateway (POLDER_SETTINGS_*).
 settings:

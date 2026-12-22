@@ -196,6 +196,13 @@ research:
   auto_rebuild_index_after_pipeline: true
   max_concurrent_research: 1
 
+# --- Example questions on the start screen ---------------------------------------------
+# Keys of the spaces the web app may propose questions about, such as ["HANDBOOK"]. Everyone who
+# may search Confluence sees the names of these spaces, so none is listed by default. Leave out a
+# space whose name alone says too much.
+topics:
+  spaces: []
+
 # --- Server ----------------------------------------------------------------------------
 server:
   host: "127.0.0.1"                       # loopback only; any other address is refused

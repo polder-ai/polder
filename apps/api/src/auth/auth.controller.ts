@@ -305,6 +305,7 @@ export class AuthController {
       sub: claims.sub,
       username: claims.preferred_username,
       name: claims.name,
+      givenName: claims.given_name,
       email: claims.email,
       authorized: true,
       // Small, app-relevant group list (requiredGroup + adminGroup, plus the
@@ -315,10 +316,22 @@ export class AuthController {
       // refuses one without it while the flag is on.
       ...(rbac ? { accessSchema: SESSION_ACCESS_SCHEMA } : {}),
     };
-    const sessionToken = await this.sessions.sign(sessionPayload, this.cfg.sessionMaxAgeMs);
+    const bytesOf = (token: string): number =>
+      Buffer.byteLength(`${this.cfg.sessionCookieName}=${token}`, 'utf8');
+    let sessionToken = await this.sessions.sign(sessionPayload, this.cfg.sessionMaxAgeMs);
+    if (
+      sessionPayload.givenName !== undefined &&
+      bytesOf(sessionToken) > SESSION_COOKIE_MAX_BYTES
+    ) {
+      // The first name only feeds a greeting: it must not cost anyone the sign-in.
+      sessionToken = await this.sessions.sign(
+        { ...sessionPayload, givenName: undefined },
+        this.cfg.sessionMaxAgeMs,
+      );
+    }
 
     // Fail closed on a cookie the browser might drop.
-    const cookieBytes = Buffer.byteLength(`${this.cfg.sessionCookieName}=${sessionToken}`, 'utf8');
+    const cookieBytes = bytesOf(sessionToken);
     if (cookieBytes > SESSION_COOKIE_MAX_BYTES) {
       fail(
         'failed',
@@ -448,6 +461,8 @@ export class AuthController {
     sub: string;
     username?: string;
     name?: string;
+    /** First name, only when the identity provider sent a usable `given_name`. */
+    givenName?: string;
     email?: string;
     authorized: boolean;
     admin: boolean;
@@ -465,6 +480,7 @@ export class AuthController {
       sub: session.sub,
       username: session.username,
       name: session.name,
+      givenName: session.givenName,
       email: session.email,
       authorized: session.authorized,
       admin,

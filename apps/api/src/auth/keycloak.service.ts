@@ -29,6 +29,7 @@ import {
 } from 'jose';
 
 import { normaliseGroup } from '../access/access-resolver';
+import { hasTemplateDelimiter } from '../common/branding';
 import type { KeycloakConfig } from '../config/configuration';
 
 import { KEYCLOAK_CONFIG } from './auth.tokens';
@@ -46,8 +47,29 @@ export interface KeycloakClaims {
   sub: string;
   preferred_username?: string;
   name?: string;
+  /** Normalized with normalizeGivenName(); absent when the claim is missing or not usable. */
+  given_name?: string;
   email?: string;
   groups: string[];
+}
+
+/** Longest first name, in code points after NFC normalization and trimming. */
+export const GIVEN_NAME_MAX_LENGTH = 40;
+
+/** Control, format (bidi, zero-width), surrogate and unassigned characters, line separators. */
+const NOT_PRINTABLE = /[\p{C}\p{Zl}\p{Zp}]/u;
+
+/**
+ * The `given_name` claim as the session carries it: one printable line of 1 to
+ * GIVEN_NAME_MAX_LENGTH characters. Anything else is left out, never cut: half a name is a wrong
+ * name. `{{` and `}}` are refused as in a product name (common/branding.ts, #268).
+ */
+export function normalizeGivenName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const name = raw.normalize('NFC').trim();
+  const length = [...name].length;
+  if (length < 1 || length > GIVEN_NAME_MAX_LENGTH) return undefined;
+  return NOT_PRINTABLE.test(name) || hasTemplateDelimiter(name) ? undefined : name;
 }
 
 @Injectable()
@@ -257,6 +279,8 @@ export class KeycloakService {
           ? payload['preferred_username']
           : undefined,
       name: typeof payload['name'] === 'string' ? payload['name'] : undefined,
+      // Never derived from `name`: which part is the first name differs per culture.
+      given_name: normalizeGivenName(payload['given_name']),
       email: typeof payload['email'] === 'string' ? payload['email'] : undefined,
       groups: extractGroups(payload),
     };

@@ -43,6 +43,7 @@ tags:
   - name: ask
   - name: media
   - name: index-status
+  - name: topics
   - name: admin
 paths:
   /healthz:
@@ -186,6 +187,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatusResponse"
+  /v1/topics:
+    get:
+      operationId: getTopics
+      summary: What the shards are about, for example questions.
+      description: >-
+        One label per shard whose subject is known. The gateway uses them to propose questions
+        that the index can answer. A label comes from the operator or the source system (a
+        taxonomy name, a space, a project): never a document title and never model output. The
+        agent leaves out a shard when it does not know what the shard is about (a fallback
+        domain), when it holds too few documents, when its label names a person (a personal
+        space), or when the operator did not agree to show a label from the source system. An
+        empty or missing index gives an empty list, not an error.
+      tags: [topics]
+      x-polder-capability: topics
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: The topics, the largest shard first. Empty when nothing is known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopicsResponse"
   /v1/admin/run:
     post:
       operationId: runPipeline
@@ -604,6 +628,51 @@ components:
       properties:
         index:
           $ref: "#/components/schemas/IndexStatus"
+    TopicName:
+      description: >-
+        One printable line: no control, format (bidirectional, zero-width), surrogate, or
+        line-separator character, and not blank. Data, not markup or instructions.
+      type: string
+      minLength: 1
+      maxLength: 60
+      pattern: "^[^\\p{C}\\p{Zl}\\p{Zp}]+$"
+    Topic:
+      type: object
+      required: [shard, name, documents, latest]
+      properties:
+        shard:
+          description: The shard, in the unit the manifest's shard_unit names.
+          type: string
+          minLength: 1
+        name:
+          description: The label, in the language it was written in.
+          $ref: "#/components/schemas/TopicName"
+        names:
+          description: >-
+            Optional. The label per UI language (`en`, `nl`), written to read well inside a
+            sentence.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/TopicName"
+        documents:
+          description: Documents in the shard that search can find now.
+          type: integer
+          minimum: 1
+        latest:
+          description: >-
+            The day (on the agent's clock) of the newest of those documents, only from an agent
+            whose search understands a period in the question; null otherwise.
+          type: [string, "null"]
+          format: date
+    TopicsResponse:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          description: The largest shard first.
+          type: array
+          items:
+            $ref: "#/components/schemas/Topic"
     AdminResult:
       type: object
       required: [status]

@@ -44,6 +44,13 @@
  * the project choice is replaced by the reason it is off. Leaving with a
  * question or file asks first: the toggle, Leave, a thread or "New chat" in the
  * sidebar, and navigating to another page (incognitoCanDeactivate).
+ *
+ * A new, empty chat shows the start screen (StartScreenComponent): a greeting
+ * and example questions. A picked question goes into the composer, not out. The
+ * cow (CowComponent) stands on the composer meanwhile and walks off when the
+ * first question is sent. She is there unless the administrator
+ * (`branding.mascot`) or this user (MascotService) turned her off, or the window
+ * is too low for her and the questions together (LOW_VIEWPORT_QUERY).
  */
 
 import {
@@ -53,6 +60,7 @@ import {
   ElementRef,
   OnDestroy,
   type Signal,
+  type Type,
   afterRenderEffect,
   computed,
   effect,
@@ -62,6 +70,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { NgComponentOutlet } from '@angular/common';
 import { Title } from '@angular/platform-browser';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { DocumentTool, Snippet } from '@polder-ai/shared-types';
@@ -73,6 +82,7 @@ import { BrandLogoComponent } from '../../components/brand-logo.component';
 import { ChatInputComponent } from '../../components/chat-input.component';
 import { CitationPanelComponent } from '../../components/citation-panel.component';
 import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
+import type { CowComponent, CowPresence } from '../../components/cow/cow.component';
 import {
   currentFocus,
   focusableWithin,
@@ -93,6 +103,11 @@ import type { CitationRef } from '../../components/message.component';
 import { ProjectPickerComponent } from '../../components/project-picker/project-picker.component';
 import { ProjectUploadChipsComponent } from '../../components/project-upload-chips/project-upload-chips.component';
 import { ProjectsEntryButtonComponent } from '../../components/projects-entry-button.component';
+import {
+  type MascotState,
+  StartScreenComponent,
+  type StartScope,
+} from '../../components/start-screen/start-screen.component';
 import { ThemeToggleComponent } from '../../components/theme-toggle.component';
 import { ThinkingIndicatorComponent } from '../../components/thinking-indicator.component';
 import { ThreadSidebarComponent } from '../../components/thread-sidebar/thread-sidebar.component';
@@ -115,6 +130,7 @@ import { ChatService, type ComposerText, nextComposerTick } from '../../services
 import { ConnectivityService } from '../../services/connectivity.service';
 import { DocumentToolsError, DocumentToolsService } from '../../services/document-tools.service';
 import { IncognitoService } from '../../services/incognito.service';
+import { MascotService } from '../../services/mascot.service';
 import { ThreadsService } from '../../services/threads.service';
 
 /**
@@ -144,6 +160,12 @@ const DRAWER_LAYOUT_QUERY = '(max-width: 800px)';
  * answer column of at least 400 px (a phone-width read) fit side by side.
  */
 const PANEL_OVERLAY_QUERY = '(max-width: 1099px)';
+
+/**
+ * Too low for the cow: the room she needs goes to the greeting and the questions. A phone needs
+ * more height, as the questions wrap there.
+ */
+const LOW_VIEWPORT_QUERY = '(max-height: 599px), (max-width: 480px) and (max-height: 699px)';
 
 /**
  * Live `matches` state of a CSS media query, as a signal. Follows the query's
@@ -177,6 +199,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
     BrandLogoComponent,
     LoginRequiredOverlayComponent,
     MessageListComponent,
+    StartScreenComponent,
+    NgComponentOutlet,
     ChatInputComponent,
     ProjectPickerComponent,
     ProjectUploadChipsComponent,
@@ -312,11 +336,20 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           [errorState]="chat.errorState()"
           (citationClick)="onCitationClick($event)"
           (retry)="chat.retryLast()"
-          (promptPick)="onPromptPick($event)"
           (imageClick)="onImageClick($event)"
-        />
+        >
+          @if (chatEmpty()) {
+            <pl-start-screen
+              [scope]="startScope()"
+              [canAddFile]="canAddFile()"
+              [mascot]="mascotState()"
+              (questionPick)="onPromptPick($event)"
+              (mascotToggle)="mascot.toggle()"
+            />
+          }
+        </pl-message-list>
 
-        <footer class="composer-wrap">
+        <footer #composerArea class="composer-wrap">
           @if (chat.accessNotice(); as notice) {
             <div class="doc-tool-error" role="alert" data-testid="access-notice">
               <span class="doc-tool-error-text">{{ notice.text | plText }}</span>
@@ -438,6 +471,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [sharedConfirmed]="sharedUploads.confirmed()"
             [sharedAccept]="sharedUploads.accept()"
             [calculateEnabled]="calculateOffered() && !incognito.active()"
+            (input)="onComposerInput($event)"
             (submitQuestion)="onSubmitQuestion($event)"
             (submitCalculation)="onSubmitCalculation($event)"
             (stopAnswer)="chat.cancel()"
@@ -488,6 +522,13 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             />
           }
         </footer>
+
+        @if (mascotState() === 'shown') {
+          <ng-container
+            [ngComponentOutlet]="cowType()"
+            [ngComponentOutletInputs]="{ presence: cowPresence(), ground: composerArea }"
+          />
+        }
 
         <!-- Last in the page's tab order, after the composer. Wide screens:
              a column beside the conversation (.main-panel-column); else a
@@ -635,6 +676,8 @@ function mediaQuerySignal(query: string): Signal<boolean> {
         }
       }
       .main {
+        /* The area the cow covers (CowComponent). */
+        position: relative;
         display: flex;
         flex-direction: column;
         min-width: 0;
@@ -967,6 +1010,51 @@ export class ChatPageComponent implements OnDestroy {
     return projects?.available === true && projects.calculate === true;
   });
 
+  /** A new chat without a message: the start screen shows. */
+  protected readonly chatEmpty = computed<boolean>(
+    () => this.chat.messages().length === 0 && !this.chat.loading(),
+  );
+  /** Where the next question gets its answer from, for the hint and the example questions. */
+  protected readonly startScope = computed<StartScope>(() => {
+    if (this.chat.askBlocked()) {
+      return 'blocked';
+    }
+    if (this.incognito.active()) {
+      return 'incognito';
+    }
+    return this.chat.projectId() === null ? 'all' : 'project';
+  });
+  /**
+   * The "+" menu of a normal chat can add a file now: to this chat, to the inbox, or to the
+   * shared documents. "Analyze a PDF (not saved)" adds nothing, so it does not count.
+   */
+  protected readonly canAddFile = computed<boolean>(
+    () =>
+      this.chatFilesOffered() || this.projectUploads.inboxDefault() || this.sharedUploads.offered(),
+  );
+
+  protected readonly mascot = inject(MascotService);
+  private readonly lowViewport = mediaQuerySignal(LOW_VIEWPORT_QUERY);
+  protected readonly mascotState = computed<MascotState>(() => {
+    if (!this.branding.branding().mascot || this.lowViewport()) {
+      return 'off';
+    }
+    return this.mascot.shown() ? 'shown' : 'hidden';
+  });
+  /** She walks off for a question that was just asked, and is simply gone in any other chat. */
+  protected readonly cowPresence = computed<CowPresence>(() => {
+    if (this.chatEmpty()) {
+      return 'here';
+    }
+    return this.chat.messages().length > 0 && this.chat.streaming() ? 'leaving' : 'away';
+  });
+  /**
+   * The cow is decoration, so her code is a chunk of its own that loads after the page. Not with
+   * `@defer`: its runtime would add as much to the initial bundle as this keeps out of the page's.
+   */
+  protected readonly cowType = signal<Type<CowComponent> | null>(null);
+  private readonly cowOutlet = viewChild(NgComponentOutlet<CowComponent>);
+
   // Document-tools state.
   private readonly _attachedFile = signal<File | null>(null);
   private readonly _availableTools = signal<DocumentTool[]>([]);
@@ -1093,6 +1181,15 @@ export class ChatPageComponent implements OnDestroy {
       const conversation = this.conversation();
       if (this.docToolJob && this.docToolJob.conversation !== conversation) {
         this.cancelDocumentJob();
+      }
+    });
+    afterRenderEffect(() => {
+      if (this.mascotState() === 'shown' && untracked(this.cowType) === null) {
+        import('../../components/cow/cow.component').then(
+          (m) => this.cowType.set(m.CowComponent),
+          // The chunk did not load: no cow, and nothing a user has to know.
+          () => undefined,
+        );
       }
     });
     // The open drawer covers the page, so keyboard focus goes with it: into
@@ -1306,12 +1403,20 @@ export class ChatPageComponent implements OnDestroy {
   }
 
   /**
-   * A chip pick lifts the prompt into the composer textarea (no
+   * Picking an example question lifts it into the composer textarea (no
    * auto-submit). The tick increments so a re-pick of the same chip still
    * fires the chat-input's effect.
    */
   onPromptPick(value: string): void {
     this._preset.set({ tick: nextComposerTick(), value });
+    this.cowOutlet()?.componentInstance?.look();
+  }
+
+  /** Typing in the composer (its file fields fire `input` as well): the cow looks at it. */
+  protected onComposerInput(event: Event): void {
+    if (event.target instanceof HTMLTextAreaElement) {
+      this.cowOutlet()?.componentInstance?.look();
+    }
   }
 
   // ------------------------------------------------------- document tools

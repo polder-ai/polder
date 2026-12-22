@@ -1302,6 +1302,23 @@ class Database:
         )
         return int(rows[0]["n"]) if rows else 0
 
+    def count_searchable_files(self) -> list[dict]:
+        """Per domain: how many files its shard holds now, and the newest modification time.
+
+        ``embedded_text_hash`` marks a file whose current text is in the shard of its domain: a
+        changed, moved, or failed file has none. ``newest`` leaves out a file that was touched
+        after its parse (same content, a newer mtime, see touch_file): the shard keeps the time
+        it was indexed with, and that is the one a period in a question is compared with. Five
+        minutes of slack allow for a file server whose clock runs ahead.
+        """
+        rows = self._query(
+            "SELECT domain, COUNT(*) AS documents, "
+            "MAX(CASE WHEN mtime <= strftime('%s', parsed_at) + 300 THEN mtime END) AS newest "
+            "FROM files WHERE status = 'active' AND domain IS NOT NULL "
+            "AND full_text IS NOT NULL AND embedded_text_hash IS NOT NULL GROUP BY domain"
+        )
+        return [dict(r) for r in rows]
+
     def get_stats(self) -> dict:
         by_domain = self._query(
             "SELECT domain, COUNT(*) AS files FROM files "

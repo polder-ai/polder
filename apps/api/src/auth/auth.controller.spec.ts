@@ -26,6 +26,7 @@ import { AuthGuard } from './auth.guard';
 import { KEYCLOAK_CONFIG, SESSION_SECRET } from './auth.tokens';
 import { KeycloakService, type KeycloakClaims } from './keycloak.service';
 import { SessionService } from './session.service';
+import { SESSION_COOKIE_MAX_BYTES } from './session.types';
 
 const CFG: KeycloakConfig = {
   enabled: true,
@@ -174,6 +175,56 @@ describe('AuthController', () => {
       );
       // The id_token must carry the nonce this sign-in sent.
       expect(keycloak.verifyIdToken).toHaveBeenCalledWith('id-token-secret', PRE_AUTH.nonce);
+    });
+
+    /** What GET /api/auth/me says for the session cookie of a sign-in. */
+    async function meAfter(res: request.Response): Promise<Record<string, unknown>> {
+      const cookie = setCookies(res).find((c) => c.startsWith('polder_session='));
+      expect(cookie).toBeDefined();
+      expect(Buffer.byteLength(cookie!.split(';')[0]!)).toBeLessThanOrEqual(
+        SESSION_COOKIE_MAX_BYTES,
+      );
+      const me = await request(app.getHttpServer())
+        .get('/api/auth/me')
+        .set('Cookie', cookie!.split(';')[0]!);
+      expect(me.status).toBe(200);
+      return me.body as Record<string, unknown>;
+    }
+
+    it('carries the first name in the session, and says nothing without one', async () => {
+      keycloak.verifyIdToken.mockResolvedValue({
+        ...MEMBER,
+        name: 'Anna Example',
+        given_name: 'Anna',
+      });
+      expect(await meAfter(await callback('?code=code-1&state=state-1'))).toMatchObject({
+        name: 'Anna Example',
+        givenName: 'Anna',
+      });
+
+      keycloak.verifyIdToken.mockResolvedValue({ ...MEMBER, name: 'Anna Example' });
+      expect(await meAfter(await callback('?code=code-1&state=state-1'))).not.toHaveProperty(
+        'givenName',
+      );
+    });
+
+    it('signs in without the first name when the cookie would not fit with it', async () => {
+      const claims = { ...MEMBER, given_name: 'x'.repeat(40) };
+      // The longest display name that still signs in without a first name.
+      const cookieBytes = async (name: string): Promise<number> => {
+        keycloak.verifyIdToken.mockResolvedValue({ ...MEMBER, name });
+        const res = await callback('?code=code-1&state=state-1');
+        const cookie = setCookies(res).find((c) => c.startsWith('polder_session='));
+        return cookie === undefined ? Infinity : Buffer.byteLength(cookie.split(';')[0]!);
+      };
+      const base = await cookieBytes('n');
+      const name = 'n'.repeat(Math.floor(((SESSION_COOKIE_MAX_BYTES - base) * 3) / 4) - 8);
+      expect(await cookieBytes(name)).toBeLessThanOrEqual(SESSION_COOKIE_MAX_BYTES);
+
+      keycloak.verifyIdToken.mockResolvedValue({ ...claims, name });
+      const me = await meAfter(await callback('?code=code-1&state=state-1'));
+      expect(me['name']).toBe(name);
+      expect(me).not.toHaveProperty('givenName');
     });
 
     it('sends a user outside requiredGroup to ?auth_error=forbidden without a session', async () => {

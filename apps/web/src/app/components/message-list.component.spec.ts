@@ -1,66 +1,63 @@
 /**
- * Unit tests for `MessageListComponent`'s onboarding: the empty chat shows the
- * example prompts in the active language, a pick emits the translated text, and
- * the title names the assistant once its name is known.
+ * Unit tests for `MessageListComponent`'s empty chat: what the parent projects
+ * (the start screen) shows outside the live region, and that region is always
+ * in the DOM.
  */
 
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Component, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 
-import { TRANSLATIONS } from '../../testing/i18n-testing';
-import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
-import { LanguageService } from '../i18n/language.service';
-import { ASSISTANT_NAME } from '../services/assistant.util';
+import type { ChatMessage } from '../models/chat-message.model';
 import { MessageListComponent } from './message-list.component';
 
-describe('MessageListComponent onboarding', () => {
-  let fixture: ComponentFixture<MessageListComponent>;
+@Component({
+  imports: [MessageListComponent],
+  template: `
+    <pl-message-list [messages]="messages()" [loading]="loading()">
+      <p class="start">Good morning</p>
+    </pl-message-list>
+  `,
+})
+class HostComponent {
+  readonly messages = signal<ChatMessage[]>([]);
+  readonly loading = signal(false);
+}
 
-  beforeEach(() => {
-    TestBed.configureTestingModule({ imports: [MessageListComponent] });
-    fixture = TestBed.createComponent(MessageListComponent);
-    fixture.componentRef.setInput('messages', []);
+describe('MessageListComponent, empty chat', () => {
+  function render() {
+    const fixture = TestBed.createComponent(HostComponent);
     fixture.detectChanges();
+    return { fixture, root: fixture.nativeElement as HTMLElement };
+  }
+
+  it('shows the projected start screen outside the live region', () => {
+    const { root } = render();
+    const log = root.querySelector('[role="log"]')!;
+    const start = root.querySelector('.start')!;
+    expect(log.getAttribute('aria-live')).toBe('polite');
+    expect(log.textContent?.trim()).toBe('');
+    expect(start.closest('[aria-live]')).toBeNull();
   });
 
-  afterEach(() => localStorage.removeItem(LANG_STORAGE_KEY));
+  it('keeps the same live region when the first message arrives', () => {
+    const { fixture, root } = render();
+    const log = root.querySelector('[role="log"]')!;
+    expect(log.classList).toContain('scroller-empty');
 
-  it.each([
-    ['en', null, 'Ask your first question'],
-    ['en', "Anne-Marie O'Neil Jr.", "Ask Anne-Marie O'Neil Jr. your first question"],
-    ['en', '<b>x</b>', 'Ask <b>x</b> your first question'],
-    ['nl', null, 'Stel je eerste vraag'],
-    ['nl', "Anne-Marie O'Neil Jr.", "Stel Anne-Marie O'Neil Jr. je eerste vraag"],
-    ['nl', '<b>x</b>', 'Stel <b>x</b> je eerste vraag'],
-  ] as const)('titles the empty chat in %s with the name %s', async (lang, name, title) => {
-    TestBed.inject(LanguageService).set(lang);
-    TestBed.inject(ASSISTANT_NAME).set(name);
-    await fixture.whenStable();
+    fixture.componentInstance.messages.set([
+      { id: 'u1', role: 'user', content: 'Where is the contract?', createdAt: 0 },
+    ]);
     fixture.detectChanges();
-    const heading = (fixture.nativeElement as HTMLElement).querySelector('.empty-title')!;
-    expect(heading.textContent?.trim()).toBe(title);
-    expect(heading.querySelector('b')).toBeNull();
+
+    expect(root.querySelector('[role="log"]')).toBe(log);
+    expect(log.classList).not.toContain('scroller-empty');
+    expect(log.textContent).toContain('Where is the contract?');
   });
 
-  it('shows the title and one chip per example prompt', () => {
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('.empty-title')?.textContent?.trim()).toBe('Ask your first question');
-    expect(root.querySelectorAll('.prompt-chip').length).toBe(4);
-    expect(root.querySelector('.prompt-chips')?.getAttribute('aria-label')).toBe(
-      'Example questions',
-    );
-  });
-
-  it('emits the translated prompt text when a chip is picked', () => {
-    const picked: string[] = [];
-    fixture.componentInstance.promptPick.subscribe((p) => picked.push(p));
-    const chip = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>(
-      '.prompt-chip',
-    )!;
-    chip.click();
-    const prompts = (
-      TRANSLATIONS['en'] as { chat: { onboarding: { prompts: { onboarding: string } } } }
-    ).chat.onboarding.prompts;
-    expect(picked).toEqual([prompts.onboarding]);
-    expect(chip.textContent?.trim()).toBe(prompts.onboarding);
+  it('gives a loading chat its room back', () => {
+    const { fixture, root } = render();
+    fixture.componentInstance.loading.set(true);
+    fixture.detectChanges();
+    expect(root.querySelector('.scroller-empty')).toBeNull();
   });
 });

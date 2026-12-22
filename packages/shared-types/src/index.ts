@@ -348,6 +348,30 @@ export interface CapabilitiesResponse {
   agents?: AgentInfo[];
 }
 
+/**
+ * A topic the example questions on the start screen can be about: what an agent says one of its
+ * shards holds (AgentTopic), checked by the gateway and without the document count.
+ */
+export interface SuggestionTopic {
+  source: AgentSource;
+  name: string;
+  names?: Partial<Record<AppLanguage, string>>;
+  /** `YYYY-MM-DD`; present only when a question about a period makes sense for this source. */
+  latest?: string;
+}
+
+/**
+ * Answer of GET /api/suggestions, per user: topics of the sources this user may search, the
+ * sources taking turns, at most SUGGESTION_TOPICS_MAX. Empty when nothing is known, which the web
+ * app shows as no example questions: it never makes one up.
+ */
+export interface SuggestionsResponse {
+  topics: SuggestionTopic[];
+}
+
+/** Most topics in a SuggestionsResponse. */
+export const SUGGESTION_TOPICS_MAX = 12;
+
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
 export interface ProjectsCapability {
   available: boolean;
@@ -2504,6 +2528,7 @@ export const APP_SETTING_KEYS = [
   'branding.colors.light.secondary',
   'branding.colors.dark.accent',
   'branding.colors.dark.secondary',
+  'branding.mascot',
   'assistant.name',
   'assistant.gender',
   'language',
@@ -2530,6 +2555,11 @@ export interface AppSettings {
   branding: {
     productName: string;
     colors: { light: BrandingColors; dark: BrandingColors };
+    /**
+     * Whether the web app shows the cow on the start screen. Only on or off: her looks are
+     * fixed and take no brand color. Sent as `'true'` or `'false'` in AppSettingsUpdate.
+     */
+    mascot: boolean;
   };
   assistant: { name: string; gender: AssistantGender };
   language: AppLanguage;
@@ -2595,6 +2625,8 @@ export interface BrandingResponse {
   productName: string;
   colors: { light: BrandingColors; dark: BrandingColors };
   assistantName: string;
+  /** `branding.mascot`; a gateway that predates it omits it, which reads as true. */
+  mascot?: boolean;
   /**
    * The uploaded logo's asset id, 32 lower-case hex digits; absent while the
    * default logo applies. Its files are at
@@ -2645,7 +2677,7 @@ export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
  * Every capability an agent may declare in its `agent.yaml` manifest (ADR 0025, "The manifest").
- * HTTP: `search` (required), `ask`, `media`, `index-status`, `admin`; gateway-only: `projects`,
+ * HTTP: `search` (required), `ask`, `media`, `index-status`, `topics`, `admin`; gateway-only: `projects`,
  * `uploads`, `ephemeral`; not HTTP: `ingest`. A later minor version may add capabilities, so a
  * consumer ignores a manifest value it does not know instead of rejecting the manifest.
  */
@@ -2655,6 +2687,7 @@ export const AGENT_CAPABILITIES = [
   'ingest',
   'media',
   'index-status',
+  'topics',
   'admin',
   'projects',
   'uploads',
@@ -2836,6 +2869,31 @@ export interface AgentSearchResponse {
   question_filter?: AgentQuestionFilter;
 }
 
+/**
+ * What one shard is about, from `GET /v1/topics` (schema `Topic`). A topic is a label an operator
+ * or the source system gave the shard (a taxonomy name, a space, a project), never a document
+ * title and never model output. Data, not markup or instructions.
+ */
+export interface AgentTopic {
+  shard: string;
+  /** The label, in the language it was written in. */
+  name: string;
+  /** The label per UI language (`en`, `nl`), written to read well inside a sentence. */
+  names?: Record<string, string>;
+  /** Documents in the shard that search can find now; at least 1. */
+  documents: number;
+  /**
+   * The day (`YYYY-MM-DD`, on the agent's clock) of the newest of those documents, only from an
+   * agent whose search understands a period in the question; null otherwise.
+   */
+  latest: string | null;
+}
+
+/** Response of `GET /v1/topics` (schema `TopicsResponse`), the largest shard first. */
+export interface AgentTopicsResponse {
+  topics: AgentTopic[];
+}
+
 /** Response of `GET /healthz` (schema `Health`). */
 export interface AgentHealth {
   status: 'ok';
@@ -2860,6 +2918,43 @@ function isOptionalNullable(
 ): boolean {
   const value = record[key];
   return value === undefined || value === null || check(value);
+}
+
+/** Longest topic label the gateway passes on, in characters. */
+export const AGENT_TOPIC_NAME_MAX = 60;
+
+/** One printable line: no control, format (bidi, zero-width), surrogate or line separator. */
+const TOPIC_NAME_PATTERN = /^[^\p{C}\p{Zl}\p{Zp}]+$/u;
+
+function isTopicName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= AGENT_TOPIC_NAME_MAX &&
+    TOPIC_NAME_PATTERN.test(value)
+  );
+}
+
+/** A real calendar day as `YYYY-MM-DD`. */
+function isDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
+}
+
+/** Runtime guard for one untrusted topic. Unknown keys are allowed. */
+export function isAgentTopic(value: unknown): value is AgentTopic {
+  if (!isRecord(value)) return false;
+  const { shard, name, names, documents, latest } = value;
+  return (
+    typeof shard === 'string' &&
+    shard !== '' &&
+    isTopicName(name) &&
+    (names === undefined || (isRecord(names) && Object.values(names).every(isTopicName))) &&
+    isNonNegativeInteger(documents) &&
+    documents >= 1 &&
+    (latest === null || isDay(latest))
+  );
 }
 
 /** Runtime guard for an untrusted image entry of a hit. Unknown keys are allowed. */

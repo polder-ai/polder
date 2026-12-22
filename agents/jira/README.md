@@ -185,8 +185,16 @@ The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agen
 ([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
 [`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
 `POST /v1/ask` (a `shards` filter of project keys instead of `project_keys`, and a `Document` on
-every hit) and `GET /v1/media/{media_id}`. `GET /healthz` also reports `agent`, `version`, and
-`contract`. The unversioned endpoints above stay until the API gateway calls only `/v1`.
+every hit), `GET /v1/media/{media_id}`, and `GET /v1/topics`. `GET /healthz` also reports `agent`,
+`version`, and `contract`. The unversioned endpoints above stay until the API gateway calls only
+`/v1`.
+
+`GET /v1/topics` says what the shards are about, so the web app can propose example questions that
+have an answer: `{"topics": [{"shard": "OPS", "name": "Operations", "documents": 120, "latest":
+null}]}`, the largest shard first. The list is empty until you name projects in `topics.projects`:
+everyone who may search Jira sees these names on the start screen, also of a project that is
+restricted in Jira. A named project is a topic when it has a name of its own and at least three
+issues that search can find now. No issue summary is returned.
 
 The HTML page escapes every value the server inserts, and its script renders answers and
 hits as text nodes only, with links restricted to `http` and `https`.

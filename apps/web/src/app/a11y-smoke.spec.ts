@@ -41,6 +41,7 @@ import type {
   Snippet,
   SnippetImage,
   StreamEvent,
+  SuggestionsResponse,
   Project,
   ProjectDocument,
   ProjectsCapability,
@@ -62,6 +63,7 @@ import { MessageComponent } from './components/message.component';
 import { MessageListComponent } from './components/message-list.component';
 import { ProjectPickerComponent } from './components/project-picker/project-picker.component';
 import { ProjectsEntryButtonComponent } from './components/projects-entry-button.component';
+import { StartScreenComponent } from './components/start-screen/start-screen.component';
 import { ThemeToggleComponent } from './components/theme-toggle.component';
 import { ThreadSidebarComponent } from './components/thread-sidebar/thread-sidebar.component';
 import type { ChatMessage } from './models/chat-message.model';
@@ -80,7 +82,7 @@ import { SetupPageComponent } from './pages/setup/setup.component';
 import { SETUP_POLL_INTERVALS } from './pages/setup/setup.state';
 import { AppSettingsService } from './services/app-settings.service';
 import { BrandingService } from './services/branding.service';
-import { ACCESS_DENIALS, AccessDeniedError } from './services/access.util';
+import { ACCESS_DENIALS, AccessDeniedError, CURRENT_ACCESS } from './services/access.util';
 import { AdminAccessService } from './services/admin-access.service';
 import { ApiService } from './services/api.service';
 import { AuthService, type SessionUser } from './services/auth.service';
@@ -319,6 +321,8 @@ const POLICY_403: AccessDeniedBody = {
 function apiStub(): Partial<ApiService> {
   return {
     getCapabilities: () => of<CapabilitiesResponse>({}),
+    getSuggestions: () =>
+      of<SuggestionsResponse>({ topics: [{ source: 'filesystem', name: 'Leave' }] }),
     streamChat: () => new Subject<StreamEvent>().asObservable(),
     listThreads: () => of<ListThreadsResponse>({ threads: THREADS }),
     getThread: () => of<ThreadDetailResponse>({ thread: THREADS[0]!, messages: [] }),
@@ -708,6 +712,7 @@ function brandingProviders(): (Provider | EnvironmentProviders)[] {
           light: { accent: '#2a7354', secondary: '#7a5810' },
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
+        mascot: true,
       },
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
@@ -1028,15 +1033,28 @@ const CANDIDATES: Candidate[] = [
     ],
   },
   {
-    name: 'MessageListComponent',
+    name: 'StartScreenComponent',
     scenarios: [
       {
-        name: 'onboarding',
+        name: 'example question and the button for the cow',
         render: () =>
-          mount(MessageListComponent, {
-            inputs: { messages: [] },
+          mount(StartScreenComponent, {
+            providers: [
+              { provide: ApiService, useValue: apiStub() },
+              { provide: AuthService, useValue: authStub(ADMIN) },
+            ],
+            inputs: { mascot: 'shown' },
+            act: (f) => {
+              TestBed.inject(CURRENT_ACCESS).set(null);
+              f.detectChanges();
+            },
           }),
       },
+    ],
+  },
+  {
+    name: 'MessageListComponent',
+    scenarios: [
       {
         name: 'conversation with inline error',
         render: () =>

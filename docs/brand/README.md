@@ -20,6 +20,19 @@ the landscape and drops the cow, so it stays crisp at 16 px.
 | [`polder-logo.svg`](polder-logo.svg) | Mark plus wordmark on light backgrounds |
 | [`polder-logo-dark.svg`](polder-logo-dark.svg) | Mark plus wordmark on dark backgrounds |
 
+## The cow as mascot
+
+The cow of the mark also stands on the question field of a new chat in the web app. She is drawn
+larger there, with a tail, ears, and legs that move, and she can be clicked and dragged.
+
+- Her colors are fixed: white, ink, a pink muzzle, sand horns, and a yellow ear tag. An ink outline
+  keeps her visible on a light page. She does not follow the brand colors of a deployment.
+- She is there for a new, empty chat only, and never moves while someone reads an answer.
+- What she says is translated like every other text, and says nothing untrue about the product.
+- She is our own drawing, under the same license as the logo.
+
+An administrator can turn her off; see [the settings page](../operations/settings.md).
+
 ## Palette
 
 | Token | Hex | Role |

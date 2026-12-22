@@ -7,10 +7,10 @@ description: >-
   page images and OCR) into one vector shard per space and answers search and ask requests
   over HTTP.
 # The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
-# and /v1/search, /v1/ask (synchronous), and /v1/media/{media_id}, per capability.
+# and /v1/search, /v1/ask (synchronous), /v1/media/{media_id}, and /v1/topics, per capability.
 contract: "1.0"
 # No index-status (GET /status reports the answer queue, not an index run) and no admin routes.
-capabilities: [search, ask, ingest, media]
+capabilities: [search, ask, ingest, media, topics]
 default_enabled: true
 shard_unit: space
 # Default of server.port in config.example.yaml (agents.confluence.endpoint in

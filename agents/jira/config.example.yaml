@@ -151,6 +151,13 @@ media:
   vlm_min_tesseract_chars: 32             # shorter Tesseract text triggers the VLM
   vlm_timeout_s: 120                      # per image
 
+# --- Example questions on the start screen ---------------------------------------------
+# Keys of the projects the web app may propose questions about, such as ["HANDBOOK"]. Everyone who
+# may search Jira sees the names of these projects, so none is listed by default. Leave out a
+# project whose name alone says too much.
+topics:
+  projects: []
+
 # HTTP server. Loopback only: any other host stops the process at startup.
 server:
   host: "127.0.0.1"

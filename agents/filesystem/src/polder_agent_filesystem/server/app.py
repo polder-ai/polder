@@ -24,8 +24,9 @@ The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is serve
 unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask,
 GET /v1/media/{media_id}, GET /v1/status (the ``index`` block), POST /v1/admin/run, and
 POST /v1/admin/rebuild-index. Each runs the same handler logic as its unversioned twin;
-polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /healthz also reports
-``agent``, ``version``, and ``contract``.
+polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /v1/topics has no twin
+(polder_agent_filesystem.server.topics). GET /healthz also reports ``agent``, ``version``, and
+``contract``.
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -65,6 +66,7 @@ from polder_agent_filesystem.projects.jobs import JobRunner
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.rag.synthesize import synthesize
+from polder_agent_filesystem.server.topics import topics
 from polder_agent_filesystem.server.v1 import (
     AGENT_ID,
     CONTRACT,
@@ -105,6 +107,7 @@ _ENDPOINTS = (
     "POST /v1/ask",
     "GET /v1/media/{media_id}",
     "GET /v1/status",
+    "GET /v1/topics",
     "POST /v1/admin/run",
     "POST /v1/admin/rebuild-index",
 )
@@ -232,6 +235,10 @@ def create_app(
     @app.get("/v1/status")
     def status_v1() -> dict[str, Any]:
         return {"index": index_block()}
+
+    @app.get("/v1/topics")
+    async def topics_v1() -> dict[str, Any]:
+        return {"topics": await asyncio.to_thread(topics, settings, db)}
 
     async def search_hits(
         query: str, top_k: int, domains: list[str] | None, route: str
