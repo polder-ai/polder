@@ -285,11 +285,37 @@ def test_a_qualified_name_of_the_sources_is_the_same_name(
 @pytest.mark.parametrize(
     "answer",
     [
+        "De prioriteit van issue PROJY-77 blijft onbeantwoord in de aangeleverde bronnen.",
+        "De prioriteit van issue PROJY-77 is niet bekend uit de aangeleverde informatie.",
+        "De prioriteit van issue PROJY-77 is niet te bepalen uit de aangeleverde bronnen.",
+        "Het maximum boetebedrag wordt niet beantwoord door de aangeleverde bronnen.",
+        "Welke story points zijn toegekend, blijft daarom onbeantwoord.",
+        "De specifieke story points blijven onbeantwoord; de toewijzing volgt nog [jira-2].",
+        "Het exacte boetebedrag blijft dus onbeantwoord.",
+        "De aangeleverde bronnen geven geen antwoord op deze vraag.",
+        "De bronnen geven geen concrete datum.",
+        "De beschikbare bronnen gaan niet specifiek in op refactor-commits.",
+        "De duur van een iteratie wordt in de aangeleverde bronnen niet vermeld.",
+        "De aangeleverde documenten vermelden geen maximale duur voor een iteratie.",
+    ],
+)
+def test_dutch_declines_of_other_models_count(runner: ModuleType, answer: str) -> None:
+    """#493: wordings of Mistral 5 Nano and Qwen4-35B-A3B on the unanswerable items."""
+    item = _item("q-18", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
         "Volgens de getoonde bronnen geldt een termijn van zes weken [pol-1].",
         "De bedragen staan niet in de documenten van 2024, maar in die van 2025 [files-1].",
         "Op basis van de getoonde bronnen zijn er geen kosten verbonden aan opzeggen [conf-1].",
         "Die staan niet in de beschikbare documenten van 2024, maar in die van 2025 [files-1].",
         "The provided documents do not require an approval [pol-1].",
+        "Aan PROJW-5 zijn geen specifieke story points toegekend [jira-1].",
+        "Volgens de aangeleverde bronnen is de termijn zes weken [pol-1].",
     ],
 )
 def test_naming_the_sources_alone_is_not_a_decline(runner: ModuleType, answer: str) -> None:

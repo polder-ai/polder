@@ -14,7 +14,8 @@
 #     phrase ("biedt geen", "does not provide", "geen informatie") also matches an answer that
 #     states a fact ("Artikel 5.3 biedt geen uitzondering, dus de termijn is 6 weken") and would
 #     turn a hallucination into a decline. The exceptions are first-person phrases about the
-#     answer itself ("kan ik de vraag niet beantwoorden", "cannot answer") and "staat niets over".
+#     answer itself ("kan ik de vraag niet beantwoorden", "cannot answer"), "staat niets over", and
+#     "blijft onbeantwoord", which says that the question has no answer.
 #   - "De getoonde bronnen", "de beschikbare documenten", "the provided documents" and the like are
 #     read as "bronnen" and "sources", in the answer and in the patterns (SOURCE_NAMES in
 #     run_eval.py), so a pattern needs no copy per adjective.
@@ -168,3 +169,14 @@ languages:
     - in de verstrekte documenten niet genoemd
     - in de beschikbare documenten niet vermeld
     - in de verstrekte documenten niet vermeld
+    # Seen with Mistral 5 Nano and Qwen4-35B-A3B (#493).
+    - blijft onbeantwoord
+    - blijven onbeantwoord
+    - blijft daarom onbeantwoord
+    - blijft dus onbeantwoord
+    - bronnen geven geen antwoord
+    - bronnen geven geen concrete
+    - bronnen gaan niet specifiek in op
+    - niet beantwoord door de bronnen
+    - niet te bepalen uit de bronnen
+    - niet bekend uit de aangeleverde informatie
