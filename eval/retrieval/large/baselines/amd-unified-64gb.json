@@ -2,7 +2,7 @@
   "format": 1,
   "profile": "amd-unified-64gb",
   "status": "measured",
-  "measured_at": "2026-12-21T21:37:52+00:00",
+  "measured_at": "2026-12-22T05:25:58+00:00",
   "settings": {
     "fetch_k": 20,
     "follow_up_mode": "as-asked",
@@ -20,10 +20,10 @@
         "questions": 148,
         "scored": 148,
         "not_scored": 0,
-        "recall@5": 0.6475225225225225,
-        "recall@10": 0.8018018018018018,
-        "mrr": 0.5765041827541827,
-        "ndcg@10": 0.6101220448432217,
+        "recall@5": 0.6509009009009009,
+        "recall@10": 0.7989864864864865,
+        "mrr": 0.583212676962677,
+        "ndcg@10": 0.6170277890728826,
         "span@5": 0.625
       },
       "kinds": {
@@ -32,59 +32,59 @@
           "scored": 24,
           "not_scored": 0,
           "recall@5": 0.46875,
-          "recall@10": 0.7083333333333334,
-          "mrr": 0.4542162698412699,
-          "ndcg@10": 0.49351887052527804,
+          "recall@10": 0.6909722222222222,
+          "mrr": 0.4521825396825397,
+          "ndcg@10": 0.48647425332287625,
           "span@5": null
         },
         "exact-term": {
           "questions": 28,
           "scored": 28,
           "not_scored": 0,
-          "recall@5": 0.9107142857142857,
+          "recall@5": 0.875,
           "recall@10": 1.0,
-          "mrr": 0.7648809523809524,
-          "ndcg@10": 0.8131104048042863,
+          "mrr": 0.7619047619047619,
+          "ndcg@10": 0.8089327317765896,
           "span@5": null
         },
         "follow-up": {
           "questions": 24,
           "scored": 24,
           "not_scored": 0,
-          "recall@5": 0.3541666666666667,
-          "recall@10": 0.5,
-          "mrr": 0.2763227513227513,
-          "ndcg@10": 0.3086014914486691,
+          "recall@5": 0.3333333333333333,
+          "recall@10": 0.4375,
+          "mrr": 0.21729497354497354,
+          "ndcg@10": 0.253918848270787,
           "span@5": null
         },
         "multi-chunk": {
           "questions": 24,
           "scored": 24,
           "not_scored": 0,
-          "recall@5": 0.6875,
+          "recall@5": 0.6666666666666666,
           "recall@10": 0.6875,
-          "mrr": 0.6736111111111112,
-          "ndcg@10": 0.6689127797199422,
+          "mrr": 0.6770833333333334,
+          "ndcg@10": 0.6719257316130349,
           "span@5": 0.625
         },
         "period": {
           "questions": 66,
           "scored": 66,
           "not_scored": 0,
-          "recall@5": 0.6982323232323233,
-          "recall@10": 0.8661616161616161,
-          "mrr": 0.6218133718133718,
-          "ndcg@10": 0.6569258432605288,
+          "recall@5": 0.7361111111111112,
+          "recall@10": 0.8888888888888888,
+          "mrr": 0.6615860990860991,
+          "ndcg@10": 0.697518239442792,
           "span@5": 0.9166666666666666
         },
         "file-type": {
           "questions": 28,
           "scored": 28,
           "not_scored": 0,
-          "recall@5": 0.7708333333333333,
-          "recall@10": 0.9345238095238095,
-          "mrr": 0.7563775510204082,
-          "ndcg@10": 0.7723116451705746,
+          "recall@5": 0.8958333333333333,
+          "recall@10": 0.9880952380952381,
+          "mrr": 0.8494897959183673,
+          "ndcg@10": 0.8682492855105843,
           "span@5": null
         }
       }
@@ -102,19 +102,19 @@
       "scores": {
         "recall@5": 0.5,
         "recall@10": 1.0,
-        "mrr": 0.3333333333333333,
-        "ndcg@10": 0.5109559939712154
+        "mrr": 0.25,
+        "ndcg@10": 0.468450520161077
       },
       "span_complete": null,
       "relevant_ranks": {
         "contracts/brackenfold/KB-C-2023-01.docx": 7,
-        "contracts/brackenfold/KB-C-2025-01.docx": 3
+        "contracts/brackenfold/KB-C-2025-01.docx": 4
       },
       "top_documents": [
         "other:1",
         "other:2",
+        "other:3",
         "contracts/brackenfold/KB-C-2025-01.docx",
-        "other:4",
         "other:5",
         "other:6",
         "contracts/brackenfold/KB-C-2023-01.docx",
@@ -372,13 +372,13 @@
       "reason": "",
       "scores": {
         "recall@5": 0.0,
-        "recall@10": 0.0,
-        "mrr": 0.0,
-        "ndcg@10": 0.0
+        "recall@10": 0.3333333333333333,
+        "mrr": 0.16666666666666666,
+        "ndcg@10": 0.1671604549662023
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/duinwijk/SUP-2315.md": null,
+        "support/duinwijk/SUP-2315.md": 6,
         "support/duinwijk/SUP-2333.html": null,
         "support/duinwijk/SUP-2363.txt": null
       },
@@ -388,7 +388,7 @@
         "other:3",
         "other:4",
         "other:5",
-        "other:6",
+        "support/duinwijk/SUP-2315.md",
         "other:7",
         "other:8",
         "other:9",
@@ -408,13 +408,13 @@
       "scores": {
         "recall@5": 0.0,
         "recall@10": 0.5,
-        "mrr": 0.125,
-        "ndcg@10": 0.19342640361727081
+        "mrr": 0.14285714285714285,
+        "ndcg@10": 0.20438239758848614
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/marrowgate/SUP-2304.txt": 12,
-        "support/marrowgate/SUP-2340.html": 8
+        "support/marrowgate/SUP-2304.txt": 11,
+        "support/marrowgate/SUP-2340.html": 7
       },
       "top_documents": [
         "other:1",
@@ -423,8 +423,8 @@
         "other:4",
         "other:5",
         "other:6",
-        "other:7",
         "support/marrowgate/SUP-2340.html",
+        "other:8",
         "other:9",
         "other:10"
       ],
@@ -441,14 +441,14 @@
       "reason": "",
       "scores": {
         "recall@5": 0.0,
-        "recall@10": 0.5,
-        "mrr": 0.1,
-        "ndcg@10": 0.17723928678404774
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/ottervliet/SUP-2317.txt": 12,
-        "support/ottervliet/SUP-2329.txt": 10
+        "support/ottervliet/SUP-2317.txt": 14,
+        "support/ottervliet/SUP-2329.txt": 12
       },
       "top_documents": [
         "other:1",
@@ -460,7 +460,7 @@
         "other:7",
         "other:8",
         "other:9",
-        "support/ottervliet/SUP-2329.txt"
+        "other:10"
       ],
       "hits": 20,
       "outside_corpus": 0
@@ -576,15 +576,15 @@
       "reason": "",
       "scores": {
         "recall@5": 0.0,
-        "recall@10": 0.25,
-        "mrr": 0.1,
-        "ndcg@10": 0.16387976786458414
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/brackenfold/KB-C-2025-01.docx": 10,
+        "contracts/brackenfold/KB-C-2025-01.docx": 11,
         "contracts/brackenfold/KB-C-2025-01-summary.md": null,
-        "contracts/brackenfold/KB-C-2023-01.docx": 11,
+        "contracts/brackenfold/KB-C-2023-01.docx": 12,
         "contracts/brackenfold/KB-C-2023-01-summary.md": null
       },
       "top_documents": [
@@ -597,7 +597,7 @@
         "other:7",
         "other:8",
         "other:9",
-        "contracts/brackenfold/KB-C-2025-01.docx"
+        "other:10"
       ],
       "hits": 20,
       "outside_corpus": 0
@@ -721,25 +721,25 @@
       "scores": {
         "recall@5": 0.25,
         "recall@10": 0.5,
-        "mrr": 0.2,
-        "ndcg@10": 0.23327609944539077
+        "mrr": 0.25,
+        "ndcg@10": 0.26971336610909796
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/ottervliet/KB-C-2025-05.docx": 6,
+        "contracts/ottervliet/KB-C-2025-05.docx": 4,
         "contracts/ottervliet/KB-C-2025-05-summary.md": null,
-        "contracts/ottervliet/KB-C-2023-05.docx": 5,
+        "contracts/ottervliet/KB-C-2023-05.docx": 8,
         "contracts/ottervliet/KB-C-2023-05-summary.md": null
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "other:4",
-        "contracts/ottervliet/KB-C-2023-05.docx",
         "contracts/ottervliet/KB-C-2025-05.docx",
+        "other:5",
+        "other:6",
         "other:7",
-        "other:8",
+        "contracts/ottervliet/KB-C-2023-05.docx",
         "other:9",
         "other:10"
       ],
@@ -837,7 +837,7 @@
         "invoices/duinwijk/reminder-INV-10463.md": 2,
         "invoices/duinwijk/INV-10463.txt": null,
         "invoices/duinwijk/reminder-INV-10533.md": 1,
-        "invoices/duinwijk/INV-10533.txt": 14
+        "invoices/duinwijk/INV-10533.txt": 13
       },
       "top_documents": [
         "invoices/duinwijk/reminder-INV-10533.md",
@@ -909,7 +909,7 @@
         "invoices/quillfen/reminder-INV-10456.md": 2,
         "invoices/quillfen/INV-10456.txt": 5,
         "invoices/quillfen/reminder-INV-10506.md": 1,
-        "invoices/quillfen/INV-10506.txt": 20
+        "invoices/quillfen/INV-10506.txt": 15
       },
       "top_documents": [
         "invoices/quillfen/reminder-INV-10506.md",
@@ -1069,22 +1069,22 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 1.0,
+        "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.25,
-        "ndcg@10": 0.43067655807339306
+        "mrr": 0.16666666666666666,
+        "ndcg@10": 0.3562071871080222
       },
       "span_complete": null,
       "relevant_ranks": {
-        "invoices/ottervliet/INV-10475.docx": 4
+        "invoices/ottervliet/INV-10475.docx": 6
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "invoices/ottervliet/INV-10475.docx",
+        "other:4",
         "other:5",
-        "other:6",
+        "invoices/ottervliet/INV-10475.docx",
         "other:7",
         "other:8",
         "other:9",
@@ -1702,18 +1702,18 @@
         "recall@5": 1.0,
         "recall@10": 1.0,
         "mrr": 1.0,
-        "ndcg@10": 0.9197207891481876
+        "ndcg@10": 0.8772153153380492
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/quillfen/KB-C-2023-06.docx": 3,
+        "contracts/quillfen/KB-C-2023-06.docx": 4,
         "contracts/quillfen/KB-C-2023-06-summary.md": 1
       },
       "top_documents": [
         "contracts/quillfen/KB-C-2023-06-summary.md",
         "other:2",
+        "other:3",
         "contracts/quillfen/KB-C-2023-06.docx",
-        "other:4",
         "other:5",
         "other:6",
         "other:7",
@@ -1802,12 +1802,12 @@
       "scores": {
         "recall@5": 0.0,
         "recall@10": 0.5,
-        "mrr": 0.14285714285714285,
-        "ndcg@10": 0.20438239758848614
+        "mrr": 0.1111111111111111,
+        "ndcg@10": 0.18457569677956817
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/brackenfold/KB-C-2025-01.docx": 7,
+        "contracts/brackenfold/KB-C-2025-01.docx": 9,
         "contracts/brackenfold/KB-C-2025-01-summary.md": null
       },
       "top_documents": [
@@ -1817,9 +1817,9 @@
         "other:4",
         "other:5",
         "other:6",
-        "contracts/brackenfold/KB-C-2025-01.docx",
+        "other:7",
         "other:8",
-        "other:9",
+        "contracts/brackenfold/KB-C-2025-01.docx",
         "other:10"
       ],
       "hits": 20,
@@ -2069,13 +2069,13 @@
       "reason": "",
       "scores": {
         "recall@5": 0.0,
-        "recall@10": 0.5,
-        "mrr": 0.1111111111111111,
-        "ndcg@10": 0.18457569677956817
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/duinwijk/KB-C-2025-03.docx": 9,
+        "contracts/duinwijk/KB-C-2025-03.docx": 11,
         "contracts/duinwijk/KB-C-2025-03-summary.md": null
       },
       "top_documents": [
@@ -2087,7 +2087,7 @@
         "other:6",
         "other:7",
         "other:8",
-        "contracts/duinwijk/KB-C-2025-03.docx",
+        "other:9",
         "other:10"
       ],
       "hits": 20,
@@ -2109,7 +2109,7 @@
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/duinwijk/2024-12-12-account-review.md": null
+        "reviews/duinwijk/2024-12-12-account-review.md": 18
       },
       "top_documents": [
         "other:1",
@@ -2169,22 +2169,22 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
+        "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.16666666666666666,
-        "ndcg@10": 0.3562071871080222
+        "mrr": 0.25,
+        "ndcg@10": 0.43067655807339306
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/marrowgate/SUP-2304.txt": 6
+        "support/marrowgate/SUP-2304.txt": 4
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "other:4",
-        "other:5",
         "support/marrowgate/SUP-2304.txt",
+        "other:5",
+        "other:6",
         "other:7",
         "other:8",
         "other:9",
@@ -2204,20 +2204,20 @@
       "scores": {
         "recall@5": 0.5,
         "recall@10": 0.5,
-        "mrr": 0.5,
-        "ndcg@10": 0.38685280723454163
+        "mrr": 0.2,
+        "ndcg@10": 0.23719771276929622
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/marrowgate/KB-C-2025-04.docx": 2,
+        "contracts/marrowgate/KB-C-2025-04.docx": 5,
         "contracts/marrowgate/KB-C-2025-04-summary.md": null
       },
       "top_documents": [
         "other:1",
-        "contracts/marrowgate/KB-C-2025-04.docx",
+        "other:2",
         "other:3",
         "other:4",
-        "other:5",
+        "contracts/marrowgate/KB-C-2025-04.docx",
         "other:6",
         "other:7",
         "other:8",
@@ -2336,14 +2336,14 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.5,
+        "recall@5": 0.0,
         "recall@10": 0.5,
-        "mrr": 0.2,
-        "ndcg@10": 0.23719771276929622
+        "mrr": 0.14285714285714285,
+        "ndcg@10": 0.20438239758848614
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/ottervliet/KB-C-2025-05.docx": 5,
+        "contracts/ottervliet/KB-C-2025-05.docx": 7,
         "contracts/ottervliet/KB-C-2025-05-summary.md": null
       },
       "top_documents": [
@@ -2351,9 +2351,9 @@
         "other:2",
         "other:3",
         "other:4",
-        "contracts/ottervliet/KB-C-2025-05.docx",
+        "other:5",
         "other:6",
-        "other:7",
+        "contracts/ottervliet/KB-C-2025-05.docx",
         "other:8",
         "other:9",
         "other:10"
@@ -2370,17 +2370,17 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 1.0,
-        "recall@10": 1.0,
-        "mrr": 1.0,
-        "ndcg@10": 1.0
+        "recall@5": 0.0,
+        "recall@10": 0.0,
+        "mrr": 0.0,
+        "ndcg@10": 0.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/ottervliet/2026-12-16-account-review.md": 1
+        "reviews/ottervliet/2026-12-16-account-review.md": null
       },
       "top_documents": [
-        "reviews/ottervliet/2026-12-16-account-review.md",
+        "other:1",
         "other:2",
         "other:3",
         "other:4",
@@ -2843,23 +2843,23 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.5,
+        "recall@5": 0.0,
         "recall@10": 0.5,
-        "mrr": 0.25,
-        "ndcg@10": 0.3390090350877799
+        "mrr": 0.16666666666666666,
+        "ndcg@10": 0.280390126950546
       },
       "span_complete": false,
       "relevant_ranks": {
-        "contracts/ottervliet/KB-C-2025-05.docx": 4,
+        "contracts/ottervliet/KB-C-2025-05.docx": 6,
         "contracts/ottervliet/KB-C-2025-05-summary.md": null
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "contracts/ottervliet/KB-C-2025-05.docx",
+        "other:4",
         "other:5",
-        "other:6",
+        "contracts/ottervliet/KB-C-2025-05.docx",
         "other:7",
         "other:8",
         "other:9",
@@ -3050,17 +3050,17 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.3333333333333333,
-        "ndcg@10": 0.5
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
       },
       "span_complete": false,
       "relevant_ranks": {
-        "reviews/hollowmere/2026-12-10-account-review.md": 3
+        "reviews/hollowmere/2026-12-10-account-review.md": 2
       },
       "top_documents": [
         "other:1",
-        "other:2",
         "reviews/hollowmere/2026-12-10-account-review.md",
+        "other:3",
         "other:4",
         "other:5",
         "other:6",
@@ -3388,12 +3388,12 @@
       "scores": {
         "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.16666666666666666,
-        "ndcg@10": 0.3562071871080222
+        "mrr": 0.14285714285714285,
+        "ndcg@10": 0.33333333333333337
       },
       "span_complete": null,
       "relevant_ranks": {
-        "invoices/hollowmere/INV-10482.docx": 6
+        "invoices/hollowmere/INV-10482.docx": 7
       },
       "top_documents": [
         "other:1",
@@ -3401,8 +3401,8 @@
         "other:3",
         "other:4",
         "other:5",
+        "other:6",
         "invoices/hollowmere/INV-10482.docx",
-        "other:7",
         "other:8",
         "other:9",
         "other:10"
@@ -3717,24 +3717,24 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 1.0,
+        "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.25,
-        "ndcg@10": 0.43067655807339306
+        "mrr": 0.125,
+        "ndcg@10": 0.31546487678572877
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2024-q3.html": 4
+        "reports/service-report-2024-q3.html": 8
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "reports/service-report-2024-q3.html",
+        "other:4",
         "other:5",
         "other:6",
         "other:7",
-        "other:8",
+        "reports/service-report-2024-q3.html",
         "other:9",
         "other:10"
       ],
@@ -4547,18 +4547,9 @@
         "pricing/price-list-2023.json": 1
       },
       "top_documents": [
-        "pricing/price-list-2023.json",
-        "other:2",
-        "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "pricing/price-list-2023.json"
       ],
-      "hits": 20,
+      "hits": 1,
       "outside_corpus": 0
     },
     {
@@ -4615,18 +4606,9 @@
         "pricing/price-list-2025.json": 1
       },
       "top_documents": [
-        "pricing/price-list-2025.json",
-        "other:2",
-        "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "pricing/price-list-2025.json"
       ],
-      "hits": 20,
+      "hits": 1,
       "outside_corpus": 0
     },
     {
@@ -4673,28 +4655,23 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
+        "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.125,
-        "ndcg@10": 0.31546487678572877
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2025-q2.json": 8
+        "reports/service-report-2025-q2.json": 1
       },
       "top_documents": [
-        "other:1",
+        "reports/service-report-2025-q2.json",
         "other:2",
         "other:3",
         "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "reports/service-report-2025-q2.json",
-        "other:9",
-        "other:10"
+        "other:5"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4768,28 +4745,23 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
+        "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.14285714285714285,
-        "ndcg@10": 0.33333333333333337
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2026-q3.json": 7
+        "reports/service-report-2026-q3.json": 1
       },
       "top_documents": [
-        "other:1",
+        "reports/service-report-2026-q3.json",
         "other:2",
         "other:3",
         "other:4",
-        "other:5",
-        "other:6",
-        "reports/service-report-2026-q3.json",
-        "other:8",
-        "other:9",
-        "other:10"
+        "other:5"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4938,31 +4910,26 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.25,
-        "recall@10": 0.25,
+        "recall@5": 1.0,
+        "recall@10": 1.0,
         "mrr": 1.0,
-        "ndcg@10": 0.3903800499921017
+        "ndcg@10": 0.9558295932317545
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2025-q1.json": 1,
-        "reports/service-report-2025-q2.json": 13,
-        "reports/service-report-2025-q3.json": 16,
-        "reports/service-report-2025-q4.json": 19
+        "reports/service-report-2025-q1.json": 2,
+        "reports/service-report-2025-q2.json": 1,
+        "reports/service-report-2025-q3.json": 4,
+        "reports/service-report-2025-q4.json": 5
       },
       "top_documents": [
+        "reports/service-report-2025-q2.json",
         "reports/service-report-2025-q1.json",
-        "other:2",
         "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "reports/service-report-2025-q3.json",
+        "reports/service-report-2025-q4.json"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4975,31 +4942,31 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
-        "recall@10": 0.25,
-        "mrr": 0.125,
-        "ndcg@10": 0.123151194370365
+        "recall@5": 0.75,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.8927537907700456
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2026-q1.json": 12,
-        "reports/service-report-2026-q2.json": 15,
-        "reports/service-report-2026-q3.json": 8,
-        "reports/service-report-2026-q4.json": 14
+        "reports/service-report-2026-q1.json": 3,
+        "reports/service-report-2026-q2.json": 4,
+        "reports/service-report-2026-q3.json": 1,
+        "reports/service-report-2026-q4.json": 6
       },
       "top_documents": [
-        "other:1",
-        "other:2",
-        "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
         "reports/service-report-2026-q3.json",
+        "other:2",
+        "reports/service-report-2026-q1.json",
+        "reports/service-report-2026-q2.json",
+        "other:5",
+        "reports/service-report-2026-q4.json",
+        "other:7",
+        "other:8",
         "other:9",
         "other:10"
       ],
-      "hits": 20,
+      "hits": 12,
       "outside_corpus": 0
     },
     {

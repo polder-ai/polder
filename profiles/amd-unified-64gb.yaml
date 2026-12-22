@@ -105,39 +105,43 @@ measured:
 
   # The shipped settings above on a 64 GB machine (#288): HP ZBook Ultra G1a, 128 GB with 64 GB
   # assigned to the iGPU in the firmware. Windows then shows 63.8 GB, and this profile matches.
+  # The speed of the same settings differed per session, on b11803 as well: about 830 to 1290
+  # prompt tokens per second at ~1000 tokens and 6.8 to 8.8 s to the first token at ~7400. Two
+  # back-to-back comparisons put b13581 within 10% of b11803.
   inference_by_prompt_size:
-    date: "2026-12-21"
+    date: "2026-12-22"
     tool: "tools/bench-inference.py"
     profile: "amd-unified-64gb"
     os: "windows 10.0.26300"
     hardware: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S, 128 GB, 64 GB assigned to the iGPU"
-    llama_cpp: "b11803-a37cc4610"
+    llama_cpp: "b13581-50283ac0e"
     model: "Qwen3.5-4B-Q4_K_M.gguf"
     ctx_size: 8192
     method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
     results:
-      - { prompt_tokens: 115, prompt_tokens_per_s: 690.6, generation_tokens_per_s: 60.7, time_to_first_token_s: 0.18 }
-      - { prompt_tokens: 1024, prompt_tokens_per_s: 1291.6, generation_tokens_per_s: 58.2, time_to_first_token_s: 0.81 }
-      - { prompt_tokens: 4126, prompt_tokens_per_s: 1228.3, generation_tokens_per_s: 56.2, time_to_first_token_s: 3.38 }
-      - { prompt_tokens: 7444, prompt_tokens_per_s: 1094.2, generation_tokens_per_s: 53.1, time_to_first_token_s: 6.82 }
+      - { prompt_tokens: 116, prompt_tokens_per_s: 545.8, generation_tokens_per_s: 59.5, time_to_first_token_s: 0.23 }
+      - { prompt_tokens: 1025, prompt_tokens_per_s: 831.9, generation_tokens_per_s: 58.0, time_to_first_token_s: 1.25 }
+      - { prompt_tokens: 4127, prompt_tokens_per_s: 931.4, generation_tokens_per_s: 55.5, time_to_first_token_s: 4.45 }
+      - { prompt_tokens: 7445, prompt_tokens_per_s: 879.6, generation_tokens_per_s: 54.2, time_to_first_token_s: 8.48 }
     skipped: []
   memory_64gb_uma:
-    date: "2026-12-21"
+    date: "2026-12-22"
     windows_visible_gb: 63.8
     # With 64 GB assigned, the Vulkan build still reports the shared heap, not the 64 GB.
     vulkan_device: "Vulkan0: AMD Radeon(TM) 8060S Graphics (114458 MiB, 108735 MiB free)"
-    inference_server: "working set 1.7 GB, private 5.4 GB (Windows process counters, after the benchmark)"
-    embedding_server: "working set 0.8 GB, private 1.6 GB"
-    free_with_all_services: "37.3 of 63.8 GB"
+    inference_server: "working set 2.1 GB, private 5.5 GB (Windows process counters, after the benchmark)"
+    embedding_server: "working set 0.8 GB, private 1.5 GB"
+    free_with_all_services: "35.3 of 63.8 GB, with other apps open"
   answer_quality:
-    date: "2026-12-21"
+    date: "2026-12-22"
     tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic), 1 run, POLDER_FUSION_SEED=42"
+    llama_cpp: "b13581-50283ac0e"
     result: "PASS"
     abstain_rate: "100%"
-    citation_correctness: "95.7%"
-    hallucination_rate: "1.7%"
+    citation_correctness: "93.6%"
+    hallucination_rate: "0%"
     answer_form: "100%"
-    latency_ms_p50_p95: "867 / 1996"
+    latency_ms_p50_p95: "1017 / 2115"
   # #434: llama.cpp reuses the shared system prompt (shipped settings, prompt cache on).
   inference_prefix_reuse:
     date: "2026-12-21"

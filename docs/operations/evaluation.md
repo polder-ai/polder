@@ -327,7 +327,7 @@ has a placeholder. These are to measure first:
 | `cpu-32gb` | to measure |
 | `cpu-48gb` | to measure |
 | `apple-silicon-64gb` | measured 2026-12-22 (M5 Pro, hybrid search on, the default) |
-| `amd-unified-64gb` | measured 2026-12-21 (Ryzen AI Max+ PRO 395, Windows 11, hybrid search on, the default) |
+| `amd-unified-64gb` | measured 2026-12-22 (Ryzen AI Max+ PRO 395, Windows 11, hybrid search on, the default) |
 
 When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
 does cannot show a gain. Changes to retrieval such as #296, #433, #435, #437 and #449 are then
@@ -382,23 +382,24 @@ Both JSON questions now score 1, also on the index of the day before. Three othe
 between two baselines can come from indexing again. `exact-term` is at 1.0 and can no longer show
 a gain on this profile. With `--follow-up-mode standalone` the follow-ups score 0.979, as before.
 
-Second result, `amd-unified-64gb` on 2026-12-21 (Windows 11, 148 questions, Recall@10, dense
-only → hybrid):
+Second result, `amd-unified-64gb` on 2026-12-22 (Windows 11, llama.cpp b13581, 148 questions, with
+JSON and XML in the question filter; Recall@10, dense only → hybrid):
 
 | Kind | Dense | Hybrid | Change |
 |---|---|---|---|
-| all | 0.689 | 0.802 | +11.3 |
-| general | 0.549 | 0.708 | +15.9 |
+| all | 0.689 | 0.799 | +11.0 |
+| general | 0.549 | 0.691 | +14.2 |
 | exact-term | 0.536 | 1.000 | +46.4 |
-| follow-up | 0.417 | 0.500 | +8.3 |
+| follow-up | 0.417 | 0.438 | +2.1 |
 | multi-chunk | 0.667 | 0.688 | +2.1 |
-| period | 0.907 | 0.866 | −4.1 |
-| file-type | 0.994 | 0.935 | −5.9 |
+| period | 0.907 | 0.889 | −1.8 |
+| file-type | 0.994 | 0.988 | −0.6 |
 
-Here hybrid search costs more on `period` and `file-type` than the −2 limit allows, and
-`exact-term` reaches 1.0, so this profile can no longer show a gain on that kind. The two profiles
-classify the documents with different models (Qwen3.5-4B here, Qwen3.6-35B-A3B on the Mac), so
-their domains, and with them the searched shards, differ.
+Here every kind stays within the −2 limit. A first run on 2026-12-21, before the shard
+dates followed the local clock and the question filter knew JSON and XML, still lost 4.1 points on
+`period` and 5.9 on `file-type`. `exact-term` reaches 1.0, so this profile can no longer show a gain on that kind. The two profiles classify the
+documents with different models (Qwen3.5-4B here, Qwen3.6-35B-A3B on the Mac), so their domains,
+and with them the searched shards, differ.
 
 ```bash
 uv run python tools/eval_retrieval.py --set large --agent filesystem   # run once per setting
@@ -415,7 +416,7 @@ earlier questions as turns, their answers empty since the set has none), and 0.9
 hand-written standalone form (`--follow-up-mode standalone`, the upper bound). The rewrite took
 0.43 s at the median, 0.60 s at p95 and 0.63 s at most, and the model gave a usable query for all
 24. Not measured yet: the wait on `cpu-16gb`, and the fusion evaluation with rewriting on.
-On `amd-unified-64gb` the follow-ups score 0.500 as typed and 0.979 in the standalone form;
+On `amd-unified-64gb` the follow-ups score 0.438 as typed and 0.958 in the standalone form;
 the model's rewrite was not measured there.
 
 ## Citation check before a release
