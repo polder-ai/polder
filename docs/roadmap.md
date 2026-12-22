@@ -440,8 +440,8 @@ blocking the release; a profile nobody could measure ships marked as not measure
           replaces the current model only if the fusion evaluation does not regress
           ([#288](https://github.com/polder-ai/polder/issues/288))
     - [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
-          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in, marked not measured; measuring
-          both on real hardware is open ([#429](https://github.com/polder-ai/polder/issues/429))
+          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in and measured on one fast
+          machine; a computer that really has 32 or 48 GB is open ([#429](https://github.com/polder-ai/polder/issues/429))
     - [ ] llama-server shares one 16k KV cache across 4 slots: measure two long answers at once,
           then set the slots or queue requests ([#464](https://github.com/polder-ai/polder/issues/464))
     - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token

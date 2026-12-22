@@ -8,8 +8,8 @@ runnable on its own; a profile changes only what it names.
 | Profile | Role | Hardware class |
 |---|---|---|
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
-| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows or Linux; llama.cpp on the CPU with Qwen3.5-9B. Not measured yet. An Intel Mac needs a self-built llama-server (`llama.dir` or PATH, built from tag b13581 and not verified by Polder), because llama.cpp no longer publishes one. |
-| [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Not measured yet. |
+| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows or Linux; llama.cpp on the CPU with Qwen3.5-9B. Measured on one fast machine. An Intel Mac needs a self-built llama-server (`llama.dir` or PATH, built from tag b13581 and not verified by Polder), because llama.cpp no longer publishes one. |
+| [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Measured on one fast machine. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
 | [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
 | [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 to 36 GB unified memory, Metal |
@@ -102,11 +102,13 @@ NVIDIA card yet.
 | 30 to 46 GB | `cpu-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 12 GiB |
 | 46 GB or more | `cpu-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 28 GiB |
 
-- **They are not measured.** Both ship with `measured: {}`. The models and the context come from the
-  Apple Silicon profiles of the same memory class; the speed on a CPU is the open question: the
-  9B model is dense and may answer at about half the speed of the 4B model, while the 35B model
-  activates about 3 billion parameters per token, so memory bandwidth, not the parameter count,
-  limits it. Measure both before a release calls them verified (issue #429).
+- **They are measured on one machine**, a Ryzen AI Max+ PRO 395 with the CPU build (issue #429). It
+  has more memory bandwidth than a typical computer of this class, so expect lower speeds. A
+  prompt of about 1000 tokens took 6 to 7 seconds to the first token, 4100 tokens 23 to 27
+  seconds, and 14,200 tokens 92 seconds (`cpu-32gb`) and 108 seconds (`cpu-48gb`); answers came at
+  10 to 17 tokens per second. In the Dutch fusion evaluation `cpu-48gb` passed and `cpu-32gb` did
+  not: it declined too few unanswerable questions in a recognized form (#493). The inference
+  server of `cpu-48gb` used 32.7 GB, more than the budget in the table (#496).
 - **The wizard's speed test still offers the smaller profile.** If the answers on `cpu-48gb` are too
   slow, the test advises `cpu-32gb`, and from there `cpu-16gb`: the profiles that run on this
   computer are ordered by memory floor, one per language model.
