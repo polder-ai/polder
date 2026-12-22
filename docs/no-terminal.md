@@ -10,8 +10,8 @@ each of them, this page says so, and gives you one line to copy and paste exactl
 do not need to understand it. Look for the label **Needs a pasted line**.
 
 > **What has been verified.** The steps follow the code of the launcher and the web app, and the
-> install guide. The menu items named below exist in the code. A person who had never used a
-> terminal has not yet followed this page from start to end, and the wording of a dialog can differ
+> install guide. The menu items named below exist in the code. A person who is not a developer has
+> followed this page from the download to the first answer. The wording of a dialog can differ
 > between operating-system versions. The downloads are unsigned beta builds for Windows 11 (x86-64)
 > and macOS on Apple silicon: see [Install Polder (beta)](install.md).
 
