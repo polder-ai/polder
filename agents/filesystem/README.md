@@ -100,7 +100,7 @@ Key settings:
 | `language` | `en` or `nl`: language of the status page, the classifier prompt, and the synthesized answers |
 | `sources.roots` | Folders to index; `key` is stored in the database. Keep it stable: after a rename or removal, the next index run takes documents that no configured folder contains out of search. A disabled root keeps its documents only under the same key |
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
-| `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
+| `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing. The optional `names` of a domain (`{en: "human resources", nl: "personeelszaken"}`) are its name inside a sentence, for the example questions of the web app; the classifier does not see them |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
@@ -526,9 +526,16 @@ The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agen
 ([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
 [`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
 `POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
-`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), and `POST /v1/admin/run` and
-`POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The unversioned endpoints above stay
-until the API gateway calls only `/v1`.
+`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), `GET /v1/topics`, and
+`POST /v1/admin/run` and `POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The
+unversioned endpoints above stay until the API gateway calls only `/v1`.
+
+`GET /v1/topics` says what the shards are about, so the web app can propose example questions that
+have an answer: `{"topics": [{"shard": "HR", "name": "Human resources", "names": {"nl":
+"personeelszaken"}, "documents": 12, "latest": "2026-03-01"}]}`, the largest shard first. A topic is
+a domain of the taxonomy with at least three files that search can find now. The fallback domain
+and a domain that is no longer in the taxonomy are left out, and no file name or suggested domain is
+returned. `latest` is the day the newest file was modified, or `null`.
 
 ## Projects
 

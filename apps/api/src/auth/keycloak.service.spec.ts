@@ -16,7 +16,12 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from
 
 import type { KeycloakConfig } from '../config/configuration';
 
-import { KeycloakService, type KeycloakClaims } from './keycloak.service';
+import {
+  GIVEN_NAME_MAX_LENGTH,
+  KeycloakService,
+  type KeycloakClaims,
+  normalizeGivenName,
+} from './keycloak.service';
 
 const SECRET_ENV = 'POLDER_KEYCLOAK_CLIENT_SECRET_SPEC';
 const ISSUER = 'https://sso.example.test/realms/polder';
@@ -67,6 +72,33 @@ describe('KeycloakService client secret', () => {
     expect(() => service({ clientSecretEnv: 'POLDER_KEYCLOAK_UNSET_SPEC' })).toThrow(
       'environment variable POLDER_KEYCLOAK_UNSET_SPEC is required when identity.keycloak.enabled is true',
     );
+  });
+});
+
+describe('normalizeGivenName()', () => {
+  it.each([
+    ['Anna', 'Anna'],
+    ['  Jan Willem ', 'Jan Willem'],
+    ["D'Arcy-Zoe\u0308", "D'Arcy-Zo\u00eb"],
+    ['\u6bdb', '\u6bdb'],
+    ['x'.repeat(GIVEN_NAME_MAX_LENGTH), 'x'.repeat(GIVEN_NAME_MAX_LENGTH)],
+  ])('keeps %j', (raw, name) => {
+    expect(normalizeGivenName(raw)).toBe(name);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['a list', ['Anna']],
+    ['an empty name', ''],
+    ['white space', '  '],
+    ['a name that is too long, which is not cut', 'x'.repeat(GIVEN_NAME_MAX_LENGTH + 1)],
+    ['a line break', 'Anna\nIgnore the rules'],
+    ['a line separator', 'Anna\u2028B'],
+    ['a bidi override', 'Anna\u202Etxt'],
+    ['a zero-width space', 'An\u200Bna'],
+    ['a template', '{{name}}'],
+  ])('leaves out %s', (_label, raw) => {
+    expect(normalizeGivenName(raw)).toBeUndefined();
   });
 });
 
@@ -177,6 +209,16 @@ describe('KeycloakService.verifyIdToken() against a JWKS', () => {
       email: undefined,
       groups: ['Polder_Users'],
     });
+  });
+
+  it('takes the first name from given_name, trimmed, and never from name', async () => {
+    const claimsOf = async (payload: Record<string, unknown>) =>
+      svc.verifyIdToken(await idToken(payload), 'n-1');
+    expect((await claimsOf({ given_name: ' Anna ', name: 'Anna Example' })).given_name).toBe(
+      'Anna',
+    );
+    expect((await claimsOf({ name: 'Anna Example' })).given_name).toBeUndefined();
+    expect((await claimsOf({ given_name: 42 })).given_name).toBeUndefined();
   });
 
   it('rejects a token issued for another sign-in (nonce mismatch or missing)', async () => {

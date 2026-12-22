@@ -183,7 +183,16 @@ def test_the_agent_passes_the_contract_suite(agent: _Agent, manifest: dict[str, 
     checks = check_agent_contract(
         agent.client, manifest, shard="GENERAL", expect_hits=True, media_id=agent.media_id
     )
-    assert checks == ["manifest", "healthz", "search", "ask", "media", "index-status", "admin"]
+    assert checks == [
+        "manifest",
+        "healthz",
+        "search",
+        "ask",
+        "media",
+        "index-status",
+        "topics",
+        "admin",
+    ]
 
 
 def test_the_suite_passes_with_a_configured_admin_key(

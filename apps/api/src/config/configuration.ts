@@ -19,8 +19,8 @@
  *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
  *   with the API's sections: an unknown key or an invalid value stops the boot (see
  *   common/assistant.ts for the name rule).
- * - It owns the platform-wide `branding` section (`productName`, default "Polder AI", and the
- *   brand colors, see common/branding.ts) and the `settings` section (`locked`,
+ * - It owns the platform-wide `branding` section (`productName`, default "Polder AI", the
+ *   brand colors and `mascot`, see common/branding.ts) and the `settings` section (`locked`,
  *   `adminSessionMaxAgeMs`). `branding`, `assistant` and `language` are the defaults of the
  *   runtime settings an admin can change in the web app (settings/settings.service.ts); with
  *   `settings.locked: true` they cannot be changed there.
@@ -535,8 +535,8 @@ export interface PolderConfig {
    */
   assistant: AssistantConfig;
   /**
-   * Top-level `branding` section: product name and brand colors, the defaults of the runtime
-   * settings (see common/branding.ts).
+   * Top-level `branding` section: product name, brand colors and the mascot, the defaults of the
+   * runtime settings (see common/branding.ts).
    */
   branding: BrandingConfig;
   /** Top-level `settings` section, see SettingsConfig. */
@@ -688,6 +688,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
       light: { accent: 'string', secondary: 'string' },
       dark: { accent: 'string', secondary: 'string' },
     },
+    mascot: 'boolean',
   },
   settings: { locked: 'boolean', adminSessionMaxAgeMs: 'number' },
 };
@@ -1952,7 +1953,7 @@ export function validateAssistant(raw: unknown): AssistantConfig {
   return { name, gender };
 }
 
-/** The `branding` section: a valid product name and `#rrggbb` colors, else the defaults. */
+/** The `branding` section: a valid product name, `#rrggbb` colors, `mascot`; else the defaults. */
 export function validateBranding(raw: unknown): BrandingConfig {
   const section = new Section('branding', raw);
   let productName = DEFAULT_BRANDING.productName;
@@ -1976,7 +1977,11 @@ export function validateBranding(raw: unknown): BrandingConfig {
     };
     return { accent: color('accent'), secondary: color('secondary') };
   };
-  return { productName, colors: { light: theme('light'), dark: theme('dark') } };
+  return {
+    productName,
+    colors: { light: theme('light'), dark: theme('dark') },
+    mascot: section.bool('mascot', DEFAULT_BRANDING.mascot),
+  };
 }
 
 /** Picks the keys of `section` that `schema` names, recursively; the rest is not ours to read. */

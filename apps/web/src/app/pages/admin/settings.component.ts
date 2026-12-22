@@ -1,6 +1,7 @@
 /**
  * SettingsPageComponent — Administration → Settings (ADR 0011): product name,
- * the logo, the four brand colours (native colour inputs), the assistant's
+ * the logo, the four brand colours (native colour inputs), whether the cow
+ * shows on the start screen (`branding.mascot`), the assistant's
  * name and gender, the language of the gateway's own answers, and the largest
  * file a user may upload (`projects.maxFileSizeMb`, #307; the gateway and the
  * filesystem agent both apply it).
@@ -23,7 +24,8 @@
  * API's reason under each rejected field, in the page's language. An emptied
  * product name, assistant name or file size is sent as null when it has a stored override: the
  * gateway then returns polder.yaml's value or the default. Without an override a blank field is
- * no change, and the value that applies shows again when the field loses focus. With `settings.locked` in
+ * no change, and the value that applies shows again when the field loses focus. The cow is a
+ * choice, not a text: with a stored override it has an extra option that resets it the same way. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
  * In single-user mode (the capabilities say `admin`) the page also shows "Older Office files"
@@ -152,6 +154,7 @@ export function flatSettings(s: AppSettings): Values {
     'branding.colors.light.secondary': s.branding.colors.light.secondary,
     'branding.colors.dark.accent': s.branding.colors.dark.accent,
     'branding.colors.dark.secondary': s.branding.colors.dark.secondary,
+    'branding.mascot': String(s.branding.mascot),
     'assistant.name': s.assistant.name,
     'assistant.gender': s.assistant.gender,
     language: s.language,
@@ -162,6 +165,7 @@ export function flatSettings(s: AppSettings): Values {
 /** The keys that reset to their default when emptied. */
 export const RESETTABLE_KEYS = [
   'branding.productName',
+  'branding.mascot',
   'assistant.name',
   'projects.maxFileSizeMb',
 ] as const satisfies readonly AppSettingKey[];
@@ -172,7 +176,7 @@ function isResettable(key: AppSettingKey): key is ResettableKey {
 }
 
 /**
- * The keys whose value differs from `saved`, as a PUT body. An emptied name or file size (blank
+ * The keys whose value differs from `saved`, as a PUT body. An emptied resettable key (blank
  * counts) is null when the key has a stored override (`overridden`): the gateway removes it and
  * returns the default. Without an override there is nothing to reset, and the gateway refuses a
  * null as "the body changes nothing", so a blank field is no change: the key is left out. The
@@ -338,6 +342,33 @@ export function changedSettings(
                 </section>
               }
             }
+            <label class="field">
+              <span>{{ 'admin.settings.mascot' | transloco }}</span>
+              <select
+                class="pl-select"
+                name="mascot"
+                data-testid="mascot"
+                aria-describedby="mascot-hint"
+                (change)="set('branding.mascot', $event)"
+              >
+                @for (m of mascotOptions; track m) {
+                  <option [value]="m" [selected]="v['branding.mascot'] === m">
+                    {{ 'admin.settings.mascotOptions.' + m | transloco }}
+                  </option>
+                }
+                @if (mascotOverridden()) {
+                  <option value="" [selected]="v['branding.mascot'] === ''">
+                    {{ 'admin.settings.mascotReset' | transloco }}
+                  </option>
+                }
+              </select>
+              <small class="hint" id="mascot-hint">
+                {{ 'admin.settings.mascotHint' | transloco }}
+              </small>
+              @if (fieldError('branding.mascot'); as e) {
+                <small class="field-error">{{ e | plText }}</small>
+              }
+            </label>
           </fieldset>
 
           <fieldset [disabled]="locked() || saving()">
@@ -595,6 +626,7 @@ export class SettingsPageComponent {
   protected readonly colorKey = colorKey;
   protected readonly colorLabel = colorLabel;
   protected readonly genders = ASSISTANT_GENDERS;
+  protected readonly mascotOptions = ['true', 'false'] as const;
   protected readonly languages = APP_LANGUAGES;
   protected readonly maxFileSizeCeiling = PROJECT_MAX_FILE_SIZE_MB_CEILING;
 
@@ -602,6 +634,10 @@ export class SettingsPageComponent {
   private readonly stored = signal<Values | null>(null);
   /** The keys with a stored override, as the gateway last said. */
   private readonly overridden = signal<readonly AppSettingKey[]>([]);
+  /** `branding.mascot` has a stored override, so there is something to reset. */
+  protected readonly mascotOverridden = computed(() =>
+    this.overridden().includes('branding.mascot'),
+  );
   /** The form's current values; null until loaded. */
   protected readonly values = signal<Values | null>(null);
   protected readonly locked = signal(false);

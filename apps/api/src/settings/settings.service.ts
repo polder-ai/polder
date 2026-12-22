@@ -168,6 +168,7 @@ export class SettingsService implements OnModuleInit {
       productName: branding.productName,
       colors: structuredClone(branding.colors),
       assistantName: assistant.name,
+      mascot: branding.mascot,
       ...(this.logo === null ? {} : { logoId: this.logo }),
     };
   }

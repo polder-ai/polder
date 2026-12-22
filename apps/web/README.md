@@ -67,13 +67,14 @@ its error limit. Angular counts raw (minified, not compressed) bytes, with 1 kB 
 | ----------------------- | ------- | ------ | --------------------------------------------------------------------------------------- |
 | `initial`               | 420 kB  | 500 kB | The code and styles every visit downloads: 17% (warning) and 39% (error) above baseline |
 | `anyScript`             | 700 kB  | 800 kB | A backstop per script, sized for the largest Mermaid chunk (see below)                  |
-| `bundle` `chat-routes`  | 320 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
+| `bundle` `chat-routes`  | 330 kB  | 340 kB | The lazy chat chunk (Markdown rendering and code highlighting) has its own limit        |
 | `bundle` `admin-routes` | 150 kB  | 170 kB | The lazy administration chunk has its own limit                                         |
 
 The lazy limits are the measured size times 1.2 (warning) and 1.4 (error), rounded up to 10 kB.
 The `chat-routes` limits are the exception: the chunk grew from 240 kB to 306 kB (marked 69 kB,
 highlight.js 50 kB with five languages, the rest the chat components), so its warning was raised
-to 320 kB and its error stays at 340 kB (#398). Lower the warning again when the chunk shrinks.
+to 320 kB and its error stays at 340 kB (#398). The start screen brought it to 327 kB and the
+warning to 330 kB; the cow has a chunk of her own. Lower the warning again when the chunk shrinks.
 The `anyScript` limits were 430 kB and 500 kB until Mermaid diagrams (#362). Mermaid, DOMPurify,
 and the libraries Mermaid uses are lazy chunks of their own that load only when an answer holds a
 closed Mermaid block, and none is in `chat-routes` (which grew by 3.7 kB). The largest, Mermaid's
@@ -247,16 +248,16 @@ else English. `<html lang>` follows the active language. The switch sits next to
 each file under its area name, so a file holds only its own subtree and parallel work never edits
 the same file.
 
-| Area       | What goes there                                                                                                                                                         |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `common`   | Generic words shared everywhere (actions, yes/no, source and feature names). Treat it as frozen: if you need a generic word that is not there, add it to your own area. |
-| `shell`    | Header, sidebar chrome, admin shell navigation, theme and language switch, offline banner, page titles                                                                  |
-| `chat`     | The chat page body and its components: message list, messages, sources, citation panel, image lightbox, composer, thinking indicator, thread rows, document tools       |
-| `admin`    | The admin pages: roles, preview, change log, import and export                                                                                                          |
-| `auth`     | Sign-in status and the login and access-blocked overlays                                                                                                                |
-| `errors`   | Every text for a message code from the API, plus client-side error texts                                                                                                |
-| `setup`    | The setup wizard at `/setup`: its steps, job progress, and the texts for the setup API's error codes                                                                    |
-| `projects` | The projects pages at `/projects`: list, detail, upload checks, document statuses and the texts for a document's failure code                                           |
+| Area       | What goes there                                                                                                                                                                         |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `common`   | Generic words shared everywhere (actions, yes/no, source and feature names). Treat it as frozen: if you need a generic word that is not there, add it to your own area.                 |
+| `shell`    | Header, sidebar chrome, admin shell navigation, theme and language switch, offline banner, page titles                                                                                  |
+| `chat`     | The chat page body and its components: message list, messages, sources, citation panel, image lightbox, start screen and cow, composer, thinking indicator, thread rows, document tools |
+| `admin`    | The admin pages: roles, preview, change log, import and export                                                                                                                          |
+| `auth`     | Sign-in status and the login and access-blocked overlays                                                                                                                                |
+| `errors`   | Every text for a message code from the API, plus client-side error texts                                                                                                                |
+| `setup`    | The setup wizard at `/setup`: its steps, job progress, and the texts for the setup API's error codes                                                                                    |
+| `projects` | The projects pages at `/projects`: list, detail, upload checks, document statuses and the texts for a document's failure code                                                           |
 
 **Key naming.** A key starts with its area, then groups by component or feature, in camelCase:
 `shell.header.openSidebar`, `chat.sources.toggle`, `admin.roles.form.label`. Parameters use
@@ -278,7 +279,9 @@ not the language (services, utils) returns an `I18nText` (`{ key, params }`,
 `src/app/i18n/i18n-text.ts`); templates render it with the `plText` pipe, which also translates
 nested `I18nText` parameters. Code that needs a plain string uses `translateText()` or
 `TranslocoService.translate()` inside a `computed()` that reads `LanguageService.lang()`, so it
-follows a language switch. Route titles are keys too (`shell.titles.*`, see `I18nTitleStrategy`).
+follows a language switch. A parameter that is not ours (a topic label from a source, a user's name)
+goes through `translateLiteral()` (`src/app/i18n/translate-literal.ts`): Transloco would read
+`{{ x }}` inside it as a placeholder. Route titles are keys too (`shell.titles.*`, see `I18nTitleStrategy`).
 
 **Specs** render with the English catalog: assert the English text from
 `public/i18n/en/<area>.json`. `TRANSLATIONS` and `CATALOG_FILES` in `src/testing/i18n-testing.ts`
@@ -339,6 +342,23 @@ WCAG 2.2 AA (see `docs/operations/settings.md`); a failing palette from `brandin
 branding applies at once. The product name and colors the gateway reported last are cached in
 `localStorage` (`polder.branding`), and `public/theme-init.js` applies them before the first
 paint, so a rebranded app never flashes the default brand.
+
+### Start screen and cow
+
+A new, empty chat shows `StartScreenComponent`: a greeting by the browser's clock, with the user's
+first name when the sign-in gives one, and at most three example questions. The questions are
+translated templates (`chat.start.questions`) around the topics from `GET /api/suggestions`, which
+lists only what the user may search. Without topics, in an incognito chat, and in a chosen project
+there are no example questions, only a hint. A picked question goes into the composer and is not
+sent.
+
+The cow on the composer (`CowComponent`) is the Polder mascot. Her colors are fixed on purpose: the
+one exception to "components only use the semantic tokens". She is decoration, hidden from
+assistive technology and without a tab stop, and stands still when the system asks for reduced
+motion. A user hides her with the button on the start screen (`localStorage` key `polder.mascot`);
+an administrator turns her off for everyone under Administration > Settings or with
+`branding.mascot: false` in `polder.yaml`. She also stays away in a window that is too low for her
+and the questions.
 
 The administration (`/admin`) opens for members of the admin group with sign-in on, and in
 single-user mode for the browser that opened the gateway's admin claim URL

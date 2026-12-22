@@ -33,6 +33,7 @@ import {
   type ListThreadsResponse,
   type RenameThreadRequest,
   type StreamEvent,
+  type SuggestionsResponse,
   type Thread,
   type ThreadDetailResponse,
 } from '@polder-ai/shared-types';
@@ -75,6 +76,11 @@ export class ApiService {
 
   getCapabilities(): Observable<CapabilitiesResponse> {
     return this.http.get<CapabilitiesResponse>(`${this.baseUrl}/api/config/capabilities`);
+  }
+
+  /** GET /api/suggestions: what the example questions of the start screen can be about. */
+  getSuggestions(): Observable<SuggestionsResponse> {
+    return this.http.get<SuggestionsResponse>(`${this.baseUrl}/api/suggestions`);
   }
 
   health(): Observable<HealthResponse> {

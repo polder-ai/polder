@@ -130,7 +130,14 @@ describe('settings HTTP API', () => {
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
         assistantName: 'Fien',
+        mascot: true,
       });
+    });
+
+    it('says when the mascot is off in polder.yaml', async () => {
+      await start({ branding: { mascot: false } });
+      const res = await request(server()).get('/api/branding').set('Host', HOST);
+      expect(res.body.mascot).toBe(false);
     });
   });
 

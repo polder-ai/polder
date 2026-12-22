@@ -6,11 +6,13 @@ description: >-
   Indexes file shares (PDF, Office, HTML, structured text, and embedded images with OCR)
   into one vector shard per domain and answers search and ask requests over HTTP.
 # The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
-# and /v1/search, /v1/ask, /v1/media/{media_id}, /v1/status, and /v1/admin/*, per capability.
+# and /v1/search, /v1/ask, /v1/media/{media_id}, /v1/status, /v1/topics, and
+# /v1/admin/*, per capability.
 contract: "1.0"
 # projects, uploads, and ephemeral are gateway-only: filesystem routes under the bearer token
 # below, outside the v1 description.
-capabilities: [search, ask, ingest, media, index-status, admin, projects, uploads, ephemeral]
+capabilities:
+  [search, ask, ingest, media, index-status, topics, admin, projects, uploads, ephemeral]
 # Names the variable, never holds a token.
 auth:
   token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN

@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import resources
@@ -56,6 +57,9 @@ from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
 
 logger = logging.getLogger("filesystem.config")
+
+#: Key of a domain's ``names``: a language code, as the web app names its languages.
+_LANGUAGE_CODE = re.compile(r"[a-z]{2}")
 
 #: Package that ships the message catalogs (``locales/<language>/*.yaml``).
 CATALOG_PACKAGE = "polder_agent_filesystem"
@@ -105,6 +109,9 @@ class DomainConfig:
     name: str = ""
     keywords: list[str] = field(default_factory=list)
     path_hints: list[str] = field(default_factory=list)
+    # The name per UI language, written to read well inside a sentence, for the example questions
+    # of the web app: {en: "human resources", nl: "personeelszaken"}. Not used to classify.
+    names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -1118,6 +1125,28 @@ def _build_hybrid(data: Any) -> HybridSearchConfig:
     return hybrid
 
 
+def _build_domain(data: dict[str, Any]) -> DomainConfig:
+    """One taxonomy entry, with ``names`` checked: a language code to one short line of text."""
+    # Imported here: it loads httpx, which the other users of this module do not need.
+    from polder_sdk.agent_contract import TOPIC_NAME_MAX, is_topic_name
+
+    domain: DomainConfig = _build_dataclass(DomainConfig, data)
+    names = {} if domain.names is None else domain.names
+    where = f"domains.known: {domain.key}: names"
+    if not isinstance(names, dict):
+        raise ValueError(f"{where} must map a language code to a name")
+    for language, name in names.items():
+        # An unquoted `no:` is false in YAML, hence the check on the type.
+        if not isinstance(language, str) or not _LANGUAGE_CODE.fullmatch(language):
+            raise ValueError(f"{where} has a key that is not a language code such as 'en'")
+        if not is_topic_name(name):
+            raise ValueError(
+                f"{where}.{language} must be one line of 1 to {TOPIC_NAME_MAX} characters"
+            )
+    domain.names = names
+    return domain
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -1128,8 +1157,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     Raises:
         FileNotFoundError: the configuration file or the taxonomy file it names is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
-        ValueError: the file is not a mapping, the taxonomy is empty, ``language`` has no
-            message catalog, or ``server.host`` is not a loopback address.
+        ValueError: the file is not a mapping, the taxonomy is empty or has invalid ``names``,
+            ``language`` has no message catalog, or ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -1191,7 +1220,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     domains = DomainsConfig(
         fallback_domain=fallback_domain,
         known_file=known_file,
-        known=[_build_dataclass(DomainConfig, d) for d in known_list],
+        known=[_build_domain(d) for d in known_list],
     )
 
     parsers_data = raw.get("parsers", {}) or {}

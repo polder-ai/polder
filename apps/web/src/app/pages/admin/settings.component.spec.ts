@@ -8,7 +8,8 @@
  * whose colours changed fails. The logo upload is embedded: an upload applies
  * the new logo at once without touching unsaved edits, and its palette
  * proposal fills the colour fields for Save. The largest file size (#307) is
- * sent as a string and resets like a name. Texts are asserted in English
+ * sent as a string and resets like a name; the cow (`branding.mascot`) resets with
+ * an option of its own. Texts are asserted in English
  * unless a test switches to Dutch; the API is a plain stub (and `fetch` for
  * the logo route); runs zoneless.
  */
@@ -46,6 +47,7 @@ const SETTINGS: AppSettings = {
       light: { accent: '#2a7354', secondary: '#7a5810' },
       dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
     },
+    mascot: true,
   },
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
@@ -490,6 +492,47 @@ describe('SettingsPageComponent', () => {
     });
     expect(q(el, 'settings-load-error').textContent).toContain('admin link');
     expect(q(el, 'productName')).toBeNull();
+  });
+
+  describe('the cow on the start screen', () => {
+    const options = (el: HTMLElement): string[] =>
+      Array.from(q<HTMLSelectElement>(el, 'mascot').options, (o) => o.text.trim());
+
+    it('is sent as a string, and applied at once', async () => {
+      const saved = response({ overridden: ['branding.mascot'] });
+      saved.settings.branding.mascot = false;
+      const { fixture, el, sent, applied } = await setup(undefined, async () => saved);
+      expect(q<HTMLSelectElement>(el, 'mascot').value).toBe('true');
+      expect(options(el)).toEqual(['Show', 'Hide']);
+
+      type(q<HTMLSelectElement>(el, 'mascot'), 'false', 'change');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([{ 'branding.mascot': 'false' }]);
+      expect(applied).toEqual([{ ...saved.settings.branding, logoId: undefined }]);
+      expect(q<HTMLSelectElement>(el, 'mascot').value).toBe('false');
+    });
+
+    it('goes back to the server configuration when it has an override', async () => {
+      const stored = response({ overridden: ['branding.mascot'] });
+      stored.settings.branding.mascot = false;
+      const { fixture, el, sent } = await setup(async () => stored);
+      expect(options(el)).toEqual(['Show', 'Hide', 'Use the server configuration']);
+
+      type(q<HTMLSelectElement>(el, 'mascot'), '', 'change');
+      fixture.detectChanges();
+      q<HTMLButtonElement>(el, 'settings-save').click();
+      await settle(fixture);
+      expect(sent).toEqual([{ 'branding.mascot': null }]);
+      expect(q<HTMLSelectElement>(el, 'mascot').value).toBe('true');
+      expect(options(el)).toEqual(['Show', 'Hide']);
+    });
+
+    it('is read-only while the settings are locked', async () => {
+      const { el } = await setup(async () => response({ locked: true }));
+      expect(q(el, 'mascot').closest('fieldset')?.disabled).toBe(true);
+    });
   });
 
   it('names the assistant without a pronoun', async () => {

@@ -81,6 +81,7 @@ describe('ChatPageComponent — incognito chat (#385)', () => {
 
   async function render(caps: CapabilitiesResponse = OFFERED): Promise<void> {
     const stub: Partial<ApiService> = {
+      getSuggestions: () => of({ topics: [] }),
       getCapabilities: () => of(caps),
       listThreads: () => of<ListThreadsResponse>({ threads: [] }),
       streamChat: () => {

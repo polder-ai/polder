@@ -26,6 +26,7 @@ import type {
   CapabilitiesResponse,
   ListThreadsResponse,
   StreamEvent,
+  SuggestionsResponse,
   ThreadDetailResponse,
 } from '@polder-ai/shared-types';
 
@@ -73,6 +74,7 @@ describe('ChatPageComponent responsive behaviour', () => {
         ApiService,
         | 'streamChat'
         | 'getCapabilities'
+        | 'getSuggestions'
         | 'health'
         | 'ask'
         | 'listThreads'
@@ -84,6 +86,7 @@ describe('ChatPageComponent responsive behaviour', () => {
     > = {
       streamChat: vi.fn(),
       getCapabilities: vi.fn(),
+      getSuggestions: vi.fn(),
       health: vi.fn(),
       ask: vi.fn(),
       listThreads: vi.fn(),
@@ -93,6 +96,7 @@ describe('ChatPageComponent responsive behaviour', () => {
       deleteThread: vi.fn(),
     };
     apiSpy.getCapabilities.mockReturnValue(of<CapabilitiesResponse>({}));
+    apiSpy.getSuggestions.mockReturnValue(of<SuggestionsResponse>({ topics: [] }));
     apiSpy.streamChat.mockReturnValue(new Subject<StreamEvent>().asObservable());
     apiSpy.listThreads.mockReturnValue(of<ListThreadsResponse>({ threads: [] }));
     apiSpy.getThread.mockReturnValue(
@@ -327,6 +331,36 @@ describe('ChatPageComponent responsive behaviour', () => {
     // The language switch is a labelled select (its label is visually hidden).
     const select = root.querySelector('[data-testid="language-switch"]') as HTMLSelectElement;
     expect(select.closest('label')?.textContent).toContain('Language');
+  });
+
+  // The widths themselves were checked in a browser: jsdom has no layout. These
+  // are the rules that keep the cow out of the way at 320 px.
+  it('clips the cow inside the page area and keeps room for her below the questions', async () => {
+    setMatchMedia(1200);
+    setup();
+    TestBed.inject(BrandingService).apply({
+      productName: 'Polder AI',
+      colors: {
+        light: { accent: '#2a7354', secondary: '#7a5810' },
+        dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
+      },
+      mascot: true,
+    });
+    fixture.detectChanges();
+    await import('../../components/cow/cow.component');
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('pl-cow')).not.toBeNull();
+    });
+    const root = fixture.nativeElement as HTMLElement;
+    const area = getComputedStyle(root.querySelector('pl-cow')!);
+    expect([area.position, area.overflow, area.pointerEvents]).toEqual([
+      'absolute',
+      'hidden',
+      'none',
+    ]);
+    expect(getComputedStyle(root.querySelector('main')!).position).toBe('relative');
+    expect(getComputedStyle(root.querySelector('pl-start-screen')!).marginBottom).toBe('60px');
   });
 
   // VoiceOver finding (#264): the product name was only reachable in the wide

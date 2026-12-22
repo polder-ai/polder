@@ -22,38 +22,54 @@
 # Changing the taxonomy changes classification outcomes: bump
 # CLASSIFICATION_VERSION in polder_agent_filesystem/pipeline/versioning.py and
 # add a history entry.
+#
+# names is optional and the exception to that rule: the classifier never sees it,
+# so you can change it at any time (restart the agent). It is the name per UI
+# language, for the example questions on the start screen of the web app. Write
+# it to read well inside a sentence, without a capital where the language needs
+# none: "Which documents are about human resources?", "Welke documenten gaan over
+# personeelszaken?". One line of at most 60 characters. Without names the web app
+# uses name. The fallback domain needs none: no question is made about it.
 
 known:
   - key: "FINANCE"
     name: "Finance and accounting"
+    names: {en: "finance and accounting", nl: "financiën en boekhouding"}
     keywords: ["invoice", "accounts payable", "accounts receivable", "general ledger", "balance sheet", "budget", "expense report", "tax return"]
     path_hints: ["\\finance\\", "\\accounting\\", "\\invoices\\"]
   - key: "HR"
     name: "Human resources"
+    names: {en: "human resources", nl: "personeelszaken"}
     keywords: ["human resources", "employee handbook", "onboarding checklist", "leave policy", "payroll", "job description", "performance review", "curriculum vitae"]
     path_hints: ["\\hr\\", "\\personnel\\", "\\recruitment\\"]
   - key: "IT_INFRASTRUCTURE"
     name: "IT infrastructure"
+    names: {en: "IT infrastructure", nl: "IT-infrastructuur"}
     keywords: ["active directory", "domain controller", "firewall rule", "vpn", "virtual machine", "backup schedule", "network diagram", "patch management"]
     path_hints: ["\\it\\", "\\infrastructure\\", "\\network\\"]
   - key: "ENGINEERING"
     name: "Software engineering"
+    names: {en: "software engineering", nl: "softwareontwikkeling"}
     keywords: ["source code", "api specification", "architecture decision", "release notes", "pull request", "unit test", "deployment pipeline", "technical design"]
     path_hints: ["\\engineering\\", "\\development\\", "\\src\\"]
   - key: "SALES"
     name: "Sales"
+    names: {en: "sales", nl: "verkoop"}
     keywords: ["quotation", "price list", "sales order", "customer proposal", "sales forecast", "account plan", "discount approval"]
     path_hints: ["\\sales\\", "\\quotes\\", "\\proposals\\"]
   - key: "LEGAL"
     name: "Legal and compliance"
+    names: {en: "legal matters and compliance", nl: "juridische zaken en compliance"}
     keywords: ["non-disclosure agreement", "terms and conditions", "service agreement", "privacy policy", "data processing agreement", "intellectual property", "power of attorney"]
     path_hints: ["\\legal\\", "\\contracts\\", "\\compliance\\"]
   - key: "OPERATIONS"
     name: "Operations and logistics"
+    names: {en: "operations and logistics", nl: "bedrijfsvoering en logistiek"}
     keywords: ["standard operating procedure", "work instruction", "inventory count", "supply chain", "shipping schedule", "quality control", "incident report"]
     path_hints: ["\\operations\\", "\\logistics\\", "\\procedures\\"]
   - key: "FACILITIES"
     name: "Facilities"
+    names: {en: "facilities", nl: "facilitaire zaken"}
     keywords: ["floor plan", "maintenance schedule", "fire safety", "evacuation plan", "access badge", "cleaning schedule", "office move"]
     path_hints: ["\\facilities\\", "\\floor plans\\", "\\buildings\\"]
   - key: "GENERAL"

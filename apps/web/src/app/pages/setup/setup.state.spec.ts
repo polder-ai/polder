@@ -573,6 +573,7 @@ describe('the answer language (#431)', () => {
             light: { accent: '#1d4ed8', secondary: '#0f766e' },
             dark: { accent: '#93c5fd', secondary: '#5eead4' },
           },
+          mascot: true,
         },
         assistant: { name: 'Berta', gender: 'female' },
         language,

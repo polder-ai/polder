@@ -4,7 +4,10 @@
  * Light is the default; dark applies with [data-theme="dark"] on <html>
  * (set before first paint by public/theme-init.js, then by
  * ThemeService). Components only use the semantic tokens below, never
- * colour values of their own.
+ * colour values of their own. One exception, on purpose: the cow on the
+ * start screen (components/cow/cow.component.ts). She is our mascot, so her
+ * coat, outline, muzzle, horns and ear tag have the same fixed colours in
+ * both themes and for every brand; no token and no setting changes them.
  *
  * Brand palette (docs/brand/README.md): polder green is the primary, field
  * green the deeper shade, dike green the light accent, water for

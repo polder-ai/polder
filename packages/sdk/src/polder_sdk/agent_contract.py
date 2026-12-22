@@ -7,9 +7,11 @@ keeps the field lists here and the description in step.
 Two layers:
 
 - **Validators** (``validate_health``, ``validate_search_response``, ``validate_ask_response``,
-  ``validate_status_response``, ``validate_error``, ...) take a decoded JSON body and raise
-  :class:`ContractViolation`, naming the offending field, when it does not match. ``Document``
-  values are checked by :meth:`polder_sdk.document.Document.from_dict`.
+  ``validate_status_response``, ``validate_topics_response``, ``validate_error``, ...) take a
+  decoded JSON body and raise :class:`ContractViolation`, naming the offending field, when it
+  does not match. ``Document`` values are checked by
+  :meth:`polder_sdk.document.Document.from_dict`. An agent uses :func:`is_topic_name` itself, to
+  leave out a label it may not send.
 - **The suite**, :func:`check_agent_contract`, drives an agent's app through a client (a
   Starlette/FastAPI ``TestClient``, which is an ``httpx.Client``) and checks every route the
   manifest's capabilities promise. Each agent's tests run it against its own app, offline.
@@ -23,7 +25,9 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
+from datetime import date
 from typing import Any
 
 import httpx
@@ -47,8 +51,11 @@ __all__ = [
     "SEARCH_IMAGE_OPTIONAL_FIELDS",
     "SEARCH_TOP_K",
     "SUPPORTED_MAJOR",
+    "TOPIC_FIELDS",
+    "TOPIC_NAME_MAX",
     "ContractViolation",
     "check_agent_contract",
+    "is_topic_name",
     "manifest_capabilities",
     "validate_admin_result",
     "validate_ask_response",
@@ -57,6 +64,7 @@ __all__ = [
     "validate_search_hit",
     "validate_search_response",
     "validate_status_response",
+    "validate_topics_response",
     "validate_validation_error",
 ]
 
@@ -69,6 +77,7 @@ SUPPORTED_MAJOR = 1
 AGENT_ID_PATTERN = re.compile(r"^[a-z][a-z0-9-]*$")
 _CONTRACT_RE = re.compile(r"^([0-9]+)\.([0-9]+)$")
 _MEDIA_ID_RE = re.compile(r"^[a-f0-9]{64}$")
+_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 #: Required keys, in contract order (``required`` lists of the OpenAPI schemas).
 HEALTH_FIELDS = ("status", "agent", "version", "contract")
@@ -87,6 +96,7 @@ INDEX_RUN_FIELDS = (
     "error",
 )
 INDEX_ROOT_FIELDS = ("key", "path")
+TOPIC_FIELDS = ("shard", "name", "documents", "latest")
 ERROR_FIELDS = ("detail",)
 INDEX_RUN_STATES = ("running", "finished", "failed", "interrupted")
 INDEX_RUN_PHASES = ("scan", "parse", "classify", "embed")
@@ -100,6 +110,9 @@ SEARCH_IMAGE_OPTIONAL_FIELDS = _IMAGE_OPTIONAL_STRINGS + _IMAGE_OPTIONAL_SIZES
 SEARCH_TOP_K = (1, 50)
 ASK_TOP_K = (1, 20)
 
+#: Longest topic label, in UTF-16 code units: ``AGENT_TOPIC_NAME_MAX`` in the shared types.
+TOPIC_NAME_MAX = 60
+
 #: Every v1 operation and the capability that guards it (``x-polder-capability``).
 ROUTE_CAPABILITIES: Mapping[tuple[str, str], str] = {
     ("get", "/healthz"): "always",
@@ -107,6 +120,7 @@ ROUTE_CAPABILITIES: Mapping[tuple[str, str], str] = {
     ("post", "/v1/ask"): "ask",
     ("get", "/v1/media/{media_id}"): "media",
     ("get", "/v1/status"): "index-status",
+    ("get", "/v1/topics"): "topics",
     ("post", "/v1/admin/run"): "admin",
     ("post", "/v1/admin/rebuild-index"): "admin",
 }
@@ -332,6 +346,69 @@ def validate_status_response(body: object) -> Mapping[str, Any]:
     return index
 
 
+def is_topic_name(value: object) -> bool:
+    """Whether ``value`` may be a topic label: one printable line of at most 60 characters.
+
+    The rule of ``isAgentTopic`` in the shared types: not blank, and no control, format (bidi,
+    zero-width), surrogate, private-use, or unassigned character and no line separator, because
+    the label ends up inside a sentence in the web app. The length counts UTF-16 code units, as
+    JavaScript does.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if len(value.encode("utf-16-le", "surrogatepass")) // 2 > TOPIC_NAME_MAX:
+        return False
+    categories = {unicodedata.category(char) for char in value}
+    return not any(c.startswith("C") or c in ("Zl", "Zp") for c in categories)
+
+
+def _topic_name(value: object, where: str) -> None:
+    if not is_topic_name(value):
+        raise _fail(where, f"must be one printable line of 1 to {TOPIC_NAME_MAX} characters")
+
+
+def _is_day(value: object) -> bool:
+    """A real calendar day as ``YYYY-MM-DD`` (``fromisoformat`` alone accepts other forms)."""
+    if not isinstance(value, str) or not _DAY_RE.fullmatch(value):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def validate_topics_response(body: object) -> list[Mapping[str, Any]]:
+    """Check a ``GET /v1/topics`` body (``TopicsResponse``); returns the topics.
+
+    As strict as ``isAgentTopic`` in the shared types, and the largest shard comes first.
+    """
+    response = _object(body, "topics")
+    _require(response, ("topics",), "topics")
+    topics = []
+    previous: int | None = None
+    for i, item in enumerate(_list(response["topics"], "topics.topics")):
+        where = f"topics.topics[{i}]"
+        topic = _object(item, where)
+        _require(topic, TOPIC_FIELDS, where)
+        if not _string(topic["shard"], f"{where}.shard"):
+            raise _fail(f"{where}.shard", "must not be empty")
+        _topic_name(topic["name"], f"{where}.name")
+        if "names" in topic:
+            for name in _object(topic["names"], f"{where}.names").values():
+                _topic_name(name, f"{where}.names")
+        documents = topic["documents"]
+        if not _is_int(documents) or documents < 1:
+            raise _fail(f"{where}.documents", "must be an integer >= 1")
+        if previous is not None and documents > previous:
+            raise _fail(f"{where}.documents", "topics must come largest shard first")
+        previous = documents
+        if topic["latest"] is not None and not _is_day(topic["latest"]):
+            raise _fail(f"{where}.latest", "must be a calendar day as YYYY-MM-DD, or null")
+        topics.append(topic)
+    return topics
+
+
 def validate_admin_result(body: object) -> None:
     """Check an admin route's 200 body (``AdminResult``)."""
     result = _object(body, "admin")
@@ -478,9 +555,10 @@ def check_agent_contract(
       in the list), and an unknown name giving no hits (``shard`` defaults to a name no agent has).
     - per capability: ``POST /v1/ask`` (shape, ``top_k`` 0 and 21 a 422, ``shards``),
       ``GET /v1/media/{id}`` (an unknown and a malformed id give the same 404; with ``media_id``,
-      a stored image with immutable caching), ``GET /v1/status``, and ``POST /v1/admin/*``
-      (403 without a configured key, else 401 without the right one; the suite never sends the
-      real key). A route whose capability the manifest does not declare must answer 404 or 405.
+      a stored image with immutable caching), ``GET /v1/status``, ``GET /v1/topics``, and
+      ``POST /v1/admin/*`` (403 without a configured key, else 401 without the right one; the
+      suite never sends the real key). A route whose capability the manifest does not declare
+      must answer 404 or 405.
 
     The agent under test runs offline: its search and inference layers are the caller's stubs.
     Raises :class:`ContractViolation` at the first mismatch.
@@ -552,6 +630,12 @@ def check_agent_contract(
         checks.append("index-status")
     else:
         _check_absent(client, "GET", "/v1/status", None)
+
+    if "topics" in capabilities:
+        validate_topics_response(_expect(_call(client, "GET", "/v1/topics"), 200, "GET /v1/topics"))
+        checks.append("topics")
+    else:
+        _check_absent(client, "GET", "/v1/topics", None)
 
     for path in ("/v1/admin/run", "/v1/admin/rebuild-index"):
         if "admin" not in capabilities:

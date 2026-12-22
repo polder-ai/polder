@@ -81,6 +81,16 @@ describe('ApiService', () => {
     req.flush(expected);
   });
 
+  it('GETs the topics for the example questions from /api/suggestions', () => {
+    const answer = { topics: [{ source: 'jira', name: 'Website' }] };
+    let got: unknown;
+    service.getSuggestions().subscribe((res) => (got = res));
+    const req = http.expectOne(`${environment.apiBaseUrl}/api/suggestions`);
+    expect(req.request.method).toBe('GET');
+    req.flush(answer);
+    expect(got).toEqual(answer);
+  });
+
   it('POSTs /api/ask with X-Request-ID header set', () => {
     const reqBody: AskRequest = { question: 'hi' };
     const resBody: AskResponse = {

@@ -113,6 +113,7 @@ export const KNOWN_AGENT_CAPABILITIES = [
   'ingest',
   'media',
   'index-status',
+  'topics',
   'admin',
   'projects',
   'uploads',

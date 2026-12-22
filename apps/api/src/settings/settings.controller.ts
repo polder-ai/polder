@@ -1,9 +1,9 @@
 /**
  * Runtime settings over HTTP (ADR 0011).
  *
- *   - GET /api/branding: public, no sign-in. Product name, brand colors and the assistant's
- *     name: what the web app needs before anyone signs in. Nothing else (no gender, no
- *     language, no override bookkeeping).
+ *   - GET /api/branding: public, no sign-in. Product name, brand colors, the assistant's
+ *     name and whether the mascot shows: what the web app needs before anyone signs in. Nothing
+ *     else (no gender, no language, no override bookkeeping).
  *   - GET /api/settings: admin only; the effective values, the overridden keys, `locked`.
  *   - PUT /api/settings: admin only; a partial update by key (AppSettingsUpdate), 400
  *     `invalid` with `fieldErrors`, 409 `locked`. Audited (SettingsService).

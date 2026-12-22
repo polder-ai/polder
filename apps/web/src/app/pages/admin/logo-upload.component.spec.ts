@@ -32,7 +32,11 @@ function processed(): ProcessedLogo {
 function settingsResponse(logoId?: string): AppSettingsResponse {
   return {
     settings: {
-      branding: { productName: 'Polder AI', colors: structuredClone(DEFAULT_PALETTE) },
+      branding: {
+        productName: 'Polder AI',
+        colors: structuredClone(DEFAULT_PALETTE),
+        mascot: true,
+      },
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
       projects: { maxFileSizeMb: 25 },

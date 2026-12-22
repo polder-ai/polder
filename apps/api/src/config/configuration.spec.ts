@@ -337,6 +337,7 @@ describe('validate()', () => {
           light: { accent: '#2a7354', secondary: '#7a5810' },
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
+        mascot: true,
       });
       expect(cfg.settings).toEqual({ locked: false, adminSessionMaxAgeMs: 43_200_000 });
     });
@@ -351,6 +352,7 @@ describe('validate()', () => {
         'dev',
         ROOT,
       );
+      expect(cfg.branding.mascot).toBe(true);
       expect(cfg.branding.productName).toBe('Acme Docs');
       expect(cfg.branding.colors.dark).toEqual({ accent: '#abcdef', secondary: '#e3c26b' });
       expect(cfg.branding.colors.light.accent).toBe('#2a7354');
@@ -369,8 +371,17 @@ describe('validate()', () => {
         'branding.colors.dark.secondary must be a color',
       ],
       [{ logo: 'x.svg' }, 'branding.logo is not a known key'],
+      [{ mascot: 'false' }, 'branding.mascot must be true or false'],
     ])('rejects branding %j', (branding, why) => {
       expect(() => validate({ ...MINIMAL, branding }, 'dev', ROOT)).toThrow(why);
+    });
+
+    it('switches the mascot off, in the file or with POLDER_BRANDING_MASCOT', () => {
+      const off = validate({ ...MINIMAL, branding: { mascot: false } }, 'dev', ROOT);
+      expect(off.branding.mascot).toBe(false);
+      const raw: Record<string, unknown> = { ...MINIMAL, branding: { mascot: true } };
+      applyEnvOverrides(raw, { POLDER_BRANDING_MASCOT: 'false' });
+      expect(validate(raw, 'dev', ROOT).branding.mascot).toBe(false);
     });
 
     it('rejects a quoted lock and an unknown settings key', () => {

@@ -1,10 +1,10 @@
 # Settings and the admin token
 
-Some settings can be changed in the web app, under **Administration > Settings**, without a
-restart: the product name, the logo, the four brand colors, the assistant's name and gender, the
-language of the answers the gateway writes itself and of the instructions for the answer model,
-and the largest file people can add to a project. This page explains who may change them, where the admin token of a single-user
-installation lives, and how to lock the settings.
+Some settings can be changed in the web app, under **Administration > Settings**, without a restart:
+the product name, the logo, the four brand colors, whether the cow is shown, the assistant's name
+and gender, the language of the answers the gateway writes itself and of the instructions for the
+answer model, and the largest file people can add to a project. This page explains who may change
+them, where the admin token of a single-user installation lives, and how to lock the settings.
 
 ## Where a value comes from
 
@@ -30,8 +30,7 @@ The product name appears in:
 - the text beside the mark, when you set a name other than "Polder AI" and no logo of your own;
 - the sign-in texts, and the error messages that say the product is still starting.
 
-The assistant's name appears in the question field, in the title of the welcome screen, and in the
-label above each answer.
+The assistant's name appears in the question field and in the label above each answer.
 
 Each theme, light and dark, has two brand colors:
 
@@ -42,6 +41,14 @@ The page background, panels, borders, and gray text take the accent's hue at a l
 so a blue brand gets blue-gray surfaces instead of the default green-gray ones. With the default
 accent they keep their original values. The colors for success, errors, and warnings never
 change.
+
+### The cow on the start screen
+
+A Holstein cow, the one from the Polder logo, stands on the question field of a new chat. She
+leaves when the first question is sent. `branding.mascot` turns her off for everyone, in
+`polder.yaml` or on the settings page. Everyone can also hide her in their own browser, with
+**Hide the cow** on the start screen. There is nothing else to set: her looks are fixed and do not
+follow the brand colors.
 
 ### The contrast check
 

@@ -292,6 +292,13 @@ class RetrievalConfig:
 
 
 @dataclass
+class TopicsConfig:
+    # Keys of the spaces the start screen of the web app may propose questions about. Everyone who
+    # may search this source sees their names, so the default is none: opt in per space.
+    spaces: list[str] = field(default_factory=list)
+
+
+@dataclass
 class ServerConfig:
     # Loopback only: the agent has no authentication of its own and is reached
     # through the API gateway. load_config() rejects any other address.
@@ -317,6 +324,7 @@ class Settings:
     media: MediaConfig = field(default_factory=MediaConfig)
     ocr: OcrConfig = field(default_factory=OcrConfig)
     server: ServerConfig = field(default_factory=ServerConfig)
+    topics: TopicsConfig = field(default_factory=TopicsConfig)
     # File these settings were loaded from; set by load_config(), never read from YAML.
     # Subprocesses (the index rebuild) receive it so they load the same configuration.
     source_path: str = ""
@@ -442,6 +450,17 @@ def _validate_language(value: Any) -> str:
     return language
 
 
+def _build_topics(data: Any) -> TopicsConfig:
+    """The ``topics`` section; a wrong type is refused, so a typo cannot pass for "none"."""
+    topics: TopicsConfig = _build_dataclass(TopicsConfig, data)
+    keys = [] if topics.spaces is None else topics.spaces
+    # An unquoted NO is false in YAML, hence the check on the type.
+    if not isinstance(keys, list) or not all(isinstance(key, str) and key for key in keys):
+        raise ValueError("topics.spaces must be a list of space keys")
+    topics.spaces = keys
+    return topics
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -452,8 +471,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     Raises:
         FileNotFoundError: the configuration file is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
-        ValueError: the file is not a mapping, ``language`` has no message catalog, or
-            ``server.host`` is not a loopback address.
+        ValueError: the file is not a mapping, ``language`` has no message catalog,
+            ``topics.spaces`` is not a list of keys, or ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -543,5 +562,6 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         media=media,
         ocr=_build_dataclass(OcrConfig, raw.get("ocr")),
         server=server,
+        topics=_build_topics(raw.get("topics")),
         source_path=str(path.resolve()),
     )
