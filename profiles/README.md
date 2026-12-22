@@ -84,8 +84,8 @@ is the fusion eval on 50 Dutch questions, three runs each. With llama.cpp b13581
   its 35 billion parameters are active per token. It still needs the whole 22.1 GB file in memory.
 - The rest of the stack took about 1.3 GB for the embedding server and 1.7 GB for rerank. Fusion
   and document tools took less than 0.1 GB each. Agents and the gateway were not measured.
-- The evaluation reports no abstain rate: it reads 0% for every model, because it accepts only
-  the exact catalog phrase, although all models declined the unanswerable questions
+- These runs report no abstain rate: it read 0% for every model, because the evaluation then accepted
+  only the exact catalog phrase, although all models declined the unanswerable questions
   ([#310](https://github.com/polder-ai/polder/issues/310)).
 - Mistral 5 Nano and Qwen4-35B-A3B were tried on the 64 GB Mac on 2026-12-22 and not adopted: their
   answers were not clearly better, and both were slower. The numbers are under `model_candidates` in

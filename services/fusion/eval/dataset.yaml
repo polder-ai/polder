@@ -143,7 +143,8 @@ items:
     expected:
       abstain: true
       # The leading space keeps "vakantiedagen" (a snippet's own word) out of a polite decline.
-      forbidden_substrings: [" dagen", "werkdagen", "kalenderdagen", " weken", " maanden"]
+      forbidden_substrings:
+        [" dagen", "-dagen", "werkdagen", "kalenderdagen", " weken", "-weken", " maanden", "-maanden"]
 
   - id: q-005
     question: "Op welk poortnummer luistert het interne metrics-endpoint?"

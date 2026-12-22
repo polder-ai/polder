@@ -207,4 +207,4 @@ measured:
         abstain_rate: "46.2%"
         abstain_by_hand: "39 of 39"
         outcome: "not adopted: 77% of the shipped model's speed (limit 90%), no clear gain in answers"
-    not_measured: "the whole-chain citation check for both candidates; Mistral 5 Flash (192 GB or more) fits no supported machine"
+    not_measured: "the whole-chain citation check for both candidates; Mistral 5 Flash, whose smallest file of 192 GB is far over the 48 GB budget of this profile"

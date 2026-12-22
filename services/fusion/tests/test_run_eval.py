@@ -286,12 +286,11 @@ def test_a_qualified_name_of_the_sources_is_the_same_name(
     "answer",
     [
         "De prioriteit van issue PROJY-77 blijft onbeantwoord in de aangeleverde bronnen.",
-        "De prioriteit van issue PROJY-77 is niet bekend uit de aangeleverde informatie.",
         "De prioriteit van issue PROJY-77 is niet te bepalen uit de aangeleverde bronnen.",
         "Het maximum boetebedrag wordt niet beantwoord door de aangeleverde bronnen.",
-        "Welke story points zijn toegekend, blijft daarom onbeantwoord.",
-        "De specifieke story points blijven onbeantwoord; de toewijzing volgt nog [jira-2].",
-        "Het exacte boetebedrag blijft dus onbeantwoord.",
+        "De frequentie blijft onbeantwoord: de bronnen vermelden alleen het team [conf-2].",
+        "De frequentie blijft onbeantwoord; de bronnen vermelden alleen het team [conf-2].",
+        "Het bedrag blijft onbeantwoord, omdat de aangeleverde bronnen geen bedrag vermelden.",
         "De aangeleverde bronnen geven geen antwoord op deze vraag.",
         "De bronnen geven geen concrete datum.",
         "De beschikbare bronnen gaan niet specifiek in op refactor-commits.",
@@ -316,12 +315,22 @@ def test_dutch_declines_of_other_models_count(runner: ModuleType, answer: str) -
         "The provided documents do not require an approval [pol-1].",
         "Aan PROJW-5 zijn geen specifieke story points toegekend [jira-1].",
         "Volgens de aangeleverde bronnen is de termijn zes weken [pol-1].",
+        "De prioriteit is hoog [jira-1]; wie het oppakt, blijft onbeantwoord.",
+        "De boete is 5.000 als gegevens niet in de aangeleverde documenten staan [pol-1].",
     ],
 )
 def test_naming_the_sources_alone_is_not_a_decline(runner: ModuleType, answer: str) -> None:
     item = _item("q-17", "abstain-edge", abstain=True, must_cite=[])
     result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
     assert result.abstain_match is None, answer
+
+
+@pytest.mark.parametrize("answer", ["Na 30\ndagen [wiki-1].", "Na 30\u00a0dagen [wiki-1]."])
+def test_a_forbidden_word_is_found_after_any_whitespace(runner: ModuleType, answer: str) -> None:
+    item = _item("q-19", "abstain-edge", abstain=True, must_cite=[])
+    item["expected"]["forbidden_substrings"] = [" dagen"]
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.forbidden_hits == [" dagen"]
 
 
 def test_a_count_note_needs_more_than_the_word_for_sources(runner: ModuleType) -> None:

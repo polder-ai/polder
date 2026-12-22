@@ -126,9 +126,14 @@ FALLBACK_LANGUAGE = "en"
 SOURCE_NAMES = (
     (
         re.compile(
-            r"\b(?:getoonde|aangeleverde|bijgeleverde|meegeleverde|opgegeven|beschikbare|verstrekte)"
+            r"\b(?:getoonde|bijgeleverde|meegeleverde|beschikbare|verstrekte)"
             r" (?:bronnen|documenten|fragmenten|snippets)\b(?! van\b)"
         ),
+        "bronnen",
+    ),
+    # Without "documenten": "de aangeleverde documenten" can be the papers of an applicant.
+    (
+        re.compile(r"\b(?:aangeleverde|opgegeven) (?:bronnen|fragmenten|snippets)\b(?! van\b)"),
         "bronnen",
     ),
     (
@@ -394,7 +399,8 @@ def _evaluate_item(
         citation_ok = True
 
     forbidden = list(expected.get("forbidden_substrings") or [])
-    forbidden_hits = [s for s in forbidden if s and s in answer]
+    flat_answer = " ".join(answer.split())  # "30\ndagen" and a no-break space read as "30 dagen"
+    forbidden_hits = [s for s in forbidden if s and s in flat_answer]
 
     # Multi-source coherence: only meaningful when must_cite spans >= 2 distinct sources. The
     # source of an id is the ``source`` (agent id) of the item's snippet with that id.

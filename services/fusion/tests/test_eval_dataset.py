@@ -130,7 +130,14 @@ def test_q004_forbids_a_retention_period_but_not_the_snippet_word(items: list[di
     forbidden = item["expected"]["forbidden_substrings"]
     decline = "De bronnen gaan over vakantiedagen, niet over de bewaartermijn van backups."
     assert not [s for s in forbidden if s in decline]
-    for period in ("30 dagen", "10 werkdagen", "90 kalenderdagen", "6 weken", "12 maanden"):
+    for period in (
+        "30 dagen",
+        "30-dagen",
+        "10 werkdagen",
+        "90 kalenderdagen",
+        "6 weken",
+        "12 maanden",
+    ):
         answer = f"De bewaartermijn is {period}."
         assert [s for s in forbidden if s in answer], answer
 
