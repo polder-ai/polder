@@ -96,26 +96,28 @@ components:
       service_for_rebuild: true
 
 # Measured on a 64 GB Apple Silicon Mac (M5 Pro) with tools/run-all.yaml as shipped
-# (--cache-ram 1024); inference_by_prompt_size, memory and answer_quality before llama.parallel
-# was set (one 16384-token context; re-measured on 2026-12-21 within 1%). Memory is the resident
-# size of the inference llama-server: 22.2 GB with parallel 2 and ctx_size 32768 (2026-12-21).
+# (--cache-ram 1024). The speed blocks were measured again on llama.cpp b13581 on 2026-12-22 with
+# the settings above (two slots of 16384 tokens): generation is about 10% faster than on b11803,
+# prompt speed and time to first token are the same within 7%. memory, answer_quality and
+# speculative_decoding are from b11803. Memory is the resident size of the inference
+# llama-server: 22.0 GB after the benchmark on b13581, as on b11803 (22.2 GB).
 measured:
   inference_by_prompt_size:
-    date: "2026-12-08"
+    date: "2026-12-22"
     tool: "tools/bench-inference.py"
     profile: "apple-silicon-64gb"
     os: "macos 27.2.1"
     hardware: "Apple M5 Pro"
-    llama_cpp: "b11803-a37cc4610"
+    llama_cpp: "b13581-50283ac0e"
     model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-    ctx_size: 16384
+    ctx_size: 16384  # of one slot
     method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
     results:
-      - { prompt_tokens: 116, prompt_tokens_per_s: 593.7, generation_tokens_per_s: 69.7, time_to_first_token_s: 0.21 }
-      - { prompt_tokens: 1025, prompt_tokens_per_s: 1585.4, generation_tokens_per_s: 69.2, time_to_first_token_s: 0.66 }
-      - { prompt_tokens: 4127, prompt_tokens_per_s: 1735.0, generation_tokens_per_s: 67.3, time_to_first_token_s: 2.39 }
-      - { prompt_tokens: 7445, prompt_tokens_per_s: 1667.2, generation_tokens_per_s: 65.4, time_to_first_token_s: 4.48 }
-      - { prompt_tokens: 13107, prompt_tokens_per_s: 1560.9, generation_tokens_per_s: 62.3, time_to_first_token_s: 8.41 }
+      - { prompt_tokens: 115, prompt_tokens_per_s: 552.3, generation_tokens_per_s: 76.7, time_to_first_token_s: 0.22 }
+      - { prompt_tokens: 1024, prompt_tokens_per_s: 1576.1, generation_tokens_per_s: 75.9, time_to_first_token_s: 0.66 }
+      - { prompt_tokens: 4126, prompt_tokens_per_s: 1755.5, generation_tokens_per_s: 73.8, time_to_first_token_s: 2.36 }
+      - { prompt_tokens: 7444, prompt_tokens_per_s: 1695.1, generation_tokens_per_s: 71.8, time_to_first_token_s: 4.41 }
+      - { prompt_tokens: 13106, prompt_tokens_per_s: 1589.6, generation_tokens_per_s: 68.3, time_to_first_token_s: 8.26 }
     skipped: []
   # #464: two answers at once, 13099-13100 prompt tokens and 1536 output tokens each
   # (tools/bench-inference.py --parallel 2 --sizes 12000 --output-tokens 1536). TTFT is the
@@ -131,17 +133,18 @@ measured:
       - { variant: "unset (4 slots share 16384)", results: "both failed: HTTP 500 Context size has been exceeded" }
       - { variant: "parallel 1, ctx_size 16384", answer_1: { generation_tokens_per_s: 62.5, time_to_first_token_s: 8.34 }, answer_2: { generation_tokens_per_s: 62.3, time_to_first_token_s: 8.35 }, results: "both ok; the second waits for the first" }
       - { variant: "parallel 2, ctx_size 32768", answer_1: { generation_tokens_per_s: 44.4, time_to_first_token_s: 16.81 }, answer_2: { generation_tokens_per_s: 38.5, time_to_first_token_s: 11.40 }, results: "both ok, 52 s wall clock for both" }
+      - { variant: "parallel 2, ctx_size 32768, llama.cpp b13581-50283ac0e (2026-12-22)", answer_1: { generation_tokens_per_s: 49.4, time_to_first_token_s: 16.65 }, answer_2: { generation_tokens_per_s: 42.3, time_to_first_token_s: 11.30 }, results: "both ok, 48 s wall clock for both" }
   # #434: llama.cpp reuses the shared system prompt (shipped settings, prompt cache on).
   inference_prefix_reuse:
-    date: "2026-12-21"
+    date: "2026-12-22"
     hardware: "Apple M5 Pro"
-    llama_cpp: "b11803-a37cc4610"
-    prompt_tokens: 1078
+    llama_cpp: "b13581-50283ac0e"
+    prompt_tokens: 1079
     repeats: 5
     cold_time_to_first_token_s: 0.75
     warm_time_to_first_token_s: 0.15
-    warm_cached_tokens: 984
-    gain: "81%"
+    warm_cached_tokens: 985
+    gain: "80%"
   # #468: n-gram speculative decoding (--spec-type ngram-mod in extra_args), not enabled.
   speculative_decoding:
     date: "2026-12-21"

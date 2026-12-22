@@ -242,6 +242,24 @@ def test_declines_seen_in_the_rc1_runs_are_recognized(runner: ModuleType, answer
     assert result.abstain_match == "pattern", answer
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "De snippets bevatten geen informatie over issue PROJY-77.",
+        "De snippets bevatten geen informatie over de afronding van iteratie 9.",
+        "De snippets geven geen informatie over de specifieke retry-count die de import-job "
+        "gebruikt bij een 503-fout [jira-1].",
+    ],
+)
+def test_dutch_declines_that_name_the_snippets_are_recognized(
+    runner: ModuleType, answer: str
+) -> None:
+    """#476: Qwen3.6-35B-A3B repeats the prompt's word "snippets" when it declines in Dutch."""
+    item = _item("q-14", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
 def test_an_english_decline_that_says_the_snippets_only_define_a_term_counts(
     runner: ModuleType,
 ) -> None:

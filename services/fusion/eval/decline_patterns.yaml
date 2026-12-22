@@ -92,6 +92,13 @@ languages:
     - bron bevat geen
     - fragmenten bevatten geen
     - fragment bevat geen
+    # The Dutch prompt calls the sources snippets, and larger models repeat the word (#476).
+    - snippets bevatten geen
+    - snippet bevat geen
+    - snippets geven geen informatie
+    - snippets geven geen specifieke informatie
+    - snippets vermelden geen
+    - snippets noemen geen
     - documenten bevatten geen
     - document bevat geen
     - context bevat geen

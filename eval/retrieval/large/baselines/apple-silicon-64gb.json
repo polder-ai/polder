@@ -2,7 +2,7 @@
   "format": 1,
   "profile": "apple-silicon-64gb",
   "status": "measured",
-  "measured_at": "2026-12-21T20:02:45+00:00",
+  "measured_at": "2026-12-22T05:30:05+00:00",
   "settings": {
     "fetch_k": 20,
     "follow_up_mode": "as-asked",
@@ -20,10 +20,10 @@
         "questions": 148,
         "scored": 148,
         "not_scored": 0,
-        "recall@5": 0.6661036036036035,
-        "recall@10": 0.7657657657657657,
-        "mrr": 0.5607679107679108,
-        "ndcg@10": 0.5967194556232609,
+        "recall@5": 0.6846846846846847,
+        "recall@10": 0.7944819819819819,
+        "mrr": 0.5950959888459888,
+        "ndcg@10": 0.6276268903456707,
         "span@5": 0.6666666666666666
       },
       "kinds": {
@@ -31,30 +31,30 @@
           "questions": 24,
           "scored": 24,
           "not_scored": 0,
-          "recall@5": 0.40625,
-          "recall@10": 0.6458333333333334,
-          "mrr": 0.4248181216931217,
-          "ndcg@10": 0.4566627942973224,
+          "recall@5": 0.4791666666666667,
+          "recall@10": 0.6979166666666666,
+          "mrr": 0.4483134920634921,
+          "ndcg@10": 0.49051712933417174,
           "span@5": null
         },
         "exact-term": {
           "questions": 28,
           "scored": 28,
           "not_scored": 0,
-          "recall@5": 0.9107142857142857,
-          "recall@10": 0.9642857142857143,
-          "mrr": 0.7125,
-          "ndcg@10": 0.7654536850607397,
+          "recall@5": 0.9464285714285714,
+          "recall@10": 1.0,
+          "mrr": 0.7827380952380952,
+          "ndcg@10": 0.8266194279810729,
           "span@5": null
         },
         "follow-up": {
           "questions": 24,
           "scored": 24,
           "not_scored": 0,
-          "recall@5": 0.3541666666666667,
+          "recall@5": 0.3125,
           "recall@10": 0.3958333333333333,
-          "mrr": 0.1795138888888889,
-          "ndcg@10": 0.21514248754242868,
+          "mrr": 0.18020833333333333,
+          "ndcg@10": 0.21569157632210914,
           "span@5": null
         },
         "multi-chunk": {
@@ -71,20 +71,20 @@
           "questions": 66,
           "scored": 66,
           "not_scored": 0,
-          "recall@5": 0.7702020202020202,
-          "recall@10": 0.8611111111111112,
-          "mrr": 0.6546416546416547,
-          "ndcg@10": 0.6945382298243974,
+          "recall@5": 0.7853535353535354,
+          "recall@10": 0.8914141414141414,
+          "mrr": 0.693025493025493,
+          "ndcg@10": 0.7253863717266796,
           "span@5": 1.0
         },
         "file-type": {
           "questions": 28,
           "scored": 28,
           "not_scored": 0,
-          "recall@5": 0.9047619047619048,
-          "recall@10": 0.9226190476190476,
-          "mrr": 0.8017857142857142,
-          "ndcg@10": 0.8332699285157305,
+          "recall@5": 0.9404761904761905,
+          "recall@10": 0.994047619047619,
+          "mrr": 0.8880952380952382,
+          "ndcg@10": 0.9028724771878025,
           "span@5": null
         }
       }
@@ -338,18 +338,18 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
-        "recall@10": 0.0,
-        "mrr": 0.0,
-        "ndcg@10": 0.0
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/hollowmere/SUP-2314.txt": 11
+        "support/hollowmere/SUP-2314.txt": 2
       },
       "top_documents": [
         "other:1",
-        "other:2",
+        "support/hollowmere/SUP-2314.txt",
         "other:3",
         "other:4",
         "other:5",
@@ -406,26 +406,26 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.5,
+        "recall@5": 1.0,
         "recall@10": 1.0,
         "mrr": 0.3333333333333333,
-        "ndcg@10": 0.4911492931622974
+        "ndcg@10": 0.57064171895532
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/marrowgate/SUP-2304.txt": 3,
-        "support/marrowgate/SUP-2340.html": 9
+        "support/marrowgate/SUP-2304.txt": 4,
+        "support/marrowgate/SUP-2340.html": 3
       },
       "top_documents": [
         "other:1",
         "other:2",
+        "support/marrowgate/SUP-2340.html",
         "support/marrowgate/SUP-2304.txt",
-        "other:4",
         "other:5",
         "other:6",
         "other:7",
         "other:8",
-        "support/marrowgate/SUP-2340.html",
+        "other:9",
         "other:10"
       ],
       "hits": 20,
@@ -447,8 +447,8 @@
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/ottervliet/SUP-2317.txt": 16,
-        "support/ottervliet/SUP-2329.txt": 14
+        "support/ottervliet/SUP-2317.txt": 14,
+        "support/ottervliet/SUP-2329.txt": 12
       },
       "top_documents": [
         "other:1",
@@ -509,12 +509,12 @@
       "scores": {
         "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.1111111111111111,
-        "ndcg@10": 0.3010299956639812
+        "mrr": 0.125,
+        "ndcg@10": 0.31546487678572877
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/brackenfold/SUP-2331.txt": 9
+        "support/brackenfold/SUP-2331.txt": 8
       },
       "top_documents": [
         "other:1",
@@ -524,8 +524,8 @@
         "other:5",
         "other:6",
         "other:7",
-        "other:8",
         "support/brackenfold/SUP-2331.txt",
+        "other:9",
         "other:10"
       ],
       "hits": 20,
@@ -647,25 +647,25 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.25,
+        "recall@5": 0.5,
         "recall@10": 0.5,
-        "mrr": 0.2,
-        "ndcg@10": 0.265797313239613
+        "mrr": 0.25,
+        "ndcg@10": 0.2938581255256086
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/duinwijk/KB-C-2025-03.docx": 5,
+        "contracts/duinwijk/KB-C-2025-03.docx": 4,
         "contracts/duinwijk/KB-C-2025-03-summary.md": null,
-        "contracts/duinwijk/KB-C-2023-03.docx": 6,
+        "contracts/duinwijk/KB-C-2023-03.docx": 5,
         "contracts/duinwijk/KB-C-2023-03-summary.md": null
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "other:4",
         "contracts/duinwijk/KB-C-2025-03.docx",
         "contracts/duinwijk/KB-C-2023-03.docx",
+        "other:6",
         "other:7",
         "other:8",
         "other:9",
@@ -690,7 +690,7 @@
       },
       "span_complete": null,
       "relevant_ranks": {
-        "contracts/marrowgate/KB-C-2025-04.docx": 12,
+        "contracts/marrowgate/KB-C-2025-04.docx": 13,
         "contracts/marrowgate/KB-C-2025-04-summary.md": null,
         "contracts/marrowgate/KB-C-2023-04.docx": 7,
         "contracts/marrowgate/KB-C-2023-04-summary.md": null
@@ -722,13 +722,13 @@
         "recall@5": 0.25,
         "recall@10": 0.5,
         "mrr": 0.25,
-        "ndcg@10": 0.27116053457617567
+        "ndcg@10": 0.26971336610909796
       },
       "span_complete": null,
       "relevant_ranks": {
         "contracts/ottervliet/KB-C-2025-05.docx": 4,
         "contracts/ottervliet/KB-C-2025-05-summary.md": null,
-        "contracts/ottervliet/KB-C-2023-05.docx": 7,
+        "contracts/ottervliet/KB-C-2023-05.docx": 8,
         "contracts/ottervliet/KB-C-2023-05-summary.md": null
       },
       "top_documents": [
@@ -738,8 +738,8 @@
         "contracts/ottervliet/KB-C-2025-05.docx",
         "other:5",
         "other:6",
+        "other:7",
         "contracts/ottervliet/KB-C-2023-05.docx",
-        "other:8",
         "other:9",
         "other:10"
       ],
@@ -864,16 +864,16 @@
       "reason": "",
       "scores": {
         "recall@5": 0.5,
-        "recall@10": 0.5,
+        "recall@10": 0.75,
         "mrr": 1.0,
-        "ndcg@10": 0.8034963425372434
+        "ndcg@10": 0.8645296791164828
       },
       "span_complete": null,
       "relevant_ranks": {
         "invoices/marrowgate/reminder-INV-10424.md": 2,
         "invoices/marrowgate/INV-10424.txt": null,
         "invoices/marrowgate/reminder-INV-10544.md": 1,
-        "invoices/marrowgate/INV-10544.txt": 11
+        "invoices/marrowgate/INV-10544.txt": 10
       },
       "top_documents": [
         "invoices/marrowgate/reminder-INV-10544.md",
@@ -885,7 +885,7 @@
         "other:7",
         "other:8",
         "other:9",
-        "other:10"
+        "invoices/marrowgate/INV-10544.txt"
       ],
       "hits": 20,
       "outside_corpus": 0
@@ -1234,18 +1234,18 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
-        "recall@10": 0.0,
-        "mrr": 0.0,
-        "ndcg@10": 0.0
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/hollowmere/SUP-2314.txt": null
+        "support/hollowmere/SUP-2314.txt": 2
       },
       "top_documents": [
         "other:1",
-        "other:2",
+        "support/hollowmere/SUP-2314.txt",
         "other:3",
         "other:4",
         "other:5",
@@ -1302,16 +1302,16 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.5,
-        "ndcg@10": 0.6309297535714575
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/hollowmere/SUP-2332.md": 2
+        "support/hollowmere/SUP-2332.md": 1
       },
       "top_documents": [
-        "other:1",
         "support/hollowmere/SUP-2332.md",
+        "other:2",
         "other:3",
         "other:4",
         "other:5",
@@ -1335,18 +1335,18 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.5,
-        "ndcg@10": 0.6309297535714575
+        "mrr": 0.25,
+        "ndcg@10": 0.43067655807339306
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/ottervliet/SUP-2341.txt": 2
+        "support/ottervliet/SUP-2341.txt": 4
       },
       "top_documents": [
         "other:1",
-        "support/ottervliet/SUP-2341.txt",
+        "other:2",
         "other:3",
-        "other:4",
+        "support/ottervliet/SUP-2341.txt",
         "other:5",
         "other:6",
         "other:7",
@@ -1401,16 +1401,16 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.5,
-        "ndcg@10": 0.6309297535714575
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/ottervliet/SUP-2359.md": 2
+        "support/ottervliet/SUP-2359.md": 1
       },
       "top_documents": [
-        "other:1",
         "support/ottervliet/SUP-2359.md",
+        "other:2",
         "other:3",
         "other:4",
         "other:5",
@@ -1434,17 +1434,17 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.3333333333333333,
-        "ndcg@10": 0.5
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/hollowmere/SUP-2368.txt": 3
+        "support/hollowmere/SUP-2368.txt": 2
       },
       "top_documents": [
         "other:1",
-        "other:2",
         "support/hollowmere/SUP-2368.txt",
+        "other:3",
         "other:4",
         "other:5",
         "other:6",
@@ -1467,19 +1467,19 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.2,
-        "ndcg@10": 0.38685280723454163
+        "mrr": 0.25,
+        "ndcg@10": 0.43067655807339306
       },
       "span_complete": null,
       "relevant_ranks": {
-        "invoices/quillfen/INV-10426.txt": 5
+        "invoices/quillfen/INV-10426.txt": 4
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "other:4",
         "invoices/quillfen/INV-10426.txt",
+        "other:5",
         "other:6",
         "other:7",
         "other:8",
@@ -1834,22 +1834,22 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 1.0,
+        "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.2,
-        "ndcg@10": 0.38685280723454163
+        "mrr": 0.16666666666666666,
+        "ndcg@10": 0.3562071871080222
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/brackenfold/2026-12-08-account-review.md": 5
+        "reviews/brackenfold/2026-12-08-account-review.md": 6
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
         "other:4",
+        "other:5",
         "reviews/brackenfold/2026-12-08-account-review.md",
-        "other:6",
         "other:7",
         "other:8",
         "other:9",
@@ -2037,19 +2037,19 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.2,
-        "ndcg@10": 0.38685280723454163
+        "mrr": 0.25,
+        "ndcg@10": 0.43067655807339306
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/duinwijk/SUP-2369.md": 5
+        "support/duinwijk/SUP-2369.md": 4
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "other:4",
         "support/duinwijk/SUP-2369.md",
+        "other:5",
         "other:6",
         "other:7",
         "other:8",
@@ -2109,7 +2109,7 @@
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/duinwijk/2024-12-12-account-review.md": 20
+        "reviews/duinwijk/2024-12-12-account-review.md": null
       },
       "top_documents": [
         "other:1",
@@ -2816,7 +2816,7 @@
       },
       "span_complete": false,
       "relevant_ranks": {
-        "contracts/ottervliet/KB-C-2023-05.docx": 14,
+        "contracts/ottervliet/KB-C-2023-05.docx": null,
         "contracts/ottervliet/KB-C-2023-05-summary.md": null
       },
       "top_documents": [
@@ -3488,19 +3488,19 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.25,
-        "ndcg@10": 0.43067655807339306
+        "mrr": 0.2,
+        "ndcg@10": 0.38685280723454163
       },
       "span_complete": null,
       "relevant_ranks": {
-        "invoices/ottervliet/INV-10415.docx": 4
+        "invoices/ottervliet/INV-10415.docx": 5
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
+        "other:4",
         "invoices/ottervliet/INV-10415.docx",
-        "other:5",
         "other:6",
         "other:7",
         "other:8",
@@ -3686,17 +3686,17 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.3333333333333333,
-        "ndcg@10": 0.5
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2024-q1.html": 3
+        "reports/service-report-2024-q1.html": 1
       },
       "top_documents": [
-        "other:1",
-        "other:2",
         "reports/service-report-2024-q1.html",
+        "other:2",
+        "other:3",
         "other:4",
         "other:5",
         "other:6",
@@ -3792,7 +3792,7 @@
       "span_complete": null,
       "relevant_ranks": {
         "reports/service-report-2026-q1.html": 7,
-        "reports/service-report-2026-q1.json": 16
+        "reports/service-report-2026-q1.json": 17
       },
       "top_documents": [
         "other:1",
@@ -4479,16 +4479,16 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 1.0,
-        "ndcg@10": 1.0
+        "mrr": 0.5,
+        "ndcg@10": 0.6309297535714575
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/ottervliet/2026-06-18-account-review.docx": 1
+        "reviews/ottervliet/2026-06-18-account-review.docx": 2
       },
       "top_documents": [
+        "other:1",
         "reviews/ottervliet/2026-06-18-account-review.docx",
-        "other:2",
         "other:3",
         "other:4",
         "other:5",
@@ -4547,18 +4547,9 @@
         "pricing/price-list-2023.json": 1
       },
       "top_documents": [
-        "pricing/price-list-2023.json",
-        "other:2",
-        "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "pricing/price-list-2023.json"
       ],
-      "hits": 20,
+      "hits": 1,
       "outside_corpus": 0
     },
     {
@@ -4571,22 +4562,22 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 1.0,
+        "recall@5": 0.0,
         "recall@10": 1.0,
-        "mrr": 0.25,
-        "ndcg@10": 0.43067655807339306
+        "mrr": 0.16666666666666666,
+        "ndcg@10": 0.3562071871080222
       },
       "span_complete": null,
       "relevant_ranks": {
-        "pricing/prices-2024.md": 4
+        "pricing/prices-2024.md": 6
       },
       "top_documents": [
         "other:1",
         "other:2",
         "other:3",
-        "pricing/prices-2024.md",
+        "other:4",
         "other:5",
-        "other:6",
+        "pricing/prices-2024.md",
         "other:7",
         "other:8",
         "other:9",
@@ -4615,18 +4606,9 @@
         "pricing/price-list-2025.json": 1
       },
       "top_documents": [
-        "pricing/price-list-2025.json",
-        "other:2",
-        "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "pricing/price-list-2025.json"
       ],
-      "hits": 20,
+      "hits": 1,
       "outside_corpus": 0
     },
     {
@@ -4687,14 +4669,9 @@
         "other:2",
         "other:3",
         "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "other:5"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4782,14 +4759,9 @@
         "other:2",
         "other:3",
         "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "other:5"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4906,16 +4878,16 @@
       "scores": {
         "recall@5": 1.0,
         "recall@10": 1.0,
-        "mrr": 0.5,
-        "ndcg@10": 0.6309297535714575
+        "mrr": 1.0,
+        "ndcg@10": 1.0
       },
       "span_complete": null,
       "relevant_ranks": {
-        "support/duinwijk/SUP-2333.html": 2
+        "support/duinwijk/SUP-2333.html": 1
       },
       "top_documents": [
-        "other:1",
         "support/duinwijk/SUP-2333.html",
+        "other:2",
         "other:3",
         "other:4",
         "other:5",
@@ -4938,31 +4910,26 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
-        "recall@10": 0.0,
-        "mrr": 0.0,
-        "ndcg@10": 0.0
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.9558295932317545
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2025-q1.json": 18,
-        "reports/service-report-2025-q2.json": 12,
-        "reports/service-report-2025-q3.json": 16,
-        "reports/service-report-2025-q4.json": 19
+        "reports/service-report-2025-q1.json": 4,
+        "reports/service-report-2025-q2.json": 1,
+        "reports/service-report-2025-q3.json": 2,
+        "reports/service-report-2025-q4.json": 5
       },
       "top_documents": [
-        "other:1",
-        "other:2",
+        "reports/service-report-2025-q2.json",
+        "reports/service-report-2025-q3.json",
         "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "reports/service-report-2025-q1.json",
+        "reports/service-report-2025-q4.json"
       ],
-      "hits": 20,
+      "hits": 5,
       "outside_corpus": 0
     },
     {
@@ -4975,31 +4942,27 @@
       "status": "scored",
       "reason": "",
       "scores": {
-        "recall@5": 0.0,
-        "recall@10": 0.0,
-        "mrr": 0.0,
-        "ndcg@10": 0.0
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "ndcg@10": 0.9558295932317545
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reports/service-report-2026-q1.json": 13,
-        "reports/service-report-2026-q2.json": 17,
-        "reports/service-report-2026-q3.json": 11,
-        "reports/service-report-2026-q4.json": 15
+        "reports/service-report-2026-q1.json": 2,
+        "reports/service-report-2026-q2.json": 4,
+        "reports/service-report-2026-q3.json": 1,
+        "reports/service-report-2026-q4.json": 5
       },
       "top_documents": [
-        "other:1",
-        "other:2",
+        "reports/service-report-2026-q3.json",
+        "reports/service-report-2026-q1.json",
         "other:3",
-        "other:4",
-        "other:5",
-        "other:6",
-        "other:7",
-        "other:8",
-        "other:9",
-        "other:10"
+        "reports/service-report-2026-q2.json",
+        "reports/service-report-2026-q4.json",
+        "other:6"
       ],
-      "hits": 20,
+      "hits": 6,
       "outside_corpus": 0
     },
     {
@@ -5014,24 +4977,24 @@
       "scores": {
         "recall@5": 0.5,
         "recall@10": 0.8333333333333334,
-        "mrr": 0.5,
-        "ndcg@10": 0.6212393724181444
+        "mrr": 1.0,
+        "ndcg@10": 0.7329209197380232
       },
       "span_complete": null,
       "relevant_ranks": {
-        "reviews/brackenfold/2025-06-10-account-review.docx": 4,
+        "reviews/brackenfold/2025-06-10-account-review.docx": 5,
         "reviews/hollowmere/2025-06-12-account-review.docx": 10,
-        "reviews/duinwijk/2025-06-14-account-review.docx": 5,
+        "reviews/duinwijk/2025-06-14-account-review.docx": 4,
         "reviews/marrowgate/2025-06-16-account-review.docx": 8,
-        "reviews/ottervliet/2025-06-18-account-review.docx": 2,
+        "reviews/ottervliet/2025-06-18-account-review.docx": 1,
         "reviews/quillfen/2025-06-20-account-review.docx": 13
       },
       "top_documents": [
-        "other:1",
         "reviews/ottervliet/2025-06-18-account-review.docx",
+        "other:2",
         "other:3",
-        "reviews/brackenfold/2025-06-10-account-review.docx",
         "reviews/duinwijk/2025-06-14-account-review.docx",
+        "reviews/brackenfold/2025-06-10-account-review.docx",
         "other:6",
         "other:7",
         "reviews/marrowgate/2025-06-16-account-review.docx",

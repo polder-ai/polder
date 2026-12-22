@@ -70,7 +70,9 @@ unverified: expect it to be lower, because those Macs often have fewer GPU cores
 
 All numbers come from one Apple M5 Pro Mac with 64 GB, macOS 27.2, and llama.cpp b11803 on Metal
 (December 2026). Time to first token (TTFT) is for a prompt of about 7.4k tokens. The evaluation
-is the fusion eval on 50 Dutch questions, three runs each.
+is the fusion eval on 50 Dutch questions, three runs each. With llama.cpp b13581,
+`apple-silicon-64gb` generates about 10% faster (72 tok/s at this prompt size) and TTFT is the same
+(4.4 s); the profile file has the numbers. The other profiles were not measured again.
 
 | Profile | Model | TTFT | Generation | Inference server memory | Evaluation |
 |---|---|---|---|---|---|

@@ -326,7 +326,7 @@ has a placeholder. These are to measure first:
 | `cpu-16gb` | to measure |
 | `cpu-32gb` | to measure |
 | `cpu-48gb` | to measure |
-| `apple-silicon-64gb` | measured 2026-12-21 (M5 Pro, hybrid search on, the default) |
+| `apple-silicon-64gb` | measured 2026-12-22 (M5 Pro, hybrid search on, the default) |
 | `amd-unified-64gb` | measured 2026-12-22 (Ryzen AI Max+ PRO 395, Windows 11, hybrid search on, the default) |
 
 When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
@@ -360,10 +360,27 @@ moved, two up and three down, half a relevant document out of 24 questions in al
 follow-ups are vague by design, and rewriting (#433) is what lifts them (below).
 
 That run had 144 questions, and `file-type` sat at 1.0 because each of its questions had one
-relevant document. With the four multi-document questions added (148 questions, the recorded
-baseline), `file-type` is at 0.923 with hybrid search. The two questions about the JSON service
-reports score 0, with the JSON files at ranks 11 to 19: the question filter of #437 does not know
-JSON as a file type, so nothing narrows these questions to it.
+relevant document. With the four multi-document questions added (148 questions), `file-type` was
+at 0.923 with hybrid search: the two questions about the JSON service reports scored 0, because
+the question filter of #437 did not know JSON as a file type.
+
+The recorded baseline is from 2026-12-22, after that filter learned JSON and XML (#485), on a new
+index and with llama.cpp b13581 (148 questions, Recall@10, dense only → hybrid):
+
+| Kind | Dense | Hybrid | Change |
+|---|---|---|---|
+| all | 0.693 | 0.794 | +10.2 |
+| general | 0.569 | 0.698 | +12.8 |
+| exact-term | 0.536 | 1.000 | +46.4 |
+| follow-up | 0.417 | 0.396 | −2.1 |
+| multi-chunk | 0.667 | 0.688 | +2.1 |
+| period | 0.907 | 0.891 | −1.5 |
+| file-type | 0.994 | 0.994 | 0 |
+
+Both JSON questions now score 1, also on the index of the day before. Three other questions
+(two `general`, one `exact-term`) improved only on the new index, so differences of this size
+between two baselines can come from indexing again. `exact-term` is at 1.0 and can no longer show
+a gain on this profile. With `--follow-up-mode standalone` the follow-ups score 0.979, as before.
 
 Second result, `amd-unified-64gb` on 2026-12-22 (Windows 11, llama.cpp b13581, 148 questions, with
 JSON and XML in the question filter; Recall@10, dense only → hybrid):
