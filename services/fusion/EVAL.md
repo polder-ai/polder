@@ -58,7 +58,9 @@ offline rule to the answer of an unanswerable item:
 
 1. Fold the answer the way fusion's own abstain check does (`polder_fusion.prompt.fold_answer`:
    whitespace collapsed, emphasis, quotes, and edge periods trimmed, case-folded), with the
-   typographic apostrophe written as a plain one.
+   typographic apostrophe written as a plain one. "De getoonde bronnen", "de beschikbare
+   documenten" and "the provided documents" are all written as "bronnen" or "sources", in the
+   answer and in the patterns, so a pattern needs no copy per adjective.
 2. It is a decline when it contains the abstain phrase of the language (`phrase`), or one of the
    decline patterns of that language or of English in `eval/decline_patterns.yaml` (`pattern`).
    Patterns are plain lower-case text, matched as substrings. There is no regular expression and
@@ -128,6 +130,12 @@ Other flags: `--endpoint URL` (default: `/synthesize` at `fusion.host`/`fusion.p
 `--dataset PATH`, `--output PATH`, `--timeout SECONDS` (default 120), and `--language` (the
 language of the abstain phrase and decline patterns; default: the dataset's `language`). The
 runner fails fast when `/healthz` does not answer, and exits 1 when a threshold is missed.
+
+The service writes its prompt in its own language (`language`, default `en`), not in the
+dataset's; only items with their own `language` send it along. So the default run asks most of the
+Dutch questions under the English prompt. After a change to
+the prompt, run the eval a second time with the service started with `POLDER_FUSION_LANGUAGE=nl`:
+the two prompts can score very differently (#493).
 
 The runner sends no sampling parameters itself. The fusion service samples at `fusion.temperature`
 (default 0.1, already low) and passes `fusion.seed` to the inference server when it is set. For

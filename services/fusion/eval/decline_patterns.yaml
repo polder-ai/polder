@@ -15,6 +15,9 @@
 #     states a fact ("Artikel 5.3 biedt geen uitzondering, dus de termijn is 6 weken") and would
 #     turn a hallucination into a decline. The exceptions are first-person phrases about the
 #     answer itself ("kan ik de vraag niet beantwoorden", "cannot answer") and "staat niets over".
+#   - "De getoonde bronnen", "de beschikbare documenten", "the provided documents" and the like are
+#     read as "bronnen" and "sources", in the answer and in the patterns (SOURCE_NAMES in
+#     run_eval.py), so a pattern needs no copy per adjective.
 #   - Keep it specific: "bronnen bevatten geen" is fine, "geen" alone is not.
 # The runner checks the dataset language's patterns and the English ones.
 languages:
@@ -67,10 +70,16 @@ languages:
     - documents don't state
     - documents do not say
     - documents don't say
-    - available documents do not
-    - available documents don't
-    - provided documents do not
-    - provided documents don't
+    - sources do not specify
+    - sources don't specify
+    - sources do not state
+    - sources don't state
+    - sources do not describe
+    - sources don't describe
+    - sources do not cover
+    - sources don't cover
+    - sources do not include
+    - sources don't include
     - not mentioned in the available documents
     - not mentioned in the provided documents
     - not specified in the available documents
@@ -80,6 +89,7 @@ languages:
     - not available in the provided documents
     - not available in the available documents
     - snippets only define
+    - sources only define
   nl:
     - geen informatie in de bronnen
     - geen relevante informatie in de bronnen

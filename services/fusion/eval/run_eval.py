@@ -79,6 +79,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import statistics
@@ -121,6 +122,20 @@ VARIANT_SUFFIXES = (".yaml", ".yml")
 DEFAULT_PATTERNS_PATH = Path(__file__).resolve().parent / "decline_patterns.yaml"
 DEFAULT_ANSWER_PATTERNS_PATH = Path(__file__).resolve().parent / "answer_patterns.yaml"
 FALLBACK_LANGUAGE = "en"
+#: How models name the sources they were given, and the one name ``_fold_sources`` writes.
+SOURCE_NAMES = (
+    (
+        re.compile(
+            r"\b(?:getoonde|bijgeleverde|meegeleverde|beschikbare|verstrekte)"
+            r" (?:bronnen|documenten|fragmenten|snippets)\b(?! van\b)"
+        ),
+        "bronnen",
+    ),
+    (
+        re.compile(r"\b(?:provided|available|supplied) (?:sources|documents|snippets)\b"),
+        "sources",
+    ),
+)
 #: The answer-pattern group that also holds every decline pattern (see the module docstring).
 SCOPE_GROUP = "scope"
 
@@ -213,6 +228,21 @@ def _fold(text: str) -> str:
     return fold_answer(text.replace("\u2019", "'"))
 
 
+def _fold_sources(text: str) -> str:
+    """``_fold`` with one name for the supplied sources, to recognize a decline.
+
+    Models qualify the sources in many ways ("de getoonde bronnen", "the provided documents").
+    All become "bronnen" or "sources", in answers and patterns alike, so one pattern covers them
+    (#493). A plain "documenten" or "documents" stays: it may be part of a real answer. Only the
+    decline patterns and the ``scope`` group use this: for ``limit``, "de getoonde bronnen" is
+    the very wording to look for.
+    """
+    folded = _fold(text)
+    for names, name in SOURCE_NAMES:
+        folded = names.sub(name, folded)
+    return folded
+
+
 def load_decline_patterns(language: str, path: Path = DEFAULT_PATTERNS_PATH) -> list[str]:
     """Folded decline patterns of ``language`` plus English, from ``decline_patterns.yaml``.
 
@@ -224,7 +254,7 @@ def load_decline_patterns(language: str, path: Path = DEFAULT_PATTERNS_PATH) -> 
     patterns: list[str] = []
     for lang in (language, FALLBACK_LANGUAGE):
         for pattern in by_language.get(lang) or []:
-            folded = _fold(str(pattern))
+            folded = _fold_sources(str(pattern))
             if folded and folded not in patterns:
                 patterns.append(folded)
     return patterns
@@ -241,10 +271,11 @@ def load_answer_patterns(
         data = yaml.safe_load(fh) or {}
     groups: dict[str, list[str]] = {}
     for group, by_language in (data.get("groups") or {}).items():
+        fold = _fold_sources if group == SCOPE_GROUP else _fold
         patterns: list[str] = []
         for lang in (language, FALLBACK_LANGUAGE):
             for pattern in (by_language or {}).get(lang) or []:
-                folded = _fold(str(pattern))
+                folded = fold(str(pattern))
                 if folded and folded not in patterns:
                     patterns.append(folded)
         groups[str(group)] = patterns
@@ -259,17 +290,21 @@ def check_answer_form(
     ``groups`` maps a group name to its folded patterns. Raises ValueError for a group the
     pattern file does not define, so a typo in the dataset cannot pass silently.
     """
-    folded = _fold(answer)
+    folded_for = {
+        group: _fold_sources(answer) if group == SCOPE_GROUP else _fold(answer) for group in groups
+    }
     failures: list[str] = []
     for group in expected.get("required_patterns") or []:
         if group not in groups:
             raise ValueError(f"unknown answer-pattern group {group!r}")
-        if not any(pattern in folded for pattern in groups[group]):
+        if not any(pattern in folded_for[group] for pattern in groups[group]):
             failures.append(f"missing {group}")
     for group in expected.get("forbidden_patterns") or []:
         if group not in groups:
             raise ValueError(f"unknown answer-pattern group {group!r}")
-        failures += [f"{group}: {pattern}" for pattern in groups[group] if pattern in folded]
+        failures += [
+            f"{group}: {pattern}" for pattern in groups[group] if pattern in folded_for[group]
+        ]
     return failures
 
 
@@ -284,7 +319,8 @@ def detect_decline(answer: str, abstain_text: str, patterns: Sequence[str] = ())
     folded = _fold(answer)
     if abstain_text and _fold(abstain_text) in folded:
         return "phrase"
-    if any(pattern in folded for pattern in patterns):
+    named = _fold_sources(answer)
+    if any(pattern in named for pattern in patterns):
         return "pattern"
     return None
 

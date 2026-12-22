@@ -122,12 +122,14 @@ measured:
     inference_server: "working set 9.1 GB, private 4.6 GB (Windows process counters, after the benchmark)"
     embedding_server: "working set 0.8 GB, private 0.3 GB"
   answer_quality:
-    date: "2026-12-21"
-    tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic, patterns of #492), 1 run, POLDER_FUSION_SEED=42"
-    result: "FAIL: the abstain rate is under 80% (#493)"
-    abstain_rate: "69.2%"
+    # With the prompt of #493. Before it, this model failed on the abstain rate (69.2%). Under the
+    # Dutch prompt (language: nl) it still fails: 77 and 85% abstained, multi-source 50 and 67%.
+    date: "2026-12-22"
+    tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic), English prompt, 1 run, POLDER_FUSION_SEED=42"
+    result: "PASS"
+    abstain_rate: "92.3%"
     citation_correctness: "100%"
     hallucination_rate: "0%"
-    answer_form: "70%"
-    latency_ms_p50_p95: "3985 / 8425"
+    answer_form: "100%"
+    latency_ms_p50_p95: "3484 / 8221"
   # Not measured yet: a computer that really has this class's memory, and Linux.

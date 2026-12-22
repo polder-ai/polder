@@ -108,8 +108,8 @@ NVIDIA card yet.
   has more memory bandwidth than a typical computer of this class, so expect lower speeds. A
   prompt of about 1000 tokens took 6 to 7 seconds to the first token, 4100 tokens 23 to 27
   seconds, and 14,200 tokens 92 seconds (`cpu-32gb`) and 108 seconds (`cpu-48gb`); answers came at
-  10 to 17 tokens per second. In the Dutch fusion evaluation `cpu-48gb` passed and `cpu-32gb` did
-  not: it declined too few unanswerable questions in a recognized form (#493). The inference
+  10 to 17 tokens per second. Both pass the fusion evaluation with the default English prompt;
+  `cpu-32gb` does not yet with Polder set to Dutch (#493). The inference
   server of `cpu-48gb` used 32.7 GB, more than the budget in the table (#496).
 - **The wizard's speed test still offers the smaller profile.** If the answers on `cpu-48gb` are too
   slow, the test advises `cpu-32gb`, and from there `cpu-16gb`: the profiles that run on this
