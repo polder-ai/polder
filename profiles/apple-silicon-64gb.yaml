@@ -142,6 +142,14 @@ measured:
     warm_time_to_first_token_s: 0.15
     warm_cached_tokens: 984
     gain: "81%"
+  # #468: n-gram speculative decoding (--spec-type ngram-mod in extra_args), not enabled.
+  speculative_decoding:
+    date: "2026-12-21"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    bench_generation_tokens_per_s: "synthetic repeating prompt, an upper bound that varies wildly per setting: baseline 69.9 / 67.7 / 62.4 at ~1k / ~4k / ~13k; ngram-mod default 73.8 / 279.1 / 74.4; n-min 16, n-max 32: 73.0 / 287.8 / 257.5"
+    fusion_eval: "60 items: p50 757.85 -> 713.01 ms (6% faster), p95 unchanged (1633.86 -> 1634.13 ms); citations, hallucination, multi-source, answer form and abstain rate identical"
+    outcome: "below the 20% the issue asks for; not enabled"
   memory:
     inference_server_rss_gb: "21.7 idle, about 23 after the benchmark and the eval"
     kv_cache: "320 MiB at ctx 16384 (20480 bytes per token); recurrent state 251 MiB for 4 slots"
