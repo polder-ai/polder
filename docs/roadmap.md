@@ -424,9 +424,9 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
           ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
           launch ([#287](https://github.com/polder-ai/polder/issues/287))
-    - [ ] Documentation for non-developers that assumes no terminal. The guide
+    - [x] Documentation for non-developers that assumes no terminal. The guide
           [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
-          item shipped in rc.1; left is a walkthrough by someone who has never used a terminal
+          item shipped in rc.1, and a non-developer has followed the guide to a first answer
           ([#283](https://github.com/polder-ai/polder/issues/283))
     - [x] The gateway keeps logging the signed-in user name for audits, and the security
           documentation says so ([#465](https://github.com/polder-ai/polder/issues/465))
