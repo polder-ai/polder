@@ -30,8 +30,8 @@ LANGUAGES = ["en", "nl"]
 #: prompt minus its first sentence before the persona existed, and must not change with it.
 #: Changing a rule is deliberate: update the hash and run the fusion evaluation.
 RULES_SHA256 = {
-    "en": "a65bce1f016dada620a854d3adce74678acb081f975fca46cc32b46824fc23e2",
-    "nl": "5237075c5e788fca015c710eb7b5993c56bccabcdb7615ab7f4e74d4f893e508",
+    "en": "aa067f50b179f5143fa8862dfa6c1b6c351361d2e332a59970fae8dff19f63cb",
+    "nl": "e70ace2b19898f04e8096f1ff7a694df62c26c91ce8fbf4839b52b2945d382c1",
 }
 
 IDENTITY = {

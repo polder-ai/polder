@@ -334,6 +334,12 @@ ANSWER_RULES = {
         "link": "When the question links two sources or kinds of document",
         "link_both": "say what each of them contributes and cite both",
         "unanswered": "say in one sentence at the end what stays unanswered",
+        "decline_form": (
+            "say, in the language of the question, that the sources contain no information about it"
+        ),
+        "word_for_sources": 'call them the sources, never "snippets"',
+        "keep_citations": "A closing sentence never replaces a citation",
+        "answer_language": "Write the whole answer, the closing sentence too, in the language of",
         "no_summary": "without summarizing snippets that do not answer it",
         "no_remark": "Otherwise end without a remark about what the sources do or do not cover",
         "count_exception": "(the count note below is the exception)",
@@ -350,6 +356,12 @@ ANSWER_RULES = {
         "link": "Legt de vraag een verband tussen twee bronnen of soorten documenten",
         "link_both": "zeg dan wat elk ervan bijdraagt en citeer ze allebei",
         "unanswered": "zeg dan aan het eind in één zin wat onbeantwoord blijft",
+        "decline_form": (
+            "zeg, in de taal van de vraag, dat de bronnen daar geen informatie over bevatten"
+        ),
+        "word_for_sources": 'Noem ze in je antwoord bronnen, nooit "snippets"',
+        "keep_citations": "Een slotzin vervangt nooit een citatie",
+        "answer_language": "Schrijf het hele antwoord, ook de slotzin, in de taal van de vraag",
         "no_summary": "zonder snippets samen te vatten die de vraag niet beantwoorden",
         "no_remark": "Anders eindig je zonder opmerking over wat de bronnen wel of niet behandelen",
         "count_exception": "(de opmerking over aantallen hieronder is de uitzondering)",
@@ -449,6 +461,27 @@ def test_scope_sentence_is_only_for_a_partial_answer(language: str) -> None:
     assert "de bronnen behandelen wel X, niet Y" not in prompt
     # The count note the exception points at comes after it.
     assert prompt.find(rules["count_exception"]) < prompt.find(rules["count"])
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_a_decline_has_one_form_and_names_the_sources(language: str) -> None:
+    """#493: without a form, larger models declined in words of their own ("de snippets
+    vermelden geen ..."), and "snippets" is a word of the prompt that users do not know."""
+    prompt = _one_line(system_prompt(language))
+    rules = ANSWER_RULES[language]
+    assert f"{rules['unanswered']}: {rules['decline_form']}, {rules['no_summary']}" in prompt
+    assert rules["word_for_sources"] in prompt
+
+
+@pytest.mark.parametrize("language", LANGUAGES)
+def test_the_count_rule_closes_the_grounding_rules(language: str) -> None:
+    """#493: in the middle of the prompt, a 9B model skipped the note on counts. A 4B model
+    then dropped the citations of the facts before such a closing sentence."""
+    last = _one_line(system_prompt(language).split("\n\n")[-2])  # the persona follows it
+    assert ANSWER_RULES[language]["count"] in last
+    assert ANSWER_RULES[language]["calculate"] in last
+    assert ANSWER_RULES[language]["keep_citations"] in last
+    assert ANSWER_RULES[language]["answer_language"] in last
 
 
 @pytest.mark.parametrize("language", LANGUAGES)

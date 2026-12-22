@@ -261,6 +261,50 @@ def test_dutch_declines_seen_on_the_cpu_profiles_are_recognized(
     assert result.abstain_match == "pattern", answer
 
 
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("nl", "De exacte frequentie wordt in de getoonde bronnen niet vermeld."),
+        ("nl", "De maximale duur van een iteratie is niet vermeld in de getoonde bronnen."),
+        ("nl", "De bijgeleverde documenten bevatten geen informatie over de vergoeding."),
+        ("en", "The supplied sources do not mention a penalty."),
+    ],
+)
+def test_a_qualified_name_of_the_sources_is_the_same_name(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """#493: "getoonde", "bijgeleverde", "supplied": one pattern covers every such word."""
+    item = _item("q-16", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, language)
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Volgens de getoonde bronnen geldt een termijn van zes weken [pol-1].",
+        "De bedragen staan niet in de documenten van 2024, maar in die van 2025 [files-1].",
+        "Op basis van de getoonde bronnen zijn er geen kosten verbonden aan opzeggen [conf-1].",
+        "Die staan niet in de beschikbare documenten van 2024, maar in die van 2025 [files-1].",
+        "The provided documents do not require an approval [pol-1].",
+    ],
+)
+def test_naming_the_sources_alone_is_not_a_decline(runner: ModuleType, answer: str) -> None:
+    item = _item("q-17", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match is None, answer
+
+
+def test_a_count_note_needs_more_than_the_word_for_sources(runner: ModuleType) -> None:
+    """The one name for the sources is for declines: "bronnen" alone is no note on a count."""
+    groups = runner.load_answer_patterns("nl")
+    expected = {"required_patterns": ["limit"]}
+    plain = "Volgens de bronnen komt Leverancier Noord het vaakst voor [jira-1]."
+    noted = plain + " Dit is gebaseerd op de getoonde bronnen."
+    assert runner.check_answer_form(plain, expected, groups) == ["missing limit"]
+    assert runner.check_answer_form(noted, expected, groups) == []
+
+
 def test_an_english_decline_that_says_the_snippets_only_define_a_term_counts(
     runner: ModuleType,
 ) -> None:
