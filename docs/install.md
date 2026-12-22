@@ -578,8 +578,13 @@ download. Until it is there, Polder runs without its answer model, and the setup
 3. Polder then restarts its services with the new model by itself. Your settings, documents
    folder, index, and chats stay.
 
-Other profiles keep their models. A question asked before the model is installed gets an answer
-that names the missing model and links to the setup page.
+Other profiles keep their models in that update. A question asked before the model is installed
+gets an answer that names the missing model and links to the setup page.
+
+Updating from 0.1.0-rc.1 to 0.1.0 needs the same step on a computer that uses the
+`amd-unified-64gb` profile (AMD Ryzen AI Max). That profile now runs Qwen3.6-35B-A3B, a file of
+22 GB, instead of Qwen3.5-4B
+([#288](https://github.com/polder-ai/polder/issues/288)).
 
 ## Uninstall
 

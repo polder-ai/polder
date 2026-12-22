@@ -11,7 +11,7 @@ runnable on its own; a profile changes only what it names.
 | [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows or Linux; llama.cpp on the CPU with Qwen3.5-9B. Measured on one fast machine. An Intel Mac needs a self-built llama-server (`llama.dir` or PATH, built from tag b13581 and not verified by Polder), because llama.cpp no longer publishes one. |
 | [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Measured on one fast machine. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
-| [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
+| [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux, with Qwen3.6-35B-A3B |
 | [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 to 36 GB unified memory, Metal |
 | [`apple-silicon-48gb`](apple-silicon-48gb.yaml) | serving | Apple Silicon, 48 GB unified memory, Metal |
 | [`apple-silicon-64gb`](apple-silicon-64gb.yaml) | serving | Apple Silicon, 64 GB unified memory or more, Metal |

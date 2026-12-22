@@ -293,8 +293,9 @@ SLOW = (500.0, 0.5)
         (_pc(16), "cpu-16gb", FAST, ("keep", "cpu-16gb")),
         # A Ryzen AI Max also runs the CPU classes, which the ladder lists by memory floor. A
         # profile that excludes the Ryzen AI Max (a negative rule) would keep them out; the
-        # match rules cannot say it yet.
-        (_ryzen_ai_max(), "amd-unified-64gb", SLOW, ("smaller", "cpu-48gb")),
+        # match rules cannot say it yet. cpu-48gb runs the same model as amd-unified-64gb, so it
+        # is never the smaller choice.
+        (_ryzen_ai_max(), "amd-unified-64gb", SLOW, ("smaller", "cpu-32gb")),
         (_ryzen_ai_max(), "amd-unified-64gb", FAST, ("keep", "amd-unified-64gb")),
         (_ryzen_ai_max(), "cpu-16gb", FAST, ("larger", "cpu-32gb")),
     ],

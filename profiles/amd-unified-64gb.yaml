@@ -18,8 +18,10 @@
 # a small carve-out; with a large one, selection falls back to cpu-16gb and names this profile
 # in a warning. Which firmware settings Windows and Linux report how is still being measured.
 #
-# Inference model: the same Qwen3.5-4B as cpu-16gb for now. This machine has room for a larger
-# model; switch `inference.model` once one is pinned in tools/models.yaml and measured here.
+# Inference model: Qwen3.6-35B-A3B (UD-Q4_K_M, 20.6 GB), the model of apple-silicon-48gb and
+# -64gb. It is a mixture-of-experts model with about 3 billion parameters active per token, so it
+# generates almost as fast here as the Qwen3.5-4B this profile used before (see `measured`). With
+# the embedding model it needs about 25 GB of graphics memory.
 #
 # Based on the community profile strix-halo-serving (issue #6); the numbers in `measured:` come
 # from there.
@@ -43,14 +45,19 @@ profile:
     unified_memory_gb_min: 64
 
   inference:
-    # Qwen3.5-4B Q4_K_M, as on cpu-16gb, for now (see above).
-    model: qwen3.5-4b-q4_k_m
-    ctx_size: 8192
+    # A tools/models.yaml name.
+    model: qwen3.6-35b-a3b-ud-q4_k_m
+    # Two slots of 8192 tokens (llama.parallel below, #464), so fusion's default prompt budget of
+    # 6000 tokens fits. A larger budget is possible in memory but slow here: a prompt of 14,000
+    # tokens took 25 s to the first token, against 8 s on an M5 Pro.
+    ctx_size: 16384
   llama:
     backend: vulkan
     # Layers offloaded to the iGPU by every llama-server run-all starts (inference and the
     # shared embedding server).
     gpu_layers: 99
+    # Two slots, each with its own half of ctx_size (#464), so two answers at once both finish.
+    parallel: 2
   setup:
     # classifier = the Ollama client for the filesystem agent,
     # model = torch and sentence-transformers for the rerank service.
@@ -105,9 +112,9 @@ measured:
 
   # The shipped settings above on a 64 GB machine (#288): HP ZBook Ultra G1a, 128 GB with 64 GB
   # assigned to the iGPU in the firmware. Windows then shows 63.8 GB, and this profile matches.
-  # The speed of the same settings differed per session, on b11803 as well: about 830 to 1290
-  # prompt tokens per second at ~1000 tokens and 6.8 to 8.8 s to the first token at ~7400. Two
-  # back-to-back comparisons put b13581 within 10% of b11803.
+  # Measured with other apps closed; with a browser open, prompts were read about 15 to 20%
+  # slower. The Qwen3.5-4B this profile used before, right after it on the same settings: 1077.3
+  # prompt and 57.8 generated tokens per second at 1022 tokens, 7.40 s to the first token at 7493.
   inference_by_prompt_size:
     date: "2026-12-22"
     tool: "tools/bench-inference.py"
@@ -115,34 +122,43 @@ measured:
     os: "windows 10.0.26300"
     hardware: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S, 128 GB, 64 GB assigned to the iGPU"
     llama_cpp: "b13581-50283ac0e"
-    model: "Qwen3.5-4B-Q4_K_M.gguf"
-    ctx_size: 8192
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    ctx_size: 16384
     method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
     results:
-      - { prompt_tokens: 116, prompt_tokens_per_s: 545.8, generation_tokens_per_s: 59.5, time_to_first_token_s: 0.23 }
-      - { prompt_tokens: 1025, prompt_tokens_per_s: 831.9, generation_tokens_per_s: 58.0, time_to_first_token_s: 1.25 }
-      - { prompt_tokens: 4127, prompt_tokens_per_s: 931.4, generation_tokens_per_s: 55.5, time_to_first_token_s: 4.45 }
-      - { prompt_tokens: 7445, prompt_tokens_per_s: 879.6, generation_tokens_per_s: 54.2, time_to_first_token_s: 8.48 }
+      - { prompt_tokens: 114, prompt_tokens_per_s: 326.3, generation_tokens_per_s: 52.7, time_to_first_token_s: 0.37 }
+      - { prompt_tokens: 1023, prompt_tokens_per_s: 899.8, generation_tokens_per_s: 54.0, time_to_first_token_s: 1.16 }
+      - { prompt_tokens: 4125, prompt_tokens_per_s: 940.3, generation_tokens_per_s: 51.0, time_to_first_token_s: 4.41 }
+      - { prompt_tokens: 7494, prompt_tokens_per_s: 857.1, generation_tokens_per_s: 50.8, time_to_first_token_s: 8.76 }
     skipped: []
+  # #464: two answers at once, each with a prompt of 6314 tokens and 1024 generated tokens.
+  inference_parallel:
+    date: "2026-12-22"
+    llama_cpp: "b13581-50283ac0e"
+    concurrent: 2
+    results:
+      - { status: "ok", prompt_tokens: 6314, generated_tokens: 1024, generation_tokens_per_s: 31.3, time_to_first_token_s: 18.65 }
+      - { status: "ok", prompt_tokens: 6314, generated_tokens: 1024, generation_tokens_per_s: 38.1, time_to_first_token_s: 24.55 }
   memory_64gb_uma:
     date: "2026-12-22"
     windows_visible_gb: 63.8
     # With 64 GB assigned, the Vulkan build still reports the shared heap, not the 64 GB.
     vulkan_device: "Vulkan0: AMD Radeon(TM) 8060S Graphics (114458 MiB, 108735 MiB free)"
-    inference_server: "working set 2.1 GB, private 5.5 GB (Windows process counters, after the benchmark)"
-    embedding_server: "working set 0.8 GB, private 1.5 GB"
-    free_with_all_services: "35.3 of 63.8 GB, with other apps open"
+    inference_server: "working set 2.4 GB, private 23.6 GB (Windows process counters, after the benchmark)"
+    graphics_memory: "23.5 GB dedicated in use (Windows GPU counters, all services running)"
+    free_with_all_services: "36.1 of 63.8 GB, with other apps open"
   answer_quality:
     date: "2026-12-22"
     tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic), 1 run, POLDER_FUSION_SEED=42"
     llama_cpp: "b13581-50283ac0e"
     result: "PASS"
     abstain_rate: "100%"
-    citation_correctness: "93.6%"
+    citation_correctness: "100%"
     hallucination_rate: "0%"
     answer_form: "100%"
-    latency_ms_p50_p95: "1017 / 2115"
-  # #434: llama.cpp reuses the shared system prompt (shipped settings, prompt cache on).
+    latency_ms_p50_p95: "1210 / 2330"
+  # #434: llama.cpp reuses the shared system prompt (prompt cache on). Measured with the model
+  # this profile used before; not repeated with the current one.
   inference_prefix_reuse:
     date: "2026-12-21"
     hardware: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S, 64 GB assigned to the iGPU"
@@ -154,8 +170,8 @@ measured:
     warm_time_to_first_token_s: 0.15
     warm_cached_tokens: 985
     gain: "82%"
-  # #468: n-gram speculative decoding (--spec-type ngram-mod), not enabled. Measured with
-  # llama.parallel 2 and ctx_size 32768 (local test settings, reverted). On b11803 it hangs
+  # #468: n-gram speculative decoding (--spec-type ngram-mod), not enabled. Measured with the
+  # earlier model, llama.parallel 2 and ctx_size 32768 (local test settings, reverted). On b11803 it hangs
   # requests while the idle-slot prompt cache is on (the default); these runs used
   # --no-cache-idle-slots. On b13581 the hang is gone (30 of 30 requests).
   speculative_decoding:
