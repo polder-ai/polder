@@ -15,13 +15,13 @@
 # Memory: the iGPU's share is set in firmware (UMA frame buffer size). What the OS reports as
 # system memory is what remains, and `match.memory_gb` checks that visible amount: with 32 GB
 # of 128 GB assigned to the iGPU, about 96 GB stays visible. A 64 GB machine matches only with
-# a small carve-out; with a large one, selection falls back to cpu-16gb and names this profile
+# a small carve-out; with a large one, selection falls back to a CPU profile and names this profile
 # in a warning. Which firmware settings Windows and Linux report how is still being measured.
 #
 # Inference model: Qwen3.6-35B-A3B (UD-Q4_K_M, 20.6 GB), the model of apple-silicon-48gb and
 # -64gb. It is a mixture-of-experts model with about 3 billion parameters active per token, so it
 # generates almost as fast here as the Qwen3.5-4B this profile used before (see `measured`). With
-# the embedding model it needs about 25 GB of graphics memory.
+# the embedding model it uses 23.5 GB of graphics memory.
 #
 # Based on the community profile strix-halo-serving (issue #6); the numbers in `measured:` come
 # from there.
@@ -123,7 +123,8 @@ measured:
     hardware: "AMD RYZEN AI MAX+ PRO 395 w/ Radeon 8060S, 128 GB, 64 GB assigned to the iGPU"
     llama_cpp: "b13581-50283ac0e"
     model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-    ctx_size: 16384
+    # Per slot, as the server reports it: ctx_size 16384 over 2 slots.
+    ctx_size: 8192
     method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
     results:
       - { prompt_tokens: 114, prompt_tokens_per_s: 326.3, generation_tokens_per_s: 52.7, time_to_first_token_s: 0.37 }
@@ -131,6 +132,14 @@ measured:
       - { prompt_tokens: 4125, prompt_tokens_per_s: 940.3, generation_tokens_per_s: 51.0, time_to_first_token_s: 4.41 }
       - { prompt_tokens: 7494, prompt_tokens_per_s: 857.1, generation_tokens_per_s: 50.8, time_to_first_token_s: 8.76 }
     skipped: []
+  # A longer context, not shipped: one slot of 16384 tokens, llama.parallel unset, with a browser
+  # open. This is why the profile keeps slots of 8192.
+  inference_long_prompt:
+    date: "2026-12-22"
+    llama_cpp: "b13581-50283ac0e"
+    ctx_size: 16384
+    results:
+      - { prompt_tokens: 14226, prompt_tokens_per_s: 570.3, generation_tokens_per_s: 49.6, time_to_first_token_s: 24.97 }
   # #464: two answers at once, each with a prompt of 6314 tokens and 1024 generated tokens.
   inference_parallel:
     date: "2026-12-22"
@@ -181,5 +190,5 @@ measured:
     bench_generation_tokens_per_s: "synthetic repeating prompt, an upper bound: ~1000 tokens 58.8 -> 141.7, ~4000 56.3 -> 113.5, ~13000 50.3 -> 120.5; prompt processing and TTFT unchanged"
     fusion_eval: "60 Dutch items, POLDER_FUSION_SEED=42: both PASS, every category equal, 59 of 60 answers identical; p50/p95 866/1797 ms without, 867/1808 ms with"
     outcome: "no measurable gain on real (short) answers; not enabled"
-  # Not measured yet: a 32 GB assignment, and whether `--list-devices` reports `uma: 1` for this
+  # Not measured yet with this model: a 32 GB assignment. Also open: whether `--list-devices` reports `uma: 1` for this
   # iGPU on Linux.

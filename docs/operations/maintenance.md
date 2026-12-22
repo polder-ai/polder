@@ -216,8 +216,8 @@ The tool measures the server that runs; it does not start one. To compare a vari
 to `extra_args` of `inference` in `tools/run-all.<profile>.yaml` (a copy of `tools/run-all.yaml`),
 restart Polder, and run the same command with `--label`.
 
-Run them on a profile with 16384 tokens of context (`apple-silicon-64gb`, `amd-unified-64gb` set
-to that context) with Polder started and idle. In a source checkout, on macOS, Linux, and Windows:
+Run them on a profile with 16384 tokens of context (`apple-silicon-64gb`, or
+`amd-unified-64gb` with `ctx_size: 32768`, as it has two slots) with Polder started and idle. In a source checkout, on macOS, Linux, and Windows:
 
 ```bash
 # 464: two answers of the size fusion budgets for, at the same time, on the shipped settings
