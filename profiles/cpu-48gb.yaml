@@ -1,7 +1,6 @@
 # cpu-48gb: a computer with 48 GB or more of memory and no graphics path Polder uses, as one serving
-# machine on Windows or Linux. NOT MEASURED yet: the settings follow the sibling
-# profiles and the memory estimate; speed and answer quality on this hardware class are still to
-# measure (issue #429). An Intel Mac needs a self-built llama-server (`llama.dir` or PATH):
+# machine on Windows or Linux. The settings follow the sibling profiles and the memory
+# estimate. Measured on one fast machine only, see `measured` (issue #429). An Intel Mac needs a self-built llama-server (`llama.dir` or PATH):
 # llama.cpp no longer publishes a build for it. Build it from tag b13581; Polder does not verify it.
 #
 # Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
@@ -102,8 +101,37 @@ components:
     embeddings:
       service_for_rebuild: true
 
-# Not measured on this hardware class yet: no published numbers. The checklist for the first
-# measurement is in issue #429 (tokens per second of both candidate models on x86-64 Windows or
-# Linux, the fusion evaluation in English and Dutch, and the cases of #419 and #420). See
-# profiles/README.md to contribute yours.
-measured: {}
+# One machine (#429), an HP ZBook Ultra G1a with the CPU build. Its processor has 16 cores, AVX-512
+# and much more memory bandwidth than a typical computer of this class, which will be slower.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-21"
+    tool: "tools/bench-inference.py"
+    profile: "cpu-48gb"
+    os: "windows 10.0.26300"
+    hardware: "AMD RYZEN AI MAX+ PRO 395, 63.8 GB visible, GPU not used"
+    llama_cpp: "b13581-50283ac0e"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    ctx_size: 16384
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 116, prompt_tokens_per_s: 107.9, generation_tokens_per_s: 17.1, time_to_first_token_s: 1.13 }
+      - { prompt_tokens: 1025, prompt_tokens_per_s: 149.6, generation_tokens_per_s: 16.6, time_to_first_token_s: 6.91 }
+      - { prompt_tokens: 4127, prompt_tokens_per_s: 151.2, generation_tokens_per_s: 15.3, time_to_first_token_s: 27.36 }
+      - { prompt_tokens: 14229, prompt_tokens_per_s: 131.8, generation_tokens_per_s: 11.8, time_to_first_token_s: 108.05 }
+    skipped: []
+  memory:
+    # More than the budget above: the CPU build keeps repacked weights next to the model file.
+    # With --no-repack the same server took 19.8 GB (#496).
+    inference_server: "working set 32.7 GB, private 13.3 GB (Windows process counters, after the benchmark)"
+    embedding_server: "working set 0.8 GB, private 0.3 GB"
+  answer_quality:
+    date: "2026-12-21"
+    tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic, patterns of #492), 1 run, POLDER_FUSION_SEED=42"
+    result: "PASS"
+    abstain_rate: "84.6%"
+    citation_correctness: "100%"
+    hallucination_rate: "0%"
+    answer_form: "90%"
+    latency_ms_p50_p95: "3676 / 7564"
+  # Not measured yet: a computer that really has this class's memory, and Linux.

@@ -424,9 +424,9 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
           ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
           launch ([#287](https://github.com/polder-ai/polder/issues/287))
-    - [ ] Documentation for non-developers that assumes no terminal. The guide
+    - [x] Documentation for non-developers that assumes no terminal. The guide
           [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
-          item shipped in rc.1; left is a walkthrough by someone who has never used a terminal
+          item shipped in rc.1, and a non-developer has followed the guide to a first answer
           ([#283](https://github.com/polder-ai/polder/issues/283))
     - [x] The gateway keeps logging the signed-in user name for audits, and the security
           documentation says so ([#465](https://github.com/polder-ai/polder/issues/465))
@@ -440,8 +440,8 @@ blocking the release; a profile nobody could measure ships marked as not measure
           replaces the current model only if the fusion evaluation does not regress
           ([#288](https://github.com/polder-ai/polder/issues/288))
     - [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
-          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in, marked not measured; measuring
-          both on real hardware is open ([#429](https://github.com/polder-ai/polder/issues/429))
+          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in and measured on one fast
+          machine; a computer that really has 32 or 48 GB is open ([#429](https://github.com/polder-ai/polder/issues/429))
     - [ ] llama-server shares one 16k KV cache across 4 slots: measure two long answers at once,
           then set the slots or queue requests ([#464](https://github.com/polder-ai/polder/issues/464))
     - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
