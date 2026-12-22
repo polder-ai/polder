@@ -21,7 +21,13 @@ const LANDING_SPEED = 260;
 /** Dropped beside the composer, she drifts back over it at this speed while she falls. */
 const DRIFT_SPEED = 1400;
 const WALK_SPEED = 95;
-export const LEAVE_SPEED = 260;
+const LEAVE_SPEED = 180;
+/** How far past `max` she can go with her front hooves still on the composer. */
+const EDGE_REACH = 30;
+/** Her hop off the edge: up at this speed, forward at this one, gone after OFF_SECONDS. */
+const OFF_LIFT = 330;
+const OFF_SPEED = 130;
+const OFF_SECONDS = 0.4;
 /** The fastest sideways throw. */
 export const MAX_THROW = 700;
 
@@ -83,6 +89,30 @@ export function fallStep(from: Fall, dt: number, ground: Ground): Fall {
 /** One step of the walk to `target`; it is reached when the result equals it. */
 export function walkStep(x: number, target: number, dt: number): number {
   return approach(x, target, WALK_SPEED * dt);
+}
+
+/** Walking off: `off` is how long ago (s) she hopped off the edge, null while she walks. */
+export interface Leave {
+  x: number;
+  y: number;
+  off: number | null;
+  /** 1 on the composer, then down to 0 during the hop: she is gone at 0. */
+  opacity: number;
+}
+
+/** One step of walking off: to the right edge of the composer, a hop off it, and she fades. */
+export function leaveStep(from: Leave, dt: number, ground: Ground): Leave {
+  const edge = ground.max + EDGE_REACH;
+  if (from.off === null && from.x < edge) {
+    return { x: Math.min(edge, from.x + LEAVE_SPEED * dt), y: ground.floor, off: null, opacity: 1 };
+  }
+  const off = (from.off ?? 0) + dt;
+  return {
+    x: from.x + OFF_SPEED * dt,
+    y: ground.floor - OFF_LIFT * off + (GRAVITY * off * off) / 2,
+    off,
+    opacity: Math.max(0, 1 - off / OFF_SECONDS),
+  };
 }
 
 function approach(x: number, target: number, step: number): number {

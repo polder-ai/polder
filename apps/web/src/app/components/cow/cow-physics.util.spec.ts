@@ -3,10 +3,12 @@
 import {
   type Fall,
   type Ground,
+  type Leave,
   bubbleSide,
   fallStep,
   groundOf,
   isBedtime,
+  leaveStep,
   walkStep,
 } from './cow-physics.util';
 
@@ -52,6 +54,30 @@ describe('fallStep', () => {
     expect(fall.landed).toBe(true);
     expect(fall.x).toBeGreaterThanOrEqual(GROUND.min);
     expect(fall.x).toBeLessThanOrEqual(GROUND.max);
+  });
+});
+
+describe('leaveStep', () => {
+  it.each([
+    ['home', 776],
+    ['the left end', 100],
+    ['beside the composer', 900],
+  ])('never walks on air: from %s she hops off the edge and fades', (_from, x) => {
+    const edge = Math.max(x, GROUND.max + 30);
+    let leave: Leave = { x, y: GROUND.floor, off: null, opacity: 1 };
+    let highest = GROUND.floor;
+    for (let i = 0; i < 600 && leave.opacity > 0; i++) {
+      leave = leaveStep(leave, FRAME, GROUND);
+      highest = Math.min(highest, leave.y);
+      if (leave.off === null) {
+        expect(leave).toMatchObject({ y: GROUND.floor, opacity: 1 });
+        expect(leave.x).toBeLessThanOrEqual(edge);
+      }
+    }
+    expect(leave.opacity).toBe(0);
+    expect(highest).toBeLessThan(GROUND.floor - 15);
+    expect(leave.y).toBeGreaterThan(GROUND.floor);
+    expect(leave.x).toBeLessThan(edge + 60);
   });
 });
 

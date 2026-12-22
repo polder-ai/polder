@@ -9,8 +9,8 @@
  *     bounce, and walks back to her spot on the right;
  *   - she sleeps after two quiet minutes, and from 23:00 to 06:00 at once. A
  *     click or typing wakes her;
- *   - `presence` `leaving` (the first question was sent): she walks off to the
- *     right. `away` (another chat was opened): she is gone at once.
+ *   - `presence` `leaving` (the first question was sent): she walks to the right
+ *     edge of the composer, hops off it and fades. `away` (another chat was opened): she is gone at once.
  *
  * Colors: the one exception to "components only use tokens" (tokens.css). Her
  * white, ink, pink, sand and yellow are fixed on purpose: she looks the same in
@@ -56,13 +56,14 @@ import {
   COW_WIDTH,
   type Fall,
   type Ground,
-  LEAVE_SPEED,
+  type Leave,
   MAX_THROW,
   bubbleSide,
   clamp,
   fallStep,
   groundOf,
   isBedtime,
+  leaveStep,
   walkStep,
 } from './cow-physics.util';
 
@@ -471,6 +472,7 @@ export class CowComponent {
   private x = 0;
   private y = 0;
   private fall: Fall = { x: 0, y: 0, vx: 0, vy: 0, landed: false };
+  private off: Leave = { x: 0, y: 0, off: null, opacity: 1 };
   private at: Ground = { floor: 0, min: 0, max: 0, home: 0 };
   private grip: Grip | null = null;
   private clicks = 0;
@@ -534,6 +536,7 @@ export class CowComponent {
   private appear(): void {
     this.halt();
     this.mode = 'rest';
+    this.fade(''); // A new chat can open while she is still hopping off.
     this.visible.set(true);
     this.stand();
     // In a hidden tab nothing runs; onVisibilityChange settles her when it shows.
@@ -548,6 +551,7 @@ export class CowComponent {
       return;
     }
     this.mode = 'leave';
+    this.off = { x: this.x, y: this.y, off: null, opacity: 1 };
     this.facingLeft.set(false);
     this.pose.set('walk');
     this.run();
@@ -777,8 +781,11 @@ export class CowComponent {
         return;
       }
     } else if (this.mode === 'leave') {
-      this.place(this.x + LEAVE_SPEED * dt, this.at.floor);
-      if (this.x > this.areaWidth()) {
+      this.off = leaveStep(this.off, dt, this.at);
+      this.place(this.off.x, this.off.y);
+      this.fade(String(this.off.opacity));
+      if (this.off.off !== null) this.pose.set('drag');
+      if (this.off.opacity === 0) {
         this.disappear();
         return;
       }
@@ -819,6 +826,11 @@ export class CowComponent {
     this.y = y;
     const element = this.element()?.nativeElement;
     if (element) element.style.transform = `translate(${x}px, ${y}px)`;
+  }
+
+  private fade(opacity: string): void {
+    const element = this.element()?.nativeElement;
+    if (element) element.style.opacity = opacity;
   }
 
   private areaWidth(): number {

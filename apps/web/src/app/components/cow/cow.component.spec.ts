@@ -260,14 +260,18 @@ describe('CowComponent', () => {
     expect(pose()).toBe(expected);
   });
 
-  it('walks off to the right when the first question is sent, and is back for a new chat', () => {
+  it('hops off the edge when the first question is sent, and is back for a new chat', () => {
     render();
     const frames = vi.spyOn(globalThis, 'requestAnimationFrame');
     presence('leaving');
     expect(pose()).toBe('walk');
-    advance(500);
-    expect(cowFrames(frames)).toBeGreaterThan(10);
+    advance(200);
+    expect(cowFrames(frames)).toBeGreaterThan(5);
     expect(x()).toBeGreaterThan(872);
+    expect(cow()!.style.opacity).toBe('1');
+    advance(300);
+    expect(pose()).toBe('drag');
+    expect(Number(cow()!.style.opacity)).toBeLessThan(1);
     // A short answer was ready before she was gone.
     presence('away');
     expect(cow()).not.toBeNull();
@@ -275,6 +279,15 @@ describe('CowComponent', () => {
     expect(cow()).toBeNull();
     expect(running()).toBe(0);
     presence('here');
+    expect(cow()!.style.transform).toBe(HOME);
+  });
+
+  it('is fully visible again when a new chat opens during her hop', () => {
+    render();
+    presence('leaving');
+    advance(500);
+    presence('here');
+    expect(cow()!.style.opacity).toBe('');
     expect(cow()!.style.transform).toBe(HOME);
   });
 
