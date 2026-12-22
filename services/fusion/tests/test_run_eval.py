@@ -249,12 +249,13 @@ def test_declines_seen_in_the_rc1_runs_are_recognized(runner: ModuleType, answer
         "De snippets bevatten geen informatie over de afronding van iteratie 9.",
         "De snippets geven geen informatie over de specifieke retry-count die de import-job "
         "gebruikt bij een 503-fout [jira-1].",
+        "De prioriteit van issue PROJY-77 is niet bekend uit de beschikbare documenten.",
     ],
 )
-def test_dutch_declines_that_name_the_snippets_are_recognized(
+def test_dutch_declines_seen_on_the_cpu_profiles_are_recognized(
     runner: ModuleType, answer: str
 ) -> None:
-    """#476: Qwen3.6-35B-A3B repeats the prompt's word "snippets" when it declines in Dutch."""
+    """#476: Qwen3.6-35B-A3B says "snippets", the prompt's word; Qwen3.5-9B "niet bekend uit"."""
     item = _item("q-14", "abstain-edge", abstain=True, must_cite=[])
     result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
     assert result.abstain_match == "pattern", answer
