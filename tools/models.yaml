@@ -253,7 +253,7 @@ models:
     # state (201 MiB for 4 slots), which server_overhead_gb covers.
     context_bytes_per_token: 32768
     license: Apache-2.0
-    profiles: [cpu-16gb, strix-halo-serving, amd-unified-64gb, apple-silicon-16gb]
+    profiles: [cpu-16gb, strix-halo-serving, apple-silicon-16gb]
 
   # The language model of apple-silicon-32gb (32 to 36 GB Macs) and cpu-32gb (CPU-only computers
   # with 32 to 45 GB), same family as the 4B above.
@@ -275,11 +275,12 @@ models:
     license: Apache-2.0
     profiles: [apple-silicon-32gb, cpu-32gb]
 
-  # The language model of apple-silicon-48gb, apple-silicon-64gb, and cpu-48gb: a mixture-of-experts
+  # The language model of apple-silicon-48gb, apple-silicon-64gb, cpu-48gb, and
+  # amd-unified-64gb: a mixture-of-experts
   # model (35B parameters, about 3B active per token), so it is much faster than its size suggests but
   # needs all of the file in memory. An A/B against UD-Q6_K on a 64 GB Mac (Dutch fusion eval,
   # 3 runs each) showed no difference in answer quality, while Q6_K was about 5% slower and took
-  # 7 GB more memory, so both profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
+  # 7 GB more memory, so these profiles use this file. The 3.6 chat template turns thinking off only when enable_thinking is false;
   # run-all passes --reasoning off to every llama-server and the classifier sends
   # enable_thinking=false per request, so answers come without a thinking phase. Unlike the
   # 3.5 templates, this one silently drops a system message that is not the first message
@@ -297,7 +298,7 @@ models:
     # heads, head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 20480
     license: Apache-2.0
-    profiles: [apple-silicon-48gb, apple-silicon-64gb, cpu-48gb]
+    profiles: [apple-silicon-48gb, apple-silicon-64gb, cpu-48gb, amd-unified-64gb]
 
   # --- Rerank ---------------------------------------------------------------------
   # Default cross-encoder of services/rerank (rerank.modelName in polder.yaml).
