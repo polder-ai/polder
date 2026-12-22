@@ -87,6 +87,9 @@ is the fusion eval on 50 Dutch questions, three runs each. With llama.cpp b13581
 - The evaluation reports no abstain rate: it reads 0% for every model, because it accepts only
   the exact catalog phrase, although all models declined the unanswerable questions
   ([#310](https://github.com/polder-ai/polder/issues/310)).
+- Mistral 5 Nano and Qwen4-35B-A3B were tried on the 64 GB Mac on 2026-12-22 and not adopted: their
+  answers were not clearly better, and both were slower. The numbers are under `model_candidates` in
+  [`apple-silicon-64gb`](apple-silicon-64gb.yaml).
 - On a 16 GB Mac the measured stack comes close to the 10 GiB budget, so little room is left for
   other large apps.
 

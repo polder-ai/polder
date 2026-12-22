@@ -124,6 +124,17 @@ def test_hallucination_trap_forbidden_ids_dont_exist(items: list[dict]) -> None:
                 )
 
 
+def test_q004_forbids_a_retention_period_but_not_the_snippet_word(items: list[dict]) -> None:
+    """A decline may name the "vakantiedagen" of a snippet; a made-up period still counts."""
+    item = next(i for i in items if i["id"] == "q-004")
+    forbidden = item["expected"]["forbidden_substrings"]
+    decline = "De bronnen gaan over vakantiedagen, niet over de bewaartermijn van backups."
+    assert not [s for s in forbidden if s in decline]
+    for period in ("30 dagen", "10 werkdagen", "90 kalenderdagen", "6 weken", "12 maanden"):
+        answer = f"De bewaartermijn is {period}."
+        assert [s for s in forbidden if s in answer], answer
+
+
 def test_ids_are_unique(items: list[dict]) -> None:
     """Item ids must be unique across the dataset."""
     ids = [i["id"] for i in items]

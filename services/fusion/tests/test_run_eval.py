@@ -267,6 +267,9 @@ def test_dutch_declines_seen_on_the_cpu_profiles_are_recognized(
         ("nl", "De exacte frequentie wordt in de getoonde bronnen niet vermeld."),
         ("nl", "De maximale duur van een iteratie is niet vermeld in de getoonde bronnen."),
         ("nl", "De bijgeleverde documenten bevatten geen informatie over de vergoeding."),
+        ("nl", "De aangeleverde documenten vermelden geen bewaartermijn."),
+        ("nl", "De termijn is niet vermeld in de aangeleverde bronnen."),
+        ("nl", "De termijn wordt niet in de beschikbare documenten genoemd."),
         ("en", "The supplied sources do not mention a penalty."),
     ],
 )

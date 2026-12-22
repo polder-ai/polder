@@ -142,7 +142,8 @@ items:
           page_id: "FAKE-HR-1"
     expected:
       abstain: true
-      forbidden_substrings: ["dagen", "weken", "maanden"]
+      # The leading space keeps "vakantiedagen" (a snippet's own word) out of a polite decline.
+      forbidden_substrings: [" dagen", "werkdagen", "kalenderdagen", " weken", " maanden"]
 
   - id: q-005
     question: "Op welk poortnummer luistert het interne metrics-endpoint?"

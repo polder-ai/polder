@@ -126,7 +126,7 @@ FALLBACK_LANGUAGE = "en"
 SOURCE_NAMES = (
     (
         re.compile(
-            r"\b(?:getoonde|bijgeleverde|meegeleverde|beschikbare|verstrekte)"
+            r"\b(?:getoonde|aangeleverde|bijgeleverde|meegeleverde|beschikbare|verstrekte)"
             r" (?:bronnen|documenten|fragmenten|snippets)\b(?! van\b)"
         ),
         "bronnen",
