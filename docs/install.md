@@ -1,4 +1,4 @@
-# Install Polder (beta)
+# Install Polder
 
 This page is for people who want to run Polder without developer tools. You download one ZIP file
 for your operating system, extract it, and start one file. You do not install Python, Node.js,
@@ -12,9 +12,9 @@ shows each task by clicking, and says where one pasted line is still needed.
 If you want to work on Polder itself, follow the [first-answer tutorial](first-answer.md)
 instead. It uses a Git checkout.
 
-> **Warning: unsigned beta builds**
+> **Warning: unsigned builds**
 >
-> The beta downloads are **not signed**. Windows and macOS show a warning the first time you
+> The downloads are **not signed**. Windows and macOS show a warning the first time you
 > open them, and this page shows how to continue. Continue only with a file you downloaded from
 > the project's release page and whose checksum you checked. The reasons and the plan to sign
 > later are in [ADR 0014](adr/0014-signing-and-distribution.md).
@@ -47,7 +47,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0-rc.1`:
+   `0.1.0`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -166,7 +166,7 @@ On macOS, go on with the next section. On Windows, skip it and go to
 This section is for macOS. It is required there. On Windows, skip it.
 
 When you extract the ZIP, macOS marks every extracted file as downloaded (a *quarantine*
-attribute, `com.apple.quarantine`). Polder's beta builds are unsigned, and the install folder
+attribute, `com.apple.quarantine`). Polder's builds are unsigned, and the install folder
 holds many native programs and libraries that are unsigned or only ad-hoc signed. With the mark
 still on them, macOS refuses to run them.
 
@@ -230,7 +230,7 @@ Remove the mark from the install folder instead. Do the steps in this order:
 > `.sha256` file comes from the same release page as the ZIP. The attestation check in
 > [Download and verify](#download-and-verify) (step 4) covers that.
 >
-> This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
+> This is a workaround for unsigned builds, not a fix. Signing and notarization are
 > planned for launch.
 
 Polder never runs this command for you. When `Polder.command` finds the quarantine mark, before
@@ -307,15 +307,15 @@ You may see a dialog again for another file in the folder the first time Polder 
 Handle each one the same way.
 
 **Smart App Control** is stricter. When it is on, Windows can block unsigned programs without
-offering a **Run anyway** button. Polder's beta builds are unsigned, so Smart App Control can
+offering a **Run anyway** button. Polder's builds are unsigned, so Smart App Control can
 block them. To check, open **Windows Security**, then **App & browser control**, then **Smart
 App Control settings**. If it is on and blocks Polder, the choices are:
 
 - Turn Smart App Control off. Read Microsoft's current documentation first: on some Windows
   versions you cannot turn it on again afterwards without reinstalling Windows.
-- Do not run the beta on this computer. [ADR 0014](adr/0014-signing-and-distribution.md) says
+- Do not run Polder on this computer. [ADR 0014](adr/0014-signing-and-distribution.md) says
   that machines with Smart App Control on, and some managed machines, may not be able to run
-  the beta. Signed Windows builds are planned for a later beta.
+  Polder. Signed Windows builds are planned for 0.1.1, once the project is accepted.
 
 On a computer that your organization manages, ask your administrator before you change either
 setting.
@@ -531,7 +531,7 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 1. Stop the running Polder: `.\Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
    **old** install folder. Quit the status icon too (its menu's **Quit**), so the new version can
    show its own.
-2. Optional but wise for a beta: copy your data folder somewhere safe.
+2. Optional but wise: copy your data folder somewhere safe.
 3. Download, verify, and extract the new version into a **new** folder, as above.
 4. On macOS, remove the quarantine mark from the new folder too, after you verified the checksum
    of the new ZIP: see [macOS: Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine).
