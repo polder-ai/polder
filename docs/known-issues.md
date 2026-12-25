@@ -87,7 +87,13 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
   `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
   section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
-  `POLDER_PROFILE` set. Chunks with unchanged text keep their vectors.
+  `POLDER_PROFILE` set. That embeds every chunk of every shard again, which can take long on a CPU.
+- **A changed embedding model does not start a rebuild on its own.** After you change
+  `embeddings.model`, run the `rebuild-index` command of each agent with `--force-full`, for example
+  `uv run polder-filesystem-rebuild-index --force-full`. Until then the agent logs a warning when it
+  loads a shard of the previous model, and its search results are unreliable. A shard last written
+  by 0.1.0 or older does not name its model, so there is no warning for it. The index of a project
+  or an incognito chat is rebuilt at its next upload.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
   `.xls` extract no images, and for a `.doc` only the main body. Password-protected files, Word
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice

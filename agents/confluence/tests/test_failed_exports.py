@@ -95,6 +95,14 @@ def test_a_broken_zip_does_not_stop_the_next_one(tmp_path: Path, exports: Path) 
     assert list((exports / "unzipped").iterdir()) == []  # nothing left on disk
 
 
+def test_a_zip_that_is_no_export_fails(tmp_path: Path, exports: Path) -> None:
+    with zipfile.ZipFile(exports / "a.zip", "w") as zf:
+        zf.writestr("readme.xml", "<x/>")
+
+    assert _exit_code(tmp_path, "--no-rebuild") == 1
+    assert _query(tmp_path, "SELECT * FROM spaces") == []
+
+
 def test_a_cut_off_export_prunes_nothing(tmp_path: Path, exports: Path) -> None:
     _export(exports / "a.zip", _ENTITIES_XML.format(page=2))
     assert _exit_code(tmp_path, "--no-rebuild") == 0

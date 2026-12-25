@@ -15,7 +15,7 @@ open file).
 Removing a project first renames its directory to a tombstone (``.deleting-<id>-<random>``),
 which takes it out of every listing at once, and then deletes the tombstone. Both steps retry
 briefly on ``OSError``, the Windows race with a reader that still holds a file (the pattern of
-``rag.index_manager._replace_shard_file``). A tombstone that still cannot be deleted is swept at
+``polder_sdk.shard_files.replace_files``). A tombstone that still cannot be deleted is swept at
 the next start.
 """
 

@@ -8,14 +8,15 @@ the environment alone. Also works standalone:
 
     polder-jira-rebuild-index                            # incremental, all dirty projects
     polder-jira-rebuild-index --project PROJ             # only PROJ, incremental
-    polder-jira-rebuild-index --project PROJ --force     # wipe + rebuild the PROJ shard
+    polder-jira-rebuild-index --project PROJ --force     # embed all of PROJ again
     polder-jira-rebuild-index --project PROJ --project OPS
-    polder-jira-rebuild-index --force-full               # wipe + rebuild ALL shards
+    polder-jira-rebuild-index --force-full               # embed ALL shards again
     polder-jira-rebuild-index --migrate-metadata         # sidecars -> format 2, no embedding
 
-Shard rebuilds are reconstruct-based: vectors of unchanged issues are read back out of the
-previous shard, so only the chunks of changed or new issues are embedded. Every shard line
-reports the split as `N reused / M newly embedded`.
+Ordinary rebuilds are reconstruct-based: vectors of unchanged issues are read back out of the
+previous shard, so only the chunks of changed or new issues are embedded. The forced ones reuse
+nothing; use --force-full after changing embeddings.model. Every shard line reports the split as
+`N reused / M newly embedded`.
 
 A failed shard does not stop the others; the command then exits 1 and names it.
 """
@@ -135,7 +136,7 @@ def _process_project(
             logger.info("[%s] no issues with full_text — skip", project_key)
             return "skip", 0, 0, 0
         mgr = _manager()
-        mgr.rebuild_from([_to_doc(i, db) for i in all_issues])
+        mgr.rebuild_from([_to_doc(i, db) for i in all_issues], reuse=False)
         mgr.save()
         for it in all_issues:
             db.mark_embedded(it["id"], EMBEDDING_VERSION, compute_text_hash(it["full_text"]))
@@ -150,19 +151,17 @@ def _process_project(
         return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
 
     candidates = db.get_issues_to_embed_for_project(project_key, EMBEDDING_VERSION)
-    if not candidates:
-        mgr = _manager()
+    mgr = _manager()
+    refusal = mgr.append_refusal()
+    if not candidates and refusal is None:
         logger.info("[%s] up-to-date (%d vectors), skip", project_key, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
-    has_text_change = any(
-        c.get("embedding_version") is not None and c.get("embedded_text_hash") is None
-        for c in candidates
-    )
+    # A candidate that was embedded before still has its old chunks in the shard (its text changed,
+    # or EMBEDDING_VERSION went up), and a flat index has no point delete: rebuild, never append.
+    already_in_shard = any(c.get("embedding_version") is not None for c in candidates)
 
-    mgr = _manager()
-
-    if has_text_change:
+    if refusal is not None or already_in_shard:
         all_issues = db.get_issues_with_text_for_project(project_key)
         mgr.rebuild_from([_to_doc(i, db) for i in all_issues])
         mgr.save()
@@ -170,8 +169,9 @@ def _process_project(
             db.mark_embedded(it["id"], EMBEDDING_VERSION, compute_text_hash(it["full_text"]))
         stats = mgr.last_rebuild_stats
         logger.info(
-            "[%s] rebuild (text-change): %d dirty -> %d issues -> %d vectors (%s)",
+            "[%s] rebuild (%s): %d dirty -> %d issues -> %d vectors (%s)",
             project_key,
+            refusal or "documents changed or an older embedding version",
             len(candidates),
             len(all_issues),
             mgr.total_vectors,
@@ -249,12 +249,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Combined with --project: wipe and rebuild the named shard(s).",
+        help="Combined with --project: embed every chunk of the named shard(s) again.",
     )
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Wipe and rebuild ALL known shards (use after an EMBEDDING_VERSION bump).",
+        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
     )
     parser.add_argument(
         "--migrate-metadata",

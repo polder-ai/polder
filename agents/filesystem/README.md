@@ -131,7 +131,7 @@ uv run polder-filesystem-pipeline --dry-run    # partition report only; writes n
 uv run polder-filesystem-pipeline --retry-failed   # also parse unchanged files that failed before
 uv run polder-filesystem-server                # HTTP server on server.host:server.port
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
-uv run polder-filesystem-rebuild-index --force-full   # after an EMBEDDING_VERSION bump
+uv run polder-filesystem-rebuild-index --force-full   # embed everything again, after changing embeddings.model
 uv run polder-filesystem-pipeline --rollback --extension pdf   # restore the previous generation
 uv run polder-filesystem-project-ingest --project <project id>  # parse and index one project's queued documents
 ```

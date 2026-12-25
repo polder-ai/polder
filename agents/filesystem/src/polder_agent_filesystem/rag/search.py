@@ -1,8 +1,8 @@
 """Multi-shard semantic search with keyword-based DOMAIN routing.
 
-Per-domain FAISS shards are loaded on demand with mtime invalidation, so a
-rebuild by the subprocess is picked up without a server restart. The query
-vector is computed once and fanned out to the selected shards.
+Per-domain FAISS shards are loaded on demand, and again when one of their files
+changes, so a rebuild by the subprocess is picked up without a server restart. The
+query vector is computed once and fanned out to the selected shards.
 
 Domain selection reuses the SAME keywords as classification (config
 domains.known[*].keywords) — one taxonomy drives both learning and querying.
@@ -62,6 +62,7 @@ from polder_agent_filesystem.rag.index_manager import (
 )
 from polder_agent_filesystem.rag.question_filter import QuestionFilter, recognize
 from polder_sdk.keyword_index import rrf_fuse
+from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("filesystem.rag.search")
 
@@ -89,7 +90,8 @@ def apply_recency_boost(
         h["score"] = h["raw_score"] * multiplier
 
 
-# shard file path -> (IndexManager, mtime_of_index_file_when_loaded). Keyed by the
+# shard file path -> (IndexManager, stamp of the two shard files when loaded). None: the
+# files do not belong together, and there is no earlier version. Keyed by the
 # path of the .faiss file, not by the domain: a project shard must never be served
 # for a domain shard that happens to share its name, or the other way round.
 # _shard_cache holds the domain shards: a fixed handful, kept until invalidated.
@@ -99,8 +101,8 @@ def apply_recency_boost(
 # disk outside _cache_lock, so one slow load never holds up the searches of other
 # projects; _cache_generation, bumped by every invalidation and eviction, tells such
 # a load that its shard was dropped meanwhile and must not be cached.
-_shard_cache: dict[str, tuple[IndexManager, float]] = {}
-_bounded_cache: OrderedDict[str, tuple[IndexManager, float]] = OrderedDict()
+_shard_cache: dict[str, tuple[IndexManager | None, ShardStamp]] = {}
+_bounded_cache: OrderedDict[str, tuple[IndexManager | None, ShardStamp]] = OrderedDict()
 _cache_lock = threading.Lock()
 _cache_generation = 0
 
@@ -148,37 +150,68 @@ def route_query_to_domains(query: str, settings: Settings) -> list[str] | None:
 def _get_shard(
     config: EmbeddingsConfig, domain: str, *, max_cached: int | None = None
 ) -> IndexManager | None:
-    """Fetch a cached IndexManager; mtime change invalidates the entry.
+    """Fetch a cached IndexManager; a change of either shard file invalidates the entry.
 
     With ``max_cached`` the shard lives in the bounded LRU cache, which keeps at most that
     many shards; without it, in the unbounded cache of the domain shards.
     """
-    index_path, _ = _shard_paths(config, domain)
-    try:
-        current_mtime = index_path.stat().st_mtime
-    except FileNotFoundError:
+    index_path, meta_path = _shard_paths(config, domain)
+    stamp = shard_stamp(index_path, meta_path)
+    if stamp is None:
         return None
     key = _cache_key(index_path)
     if max_cached is not None:
-        return _get_bounded_shard(config, domain, key, current_mtime, max(1, max_cached))
+        return _get_bounded_shard(config, domain, key, stamp, max(1, max_cached))
 
     cached = _shard_cache.get(key)
-    if cached is not None and cached[1] == current_mtime:
+    if cached is not None and cached[1] == stamp:
         return cached[0]
 
     with _cache_lock:
         cached = _shard_cache.get(key)
-        if cached is not None and cached[1] == current_mtime:
+        if cached is not None and cached[1] == stamp:
             return cached[0]
-        mgr = IndexManager(config, domain=domain)
-        _ = mgr.total_vectors  # force load so stored mtime matches memory
-        _shard_cache[key] = (mgr, current_mtime)
+        previous = cached[0] if cached is not None else None
+        mgr = _load_shard(
+            config,
+            domain,
+            previous,
+            f"polder-filesystem-rebuild-index --domain {domain} --force",
+        )
+        _shard_cache[key] = (mgr, stamp)
         return mgr
 
 
+def _load_shard(
+    config: EmbeddingsConfig,
+    domain: str,
+    previous: IndexManager | None,
+    repair_command: str | None,
+) -> IndexManager | None:
+    """Read one shard from disk; ``previous`` when its files do not belong together.
+
+    That is the case while a rebuild swaps them, or after one crashed in between. The caller
+    caches the outcome under the files' stamp either way, so a refused shard is not read again
+    for every question. Without ``repair_command`` (a project shard) the next upload repairs it.
+    """
+    mgr = IndexManager(config, domain=domain)
+    try:
+        _ = mgr.total_vectors  # force load so the stamp matches memory
+    except (ValueError, RuntimeError) as exc:
+        logger.warning(
+            "[%s] Shard not loaded (%s): %s.%s",
+            domain,
+            exc,
+            "the previous version stays in use" if previous else "it is skipped",
+            f" If this stays, rebuild it with {repair_command}" if repair_command else "",
+        )
+        return previous
+    return mgr
+
+
 def _get_bounded_shard(
-    config: EmbeddingsConfig, domain: str, key: str, current_mtime: float, max_cached: int
-) -> IndexManager:
+    config: EmbeddingsConfig, domain: str, key: str, stamp: ShardStamp, max_cached: int
+) -> IndexManager | None:
     """The LRU side of :func:`_get_shard`.
 
     Every cache access reorders, so it is locked; the load from disk is not. Two searches
@@ -187,21 +220,20 @@ def _get_bounded_shard(
     serves its own search but is not cached; the next search loads it again.
     """
     with _cache_lock:
-        cached = _bounded_cache.get(key)
-        if cached is not None and cached[1] == current_mtime:
+        seen = _bounded_cache.get(key)
+        if seen is not None and seen[1] == stamp:
             _bounded_cache.move_to_end(key)
-            return cached[0]
+            return seen[0]
         generation = _cache_generation
-    mgr = IndexManager(config, domain=domain)
-    _ = mgr.total_vectors  # force load so stored mtime matches memory
+    mgr = _load_shard(config, domain, seen[0] if seen is not None else None, None)
     with _cache_lock:
         cached = _bounded_cache.get(key)
-        if cached is not None and cached[1] >= current_mtime:
+        if cached is not None and cached is not seen:  # another search replaced it meanwhile
             _bounded_cache.move_to_end(key)
             return cached[0]
         if generation != _cache_generation:
             return mgr
-        _bounded_cache[key] = (mgr, current_mtime)
+        _bounded_cache[key] = (mgr, stamp)
         _bounded_cache.move_to_end(key)
         while len(_bounded_cache) > max_cached:
             _bounded_cache.popitem(last=False)
@@ -225,7 +257,9 @@ def invalidate_shard_cache(
             elif config is not None:
                 cache.pop(_cache_key(_shard_paths(config, domain)[0]), None)
             else:
-                for key in [k for k, (mgr, _) in cache.items() if mgr.domain == domain]:
+                for key in [
+                    k for k, (mgr, _) in cache.items() if mgr is None or mgr.domain == domain
+                ]:
                     del cache[key]
 
 

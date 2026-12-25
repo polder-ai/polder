@@ -1,7 +1,7 @@
 """Multi-shard semantic search with keyword-based space routing for Confluence.
 
-Per-space FAISS shards are loaded on demand, with mtime invalidation. A query vector is
-computed once and then fanned out to the selected shards.
+Per-space FAISS shards are loaded on demand, and again when one of their files changes. A query
+vector is computed once and then fanned out to the selected shards.
 
 Space selection:
 - Keyword routing (``keyword_routing`` in the configuration) decides which spaces are relevant.
@@ -29,15 +29,16 @@ from polder_sdk.retrieval_boost import (
     apply_context_boost,
     summarize,
 )
+from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("confluence.rag.search")
 
 
 # --- Module-level shard cache ---
-# Key: space_key → (IndexManager, mtime_of_index_file_when_loaded)
-# The mtime check invalidates the cache automatically when the index rebuild
-# writes a shard again. Cheap: one Path.stat() per search call.
-_shard_cache: dict[str, tuple[IndexManager, float]] = {}
+# Key: space_key → (IndexManager, stamp of the two shard files when loaded). None: refused,
+# with no earlier version to fall back to. The stamp invalidates the cache automatically when
+# the index rebuild writes a shard again. Cheap: two stat() calls per search call.
+_shard_cache: dict[str, tuple[IndexManager | None, ShardStamp]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -88,28 +89,43 @@ def route_query_to_spaces(query: str, settings: Settings) -> list[str] | None:
 
 
 def _get_shard(config: EmbeddingsConfig, space_key: str) -> IndexManager | None:
-    """Return a (cached) IndexManager for `space_key`, reloaded when its file changes."""
-    index_path, _ = _shard_paths(config, space_key)
-    if not index_path.exists():
-        return None
+    """Return the cached shard, loaded again when one of its two files changed.
 
-    current_mtime = index_path.stat().st_mtime
+    A shard whose files do not belong together (a rebuild is swapping them, or crashed in
+    between) is not loaded: the version loaded before stays in use, or None without one.
+    """
+    stamp = shard_stamp(*_shard_paths(config, space_key))
+    if stamp is None:
+        return None
 
     cached = _shard_cache.get(space_key)
     if cached is not None:
-        mgr, cached_mtime = cached
-        if cached_mtime == current_mtime:
-            return mgr
-        logger.info("[%s] Shard mtime changed, reloading", space_key)
+        if cached[1] == stamp:
+            return cached[0]
+        logger.info("[%s] Shard files changed, reloading", space_key)
 
     with _cache_lock:
         cached = _shard_cache.get(space_key)
-        if cached is not None and cached[1] == current_mtime:
+        if cached is not None and cached[1] == stamp:
             return cached[0]
-        mgr = IndexManager(config, space_key=space_key)
-        # Force load now so stored mtime matches what's in memory
-        _ = mgr.total_vectors
-        _shard_cache[space_key] = (mgr, current_mtime)
+        previous = cached[0] if cached is not None else None
+        loaded = IndexManager(config, space_key=space_key)
+        mgr: IndexManager | None = loaded
+        try:
+            # Force the load now, so the stamp matches what is in memory.
+            _ = loaded.total_vectors
+        except (ValueError, RuntimeError) as exc:
+            logger.warning(
+                "[%s] Shard not loaded (%s): %s. If this stays, rebuild it with "
+                "polder-confluence-rebuild-index --space %s --force",
+                space_key,
+                exc,
+                "the previous version stays in use" if previous else "it is skipped",
+                space_key,
+            )
+            mgr = previous
+        # Also after a refusal: the next question must not read the same files again.
+        _shard_cache[space_key] = (mgr, stamp)
         return mgr
 
 

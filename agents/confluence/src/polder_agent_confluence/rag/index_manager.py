@@ -31,8 +31,10 @@ from polder_sdk.metadata import (
     load_shard_metadata,
     save_shard_metadata,
 )
+from polder_sdk.shard_files import read_shard, replace_files, vectors_digest
 from polder_sdk.shard_reuse import (
     RebuildStats,
+    VectorReusePool,
     assemble_shard,
     build_reuse_pool,
     plan_reuse,
@@ -152,6 +154,8 @@ class IndexManager:
         self._index: Any = None
         self._metadata: list[dict] = []
         self._metadata_format: int = SHARD_METADATA_FORMAT_VERSION
+        # The model that made the vectors in this shard, as far as its sidecar says.
+        self._embedding_model: str = config.model
         # Filled by rebuild_from()/add_documents_incremental(); the rebuild
         # command reads it for the 'N reused / M newly embedded' log line.
         self.last_rebuild_stats = RebuildStats()
@@ -182,19 +186,23 @@ class IndexManager:
         if self._index is not None:
             return
 
-        if self.index_path.exists() and self.meta_path.exists():
+        if self.index_path.exists():
             logger.info("[%s] Loading existing shard: %s", self.space_key, self.index_path)
-            self._index = faiss_io.read_index(self.index_path)
-            shard_meta = load_shard_metadata(self.meta_path)
+            # Locals first: a pair that is refused must not stay behind half loaded.
+            index, shard_meta = read_shard(self.index_path, self.meta_path)
+            self._index = index
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
+            self._embedding_model = shard_meta.embedding_model or self.config.model
+            if self._embedding_model != self.config.model:
+                logger.warning(
+                    "[%s] Shard was embedded with %s, but embeddings.model is %s: search results "
+                    "are unreliable until this shard is rebuilt",
+                    self.space_key,
+                    self._embedding_model,
+                    self.config.model,
+                )
             logger.info("[%s] Loaded shard (%d vectors)", self.space_key, self._index.ntotal)
-        elif self.index_path.exists():
-            logger.info("[%s] Creating new shard (index exists, meta missing)", self.space_key)
-            dim = self.embedder.dimension
-            self._index = faiss.IndexFlatIP(dim)
-            self._metadata = []
-            self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         else:
             logger.info("[%s] Creating new empty shard", self.space_key)
             dim = self.embedder.dimension
@@ -203,11 +211,27 @@ class IndexManager:
             self._metadata_format = SHARD_METADATA_FORMAT_VERSION
 
     def save(self):
-        """Persist index and metadata to disk."""
+        """Write index and metadata to temporary files, then swap both into place.
+
+        A crash while writing leaves the previous shard as it was. A crash between the two
+        swaps leaves a pair that read_shard refuses, and the next rebuild embeds it again.
+        """
         self._ensure_loaded()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        faiss_io.write_index(self._index, self.index_path)
-        save_shard_metadata(self._metadata, self.meta_path)
+        tmp_index = self.index_path.with_name(self.index_path.name + ".tmp")
+        tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        try:
+            faiss_io.write_index(self._index, tmp_index)
+            save_shard_metadata(
+                self._metadata,
+                tmp_meta,
+                embedding_model=self._embedding_model,
+                vectors_sha256=vectors_digest(self._index),
+            )
+            replace_files((tmp_meta, self.meta_path), (tmp_index, self.index_path))
+        finally:
+            for tmp in (tmp_index, tmp_meta):
+                tmp.unlink(missing_ok=True)
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
         logger.info(
             "[%s] Saved shard (%d vectors) → %s",
@@ -352,6 +376,25 @@ class IndexManager:
         )
         return self._index.ntotal
 
+    def append_refusal(self) -> str | None:
+        """Why documents cannot be appended to the shard on disk; None when they can.
+
+        An ``OSError`` is not an answer: a file that is locked for a moment must fail this run,
+        not cost a full re-embed.
+        """
+        if not self.index_path.exists():
+            return None  # a new shard; do not load the model just to answer this
+        try:
+            self._ensure_loaded()
+        except (ValueError, RuntimeError) as exc:  # not a pair, not JSON, not a FAISS file
+            return f"previous shard unreadable: {exc}"
+        if self._embedding_model != self.config.model:
+            return (
+                f"shard was embedded with {self._embedding_model}, "
+                f"the configured model is {self.config.model}"
+            )
+        return None
+
     def _reuse_pool(self) -> tuple[Any, str | None]:
         """Build the reuse pool from the shard currently on disk.
 
@@ -376,6 +419,8 @@ class IndexManager:
             doc_key_fn=doc_key_for_record,
             dimension=self.embedder.dimension,
             format_version=self._metadata_format,
+            shard_model=self._embedding_model,
+            embedding_model=self.config.model,
         )
         if pool is None:
             logger.info(
@@ -393,7 +438,7 @@ class IndexManager:
             )
         return pool, reason
 
-    def rebuild_from(self, documents: list[dict]) -> int:
+    def rebuild_from(self, documents: list[dict], *, reuse: bool = True) -> int:
         """Rebuild this shard, reusing every unchanged vector.
 
         An IndexFlat stores its vectors verbatim, so every chunk whose document
@@ -401,15 +446,22 @@ class IndexManager:
         ``reconstruct`` instead of being embedded again. Only the
         chunks of changed or new documents cost model time.
 
+        ``reuse=False`` (a forced rebuild) embeds every chunk and does not even
+        read the previous shard.
+
         The on-disk shard is deliberately left in place until save() overwrites
         it: it is both the source of the reused vectors and the fallback should
         the rebuild be interrupted.
         """
-        pool, reason = self._reuse_pool()
+        pool: VectorReusePool | None = None
+        reason: str | None = "reuse is off (forced rebuild)"
+        if reuse:
+            pool, reason = self._reuse_pool()
         chunks, chunk_meta, doc_keys = self._build_chunks(documents)
 
         self._index = faiss.IndexFlatIP(self.embedder.dimension)
         self._metadata = []
+        self._embedding_model = self.config.model
         stats = self._add_prepared(
             chunks, chunk_meta, doc_keys, pool=pool, n_documents=len(documents)
         )
@@ -451,7 +503,18 @@ class IndexManager:
                 f"({attributed}/{len(records)} records attributed)"
             )
 
-        save_shard_metadata(records, self.meta_path)
+        tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        try:
+            # The vectors did not change, so neither did their model and digest.
+            save_shard_metadata(
+                records,
+                tmp_meta,
+                embedding_model=shard_meta.embedding_model,
+                vectors_sha256=shard_meta.vectors_sha256,
+            )
+            replace_files((tmp_meta, self.meta_path))
+        finally:
+            tmp_meta.unlink(missing_ok=True)
         return True, (
             f"format {shard_meta.format_version} -> "
             f"{SHARD_METADATA_FORMAT_VERSION}, {attributed}/{len(records)} "

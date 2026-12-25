@@ -14,6 +14,7 @@ The four acceptance criteria each have a test:
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import faiss
@@ -691,3 +692,161 @@ def test_rebuild_reads_the_old_shard_without_modifying_it(tmp_config, model):
     assert index_path.read_bytes() == index_bytes
     assert meta_path.read_bytes() == meta_bytes
     assert faiss.read_index(str(index_path)).ntotal == 6
+
+
+# --- the model of the shard, and pairs that do not match (#506, #507) --------
+
+
+def _other_model(config: EmbeddingsConfig) -> EmbeddingsConfig:
+    """The same settings with another model; the fake makes vectors of the same dimension."""
+    return replace(config, model="another-model")
+
+
+def _saved(config: EmbeddingsConfig, documents: list[dict]) -> IndexManager:
+    mgr = _mgr(config)
+    mgr.rebuild_from(documents)
+    mgr.save()
+    return mgr
+
+
+def _sidecar(config: EmbeddingsConfig) -> dict:
+    return json.loads(_shard_paths(config, "HANDBOOK")[1].read_text(encoding="utf-8"))
+
+
+def _edit_sidecar(config: EmbeddingsConfig, **changes: object) -> None:
+    """Change keys of the envelope; None removes the key."""
+    payload = {**_sidecar(config), **changes}
+    payload = {key: value for key, value in payload.items() if value is not None}
+    _shard_paths(config, "HANDBOOK")[1].write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_vectors_of_another_model_are_never_reused(tmp_config, model):
+    _saved(tmp_config, _corpus(3))
+    assert _sidecar(tmp_config)["embedding_model"] == "fake-bge-m3"
+
+    second = _saved(_other_model(tmp_config), _corpus(3))
+
+    assert (second.last_rebuild_stats.reused, second.last_rebuild_stats.embedded) == (0, 6)
+    assert "another-model" in second.last_rebuild_stats.fallback_reason
+    assert _sidecar(tmp_config)["embedding_model"] == "another-model"
+
+
+def test_a_shard_without_a_model_name_is_reused_and_gets_one(tmp_config, model):
+    """A shard of an older release: trusted once, protected from the next save on."""
+    _saved(tmp_config, _corpus(3))
+    _edit_sidecar(tmp_config, embedding_model=None, vectors_sha256=None)
+
+    second = _saved(tmp_config, _corpus(3))
+    assert (second.last_rebuild_stats.reused, second.last_rebuild_stats.embedded) == (6, 0)
+    assert _sidecar(tmp_config)["embedding_model"] == "fake-bge-m3"
+
+    third = _saved(_other_model(tmp_config), _corpus(3))
+    assert third.last_rebuild_stats.embedded == 6
+
+
+@pytest.mark.parametrize("broken_sidecar", [False, True])
+def test_a_rebuild_without_reuse_embeds_every_chunk(tmp_config, model, broken_sidecar):
+    _saved(tmp_config, _corpus(3))
+    if broken_sidecar:
+        _shard_paths(tmp_config, "HANDBOOK")[1].write_text("{ not json", encoding="utf-8")
+
+    second = _mgr(tmp_config)
+    second.rebuild_from(_corpus(3), reuse=False)
+
+    assert (second.last_rebuild_stats.reused, second.last_rebuild_stats.embedded) == (0, 6)
+    assert "forced" in second.last_rebuild_stats.fallback_reason
+
+
+def test_append_is_allowed_to_a_new_a_matching_and_an_unnamed_shard(tmp_config, model):
+    new = _mgr(tmp_config)
+    assert new.append_refusal() is None
+    assert new._embedder is None  # answering this loads no model
+
+    _saved(tmp_config, _corpus(2))
+    assert _mgr(tmp_config).append_refusal() is None
+    _edit_sidecar(tmp_config, embedding_model=None)
+    assert _mgr(tmp_config).append_refusal() is None
+
+
+def test_append_is_refused_to_another_model_and_to_a_broken_pair(tmp_config, model):
+    _saved(tmp_config, _corpus(2))
+    _, meta_path = _shard_paths(tmp_config, "HANDBOOK")
+
+    refusal = _mgr(_other_model(tmp_config)).append_refusal()
+    assert refusal is not None
+    assert "fake-bge-m3" in refusal
+    assert "another-model" in refusal
+
+    meta_path.write_text("{ not json", encoding="utf-8")
+    assert "unreadable" in (_mgr(tmp_config).append_refusal() or "")
+
+    meta_path.unlink()
+    mgr = _mgr(tmp_config)
+    assert "no metadata file" in (mgr.append_refusal() or "")
+    # Not half loaded: asking again gives the same answer.
+    assert "no metadata file" in (mgr.append_refusal() or "")
+
+
+def test_an_append_without_asking_keeps_the_old_model_name(tmp_config, model):
+    """The mix stays visible: the shard is not relabeled with the configured model."""
+    _saved(tmp_config, _corpus(2))
+    mgr = _mgr(_other_model(tmp_config))
+    mgr.add_documents_incremental(_corpus(3)[2:])
+    mgr.save()
+
+    assert _sidecar(tmp_config)["embedding_model"] == "fake-bge-m3"
+
+
+def test_a_crash_between_the_two_swaps_never_keeps_old_vectors_for_new_texts(tmp_config, model):
+    """Same number of chunks before and after, so a count check cannot see it."""
+    index_path, _ = _shard_paths(tmp_config, "HANDBOOK")
+    changed = [
+        _page(f"{1000 + i}", f"new first paragraph {i}\n\nnew second paragraph {i}")
+        for i in range(3)
+    ]
+    _saved(tmp_config, _corpus(3))
+    old_index = index_path.read_bytes()
+    _saved(tmp_config, changed)
+    index_path.write_bytes(old_index)  # the new sidecar was swapped in, the new index was not
+
+    _saved(tmp_config, changed)
+
+    vectors = _vectors_by_chunk(_mgr(tmp_config))
+    assert len(vectors) == 6
+    for text, vector in vectors.items():
+        assert vector.tobytes() == model.encode([text])[0].tobytes()
+
+
+def test_migrate_metadata_format_keeps_the_model_and_the_digest(tmp_config, model):
+    _saved(tmp_config, _corpus(2))
+    before = _sidecar(tmp_config)
+    _edit_sidecar(tmp_config, format_version=2)
+
+    changed, _message = _mgr(_other_model(tmp_config)).migrate_metadata_format()
+
+    assert changed is True
+    after = _sidecar(tmp_config)
+    assert after["format_version"] == SHARD_METADATA_FORMAT_VERSION
+    assert after["embedding_model"] == before["embedding_model"]
+    assert after["vectors_sha256"] == before["vectors_sha256"]
+    assert _mgr(tmp_config).total_vectors == 4
+
+
+@pytest.mark.parametrize("failing", ["faiss_io.write_index", "save_shard_metadata"])
+def test_a_failed_save_leaves_the_previous_shard_untouched(tmp_config, model, monkeypatch, failing):
+    _saved(tmp_config, _corpus(2))
+    index_path, meta_path = _shard_paths(tmp_config, "HANDBOOK")
+    before = index_path.read_bytes(), meta_path.read_bytes()
+
+    def _boom(_data: object, path: Path, **_kwargs: object) -> None:
+        path.write_bytes(b"cut off")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(f"polder_agent_confluence.rag.index_manager.{failing}", _boom)
+    mgr = _mgr(tmp_config)
+    mgr.rebuild_from(_corpus(3))
+    with pytest.raises(OSError, match="disk full"):
+        mgr.save()
+
+    assert (index_path.read_bytes(), meta_path.read_bytes()) == before
+    assert not list(index_path.parent.glob("*.tmp"))

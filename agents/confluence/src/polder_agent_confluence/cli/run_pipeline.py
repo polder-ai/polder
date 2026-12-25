@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Full index rebuild (wipe and rebuild every shard)",
+        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
     )
     parser.add_argument(
         "--dry-run",

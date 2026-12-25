@@ -8,14 +8,15 @@ leaves the environment alone. The pipeline runs it as
 
     polder-confluence-rebuild-index                           # incremental, all dirty spaces
     polder-confluence-rebuild-index --space HR                # only HR, incremental
-    polder-confluence-rebuild-index --space HR --force        # wipe + rebuild the HR shard
+    polder-confluence-rebuild-index --space HR --force        # embed all of HR again
     polder-confluence-rebuild-index --space HR --space IT     # several spaces
-    polder-confluence-rebuild-index --force-full              # wipe + rebuild ALL shards
+    polder-confluence-rebuild-index --force-full              # embed ALL shards again
     polder-confluence-rebuild-index --migrate-metadata        # sidecars -> format 2, no embedding
 
-Shard rebuilds are reconstruct-based: vectors of unchanged documents are read back out of the
-existing shard, so only the chunks of changed or new documents are embedded. Every shard line
-reports the split as ``N reused / M newly embedded``.
+Ordinary rebuilds are reconstruct-based: vectors of unchanged documents are read back out of the
+existing shard, so only the chunks of changed or new documents are embedded. The forced ones reuse
+nothing; use --force-full after changing embeddings.model. Every shard line reports the split as
+``N reused / M newly embedded``.
 
 A failed shard does not stop the others; the command then exits 1 and names it.
 """
@@ -176,7 +177,8 @@ def _process_space(
     status_label:
         "skip"        — nothing to do (already up to date)
         "incremental" — only new pages/attachments added
-        "rebuild"     — full shard rebuild (force, text change, or version bump)
+        "rebuild"     — full shard rebuild (force, text change, version bump,
+                        or a shard that cannot be appended to)
     """
     from polder_agent_confluence.rag.index_manager import IndexManager
     from polder_agent_confluence.storage.database import compute_text_hash
@@ -210,6 +212,7 @@ def _process_space(
         mgr = _new_manager()
         mgr.rebuild_from(
             _page_docs(db, all_pages) + [_attachment_to_doc(a) for a in all_atts],
+            reuse=False,
         )
         mgr.save()
         _mark_all(all_pages, all_atts)
@@ -228,22 +231,21 @@ def _process_space(
     candidates = db.get_pages_to_embed_for_space(space_key, EMBEDDING_VERSION)
     att_candidates = db.get_attachments_to_embed_for_space(space_key, EMBEDDING_VERSION)
 
-    if not candidates and not att_candidates:
-        mgr = _new_manager()
+    mgr = _new_manager()
+    refusal = mgr.append_refusal()
+    if not candidates and not att_candidates and refusal is None:
         logger.info("[%s] up-to-date (%d vectors), skip", space_key, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
     # Decide: pure append or full rebuild?
-    # A page that was embedded before but has a NULL text hash changed its
-    # text, so its old chunks are still in the shard: a full rebuild is needed.
-    has_text_change = any(
-        r.get("embedding_version") is not None and r.get("embedded_text_hash") is None
-        for r in (*candidates, *att_candidates)
+    # A candidate that was embedded before still has its old chunks in the shard
+    # (its text changed, or EMBEDDING_VERSION went up), and a flat index has no
+    # point delete: rebuild instead of appending.
+    already_in_shard = any(
+        r.get("embedding_version") is not None for r in (*candidates, *att_candidates)
     )
 
-    mgr = _new_manager()
-
-    if has_text_change:
+    if refusal is not None or already_in_shard:
         all_pages = db.get_pages_with_text_for_space(space_key)
         all_atts = db.get_attachments_with_text_for_space(space_key)
         mgr.rebuild_from(
@@ -253,8 +255,9 @@ def _process_space(
         _mark_all(all_pages, all_atts)
         stats = mgr.last_rebuild_stats
         logger.info(
-            "[%s] rebuild (text-change): %d dirty -> %d pages + %d attachments -> %d vectors (%s)",
+            "[%s] rebuild (%s): %d dirty -> %d pages + %d attachments -> %d vectors (%s)",
             space_key,
+            refusal or "documents changed or an older embedding version",
             len(candidates) + len(att_candidates),
             len(all_pages),
             len(all_atts),
@@ -340,12 +343,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="With --space: wipe and rebuild the named shard(s).",
+        help="With --space: embed every chunk of the named shard(s) again.",
     )
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Wipe and rebuild ALL known shards (after an EMBEDDING_VERSION bump).",
+        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
     )
     parser.add_argument(
         "--migrate-metadata",

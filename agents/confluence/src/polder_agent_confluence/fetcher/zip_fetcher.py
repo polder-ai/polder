@@ -535,6 +535,13 @@ class ZipFetcher(BaseFetcher):
         space_name: str = "",
     ) -> int:
         """Process HTML-export pages and scanned attachments. Returns page count."""
+        has_page = any(
+            name.lower().endswith((".html", ".htm"))
+            for _, _, names in os.walk(unzip_dir)
+            for name in names
+        )
+        if not has_page and next(_iter_attachments_by_scan(unzip_dir), None) is None:
+            raise ValueError(f"no entities.xml, HTML page, or attachment in {zip_name}")
         self.db.upsert_space(space_key, name=space_name, source="zip")
 
         pages_processed = 0

@@ -42,6 +42,7 @@ import io
 import logging
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -494,7 +495,7 @@ class ZipFetcher(BaseFetcher):
                             continue
                         ext, store_mime = sniffed, ""
                     data = zf.read(member)
-                except (KeyError, OSError, zipfile.BadZipFile) as exc:
+                except (KeyError, OSError, zipfile.BadZipFile, zlib.error) as exc:
                     logger.warning("could not read attachment %s: %s", member, exc)
                     counters.members_missing += 1
                     continue

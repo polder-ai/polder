@@ -1,6 +1,6 @@
 """Multi-shard semantic search with keyword-based project routing for Jira.
 
-Per-project FAISS shards are loaded on-demand with mtime invalidation.
+Per-project FAISS shards are loaded on demand, and again when one of their files changes.
 A query vector is computed once and fanned out to selected shards.
 
 Project selection:
@@ -18,11 +18,14 @@ from pathlib import Path
 from polder_agent_jira.config import EmbeddingsConfig, Settings
 from polder_agent_jira.rag.embedder import get_query_embedder
 from polder_agent_jira.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("jira.rag.search")
 
 
-_shard_cache: dict[str, tuple[IndexManager, float]] = {}
+# project_key -> (IndexManager, stamp of the two shard files when loaded). None: refused, with no
+# earlier version to fall back to.
+_shard_cache: dict[str, tuple[IndexManager | None, ShardStamp]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -69,26 +72,43 @@ def route_query_to_projects(query: str, settings: Settings) -> list[str] | None:
 
 
 def _get_shard(config: EmbeddingsConfig, project_key: str) -> IndexManager | None:
-    index_path, _ = _shard_paths(config, project_key)
-    if not index_path.exists():
-        return None
+    """Return the cached shard, loaded again when one of its two files changed.
 
-    current_mtime = index_path.stat().st_mtime
+    A shard whose files do not belong together (a rebuild is swapping them, or crashed in
+    between) is not loaded: the version loaded before stays in use, or None without one.
+    """
+    stamp = shard_stamp(*_shard_paths(config, project_key))
+    if stamp is None:
+        return None
 
     cached = _shard_cache.get(project_key)
     if cached is not None:
-        mgr, cached_mtime = cached
-        if cached_mtime == current_mtime:
-            return mgr
-        logger.info("[%s] Shard mtime changed, reloading", project_key)
+        if cached[1] == stamp:
+            return cached[0]
+        logger.info("[%s] Shard files changed, reloading", project_key)
 
     with _cache_lock:
         cached = _shard_cache.get(project_key)
-        if cached is not None and cached[1] == current_mtime:
+        if cached is not None and cached[1] == stamp:
             return cached[0]
-        mgr = IndexManager(config, project_key=project_key)
-        _ = mgr.total_vectors
-        _shard_cache[project_key] = (mgr, current_mtime)
+        previous = cached[0] if cached is not None else None
+        loaded = IndexManager(config, project_key=project_key)
+        mgr: IndexManager | None = loaded
+        try:
+            # Force the load now, so the stamp matches what is in memory.
+            _ = loaded.total_vectors
+        except (ValueError, RuntimeError) as exc:
+            logger.warning(
+                "[%s] Shard not loaded (%s): %s. If this stays, rebuild it with "
+                "polder-jira-rebuild-index --project %s --force",
+                project_key,
+                exc,
+                "the previous version stays in use" if previous else "it is skipped",
+                project_key,
+            )
+            mgr = previous
+        # Also after a refusal: the next question must not read the same files again.
+        _shard_cache[project_key] = (mgr, stamp)
         return mgr
 
 

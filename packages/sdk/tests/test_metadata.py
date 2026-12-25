@@ -31,6 +31,29 @@ def test_shard_round_trip_writes_current_version(tmp_path: Path) -> None:
     assert shard.format_version == SHARD_METADATA_FORMAT_VERSION
 
 
+def test_model_and_digest_round_trip_before_the_records(tmp_path: Path) -> None:
+    path = tmp_path / "meta.json"
+    save_shard_metadata(RECORDS, path, embedding_model="model-a", vectors_sha256="ab12")
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert list(payload) == ["format_version", "embedding_model", "vectors_sha256", "records"]
+    assert payload["format_version"] == SHARD_METADATA_FORMAT_VERSION
+    shard = load_shard_metadata(path)
+    assert (shard.embedding_model, shard.vectors_sha256) == ("model-a", "ab12")
+    assert load_metadata(path) == RECORDS
+
+
+@pytest.mark.parametrize("value", [None, "", 7, ["model-a"]])
+def test_a_model_or_digest_that_is_no_text_counts_as_absent(tmp_path: Path, value: object) -> None:
+    path = tmp_path / "meta.json"
+    payload = {"format_version": 3, "embedding_model": value, "vectors_sha256": value}
+    path.write_text(json.dumps({**payload, "records": RECORDS}), encoding="utf-8")
+
+    shard = load_shard_metadata(path)
+    assert (shard.embedding_model, shard.vectors_sha256) == (None, None)
+    assert shard.records == RECORDS
+
+
 def test_explicit_format_version_is_stamped(tmp_path: Path) -> None:
     path = tmp_path / "meta.json"
     save_shard_metadata(RECORDS, path, format_version=2)

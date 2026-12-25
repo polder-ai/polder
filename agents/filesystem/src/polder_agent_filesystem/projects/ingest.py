@@ -23,8 +23,9 @@ One job:
    ``queued``: it is not their fault, so no attempt is counted.
 2. the new documents are embedded into the project's one shard: appended
    (``add_documents_incremental``) when nothing else changed, or the shard is rebuilt
-   (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop or
-   a crash left some of these documents in the shard already. Then they are ``ready``.
+   (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop,
+   a crash left some of these documents in the shard already, or the shard cannot be appended to
+   (another embedding model, or files that do not belong together). Then they are ``ready``.
 
 Logs carry ids, counts, sizes and error codes; never text, and the agent never knows a display
 name.
@@ -219,6 +220,8 @@ def _index(
     new_ids = {row["id"] for row in indexing}
     rebuild = generation > 0 or bool(new_ids & _shard_document_ids(mgr))
     try:
+        # A shard of another embedding model, or one that cannot be read, is never appended to.
+        rebuild = rebuild or mgr.append_refusal() is not None
         if rebuild:
             keep = db.documents_with_status(STATUS_READY) + indexing
             if keep:

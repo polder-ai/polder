@@ -73,7 +73,9 @@ def main(argv: list[str] | None = None) -> int:
         "--rebuild-only", action="store_true", help="Only rebuild the FAISS index, skip ingestion"
     )
     parser.add_argument(
-        "--force-full", action="store_true", help="Full index rebuild (wipe + rebuild all shards)"
+        "--force-full",
+        action="store_true",
+        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
     )
     parser.add_argument(
         "--dry-run",

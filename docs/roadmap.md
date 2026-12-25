@@ -496,11 +496,11 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
 [Milestone](https://github.com/polder-ai/polder/milestone/9).
 
 - [ ] Indexing and search:
-    - [ ] Vectors of another embedding model are never reused
+    - [x] Vectors of another embedding model are never reused
           ([#506](https://github.com/polder-ai/polder/issues/506))
-    - [ ] Confluence and Jira: a question during a rebuild gets matching vectors and texts
+    - [x] Confluence and Jira: a question during a rebuild gets matching vectors and texts
           ([#507](https://github.com/polder-ai/polder/issues/507))
-    - [ ] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
+    - [x] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
           ([#508](https://github.com/polder-ai/polder/issues/508))
     - [x] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
           ([#509](https://github.com/polder-ai/polder/issues/509), [#510](https://github.com/polder-ai/polder/issues/510))
