@@ -93,7 +93,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   `uv run polder-filesystem-rebuild-index --force-full`. Until then the agent logs a warning when it
   loads a shard of the previous model, and its search results are unreliable. A shard last written
   by 0.1.0 or older does not name its model, so there is no warning for it. The index of a project
-  or an incognito chat is rebuilt at its next upload.
+  is rebuilt at its next upload, but not when 0.1.0 or older wrote it last: make such a project
+  again.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
   `.xls` extract no images, and for a `.doc` only the main body. Password-protected files, Word
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice

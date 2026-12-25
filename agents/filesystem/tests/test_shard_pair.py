@@ -168,6 +168,50 @@ def test_without_a_previous_version_the_other_shards_still_answer(
     assert "polder-filesystem-rebuild-index --domain ONE --force" in caplog.text
 
 
+@pytest.mark.parametrize("version_seen", ["refused", "older"])
+def test_a_slower_search_does_not_hide_a_shard_that_loaded(config, monkeypatch, version_seen):
+    """A search that began before or during the swap ends while a later one still loads."""
+    _save(config, OLD)
+    older = IndexManager(config, domain="ONE")
+    assert older.total_vectors == len(OLD)
+    _save(config, NEW)
+    outcome = older if version_seen == "older" else None
+    key = search_mod._cache_key(_shard_paths(config, "ONE")[0])
+    real = search_mod._load_shard
+
+    def _load(*args: object) -> IndexManager | None:
+        mgr = real(*args)
+        monkeypatch.setattr(search_mod, "_load_shard", lambda *_args: outcome)
+        search_mod._get_bounded_shard(config, "ONE", key, (1, 1, 1, 1), 4)
+        return mgr
+
+    monkeypatch.setattr(search_mod, "_load_shard", _load)
+
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=4)) == NEW
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=4)) == NEW
+
+
+def test_a_refused_load_keeps_the_version_another_search_cached(config, monkeypatch):
+    _save(config, OLD)
+    good = IndexManager(config, domain="ONE")
+    assert good.total_vectors == len(OLD)
+    _tear(config)
+    key = search_mod._cache_key(_shard_paths(config, "ONE")[0])
+    real = search_mod._load_shard
+
+    def _load(*args: object) -> IndexManager | None:
+        mgr = real(*args)
+        monkeypatch.setattr(search_mod, "_load_shard", lambda *_args: good)
+        search_mod._get_bounded_shard(config, "ONE", key, (1, 1, 1, 1), 4)
+        monkeypatch.setattr(search_mod, "_load_shard", real)
+        return mgr
+
+    monkeypatch.setattr(search_mod, "_load_shard", _load)
+
+    for _question in range(3):
+        assert search_mod._get_shard(config, "ONE", max_cached=4) is good
+
+
 def test_a_refused_shard_can_be_invalidated_by_domain(config, loads):
     _save(config, OLD)
     _tear(config)

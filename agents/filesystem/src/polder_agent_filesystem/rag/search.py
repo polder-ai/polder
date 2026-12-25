@@ -225,10 +225,17 @@ def _get_bounded_shard(
             _bounded_cache.move_to_end(key)
             return seen[0]
         generation = _cache_generation
-    mgr = _load_shard(config, domain, seen[0] if seen is not None else None, None)
+    previous = seen[0] if seen is not None else None
+    mgr = _load_shard(config, domain, previous, None)
     with _cache_lock:
         cached = _bounded_cache.get(key)
-        if cached is not None and cached is not seen:  # another search replaced it meanwhile
+        # Another search replaced the entry meanwhile. Keep its copy of the same version, or when
+        # this load was refused; its refusal or its older version must not hide what loaded here.
+        if (
+            cached is not None
+            and cached is not seen
+            and (mgr is previous or (cached[0] is not None and cached[1] == stamp))
+        ):
             _bounded_cache.move_to_end(key)
             return cached[0]
         if generation != _cache_generation:
