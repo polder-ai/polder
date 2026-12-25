@@ -39,27 +39,34 @@ question find it.
 
 A `mermaid` block in an answer is drawn as a diagram once the block is complete; while the answer
 is still being written, it shows as code. **Show code** under the diagram opens the Mermaid text.
-A block that Mermaid cannot read stays a code block, as does a block over 20,000 characters.
+A block that Mermaid cannot read stays a code block, as does one that is too large (see
+[Size limits](#size-limits)). When the drawing library itself does not load, for example after a
+network failure or an update of Polder, the block stays code and a line below it says that
+reloading the page helps.
 
 A diagram takes the web app's colors: the light or dark theme, and the brand colors set in
 **Administration → Settings**. Nodes get a soft tint of the primary color, notes one of the
 secondary color, and the diagram sits on the chat's own background. Switching the theme or saving
 new brand colors redraws the diagrams on screen. Colors a diagram sets itself with `classDef`,
-`style`, or `linkStyle` still win; a theme in its own `%%{init}%%` or front matter (`theme`,
-`themeVariables`) is ignored. Text on a node, note, or edge label keeps a contrast of at least
-4.5:1 (WCAG 2.2 AA); where a derived color pair would miss that, the diagram uses plain greys.
+`style`, or `linkStyle` still win. Settings in its own `%%{init}%%` or front matter are ignored, the
+theme among them; only the title and the `gitGraph` settings count. Text on a node, note, or edge
+label keeps a contrast of at least 4.5:1 (WCAG 2.2 AA); where a derived color pair would miss that,
+the diagram uses plain greys.
 
 The text of a diagram comes from your documents and from the model, so the chat treats it as
 untrusted:
 
+- A link to a web page in a flowchart, class, sequence, or gantt diagram (`click B "https://…"`,
+  `link B "https://…"`) is left out: the diagram is drawn, and nothing in it can be clicked. **Show
+  code** still shows the link.
 - Mermaid runs in its strict mode: no links, click handlers, or HTML in labels. A diagram cannot
   switch that off with its own settings (`%%{init}%%` or front matter).
-- Some Mermaid syntax makes the browser load a URL while the diagram is laid out, before it can
-  be cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, and
-  CSS in `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls. The chat checks
-  the text first and leaves such a block as code: shape data with an `img` key or a URL, a URL in
-  a `click`, `href`, or `link` line, and `url(`, `image-set`, `image(`, or a backslash in a style
-  line, a directive, or front matter. Mermaid never sees it.
+- Some Mermaid syntax makes the browser load a URL while the diagram is laid out, before it can be
+  cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, and CSS
+  in `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls. The chat checks the
+  text first and leaves such a block as code: shape data with an `img` key or a URL, any other URL
+  in a `click`, `href`, `link`, `links`, or `properties` line, and `url(`, `image-set`, `image(`, or
+  a backslash in a style line, a directive, or front matter. Mermaid never sees it.
 - The drawing is cleaned before it is shown: no scripts, event handlers, links, embedded HTML,
   images, or references to anything outside the diagram. A style or attribute whose CSS could
   load something (a `url()` to anything but the diagram itself, `image-set()` and the other image
@@ -67,8 +74,31 @@ untrusted:
   page.
 - The web app's Content-Security-Policy blocks images and fonts from other sites as a last layer.
 
-Mermaid's optional ELK layout (`flowchart-elk`, or `layout: elk`) is not included, so such a
-diagram stays a code block.
+With the system setting for reduced motion on, animated arrows stand still.
+
+Mermaid's optional ELK layout is not included: a `flowchart-elk` stays a code block, and
+`layout: elk` is ignored.
+
+### Size limits
+
+Drawing runs in the page itself and cannot be interrupted, so a diagram that would hold the page
+stays code. A diagram is drawn up to:
+
+| Diagram | Limit |
+|---|---|
+| Every diagram | 20,000 characters, 300 statements (lines, `;`, and `&`), and 2,000 characters in one line or label |
+| Flowchart | 400 statements and 300 edges |
+| Sequence, gantt, Git graph, C4 | 600 statements |
+| Class | 400 statements and 150 relations |
+| ER | 500 statements, 200 relations, and 800 different names |
+| State | 300 statements, 300 transitions, and 800 different names |
+| Block | 200 blocks, counting the cells of `space:n`, and 10 nested or grouped `block`s |
+| Timeline, requirement | 8,000 characters, and 500 in one line or label |
+| Venn | 30 statements |
+| Gantt with `excludes` | 30,000 days in all tasks together, and no `until` |
+
+Split a larger diagram into parts. YAML aliases (`*name`) in front matter or shape data keep a
+diagram as code too.
 
 ## Not supported
 
