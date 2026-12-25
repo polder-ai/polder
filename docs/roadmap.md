@@ -509,7 +509,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
     - [x] Project files are held to the upload limit that applied to them, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
 - [ ] Chat and answers:
-    - [ ] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
+    - [x] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
           ([#513](https://github.com/polder-ai/polder/issues/513))
     - [ ] The assistant declines in the catalog's words and says "bronnen" in Dutch answers
           ([#493](https://github.com/polder-ai/polder/issues/493))
