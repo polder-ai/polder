@@ -49,24 +49,27 @@ A diagram takes the web app's colors: the light or dark theme, and the brand col
 secondary color, and the diagram sits on the chat's own background. Switching the theme or saving
 new brand colors redraws the diagrams on screen. Colors a diagram sets itself with `classDef`,
 `style`, or `linkStyle` still win. Settings in its own `%%{init}%%` or front matter are ignored, the
-theme among them; only the title and the `gitGraph` settings count. Text on a node, note, or edge
-label keeps a contrast of at least 4.5:1 (WCAG 2.2 AA); where a derived color pair would miss that,
-the diagram uses plain greys.
+theme among them; only the title and the `gitGraph` settings in front matter count. Text on a node,
+note, or edge label keeps a contrast of at least 4.5:1 (WCAG 2.2 AA); where a derived color pair
+would miss that, the diagram uses plain greys.
 
 The text of a diagram comes from your documents and from the model, so the chat treats it as
 untrusted:
 
-- A link to a web page in a flowchart, class, sequence, or gantt diagram (`click B "https://…"`,
-  `link B "https://…"`) is left out: the diagram is drawn, and nothing in it can be clicked. **Show
+- A link in a flowchart, class, sequence, or gantt diagram (`click B "https://…"`,
+  `link B "/orders"`) is left out: the diagram is drawn, and nothing in it can be clicked. **Show
   code** still shows the link.
 - Mermaid runs in its strict mode: no links, click handlers, or HTML in labels. A diagram cannot
   switch that off with its own settings (`%%{init}%%` or front matter).
 - Some Mermaid syntax makes the browser load a URL while the diagram is laid out, before it can be
-  cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, and CSS
-  in `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls. The chat checks the
-  text first and leaves such a block as code: shape data with an `img` key or a URL, any other URL
-  in a `click`, `href`, `link`, `links`, or `properties` line, and `url(`, `image-set`, `image(`, or
-  a backslash in a style line, a directive, or front matter. Mermaid never sees it.
+  cleaned: an image node (`A@{ img: "…" }`), an icon in a sequence diagram's `properties`, CSS in
+  `style`, `classDef`, or `linkStyle` lines and in C4 `Update…Style` calls, and an HTML image in a
+  label with a formula (`$$…$$`). The chat checks the text first and leaves such a block as code:
+  shape data with an `img` key or a URL; any other URL in a `click`, `href`, `link`, or `links`
+  line; `properties` and `details` of an actor in a sequence diagram; `url(…)` and `image-set(`
+  anywhere; another CSS image function or a backslash in a style line or front matter; and an HTML
+  tag with an attribute such as `src` or `background`. Mermaid never sees it. Mermaid gets exactly
+  the text that was checked: comments and `%%{…}%%` directives are taken out first.
 - The drawing is cleaned before it is shown: no scripts, event handlers, links, embedded HTML,
   images, or references to anything outside the diagram. A style or attribute whose CSS could
   load something (a `url()` to anything but the diagram itself, `image-set()` and the other image
@@ -74,7 +77,8 @@ untrusted:
   page.
 - The web app's Content-Security-Policy blocks images and fonts from other sites as a last layer.
 
-With the system setting for reduced motion on, animated arrows stand still.
+With the system setting for reduced motion on, animated arrows stand still. An animation or
+transition that a diagram sets itself in a `style` or `linkStyle` line is removed for everyone.
 
 Mermaid's optional ELK layout is not included: a `flowchart-elk` stays a code block, and
 `layout: elk` is ignored.
@@ -89,13 +93,17 @@ stays code. A diagram is drawn up to:
 | Every diagram | 20,000 characters, 300 statements (lines, `;`, and `&`), and 2,000 characters in one line or label |
 | Flowchart | 400 statements and 300 edges |
 | Sequence, gantt, Git graph, C4 | 600 statements |
-| Class | 400 statements and 150 relations |
-| ER | 500 statements, 200 relations, and 800 different names |
+| Class | 650 statements, 150 relations, 250 classes, and 1,000 characters in one line or label |
+| ER | 850 statements, 200 relations, and 1,000 different names |
 | State | 300 statements, 300 transitions, and 800 different names |
 | Block | 200 blocks, counting the cells of `space:n`, and 10 nested or grouped `block`s |
 | Timeline, requirement | 8,000 characters, and 500 in one line or label |
+| Architecture | 100 statements |
 | Venn | 30 statements |
 | Gantt with `excludes` | 30,000 days in all tasks together, and no `until` |
+
+In a gantt with `excludes`, a task that ends on a date in another format than `YYYY-MM-DD` counts for
+all the years the diagram spans, and its dates need a year of four digits.
 
 Split a larger diagram into parts. YAML aliases (`*name`) in front matter or shape data keep a
 diagram as code too.

@@ -32,11 +32,28 @@ describe('isTooLargeDiagram', () => {
     ],
     ['tasks until a date with excluded days', 'gantt\nexcludes weekends\nt : 2001-01-01, until z'],
     [
-      'a comment and a directive before the type',
-      '%% note\n%%{init: {}}%%\nblock-beta\nspace:100000',
+      'excluded days on the first line',
+      `gantt excludes weekends\n${lines(400, (i) => `t${i} : 2001-01-01, 9000d`)}`,
     ],
-    ['front matter it cannot read', '---\u00a0\ntitle: x\n---\nblock-beta\nspace:100000'],
-    ['a directive that is not closed', 'flowchart TD\nA-->B\n%%{init: {}'],
+    [
+      'an end date in another format, far away',
+      'gantt\ndateFormat DD-MM-YYYY\nexcludes 25-12-2024\nt : 01-01-1000, 31-12-9999',
+    ],
+    ['an end date as a number', 'gantt\ndateFormat X\nexcludes 2024-12-25\nt : 0, 253370764800'],
+    [
+      'an end date that is not a date in YYYY-MM-DD',
+      'gantt\ndateFormat YYYY-DD-MM\nexcludes 2024-12-25\nt : 1000-01-01, 9999-31-12',
+    ],
+    [
+      'a far end date behind a text line',
+      'gantt\ndateFormat DD-MM-YYYY\nexcludes 25-12-2024\naccDescr {\ntitle } t : 01-01-1000, 31-12-9999',
+    ],
+    [
+      'deeply nested groups',
+      `architecture-beta\n${lines(140, (i) => `group g${i}(cloud)[G] in g${i - 1}`)}`,
+    ],
+    ['many bare classes', `classDiagram\n${lines(260, (i) => `class A${i}`)}`],
+    ['many classes named by a member', `classDiagram\n${lines(260, (i) => `A${i} : +int id`)}`],
   ])('refuses %s', (_name, source) => {
     expect(isTooLargeDiagram(source)).toBe(true);
   });
@@ -50,13 +67,24 @@ describe('isTooLargeDiagram', () => {
       'an ER diagram of 45 tables with 8 columns',
       `erDiagram\n${lines(45, (i) => `T${i} {\n${lines(8, (j) => `  int col${j}`)}\n}`)}\n${lines(45, (i) => `T${i} ||--o{ T${(i * 7 + 3) % 45} : has`)}`,
     ],
+    [
+      'an ER diagram of 45 tables with 15 columns',
+      `erDiagram\n${lines(45, (i) => `T${i} {\n${lines(15, (j) => `  int c${i}_${j}`)}\n}`)}\n${lines(45, (i) => `T${i} ||--o{ T${(i * 7 + 3) % 45} : has`)}`,
+    ],
+    [
+      'a class diagram of 50 classes with 8 members',
+      `classDiagram\n${lines(50, (i) => `class K${i} {\n${lines(8, (j) => `  +int c${j}`)}\n}`)}\n${lines(50, (i) => `K${i} --> K${(i * 7 + 3) % 50}`)}`,
+    ],
     ['a sequence diagram of 500 messages', `sequenceDiagram\n${lines(500, (i) => `A->>B: m${i}`)}`],
     ['a block diagram', 'block-beta\ncolumns 3\na b c\nspace:2 d\nblock:e\n f\nend'],
     [
       'a gantt with weekends excluded',
       `gantt\ndateFormat YYYY-MM-DD\nexcludes weekends\n${lines(60, (i) => `t${i} : 2024-01-01, 30d`)}`,
     ],
-    ['front matter with an &', '---\ntitle: Orders & customers\n---\nflowchart TD\nA-->B'],
+    [
+      'a gantt with Dutch dates and a task named after a wait',
+      `gantt\ntitle Planning: fase 1\ndateFormat DD-MM-YYYY\nexcludes weekends\n${lines(40, (i) => `Taak ${i} : t${i}, 05-01-2024, 30-11-2024`)}\nWait until approval : after t1, 5d`,
+    ],
   ])('lets %s through', (_name, source) => {
     expect(isTooLargeDiagram(source)).toBe(false);
   });

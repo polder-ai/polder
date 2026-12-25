@@ -20,10 +20,12 @@
  * `new Image().src = …`), a sequence actor's `properties` icon (an `<image>`), and CSS in
  * `style`/`classDef`/`linkStyle` lines or C4 `Update*Style` values (the diagram's `<style>`).
  * Hence:
- *   - `isUnsafeDiagramSource` refuses such a source before mermaid sees it, and the block stays
- *     code: shape data with an `img` key, a URL (`http:`, `https:`, `//`, `data:`) in shape data
- *     or in a `click`/`href`/`link`/`properties` line, and `url(`, `image-set`, `image(` or a
- *     backslash (a CSS escape) in a style line, a C4 style call, a directive or front matter;
+ *   - `drawableText` (mermaid-source.ts) refuses such a source before mermaid sees it, and the
+ *     block stays code: shape data with an `img` key, a URL (`http:`, `https:`, `//`, `data:`) in
+ *     shape data or in a `click`/`href`/`link` line, `properties` and `details` of an actor, a tag
+ *     with an attribute that loads, `url(` and `image-set(` anywhere, and other image functions or
+ *     a backslash (a CSS escape) in a style line, a C4 style call or front matter. Mermaid gets
+ *     the text that was checked: without comments and directives, which it reads in its own way;
  *   - mermaid runs with `securityLevel: 'strict'` (no click handlers, links, or HTML in labels)
  *     and `htmlLabels: false` (labels are SVG text, no `<foreignObject>`), and a diagram's own
  *     `%%{init}%%` or front matter cannot change those settings (`secure`);
@@ -51,11 +53,11 @@
  * Size (#513): mermaid runs on the main thread and cannot be interrupted, so a diagram that would
  * hold the page stays code: `isTooLargeDiagram` (mermaid-limits.ts) counts, `maxEdges` bounds the
  * edges, and a diagram's own settings are ignored (`secure`), since a few characters there can
- * stall the layout too. Only `gitGraph` stays open: `mainBranchName` changes what a diagram says.
- * mermaid-limits.spec.ts checks the list against mermaid itself.
+ * stall the layout too. Only `gitGraph` in front matter stays open: `mainBranchName` changes what
+ * a diagram says. mermaid-limits.spec.ts checks the list against mermaid itself.
  *
- * Links (#513): `withoutWebLinks` takes a statement that only links to a web page out before
- * mermaid sees the source; every other link with a URL is refused as above.
+ * Links (#513): `withoutWebLinks` takes a statement that only links to a page out before mermaid
+ * sees the source; every other link with a URL is refused as above.
  *
  * Streaming: the answer re-renders every animation frame, which replaces the figure. A diagram
  * that has been drawn is kept (per look and source, last `CACHE_SIZE`) and put back
@@ -398,98 +400,6 @@ export function isForeignCss(css: string): boolean {
   return FOREIGN_URL.test(css) || LOADING_CSS.test(css);
 }
 
-// Source checks, run before mermaid sees a diagram. Mermaid draws in the live page before its
-// SVG is sanitized, so a diagram that would load a URL while it is laid out stays code.
-
-/** Shape data (`A@{ … }`) with an `img` key: an image node, loaded with `new Image()`. */
-const SHAPE_DATA_IMG = /@\{[\s\S]*?["']?\bimg["']?\s*:/i;
-/** In shape data: the word `img` in any form, or a backslash (a YAML escape can spell a key). */
-const SHAPE_DATA_SUSPECT = /\bimg\b|\\/i;
-/** A URL that leaves the page: a scheme the browser fetches, or a (back)slash pair. */
-const URL_TOKEN = /https?:|data:|[\\/]{2}/i;
-/** A directive whose argument is a link or an icon source. */
-const LINK_LINE = /^\s*(?:click|href|link|links|properties)\b/i;
-/** A line whose value becomes CSS: style, class and link styles, C4 style calls, directives. */
-const STYLE_LINE =
-  /^\s*(?:style|classDef|linkStyle|cssClass)\b|%%\{|Update\w*Style\s*\(|\$(?:bg|border|font)Color/i;
-const STYLE_FUNCTION = /url\s*\(|image-set|image\s*\(|cross-fade|element\s*\(|src\s*\(|\\/i;
-
-/** The front matter of `source` (between its first two `---` lines), all of it in doubt, or ''. */
-function frontMatter(source: string): string {
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
-  return match ? match[1] : source.startsWith('---') ? source : '';
-}
-
-/** True when `yaml` could hold an alias (`*a` of an `&a`): a few nested ones grow without end. */
-function mayHoldYamlAlias(yaml: string): boolean {
-  return yaml.includes('&') && yaml.includes('*');
-}
-
-/** The parts of `source` inside shape data (`@{ … }`), as mermaid's lexer reads them. */
-function shapeData(source: string): string[] {
-  const parts: string[] = [];
-  let start = source.indexOf('@{');
-  while (start >= 0) {
-    let i = start + 2;
-    let quoted = false;
-    for (; i < source.length; i++) {
-      const ch = source[i];
-      if (ch === '"') {
-        quoted = !quoted;
-      } else if (ch === '}' && !quoted) {
-        break;
-      }
-    }
-    parts.push(source.slice(start + 2, i));
-    start = source.indexOf('@{', i);
-  }
-  return parts;
-}
-
-/**
- * True when drawing `source` could make the browser load something: such a diagram is never
- * handed to mermaid and stays a code block. Deliberately broad; a refused diagram is still
- * readable as code.
- */
-export function isUnsafeDiagramSource(source: string): boolean {
-  if (SHAPE_DATA_IMG.test(source)) {
-    return true;
-  }
-  if (
-    shapeData(source).some(
-      (data) => URL_TOKEN.test(data) || SHAPE_DATA_SUSPECT.test(data) || mayHoldYamlAlias(data),
-    )
-  ) {
-    return true;
-  }
-  const settings = frontMatter(source);
-  if (STYLE_FUNCTION.test(settings) || mayHoldYamlAlias(settings)) {
-    return true;
-  }
-  return source.split('\n').some((line) => {
-    if (LINK_LINE.test(line) && (URL_TOKEN.test(line) || /\bicon\b/i.test(line))) {
-      return true;
-    }
-    return STYLE_LINE.test(line) && STYLE_FUNCTION.test(line);
-  });
-}
-
-/**
- * A `click` or `link` statement that only opens a web page, whole: the target is one quoted
- * `http(s)` URL (after `@` in a sequence diagram), then at most a tooltip and a window name.
- */
-const WEB_LINK =
-  /(^|;)[ \t]*(?:(?:click|link)[ \t]+[^\s"';@]+[ \t]+(?:href[ \t]+)?"https?:\/\/[^\s"\\]*"(?:[ \t]+"[^"\n\\]*")?(?:[ \t]+_(?:self|blank|parent|top))?|link[ \t]+[^\n"';:@]+:[^\n"';:@]*@[ \t]*https?:\/\/[^\s"';\\]*)[ \t]*(?=;|\r?$)/gim;
-
-/**
- * `source` without the statements that only link a node to a web page. The chat never shows a
- * link in a diagram, and mermaid would position the `<a>` around the node, which the sanitizer
- * takes off: the node would land in the corner.
- */
-export function withoutWebLinks(source: string): string {
-  return source.replace(WEB_LINK, '$1');
-}
-
 /** A DOMPurify instance of its own: mermaid's internal one keeps its own hooks. */
 function createSvgPurifier(factory: DOMPurify): DOMPurify {
   const purify = factory(window);
@@ -557,7 +467,6 @@ const IMPORT_FAILED = /dynamically imported module|importing a module script fai
 interface Libraries {
   mermaid: MermaidApi;
   purify: DOMPurify;
-  isTooLarge: (source: string) => boolean;
 }
 
 interface Entry {
@@ -697,16 +606,8 @@ export class MermaidDiagramsService {
   }
 
   private load(): Promise<Libraries> {
-    this.libraries ??= Promise.all([
-      this.loader(),
-      import('dompurify'),
-      import('./mermaid-limits'),
-    ]).then(
-      ([mermaid, dompurify, limits]) => ({
-        mermaid,
-        purify: createSvgPurifier(dompurify.default),
-        isTooLarge: limits.isTooLargeDiagram,
-      }),
+    this.libraries ??= Promise.all([this.loader(), import('dompurify')]).then(
+      ([mermaid, dompurify]) => ({ mermaid, purify: createSvgPurifier(dompurify.default) }),
       (error: unknown) => {
         // Tried again for the next new diagram: a network failure may be over (some browsers keep
         // the failed chunk until a reload). The block that failed stays code, with a note.
@@ -729,23 +630,20 @@ export class MermaidDiagramsService {
    * undefined when `look` is no longer current when its turn comes (nothing is drawn).
    */
   private async draw(source: string, look: DiagramLook): Promise<Result | undefined> {
-    const text = withoutWebLinks(source);
-    if (isUnsafeDiagramSource(text)) {
-      // Mermaid would load a URL while it lays the diagram out: it stays code, nothing loads.
-      return null;
-    }
     const id = `pl-mermaid-${++this.renderCount}`;
+    let text: string | null;
     let libraries: Libraries;
     try {
+      text = (await import('./mermaid-source')).drawableText(source);
+      if (text === null) {
+        // It would load a URL while mermaid lays it out, or hold the page: it stays code.
+        return null;
+      }
       libraries = await this.load();
     } catch {
       return NOT_LOADED;
     }
-    const { mermaid, purify, isTooLarge } = libraries;
-    if (isTooLarge(text)) {
-      // It would hold the page: it stays code.
-      return null;
-    }
+    const { mermaid, purify } = libraries;
     try {
       const rendered = await this.serialize(async () => {
         if (look.key !== this.look().key) {

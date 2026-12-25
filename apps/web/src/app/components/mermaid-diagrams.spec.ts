@@ -21,7 +21,6 @@ import {
   diagramColors,
   diagramLook,
   isForeignCss,
-  isUnsafeDiagramSource,
   mermaidThemeVariables,
   mixColors,
   readablePair,
@@ -330,51 +329,6 @@ describe('CSS bypasses in the drawn SVG', () => {
 });
 
 describe('Diagram sources that would load something while mermaid lays them out', () => {
-  it.each([
-    ['an image shape', 'flowchart TD\n  A@{ img: "https://example.com/a.png", label: "x" }'],
-    ['an image shape, quoted and spaced key', "flowchart TD\n  A@{ 'IMG' :  'a.png' }"],
-    ['an image shape over lines', 'flowchart TD\n  A@{\n    shape: image\n    Img: x.png\n  }'],
-    ['a YAML-escaped key', 'flowchart TD\n  A@{ "i\\x6dg": "a.png" }'],
-    ['a URL in shape data', 'flowchart TD\n  A@{ icon: "//example.com/a" }'],
-    ['a data: URL in shape data', 'flowchart TD\n  A@{ label: "data:image/png;base64,AAAA" }'],
-    ['a click link', 'flowchart TD\n  A-->B\n  click A "https://example.com/"'],
-    ['an href link', 'flowchart TD\n  A-->B\n  click A href "//example.com/"'],
-    ['a class link', 'classDiagram\n  class A\n  link A "http://example.com/"'],
-    ['an actor icon', 'sequenceDiagram\n  participant A\n  properties A: {"icon": "a.png"}'],
-    ['a style url()', 'flowchart TD\n  A-->B\n  style A fill:url(https://example.com/a.png)'],
-    ['a classDef escape', 'flowchart TD\n  A-->B\n  classDef c fill:u\\72l(x)'],
-    ['a classDef image-set', 'flowchart TD\n  classDef c fill:image-set("a.png" 1x)'],
-    ['a linkStyle image()', 'flowchart TD\n  A-->B\n  linkStyle 0 stroke:image(a.png)'],
-    ['a C4 style', 'C4Context\n  Person(a, "A")\n  UpdateElementStyle(a, $bgColor="url(a.png)")'],
-    [
-      'a C4 border color',
-      'C4Context\n  Person(a, "A")\n  UpdateRelStyle(a, b, $borderColor="\\72")',
-    ],
-    [
-      'an escaped theme variable',
-      '%%{init: {"themeVariables": {"primaryColor": "\\u0075rl(a)"}}}%%\nflowchart TD\n  A-->B',
-    ],
-    [
-      'front matter with url()',
-      '---\nconfig:\n  themeVariables:\n    primaryColor: url(a)\n---\nflowchart TD\n  A-->B',
-    ],
-  ])('refuses %s', (_name, source) => {
-    expect(isUnsafeDiagramSource(source)).toBe(true);
-  });
-
-  it.each([
-    ['an ER diagram', 'erDiagram\n    CUSTOMER ||--o{ ORDER : places'],
-    ['shape data without an image', 'flowchart TD\n  A@{ shape: rect, label: "Start" }'],
-    [
-      'plain styles',
-      'flowchart TD\n  A-->B\n  style A fill:#f9f,stroke:#333\n  classDef c fill:#eee',
-    ],
-    ['a callback-free click', 'flowchart TD\n  A-->B\n  click A callback'],
-    ['a URL in a label', 'flowchart TD\n  A["see https://example.com/"]-->B'],
-  ])('draws %s', (_name, source) => {
-    expect(isUnsafeDiagramSource(source)).toBe(false);
-  });
-
   it('never hands such a source to mermaid, and the block stays code', async () => {
     const { api, loader } = fakeMermaid(SAFE_SVG);
 
@@ -680,6 +634,7 @@ describe('Links to web pages (#513)', () => {
     ['a click after a statement', 'flowchart TD\n  A-->B; click B "https://wiki.example.org/"'],
     ['a class link', 'classDiagram\n  class B\n  link B "https://wiki.example.org/" "Open" _blank'],
     ['an actor link', 'sequenceDiagram\n  A->>B: hi\n  link B: Wiki @ https://wiki.example.org/'],
+    ['a relative link', 'flowchart TD\n  A-->B\n  click B "/wiki.example.org"'],
   ])('draws %s, and mermaid never sees the link', async (_name, source) => {
     const { api } = fakeMermaid(SAFE_SVG);
 
