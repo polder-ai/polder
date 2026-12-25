@@ -37,7 +37,7 @@ import logging
 from collections.abc import Iterator
 from typing import Any
 
-__all__ = ["body_blocks", "document_blocks", "table_rows"]
+__all__ = ["body_blocks", "document_blocks", "has_body_text", "table_rows"]
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +248,19 @@ def body_blocks(document: Any) -> list[str]:
     out: list[str] = []
     _blocks(document.element.body, document, out)
     return out
+
+
+def has_body_text(document: Any) -> bool:
+    """Whether the body holds visible text of its own, outside text boxes.
+
+    Headers, footers, notes, comments, and text boxes do not count: they are where a letterhead
+    lives, and a page that has nothing else is a scan or a screenshot. Stops at the first word.
+    """
+    outside = _HIDDEN | {_TXBX}
+    return any(
+        t.text and t.text.strip() and not any(a.tag in outside for a in t.iterancestors())
+        for t in document.element.body.iter(_T)
+    )
 
 
 def _part_root(part: Any) -> Any:

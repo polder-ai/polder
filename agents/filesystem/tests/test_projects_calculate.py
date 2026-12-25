@@ -139,10 +139,11 @@ def add_document(
     ext: str = "txt",
     status: str = "ready",
     file: bytes | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     paths = ProjectStore(settings.projects).paths(PID)
     with open_project_db(paths.db_path, create=True) as db:
-        db.add_document(document_id, ext, len(text or ""), "0" * 64)
+        db.add_document(document_id, ext, len(text or ""), "0" * 64, max_bytes)
         if status == "queued":
             return
         if status == "failed":
@@ -322,6 +323,16 @@ def test_a_missing_or_broken_workbook_is_unreadable(settings, client, model):
     add_document(settings, doc_id(3), "x", ext="xlsx", file=b"PK\x03\x04 not a zip")
     result = _result(_events(_post(client, ids=IDS[:3])))
     assert [r["status"] for r in result["rows"]] == ["used", "unreadable", "unreadable"]
+
+
+def test_a_workbook_that_grew_past_its_upload_cap_is_unreadable(settings, client, model):
+    """#403: the cap of the upload holds here too, not the 100 MB ceiling."""
+    book = price_workbook(1, "0.2", "plain")
+    # Python still opens a zip with bytes after its end, so only the cap refuses the second.
+    for n, stored in ((1, book), (2, book + bytes(100))):
+        add_document(settings, doc_id(n), "x", ext="xlsx", file=stored, max_bytes=len(book))
+    result = _result(_events(_post(client, ids=IDS[:2])))
+    assert [r["status"] for r in result["rows"]] == ["used", "unreadable"]
 
 
 def test_dutch_text_documents_use_a_decimal_comma(settings, client, model):

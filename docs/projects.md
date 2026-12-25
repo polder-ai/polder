@@ -172,6 +172,10 @@ machine that runs the filesystem agent:
 only the first `parsers.ocr.max_pages` pages of a scan (10 by default). A scan that this OCR
 cannot read ends as "No text could be found in this file".
 
+A Word file with a scan under a letterhead that was added with 0.1.0 may hold only the letterhead
+and the first words of the scan. Polder does not read project files again after an update: remove
+the file and add it again.
+
 ## Ask a question
 
 1. Open the chat.
@@ -433,9 +437,11 @@ This one value is the limit everywhere a project file is checked:
 - the web app, before it sends a file;
 - the gateway, while the file comes in;
 - the filesystem agent, which gets the value with each upload and stores nothing larger;
-- the agent's parsers. They read every project file the upload let in: the per-type caps of the
-  documents folder (`parsers.extensions.<type>.max_bytes_mb` in the agent's `config.yaml`, 20 MB
-  for `.doc` and `.xls` by default) do not apply to project files.
+- the agent's indexing job and calculations. The limit that applied is stored with each file, so a
+  later change does not affect files that wait for indexing. The per-type caps of the documents
+  folder (`parsers.extensions.<type>.max_bytes_mb` in the agent's `config.yaml`, 20 MB for `.doc`
+  and `.xls` by default) do not apply to project files. A `.docx` or `.xlsx` that unpacks to an
+  extreme size is still refused.
 
 That is also why an updated installation needs no file edits: its configuration files may still
 hold the values from first setup, but the saved setting wins.

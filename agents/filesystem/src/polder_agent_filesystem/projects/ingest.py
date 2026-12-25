@@ -74,6 +74,7 @@ from polder_agent_filesystem.projects.store import (
     ProjectPaths,
     ProjectStore,
     embeddings_config,
+    exceeds_upload_cap,
     open_project_db,
     remove_file,
     remove_media_files,
@@ -109,9 +110,11 @@ def project_parsers(settings: Settings) -> ParsersConfig:
     Per-type limits (``max_pages``, ``max_rows_per_sheet``, ...) come from
     ``parsers.extensions`` when the type is configured there; ``include_globs`` (a scan filter)
     never applies, and the native parsers always run (project types never need LibreOffice).
-    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING: the
-    upload was already held to the size setting that applied, so a parser never refuses for
-    size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB upload limit did, #307).
+    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING, so a
+    parser never refuses for size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB
+    upload limit did, #307). The stored file is held to its own upload's cap before the parse
+    (:func:`_parse`, #403); the ceiling here only scales the guard on the unpacked size of
+    ``.docx`` and ``.xlsx``, which a lower cap would make refuse accepted, repetitive workbooks.
     The per-parse time and memory limits (:func:`parse_limits`) still guard the parse.
     """
     extensions: dict[str, ParserExtensionConfig] = {}
@@ -150,6 +153,11 @@ def _parse(
     except InvalidIdError:
         return ERROR_UNSUPPORTED_TYPE, "", []
     if not path.is_file():
+        return ERROR_FILE_MISSING, "", []
+    try:
+        if exceeds_upload_cap(path, doc):
+            return ERROR_TOO_LARGE, "", []
+    except OSError:  # deleted meanwhile
         return ERROR_FILE_MISSING, "", []
     if not sniff_matches_extension(path, extension):
         return ERROR_UNSUPPORTED_TYPE, "", []

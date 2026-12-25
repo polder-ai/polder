@@ -419,7 +419,7 @@ class ProjectsService:
         def register() -> bool:
             try:
                 with open_project_db(paths.db_path, create=False) as db:
-                    db.add_document(document_id, extension, size, sha256)
+                    db.add_document(document_id, extension, size, sha256, cap)
                 return True
             except sqlite3.IntegrityError:
                 return False

@@ -29,7 +29,7 @@ import secrets
 import shutil
 import sqlite3
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -39,6 +39,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 
 from polder_agent_filesystem.config import (
     PROJECT_EXTENSIONS,
+    PROJECT_MAX_FILE_SIZE_MB_CEILING,
     EmbeddingsConfig,
     ProjectsConfig,
     Settings,
@@ -86,6 +87,7 @@ CREATE TABLE IF NOT EXISTS project_documents (
     error_code TEXT,               -- shared-types PROJECT_DOCUMENT_ERROR_CODES, when failed
     full_text TEXT,                -- extracted, redacted text: the source of every chunk
     attempts INTEGER NOT NULL DEFAULT 0,  -- failed jobs it took part in (see record_failed_job)
+    max_bytes INTEGER,             -- size cap that applied to the upload; NULL: before 0.1.1
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -166,6 +168,16 @@ def embeddings_config(settings: Settings, paths: ProjectPaths) -> EmbeddingsConf
     return replace(settings.embeddings, index_dir=str(paths.index_dir), index_prefix=SHARD_PREFIX)
 
 
+def exceeds_upload_cap(path: Path, document: Mapping[str, Any]) -> bool:
+    """Whether the stored file is larger than the cap its upload was held to (#403).
+
+    A document stored before 0.1.1 has no recorded cap; the ceiling then applies, as it did.
+    Raises ``OSError`` when the file is gone.
+    """
+    cap = document["max_bytes"] or PROJECT_MAX_FILE_SIZE_MB_CEILING * 1024 * 1024
+    return path.stat().st_size > cap
+
+
 # --- Database --------------------------------------------------------------------------------
 
 
@@ -205,21 +217,34 @@ class ProjectDatabase(Database):
                 "ALTER TABLE project_documents ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
             )
             logger.info("Migration: added project_documents.attempts")
+        if "max_bytes" not in cols:
+            conn.execute("ALTER TABLE project_documents ADD COLUMN max_bytes INTEGER")
+            logger.info("Migration: added project_documents.max_bytes")
 
     # --- documents ---
 
-    def add_document(self, document_id: str, extension: str, size_bytes: int, sha256: str) -> None:
-        """Register a stored upload as ``queued``. Raises sqlite3.IntegrityError if it exists."""
+    def add_document(
+        self,
+        document_id: str,
+        extension: str,
+        size_bytes: int,
+        sha256: str,
+        max_bytes: int | None = None,
+    ) -> None:
+        """Register a stored upload as ``queued``. Raises sqlite3.IntegrityError if it exists.
+
+        ``max_bytes`` is the size cap the upload was held to (see :func:`exceeds_upload_cap`).
+        """
         now = _now_iso()
         self._execute(
-            "INSERT INTO project_documents (id, extension, size_bytes, sha256, status, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (document_id, extension, size_bytes, sha256, STATUS_QUEUED, now, now),
+            "INSERT INTO project_documents (id, extension, size_bytes, sha256, max_bytes, "
+            "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (document_id, extension, size_bytes, sha256, max_bytes, STATUS_QUEUED, now, now),
         )
 
     def get_document(self, document_id: str) -> dict[str, Any] | None:
         rows = self._query(
-            "SELECT id, extension, size_bytes, sha256, status, error_code "
+            "SELECT id, extension, size_bytes, sha256, max_bytes, status, error_code "
             "FROM project_documents WHERE id = ?",
             (document_id,),
         )
@@ -254,7 +279,8 @@ class ProjectDatabase(Database):
         """Documents in any of ``statuses`` (with their text), oldest first."""
         placeholders = ",".join("?" * len(statuses))
         rows = self._query(
-            "SELECT id, extension, size_bytes, sha256, status, full_text FROM project_documents "
+            "SELECT id, extension, size_bytes, sha256, max_bytes, status, full_text "
+            "FROM project_documents "
             f"WHERE status IN ({placeholders}) ORDER BY created_at, id",
             tuple(statuses),
         )

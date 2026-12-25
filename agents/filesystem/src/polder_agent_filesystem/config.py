@@ -593,8 +593,9 @@ PROJECT_EXTENSIONS: tuple[str, ...] = ("pdf", "docx", "xlsx", "txt", "md", "html
 #: The largest project upload any setting can allow, in MB (shared-types
 #: PROJECT_MAX_FILE_SIZE_MB_CEILING). The API gateway sends the cap that applies with each upload
 #: (the ``projects.maxFileSizeMb`` setting); ``projects.max_file_size_mb`` below is only the cap
-#: of an upload that names none. The parsers apply this ceiling, not ``parsers.extensions``'
-#: ``max_bytes_mb``, to project documents, so every upload the cap let in is also parsed; the
+#: of an upload that names none. The cap that applied is stored with the document, and the stored
+#: file is held to it before it is read again (#403). The parsers get this ceiling, not
+#: ``parsers.extensions``' ``max_bytes_mb``, so every upload the cap let in is also parsed; the
 #: per-parse time and memory limits (``parsers.file_timeout_s``, ``file_memory_limit_mb``) still
 #: apply.
 PROJECT_MAX_FILE_SIZE_MB_CEILING = 100

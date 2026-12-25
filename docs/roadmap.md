@@ -504,9 +504,9 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
           ([#508](https://github.com/polder-ai/polder/issues/508))
     - [x] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
           ([#509](https://github.com/polder-ai/polder/issues/509), [#510](https://github.com/polder-ai/polder/issues/510))
-    - [ ] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
+    - [x] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
           ([#511](https://github.com/polder-ai/polder/issues/511))
-    - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
+    - [x] Project files are held to the upload limit that applied to them, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
 - [ ] Chat and answers:
     - [ ] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems

@@ -120,8 +120,22 @@ def test_docx_all_stories_bump_covers_docx_and_doc_only():
     from polder_agent_filesystem.pipeline.versioning import _DOCX_ALL_STORIES_BUMP
 
     for ext in ("docx", "doc"):
-        assert PARSER_VERSIONS[ext] == 8
+        # Later bumps may follow (#511); this one stays at version 8.
+        assert PARSER_VERSIONS[ext] >= 8
         assert PARSER_VERSION_HISTORY[ext][8] is _DOCX_ALL_STORIES_BUMP
     for ext, history in PARSER_VERSION_HISTORY.items():
         if ext not in ("docx", "doc"):
             assert _DOCX_ALL_STORIES_BUMP not in history.values()
+
+
+def test_docx_letterhead_ocr_bump_covers_docx_and_doc_only():
+    """#511: a letterhead no longer stops the OCR of a scan, so every .docx re-parses, and .doc
+    with it (the same two routes to parse_docx). No other parser changed."""
+    from polder_agent_filesystem.pipeline.versioning import _DOCX_LETTERHEAD_OCR_BUMP
+
+    for ext in ("docx", "doc"):
+        assert PARSER_VERSIONS[ext] == 9
+        assert PARSER_VERSION_HISTORY[ext][9] is _DOCX_LETTERHEAD_OCR_BUMP
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        if ext not in ("docx", "doc"):
+            assert _DOCX_LETTERHEAD_OCR_BUMP not in history.values()
