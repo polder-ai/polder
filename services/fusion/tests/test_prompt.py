@@ -338,8 +338,8 @@ ANSWER_RULES = {
             "say, in the language of the question, that the sources contain no information about it"
         ),
         "word_for_sources": 'call them the sources, never "snippets"',
-        "keep_citations": "A closing sentence never replaces a citation",
-        "answer_language": "Write the whole answer, the closing sentence too, in the language of",
+        "keep_citations": "Every fact in your answer carries its [id].",
+        "answer_language": "Write the whole answer in the language of the question.",
         "no_summary": "without summarizing snippets that do not answer it",
         "no_remark": "Otherwise end without a remark about what the sources do or do not cover",
         "count_exception": "(the count note below is the exception)",
@@ -360,8 +360,8 @@ ANSWER_RULES = {
             "zeg, in de taal van de vraag, dat de bronnen daar geen informatie over bevatten"
         ),
         "word_for_sources": 'Noem ze in je antwoord bronnen, nooit "snippets"',
-        "keep_citations": "Een slotzin vervangt nooit een citatie",
-        "answer_language": "Schrijf het hele antwoord, ook de slotzin, in de taal van de vraag",
+        "keep_citations": "Elk feit in je antwoord heeft zijn [id].",
+        "answer_language": "Schrijf het hele antwoord in de taal van de vraag.",
         "no_summary": "zonder snippets samen te vatten die de vraag niet beantwoorden",
         "no_remark": "Anders eindig je zonder opmerking over wat de bronnen wel of niet behandelen",
         "count_exception": "(de opmerking over aantallen hieronder is de uitzondering)",
@@ -474,14 +474,17 @@ def test_a_decline_has_one_form_and_names_the_sources(language: str) -> None:
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
-def test_the_count_rule_closes_the_grounding_rules(language: str) -> None:
-    """#493: in the middle of the prompt, a 9B model skipped the note on counts. A 4B model
-    then dropped the citations of the facts before such a closing sentence."""
-    last = _one_line(system_prompt(language).split("\n\n")[-2])  # the persona follows it
-    assert ANSWER_RULES[language]["count"] in last
-    assert ANSWER_RULES[language]["calculate"] in last
-    assert ANSWER_RULES[language]["keep_citations"] in last
-    assert ANSWER_RULES[language]["answer_language"] in last
+def test_the_citation_rule_closes_the_grounding_rules(language: str) -> None:
+    """With the count rule last, a 4B model copied its sentence into answers without a count
+    and dropped their citations. The last rule is what a small model follows best, so that
+    place belongs to the citations; the count rule stands before the rule on other subjects."""
+    rules = ANSWER_RULES[language]
+    paragraphs = [_one_line(part) for part in system_prompt(language).split("\n\n")]
+    last = paragraphs[-2]  # the persona follows it
+    assert last == f"{rules['answer_language']} {rules['keep_citations']}"
+    count = next(n for n, part in enumerate(paragraphs) if rules["count"] in part)
+    assert rules["calculate"] in paragraphs[count]
+    assert rules["unanswered"] in paragraphs[count - 1]
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
