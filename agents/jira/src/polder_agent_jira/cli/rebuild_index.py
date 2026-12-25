@@ -16,6 +16,8 @@ the environment alone. Also works standalone:
 Shard rebuilds are reconstruct-based: vectors of unchanged issues are read back out of the
 previous shard, so only the chunks of changed or new issues are embedded. Every shard line
 reports the split as `N reused / M newly embedded`.
+
+A failed shard does not stop the others; the command then exits 1 and names it.
 """
 
 import argparse
@@ -310,6 +312,7 @@ def main(argv: list[str] | None = None) -> None:
         logger.info("[plan] %d dirty shards: %s", len(projects), projects)
 
     summary: list[tuple[str, str, int, int, int]] = []
+    failed: list[str] = []
     for pkey in projects:
         try:
             label, vectors, reused, embedded = _process_project(
@@ -325,6 +328,7 @@ def main(argv: list[str] | None = None) -> None:
             # summary table; the full traceback is in the log line above.
             first_line = (str(e).splitlines() or [type(e).__name__])[0]
             summary.append((pkey, f"ERROR: {first_line[:70]}", 0, 0, 0))
+            failed.append(pkey)
 
     logger.info("=== Summary ===")
     total = total_reused = total_embedded = 0
@@ -350,6 +354,10 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     db.close()
+
+    if failed:
+        logger.error("%d of %d shards failed: %s", len(failed), len(projects), ", ".join(failed))
+        sys.exit(1)
 
 
 if __name__ == "__main__":

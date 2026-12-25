@@ -502,7 +502,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
           ([#507](https://github.com/polder-ai/polder/issues/507))
     - [ ] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
           ([#508](https://github.com/polder-ai/polder/issues/508))
-    - [ ] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
+    - [x] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
           ([#509](https://github.com/polder-ai/polder/issues/509), [#510](https://github.com/polder-ai/polder/issues/510))
     - [ ] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
           ([#511](https://github.com/polder-ai/polder/issues/511))

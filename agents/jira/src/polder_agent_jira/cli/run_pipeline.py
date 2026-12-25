@@ -13,7 +13,8 @@ Usage:
 
 Exit codes:
     0   run completed
-    1   the pipeline or the index rebuild failed
+    1   the pipeline or the index rebuild failed; also when only some of the export ZIPs or
+        shards failed, after the others were ingested and built
     2   the run completed but found no export ZIPs while the database already
         held issues: almost always missing exports, not an empty backup
         (a supervisor should treat 2 as a warning, not a hard failure)
@@ -120,6 +121,11 @@ def main(argv: list[str] | None = None) -> int:
             logger.error("Pipeline error: %s", result.error_message)
             db.close()
             return EXIT_ERROR
+
+        if result.status == "partial":
+            # The rest was ingested: rebuild the index with it, then exit 1.
+            logger.error("Pipeline finished with errors: %s", result.error_message)
+            exit_code = EXIT_ERROR
 
         if result.status == "warning":
             # Nothing was ingested while the database already held issues.

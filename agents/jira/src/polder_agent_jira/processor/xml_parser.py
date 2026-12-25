@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +59,30 @@ logger = logging.getLogger("jira.processor.xml_parser")
 # sees a valid UTF-8 stream.
 _ILLEGAL_XML_BYTES = bytes(b for b in range(0x20) if b not in (0x09, 0x0A, 0x0D))
 _ILLEGAL_TRANSLATION = bytes.maketrans(_ILLEGAL_XML_BYTES, b" " * len(_ILLEGAL_XML_BYTES))
+
+
+# The root element of every Jira backup, and what XML allows after it: comments
+# and processing instructions. Only the last part of the file is read to find it.
+_ROOT_TAG = "entity-engine-xml"
+_TAIL_BYTES = 64 * 1024
+_AFTER_ROOT = re.compile(rb"<!--.*?-->|<\?.*?\?>", re.DOTALL)
+
+
+def _require_closing_root(path: Path) -> None:
+    """Raise ValueError unless the file ends with its closing root element.
+
+    Recover mode hides a cut-off file: lxml closes the open elements itself and still
+    reports the end of the root, and its error log is capped, so neither can tell.
+    """
+    with open(path, "rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, size - _TAIL_BYTES))
+        tail = fh.read().translate(_ILLEGAL_TRANSLATION)
+    _, closing, rest = tail.rpartition(f"</{_ROOT_TAG}>".encode())
+    if not closing or _AFTER_ROOT.sub(b"", rest).strip():
+        raise ValueError(
+            f"{path.name} does not end with </{_ROOT_TAG}>: the export is cut off or damaged"
+        )
 
 
 class _SanitizingReader:
@@ -143,6 +169,7 @@ def parse_entities_xml(path: str | Path) -> JiraSnapshot:
     event reads it.
     """
     path = Path(path)
+    _require_closing_root(path)
     snap = JiraSnapshot()
     issue_count = 0
     pending_attachments: list[dict] = []

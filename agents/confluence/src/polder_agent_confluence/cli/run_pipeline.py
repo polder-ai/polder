@@ -15,7 +15,8 @@ Usage:
 
 Exit codes:
     0   the run succeeded
-    1   the run failed (pipeline or rebuild error)
+    1   the run failed (pipeline or rebuild error); also when only some of the sources or
+        shards failed, after the others were ingested and built
     2   warning: no exports were found while the database already holds pages. Almost
         certainly an environment problem (exports not fetched onto this machine), not a
         legitimately empty run, so supervisors can count it as a warning and carry on.
@@ -98,6 +99,7 @@ def main(argv: list[str] | None = None) -> None:
     db.initialize()
 
     sources_missing = False
+    partial = False
 
     if not args.rebuild_only:
         from polder_agent_confluence.pipeline.orchestrator import Orchestrator
@@ -123,11 +125,18 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
 
         sources_missing = result.sources_missing
+        partial = result.status == "partial"
+        if partial:
+            # The rest was ingested: rebuild the index with it, then exit 1.
+            logger.error("Pipeline finished with errors: %s", result.error_message)
 
     db.close()
 
     if not args.no_rebuild:
         _run_rebuild_index(settings.source_path, force_full=args.force_full)
+
+    if partial:
+        sys.exit(1)
 
     if sources_missing:
         # The run itself went fine, but there was nothing to process while the

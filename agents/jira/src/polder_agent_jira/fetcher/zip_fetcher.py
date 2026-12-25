@@ -332,7 +332,12 @@ class ZipFetcher(BaseFetcher):
         per_project: dict[str, int] = {}
         for zpath in zips:
             logger.info("processing backup ZIP: %s", zpath.name)
-            counts = self._process_zip(zpath)
+            try:
+                counts = self._process_zip(zpath)
+            except Exception as exc:  # one unreadable export must not stop the others
+                logger.error("export %s failed: %s", zpath.name, exc, exc_info=True)
+                self.failed_sources.append(zpath.name)
+                continue
             for k, v in counts.items():
                 per_project[k] = per_project.get(k, 0) + v
 
@@ -379,8 +384,7 @@ class ZipFetcher(BaseFetcher):
                         entities_member = name
                         break
                 if not entities_member:
-                    logger.error("entities.xml not found in %s", zpath.name)
-                    return {}
+                    raise ValueError("no entities.xml in the ZIP")
                 zf.extract(entities_member, tmp_path)
 
                 entities_path = tmp_path / entities_member

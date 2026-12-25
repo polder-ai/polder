@@ -112,8 +112,15 @@ Exit codes of `polder-confluence-pipeline`:
 | Code | Meaning |
 |---|---|
 | 0 | The run succeeded |
-| 1 | The run failed (pipeline or rebuild error) |
+| 1 | The run failed, in whole or in part (pipeline or rebuild error) |
 | 2 | Warning: no exports were found while the database already holds pages. Almost certainly an environment problem (exports not fetched onto this machine), not a legitimately empty run |
+
+A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP
+or an incomplete `entities.xml`) is logged and skipped without a change to the database, and
+the other exports are ingested and indexed. Every run reads every export again, so the exit
+code stays `1` until you replace or remove that file. A shard that fails to build does not stop
+the other shards; the log names it at the end. The next run tries it again, but after a failed
+`--force-full` repeat that option.
 
 Every run ends with one media summary line, so you can see whether a harvest filter is too
 strict:

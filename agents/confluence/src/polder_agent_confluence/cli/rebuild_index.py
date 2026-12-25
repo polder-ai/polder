@@ -16,6 +16,8 @@ leaves the environment alone. The pipeline runs it as
 Shard rebuilds are reconstruct-based: vectors of unchanged documents are read back out of the
 existing shard, so only the chunks of changed or new documents are embedded. Every shard line
 reports the split as ``N reused / M newly embedded``.
+
+A failed shard does not stop the others; the command then exits 1 and names it.
 """
 
 import argparse
@@ -414,6 +416,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # Process each space
     summary: list[tuple[str, str, int, int, int]] = []
+    failed: list[str] = []
     for i, space_key in enumerate(spaces_to_process, start=1):
         logger.info("[%d/%d] processing shard %s ...", i, len(spaces_to_process), space_key)
         try:
@@ -429,6 +432,7 @@ def main(argv: list[str] | None = None) -> None:
             # One line: a multi-line exception text breaks the summary table.
             first_line = (str(e).splitlines() or [type(e).__name__])[0]
             summary.append((space_key, f"ERROR: {first_line[:70]}", 0, 0, 0))
+            failed.append(space_key)
 
     logger.info("=== Summary ===")
     total_vectors = total_reused = total_embedded = 0
@@ -454,6 +458,12 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     db.close()
+
+    if failed:
+        logger.error(
+            "%d of %d shards failed: %s", len(failed), len(spaces_to_process), ", ".join(failed)
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

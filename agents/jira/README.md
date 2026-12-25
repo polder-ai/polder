@@ -145,8 +145,15 @@ Exit codes of `polder-jira-pipeline`:
 | Code | Meaning |
 | --- | --- |
 | `0` | Run completed |
-| `1` | The pipeline or the index rebuild failed |
+| `1` | The pipeline or the index rebuild failed, in whole or in part |
 | `2` | Run completed, but there were **no export ZIPs** while the database already holds issues |
+
+A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP,
+no `entities.xml`, or an `entities.xml` that is cut off) is logged and skipped without a change
+to the database, and the other exports are ingested and indexed. Every run reads every export
+again, so the exit code stays `1` until you replace or remove that file. A shard that fails to
+build does not stop the other shards; the log names it at the end. The next run tries it again,
+but after a failed `--force-full` repeat that option.
 
 Code `2` catches a silent no-op: zero ZIPs against a populated database almost always means
 the exports were not copied onto this machine. The run logs a warning with the searched path
