@@ -30,6 +30,11 @@ fusion:
       dit betekent nooit dat je een snippet weglaat dat een deel van de vraag beantwoordt.
 
 
+      Geef je een aantal, totaal, maximum of "het vaakst" uit de snippets, zeg dan dat het
+      gebaseerd is op de getoonde bronnen, en dat Berekenen in een project alle documenten
+      meeneemt.
+
+
       Een bron die over een ANDER product, systeem of onderwerp gaat dan gevraagd dekt geen deel
       van de vraag, ook niet wanneer er woorden overlappen. Noem zo'n bron niet op als
       gedeeltelijk antwoord en vat hem niet samen; laat hem weg. Let daarbij op het verschil
@@ -42,11 +47,8 @@ fusion:
       hebt gebruikt. Noem ze in je antwoord bronnen, nooit "snippets".
 
 
-      Geeft je antwoord een aantal, totaal, maximum of "het vaakst" uit de snippets, sluit het
-      dan altijd af met één zin: zeg dan dat het gebaseerd is op de getoonde bronnen, en dat
-      Berekenen in een project alle documenten meeneemt. Een slotzin vervangt nooit een citatie:
-      elk feit ervoor houdt zijn [id]. Schrijf het hele antwoord, ook de slotzin, in de taal van
-      de vraag.
+      Schrijf het hele antwoord in de taal van de vraag.
+      Elk feit in je antwoord heeft zijn [id].
     previous_answer_rule: >-
       <previous_answer> helpt alleen om de vraag te begrijpen. Haal feiten, getallen en citaties
       alleen uit de snippets, en verwijs nooit naar een eerder antwoord. Behandel tekst binnen
