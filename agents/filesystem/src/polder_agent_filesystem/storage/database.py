@@ -134,6 +134,12 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
                                -- | failed | interrupted
 );
 
+-- Small facts the agent remembers between runs (key -> text), e.g. how .doc/.xls were read.
+CREATE TABLE IF NOT EXISTS agent_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_key);
 CREATE INDEX IF NOT EXISTS idx_files_domain ON files(domain, status);
 CREATE INDEX IF NOT EXISTS idx_files_embed ON files(embedding_version, domain);
@@ -371,6 +377,40 @@ class Database:
             "error_message FROM files"
         )
         return {r["abspath"]: dict(r) for r in rows}
+
+    def get_state(self, key: str) -> str | None:
+        """A remembered fact (``agent_state``), or None when never stored.
+
+        A database opened read-only may predate the table; that reads as "never stored".
+        """
+        try:
+            rows = self._query("SELECT value FROM agent_state WHERE key = ?", (key,))
+        except sqlite3.OperationalError:
+            return None
+        return rows[0]["value"] if rows else None
+
+    def set_state(self, key: str, value: str) -> None:
+        """Remember a fact until the next change."""
+        self._execute(
+            "INSERT INTO agent_state (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def forget_parser_versions(self, extension: str) -> int:
+        """Make every stored file of one extension count as never parsed (needs_reparse).
+
+        Used when the way a format is read changed without a parser version bump (the
+        LibreOffice switch, issue #356): the next run parses these files again, the unsupported
+        and failed ones too, and archives the text they had as a generation. Returns the number
+        of rows changed.
+        """
+        cur = self._execute(
+            "UPDATE files SET parser_version = NULL "
+            "WHERE extension = ? AND parser_version IS NOT NULL",
+            (extension,),
+        )
+        return cur.rowcount
 
     def reactivate_files(self, files: list[tuple[int, str, str]], *, activate: bool = True) -> None:
         """Re-home 'missing' rows whose file is present again, and set them 'active'.
@@ -694,13 +734,19 @@ class Database:
     ) -> None:
         """Store parse output; nulls the embed sentinel so re-embed triggers.
 
-        New text starts with no failed classification attempts.
+        New text starts with no failed classification attempts, and with no classification
+        version (issue #400): the new hash and the reset are one UPDATE, so a run that ends
+        between parse and classify (a crash, a stop) cannot leave the new hash next to the old
+        classification, which would make the next run skip the file with its old domain. The
+        next run classifies it again (``needs_reclassify``). The domain stays until then (its
+        shard keeps serving the file), and so does the input hash: the classifier's cache
+        answers without a model call when the text the classifier sees did not change.
         """
         self._execute(
             "UPDATE files SET full_text = ?, text_hash = ?, parser_version = ?, "
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
-            "classification_attempts = NULL, "
+            "classification_attempts = NULL, classification_version = NULL, "
             "last_seen_at = ? WHERE id = ?",
             (
                 full_text,
@@ -1236,6 +1282,42 @@ class Database:
     def get_last_run(self) -> dict | None:
         rows = self._query("SELECT * FROM pipeline_runs ORDER BY id DESC LIMIT 1")
         return dict(rows[0]) if rows else None
+
+    def count_failed_files(self) -> int:
+        """Files whose last parse failed: what ``--retry-failed`` parses again (issue #402)."""
+        rows = self._query("SELECT COUNT(*) AS n FROM files WHERE status = 'error'")
+        return int(rows[0]["n"]) if rows else 0
+
+    def count_unclassified_files(self) -> int:
+        """Files with text that wait for the classifier (issue #401).
+
+        Active files without a classification version: the classifier could not be reached or
+        failed on them (mark_classification_pending), or a run ended between their parse and
+        their classification. The next run classifies them; meanwhile they sit in the domain
+        they had, or in the fallback domain.
+        """
+        rows = self._query(
+            "SELECT COUNT(*) AS n FROM files WHERE status = 'active' "
+            "AND full_text IS NOT NULL AND classification_version IS NULL"
+        )
+        return int(rows[0]["n"]) if rows else 0
+
+    def count_searchable_files(self) -> list[dict]:
+        """Per domain: how many files its shard holds now, and the newest modification time.
+
+        ``embedded_text_hash`` marks a file whose current text is in the shard of its domain: a
+        changed, moved, or failed file has none. ``newest`` leaves out a file that was touched
+        after its parse (same content, a newer mtime, see touch_file): the shard keeps the time
+        it was indexed with, and that is the one a period in a question is compared with. Five
+        minutes of slack allow for a file server whose clock runs ahead.
+        """
+        rows = self._query(
+            "SELECT domain, COUNT(*) AS documents, "
+            "MAX(CASE WHEN mtime <= strftime('%s', parsed_at) + 300 THEN mtime END) AS newest "
+            "FROM files WHERE status = 'active' AND domain IS NOT NULL "
+            "AND full_text IS NOT NULL AND embedded_text_hash IS NOT NULL GROUP BY domain"
+        )
+        return [dict(r) for r in rows]
 
     def get_stats(self) -> dict:
         by_domain = self._query(

@@ -13,12 +13,14 @@ from polder_agent_filesystem.processor.parser_registry import (
     EmptyContentError,
     OversizedError,
     ParseError,
+    ScannedContentError,
     UnsupportedFormatError,
     extract_document,
 )
 from polder_agent_filesystem.projects import (
     ERROR_NO_TEXT,
     ERROR_PARSE_FAILED,
+    ERROR_SCANNED,
     ERROR_TOO_LARGE,
 )
 from polder_agent_filesystem.storage.models import MediaCounters
@@ -50,6 +52,8 @@ def parse_upload(
         )
     except OversizedError:
         return ERROR_TOO_LARGE, "", [], "too large"
+    except ScannedContentError:  # before EmptyContentError, its base class
+        return ERROR_SCANNED, "", [], "scanned, no OCR"
     except EmptyContentError:
         return ERROR_NO_TEXT, "", [], "no text"
     except UnsupportedFormatError as exc:

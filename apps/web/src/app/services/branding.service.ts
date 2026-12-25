@@ -6,7 +6,8 @@
  *   - the gateway's public `GET /api/branding` (ADR 0011): product name and
  *     colours as an admin set them in Administration → Settings, else as
  *     polder.yaml's `branding` section says, and the id of an uploaded logo
- *     (ADR 0012). When the gateway answers, its valid fields win;
+ *     (ADR 0012), and whether the cow shows on the start screen. When the
+ *     gateway answers, its valid fields win;
  *   - `branding.json` next to `index.html` (`public/branding.json` in the
  *     source tree, a plain file in the build output): the logo files, and the
  *     fallback name and colours while the gateway is unreachable (or answers
@@ -83,6 +84,11 @@ export interface Branding {
   secondaryColor: { light: string; dark: string };
   /** The uploaded logo's asset id (both themes); null: the logo files above. */
   logoId: string | null;
+  /**
+   * The cow may show on the start screen (`branding.mascot`). False until the
+   * gateway has answered: she never shows where an administrator turned her off.
+   */
+  mascot: boolean;
 }
 
 export const DEFAULT_BRANDING: Branding = {
@@ -95,6 +101,7 @@ export const DEFAULT_BRANDING: Branding = {
     dark: DEFAULT_PALETTE.dark.secondary,
   },
   logoId: null,
+  mascot: false,
 };
 
 /** Where the operator file is served, relative to the base href. */
@@ -165,7 +172,7 @@ export class BrandingService {
    * Settings saved or a logo upload. `logoId` absent means the default logo,
    * as in GET /api/branding: pass the one of the settings answer along.
    */
-  apply(gateway: Pick<BrandingResponse, 'productName' | 'colors' | 'logoId'>): void {
+  apply(gateway: Pick<BrandingResponse, 'productName' | 'colors' | 'logoId' | 'mascot'>): void {
     this.set(withGatewayBranding(this.state(), gateway));
     this.remember(this.state());
   }
@@ -310,15 +317,17 @@ export function parseBranding(raw: unknown): Branding {
       light: hexColor(secondary['light'], DEFAULT_BRANDING.secondaryColor.light),
       dark: hexColor(secondary['dark'], DEFAULT_BRANDING.secondaryColor.dark),
     },
-    // Only the gateway names an uploaded logo.
+    // Only the gateway names an uploaded logo, and decides about the cow.
     logoId: null,
+    mascot: false,
   };
 }
 
 /**
  * `base` with the valid fields of the gateway's branding (BrandingResponse)
  * on top: product name, colours, and the uploaded logo's id (absent or
- * malformed: none, the file's logos apply).
+ * malformed: none, the file's logos apply), and the cow (absent, from a
+ * gateway that predates her: shown).
  */
 export function withGatewayBranding(base: Branding, raw: unknown): Branding {
   if (!isRecord(raw)) return base;
@@ -339,6 +348,7 @@ export function withGatewayBranding(base: Branding, raw: unknown): Branding {
       dark: hexColor(dark['secondary'], base.secondaryColor.dark),
     },
     logoId: isLogoId(raw['logoId']) ? raw['logoId'] : null,
+    mascot: raw['mascot'] !== false,
   };
 }
 

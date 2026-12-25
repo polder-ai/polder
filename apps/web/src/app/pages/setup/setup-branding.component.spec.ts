@@ -22,6 +22,7 @@ const SETTINGS: AppSettings = {
       light: { accent: '#2a7354', secondary: '#7a5810' },
       dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
     },
+    mascot: true,
   },
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',

@@ -183,6 +183,8 @@ describe('validate()', () => {
         allowAnonymousIdentity: true,
       });
       expect(cfg.threads.databasePath).toBe(resolve(ROOT, 'data/threads.db'));
+      // Follow-up rewriting (#433) is off until measured.
+      expect(cfg.threads.followupRewrite).toEqual({ enabled: false, timeoutMs: 1000 });
       expect(cfg.observability.logRotation.file).toBe(resolve(ROOT, 'data/api.log'));
       expect(cfg.rateLimit).toEqual({ ttl: 60_000, limit: 30 });
       expect(cfg.access.roleGroupPrefixes).toEqual(['Polder_']);
@@ -201,6 +203,10 @@ describe('validate()', () => {
         timeoutMs: 5000,
         topKAfterRerank: 5,
         modelName: 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1',
+        // The score cut after rerank (#449) is off until measured.
+        maxScoreGap: null,
+        minSnippetScore: null,
+        minSnippetsKept: 1,
       });
       expect(cfg.documentTools).toEqual({
         endpoint: 'http://127.0.0.1:8007',
@@ -228,9 +234,28 @@ describe('validate()', () => {
       );
     });
 
-    it('is independent of fusion.language, which belongs to the fusion service', () => {
-      const cfg = validate({ ...MINIMAL, fusion: { language: 'en' }, language: 'nl' }, 'dev', ROOT);
+    it('accepts a fusion.language that names the same language (#461)', () => {
+      const cfg = validate({ ...MINIMAL, fusion: { language: 'nl' }, language: 'nl' }, 'dev', ROOT);
       expect(cfg.language).toBe('nl');
+      expect(validate({ ...MINIMAL, fusion: { language: 'en' } }, 'dev', ROOT).language).toBe('en');
+    });
+
+    it('refuses a fusion.language that differs, so the answer never mixes two languages (#461)', () => {
+      expect(() =>
+        validate({ ...MINIMAL, fusion: { language: 'en' }, language: 'nl' }, 'dev', ROOT),
+      ).toThrow(
+        'fusion.language ("en") differs from language ("nl"): the gateway and fusion would answer in different languages.',
+      );
+      // Unset, the top-level language is the default `en`: fusion.language nl still differs.
+      expect(() => validate({ ...MINIMAL, fusion: { language: 'nl' } }, 'dev', ROOT)).toThrow(
+        'differs from language ("en")',
+      );
+    });
+
+    it('leaves a fusion section without a language alone', () => {
+      expect(
+        validate({ ...MINIMAL, fusion: { port: 8001 }, language: 'nl' }, 'dev', ROOT).language,
+      ).toBe('nl');
     });
   });
 
@@ -312,6 +337,7 @@ describe('validate()', () => {
           light: { accent: '#2a7354', secondary: '#7a5810' },
           dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
         },
+        mascot: true,
       });
       expect(cfg.settings).toEqual({ locked: false, adminSessionMaxAgeMs: 43_200_000 });
     });
@@ -326,6 +352,7 @@ describe('validate()', () => {
         'dev',
         ROOT,
       );
+      expect(cfg.branding.mascot).toBe(true);
       expect(cfg.branding.productName).toBe('Acme Docs');
       expect(cfg.branding.colors.dark).toEqual({ accent: '#abcdef', secondary: '#e3c26b' });
       expect(cfg.branding.colors.light.accent).toBe('#2a7354');
@@ -344,8 +371,17 @@ describe('validate()', () => {
         'branding.colors.dark.secondary must be a color',
       ],
       [{ logo: 'x.svg' }, 'branding.logo is not a known key'],
+      [{ mascot: 'false' }, 'branding.mascot must be true or false'],
     ])('rejects branding %j', (branding, why) => {
       expect(() => validate({ ...MINIMAL, branding }, 'dev', ROOT)).toThrow(why);
+    });
+
+    it('switches the mascot off, in the file or with POLDER_BRANDING_MASCOT', () => {
+      const off = validate({ ...MINIMAL, branding: { mascot: false } }, 'dev', ROOT);
+      expect(off.branding.mascot).toBe(false);
+      const raw: Record<string, unknown> = { ...MINIMAL, branding: { mascot: true } };
+      applyEnvOverrides(raw, { POLDER_BRANDING_MASCOT: 'false' });
+      expect(validate(raw, 'dev', ROOT).branding.mascot).toBe(false);
     });
 
     it('rejects a quoted lock and an unknown settings key', () => {
@@ -572,6 +608,34 @@ describe('validate()', () => {
       expect(() => validate(raw, 'dev', ROOT)).not.toThrow();
     });
 
+    it('reads the score cut after rerank and checks its values (#449)', () => {
+      const cfg = validate(
+        { ...MINIMAL, rerank: { maxScoreGap: 4.5, minSnippetScore: -8, minSnippetsKept: 2 } },
+        'dev',
+        ROOT,
+      );
+      expect(cfg.rerank).toMatchObject({
+        maxScoreGap: 4.5,
+        minSnippetScore: -8,
+        minSnippetsKept: 2,
+      });
+      expect(
+        validate({ ...MINIMAL, rerank: { maxScoreGap: null } }, 'dev', ROOT).rerank.maxScoreGap,
+      ).toBeNull();
+      expect(() => validate({ ...MINIMAL, rerank: { maxScoreGap: -1 } }, 'dev', ROOT)).toThrow(
+        'rerank.maxScoreGap must be a number >= 0, got -1',
+      );
+      expect(() => validate({ ...MINIMAL, rerank: { minSnippetsKept: 0 } }, 'dev', ROOT)).toThrow(
+        'rerank.minSnippetsKept must be a positive integer, got 0',
+      );
+      expect(() =>
+        validate({ ...MINIMAL, rerank: { minSnippetScore: 'low' } }, 'dev', ROOT),
+      ).toThrow('rerank.minSnippetScore must be a finite number, got "low"');
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, { POLDER_RERANK_MAX_SCORE_GAP: '3.5' });
+      expect(raw).toEqual({ rerank: { maxScoreGap: 3.5 } });
+    });
+
     it('still checks the type of the keys it reads', () => {
       expect(() => validate({ ...MINIMAL, rerank: { enabled: 'false' } }, 'dev', ROOT)).toThrow(
         'rerank.enabled must be true or false, got "false"',
@@ -604,6 +668,11 @@ describe('validate()', () => {
         { logRotation: { enable: true } },
         /observability\.logRotation\.enable is not a known key/,
       ],
+      [
+        'threads',
+        { followupRewrite: { timeout: 500 } },
+        /threads\.followupRewrite\.timeout is not a known key/,
+      ],
       ['rateLimit', { ttlSeconds: 60 }, /rateLimit\.ttlSeconds is not a known key/],
     ])('%s: %p', (section, patch, error) => {
       expect(() => validate(withSection(section, patch), 'dev', ROOT)).toThrow(error);
@@ -613,6 +682,16 @@ describe('validate()', () => {
       ['api', { port: '3000' }, 'api.port must be an integer between 1 and 65535, got "3000"'],
       ['api', { corsOrigins: [] }, 'api.corsOrigins must be a non-empty array of strings, got []'],
       ['threads', { lastN: 0 }, 'threads.lastN must be a positive integer, got 0'],
+      [
+        'threads',
+        { followupRewrite: { timeoutMs: 50 } },
+        'threads.followupRewrite.timeoutMs must be an integer between 100 and 10000, got 50',
+      ],
+      [
+        'threads',
+        { followupRewrite: { enabled: 'yes' } },
+        'threads.followupRewrite.enabled must be true or false, got "yes"',
+      ],
       [
         'identity',
         { requireHttps: 'yes' },
@@ -1777,6 +1856,25 @@ describe('loadConfig()', () => {
     expect(
       loadConfig({ env: { POLDER_API_WEB_ROOT: elsewhere }, cwd: dir, warn: quiet }).api.webRoot,
     ).toBe(elsewhere);
+  });
+
+  it('refuses a fusion.language, from the file or POLDER_FUSION_LANGUAGE, that differs from language (#461)', () => {
+    write(
+      'polder.yaml',
+      'language: nl\nfusion: {language: en}\nidentity: {allowAnonymousIdentity: true}\n',
+    );
+    expect(() => loadConfig({ env: {}, cwd: dir, warn: quiet })).toThrow(
+      'fusion.language ("en") differs from language ("nl")',
+    );
+    // The environment variable fusion reads is read here too, and can fix the file...
+    expect(
+      loadConfig({ env: { POLDER_FUSION_LANGUAGE: 'nl' }, cwd: dir, warn: quiet }).language,
+    ).toBe('nl');
+    // ...or break it.
+    write('polder.yaml', 'language: nl\nidentity: {allowAnonymousIdentity: true}\n');
+    expect(() =>
+      loadConfig({ env: { POLDER_FUSION_LANGUAGE: 'en' }, cwd: dir, warn: quiet }),
+    ).toThrow('fusion.language ("en") differs from language ("nl")');
   });
 
   it('reads the top-level language, resolving ${VAR}; POLDER_LANGUAGE wins', () => {

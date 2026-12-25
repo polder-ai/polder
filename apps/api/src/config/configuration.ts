@@ -12,14 +12,15 @@
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
  *   read are left alone.
  * - It reads one platform-wide top-level key: `language` (`en` or `nl`, default `en`), the
- *   language of the answers the gateway writes itself. Fusion follows it too unless
- *   `fusion.language` is set; a language an admin saved reaches fusion per request.
+ *   language of the answers the gateway writes itself. Fusion follows it too; a
+ *   `fusion.language` (or `POLDER_FUSION_LANGUAGE`) that names another language stops the boot,
+ *   so the two never disagree (#461). A language an admin saved reaches fusion per request.
  * - It reads the platform-wide `assistant` section (`name`, default "Berta"; `gender`, `female`,
  *   `male` or `neutral`, default `female`), which fusion reads and validates too. It is listed
  *   with the API's sections: an unknown key or an invalid value stops the boot (see
  *   common/assistant.ts for the name rule).
- * - It owns the platform-wide `branding` section (`productName`, default "Polder AI", and the
- *   brand colors, see common/branding.ts) and the `settings` section (`locked`,
+ * - It owns the platform-wide `branding` section (`productName`, default "Polder AI", the
+ *   brand colors and `mascot`, see common/branding.ts) and the `settings` section (`locked`,
  *   `adminSessionMaxAgeMs`). `branding`, `assistant` and `language` are the defaults of the
  *   runtime settings an admin can change in the web app (settings/settings.service.ts); with
  *   `settings.locked: true` they cannot be changed there.
@@ -159,6 +160,16 @@ export interface RerankConfig {
   timeoutMs: number;
   topKAfterRerank: number;
   modelName: string;
+  /**
+   * After rerank, drop a snippet whose score is more than this below the best score of the
+   * question (#449); null (the default) cuts nothing. A score difference, because the default
+   * cross-encoder returns raw logits. The chat's own files and a project's snippets are never cut.
+   */
+  maxScoreGap: number | null;
+  /** After rerank, also drop a snippet scoring below this; null (the default) cuts nothing. */
+  minSnippetScore: number | null;
+  /** The best this many snippets always pass the two cuts above (default 1). */
+  minSnippetsKept: number;
 }
 
 export interface ThreadsConfig {
@@ -173,6 +184,20 @@ export interface ThreadsConfig {
    * the reranker and drops the summary on a low score.
    */
   followupRelevanceThreshold: number;
+  /** Rewriting a follow-up question into a standalone search query before retrieval (#433). */
+  followupRewrite: FollowupRewriteConfig;
+}
+
+/**
+ * Follow-up rewriting (#433). With `enabled`, a question in a thread with earlier turns is first
+ * sent to fusion's `/rewrite` together with those turns; the standalone query it returns is what
+ * the agents search for. The answer prompt still gets the user's own question. Any failure, a
+ * busy model, or `timeoutMs` without a reply falls back to searching the question as typed.
+ */
+export interface FollowupRewriteConfig {
+  enabled: boolean;
+  /** How long a question waits for the rewrite before it is searched as typed. */
+  timeoutMs: number;
 }
 
 export interface IdentityConfig {
@@ -510,8 +535,8 @@ export interface PolderConfig {
    */
   assistant: AssistantConfig;
   /**
-   * Top-level `branding` section: product name and brand colors, the defaults of the runtime
-   * settings (see common/branding.ts).
+   * Top-level `branding` section: product name, brand colors and the mascot, the defaults of the
+   * runtime settings (see common/branding.ts).
    */
   branding: BrandingConfig;
   /** Top-level `settings` section, see SettingsConfig. */
@@ -602,6 +627,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     followupContextTurns: 'number',
     autoTitleMaxChars: 'number',
     followupRelevanceThreshold: 'number',
+    followupRewrite: { enabled: 'boolean', timeoutMs: 'number' },
   },
   identity: {
     cookieName: 'string',
@@ -662,6 +688,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
       light: { accent: 'string', secondary: 'string' },
       dark: { accent: 'string', secondary: 'string' },
     },
+    mascot: 'boolean',
   },
   settings: { locked: 'boolean', adminSessionMaxAgeMs: 'number' },
 };
@@ -672,13 +699,16 @@ export const TOP_LEVEL_KEYS: Readonly<Branch> = { language: 'string' };
 /** Keys the API reads from sections other components own; the rest of those sections is theirs. */
 export const SHARED_READS: Readonly<Record<string, Branch>> = {
   web: { host: 'string', port: 'number' },
-  fusion: { host: 'string', port: 'number', tokenBudgetPerSource: 'number' },
+  fusion: { host: 'string', port: 'number', tokenBudgetPerSource: 'number', language: 'string' },
   rerank: {
     enabled: 'boolean',
     host: 'string',
     port: 'number',
     topKAfterRerank: 'number',
     modelName: 'string',
+    maxScoreGap: 'number',
+    minSnippetScore: 'number',
+    minSnippetsKept: 'number',
   },
   documentTools: {
     host: 'string',
@@ -879,6 +909,12 @@ const ANY_NUMBER: NumberRule = { test: () => true, what: 'a finite number' };
 const CLOCK_TOLERANCE_SECONDS: NumberRule = {
   test: (v) => Number.isInteger(v) && v >= 0 && v <= 300,
   what: 'an integer between 0 and 300',
+};
+
+/** The wait for a follow-up rewrite (#433): fusion's `/rewrite` accepts the same range. */
+const REWRITE_TIMEOUT_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 100 && v <= 10_000,
+  what: 'an integer between 100 and 10000',
 };
 
 /** Reads one mapping of the raw config with type checks; absent or null keys get the default. */
@@ -1405,6 +1441,18 @@ export function validate(
     );
   }
   const language: Language = languageRaw;
+  // fusion.language (or POLDER_FUSION_LANGUAGE) is the fusion service's own setting; when it
+  // names another language the gateway's fixed texts and fusion's would be in two languages in
+  // one answer (#461). One setting decides: the check refuses a mismatch.
+  const fusionLanguage = isMapping(cfg['fusion']) ? cfg['fusion']['language'] : undefined;
+  if (fusionLanguage !== undefined && fusionLanguage !== null && fusionLanguage !== language) {
+    throw new Error(
+      `fusion.language (${JSON.stringify(fusionLanguage)}) differs from language ` +
+        `(${JSON.stringify(language)}): the gateway and fusion would answer in different ` +
+        'languages. Remove fusion.language (fusion then follows language), or set both to the ' +
+        'same value.',
+    );
+  }
 
   // ---- assistant (top-level section, shared with fusion) ----
   const assistant = validateAssistant(cfg['assistant']);
@@ -1480,6 +1528,11 @@ export function validate(
     timeoutMs: services.sub('rerank').num('timeoutMs', 5000, POSITIVE),
     topKAfterRerank: rerankRaw.num('topKAfterRerank', 5, POSITIVE_INT),
     modelName: rerankRaw.str('modelName', 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1'),
+    maxScoreGap: rerankRaw.has('maxScoreGap')
+      ? rerankRaw.num('maxScoreGap', 0, NON_NEGATIVE)
+      : null,
+    minSnippetScore: rerankRaw.has('minSnippetScore') ? rerankRaw.num('minSnippetScore', 0) : null,
+    minSnippetsKept: rerankRaw.num('minSnippetsKept', 1, POSITIVE_INT),
   };
 
   const docRaw = new Section('documentTools', cfg['documentTools']);
@@ -1580,6 +1633,11 @@ export function validate(
     followupContextTurns: t.num('followupContextTurns', 1, NON_NEGATIVE_INT),
     autoTitleMaxChars: t.num('autoTitleMaxChars', 60, POSITIVE_INT),
     followupRelevanceThreshold: t.num('followupRelevanceThreshold', 0),
+    followupRewrite: {
+      // Off until the gain is measured on hardware (docs/operations/evaluation.md).
+      enabled: t.sub('followupRewrite').bool('enabled', false),
+      timeoutMs: t.sub('followupRewrite').num('timeoutMs', 1000, REWRITE_TIMEOUT_MS),
+    },
   };
 
   // ---- identity ----
@@ -1895,7 +1953,7 @@ export function validateAssistant(raw: unknown): AssistantConfig {
   return { name, gender };
 }
 
-/** The `branding` section: a valid product name and `#rrggbb` colors, else the defaults. */
+/** The `branding` section: a valid product name, `#rrggbb` colors, `mascot`; else the defaults. */
 export function validateBranding(raw: unknown): BrandingConfig {
   const section = new Section('branding', raw);
   let productName = DEFAULT_BRANDING.productName;
@@ -1919,7 +1977,11 @@ export function validateBranding(raw: unknown): BrandingConfig {
     };
     return { accent: color('accent'), secondary: color('secondary') };
   };
-  return { productName, colors: { light: theme('light'), dark: theme('dark') } };
+  return {
+    productName,
+    colors: { light: theme('light'), dark: theme('dark') },
+    mascot: section.bool('mascot', DEFAULT_BRANDING.mascot),
+  };
 }
 
 /** Picks the keys of `section` that `schema` names, recursively; the rest is not ours to read. */

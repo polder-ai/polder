@@ -43,6 +43,7 @@ tags:
   - name: ask
   - name: media
   - name: index-status
+  - name: topics
   - name: admin
 paths:
   /healthz:
@@ -186,6 +187,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/StatusResponse"
+  /v1/topics:
+    get:
+      operationId: getTopics
+      summary: What the shards are about, for example questions.
+      description: >-
+        One label per shard whose subject is known. The gateway uses them to propose questions
+        that the index can answer. A label comes from the operator or the source system (a
+        taxonomy name, a space, a project): never a document title and never model output. The
+        agent leaves out a shard when it does not know what the shard is about (a fallback
+        domain), when it holds too few documents, when its label names a person (a personal
+        space), or when the operator did not agree to show a label from the source system. An
+        empty or missing index gives an empty list, not an error.
+      tags: [topics]
+      x-polder-capability: topics
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: The topics, the largest shard first. Empty when nothing is known.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TopicsResponse"
   /v1/admin/run:
     post:
       operationId: runPipeline
@@ -196,6 +220,16 @@ paths:
         - adminKey: []
       parameters:
         - $ref: "#/components/parameters/RequestId"
+        - name: retry_failed
+          in: query
+          required: false
+          description: >-
+            Also parse the unchanged files whose last parse failed (an agent that has no such
+            files ignores it). Only for a run that starts; a run that already runs is not
+            changed. The answer then has `files_to_retry`.
+          schema:
+            type: boolean
+            default: false
       responses:
         "200":
           description: Started, or a run was already running.
@@ -442,6 +476,33 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SearchHit"
+        question_filter:
+          $ref: "#/components/schemas/QuestionFilter"
+    QuestionFilter:
+      description: >-
+        Optional. A period or file type the agent read from the question and searched with.
+        Absent when the question names neither or the agent does not read filters. A consumer
+        may show it next to the sources, for example "2025, PDF".
+      type: object
+      required: [applied, date_from, date_to, file_types]
+      properties:
+        applied:
+          description: >-
+            False when the filter would have left no hits: the hits are then unfiltered.
+          type: boolean
+        date_from:
+          description: The first day of the period (inclusive), or null for an open start.
+          type: [string, "null"]
+          format: date
+        date_to:
+          description: The last day of the period (inclusive), or null for an open end.
+          type: [string, "null"]
+          format: date
+        file_types:
+          description: File extensions, lowercase without the dot; empty for every type.
+          type: array
+          items:
+            type: string
     AskRequest:
       type: object
       required: [question]
@@ -468,6 +529,8 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/SearchHit"
+        question_filter:
+          $ref: "#/components/schemas/QuestionFilter"
     Health:
       type: object
       required: [status, agent, version, contract]
@@ -546,12 +609,70 @@ components:
         uploads_folder:
           description: Where administrators' uploads go (ADR 0020); null when not writable.
           type: [string, "null"]
+        files_to_retry:
+          description: >-
+            Files whose last parse failed, which a run started with `retry_failed` parses
+            again. Absent from an agent that has no such files.
+          type: integer
+          minimum: 0
+        files_unclassified:
+          description: >-
+            Files with text that wait for the classifier: it could not be reached or failed on
+            them, or a run ended between their parse and their classification. The next run
+            classifies them. Absent from an agent that does not classify.
+          type: integer
+          minimum: 0
     StatusResponse:
       type: object
       required: [index]
       properties:
         index:
           $ref: "#/components/schemas/IndexStatus"
+    TopicName:
+      description: >-
+        One printable line: no control, format (bidirectional, zero-width), surrogate, or
+        line-separator character, and not blank. Data, not markup or instructions.
+      type: string
+      minLength: 1
+      maxLength: 60
+      pattern: "^[^\\p{C}\\p{Zl}\\p{Zp}]+$"
+    Topic:
+      type: object
+      required: [shard, name, documents, latest]
+      properties:
+        shard:
+          description: The shard, in the unit the manifest's shard_unit names.
+          type: string
+          minLength: 1
+        name:
+          description: The label, in the language it was written in.
+          $ref: "#/components/schemas/TopicName"
+        names:
+          description: >-
+            Optional. The label per UI language (`en`, `nl`), written to read well inside a
+            sentence.
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/TopicName"
+        documents:
+          description: Documents in the shard that search can find now.
+          type: integer
+          minimum: 1
+        latest:
+          description: >-
+            The day (on the agent's clock) of the newest of those documents, only from an agent
+            whose search understands a period in the question; null otherwise.
+          type: [string, "null"]
+          format: date
+    TopicsResponse:
+      type: object
+      required: [topics]
+      properties:
+        topics:
+          description: The largest shard first.
+          type: array
+          items:
+            $ref: "#/components/schemas/Topic"
     AdminResult:
       type: object
       required: [status]
@@ -559,6 +680,10 @@ components:
         status:
           type: string
           enum: [started, already-running]
+        files_to_retry:
+          description: "Set on a run started with `retry_failed`: how many files it parses again."
+          type: integer
+          minimum: 0
     Error:
       type: object
       required: [detail]

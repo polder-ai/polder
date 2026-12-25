@@ -59,6 +59,7 @@ files = [
   "packages/launcher/src",
   "agents/*/src",
   "services/*/src",
+  "eval/retrieval/large/generate_corpus.py",
   "tools/admin-url.py",
   "tools/agent_discovery.py",
   "tools/bench-inference.py",
@@ -74,9 +75,12 @@ files = [
   "tools/eval_metrics.py",
   "tools/eval_retrieval.py",
   "tools/llama_install.py",
+  "tools/log_sink.py",
   "tools/model_pin.py",
+  "tools/run-all.py",
   "tools/sync-labels.py",
   "tools/third_party_licenses.py",
+  "tools/update_check.py",
 ]
 
 # Ported agent code is type-checked gradually: bodies are checked, but annotations are not yet

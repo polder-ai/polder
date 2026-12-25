@@ -141,6 +141,7 @@ describe('ChatPageComponent — files of a chat (#413)', () => {
     };
     listTools = vi.fn(() => Promise.resolve([]));
     const stub: Partial<ApiService> = {
+      getSuggestions: () => of({ topics: [] }),
       getCapabilities: () =>
         of<CapabilitiesResponse>(
           caps ?? {

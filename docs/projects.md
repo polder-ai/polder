@@ -47,7 +47,7 @@ Open the project, then drag files onto the page or choose "Choose files".
 
 | Allowed type | Notes |
 |---|---|
-| `pdf` | Text is read directly. A scanned PDF needs OCR, see [Scanned PDFs](#scanned-pdfs). |
+| `pdf` | Text is read directly. The release bundle does not read scanned pages, see [Scanned PDFs](#scanned-pdfs). |
 | `docx`, `xlsx` | Word and Excel files in the current format. |
 | `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
@@ -127,7 +127,7 @@ soon as a document is ready.
 | Status | Meaning |
 |---|---|
 | Waiting (`queued`) | Stored, waiting for its turn |
-| Reading (`parsing`) | Polder extracts the text, and runs OCR on images |
+| Reading (`parsing`) | Polder extracts the text. The release bundle runs no OCR, so text in pictures is not read |
 | Indexing (`indexing`) | Polder embeds the text with the local embedding server |
 | Ready (`ready`) | You can search it |
 | Failed (`failed`) | It will not become searchable. The page shows the reason. |
@@ -139,7 +139,8 @@ filesystem agent starts.
 
 | Reason on the page | What to do |
 |---|---|
-| No text could be found in this file | The file has no readable text, or it is a scan and OCR is not set up. See [Scanned PDFs](#scanned-pdfs). |
+| Scanned document: this version of Polder does not read scans (no OCR) | The PDF holds pages as pictures and no text. The release bundle cannot read it. Add a version of the file that has real text. See [Scanned PDFs](#scanned-pdfs). |
+| No text could be found in this file | The file has no readable text, for example because it is empty. See [Scanned PDFs](#scanned-pdfs). |
 | The content of this file does not match its file type | The file is not what its extension says. Convert it and upload it again. |
 | The content of this file is too large to process | The file passed the upload limit, but what is inside is too big, for example a DOCX or XLSX that unpacks to a huge size, or an image with too many pixels. Split or shrink it. |
 | The file could not be read | It may be damaged or protected with a password. Remove the password and upload it again. A `.doc` or `.xls` in Word 6.0/95 or Excel 4.0 format ends here too: save it in a newer format first. |
@@ -148,8 +149,18 @@ filesystem agent starts.
 
 ### Scanned PDFs
 
-A scanned PDF has no text layer, so Polder has to run OCR on its pages. That needs three things
-on the machine that runs the filesystem agent:
+**The release bundle does not read scans.** It has no OCR (text recognition): text in scanned
+pages and text inside pictures is not read, and so it is not searchable. A PDF whose pages hold
+pictures and no text ends as failed with "Scanned document: this version of Polder does not read
+scans (no OCR)". Add a version of the file that has a text layer, for example the original export
+instead of a scan. OCR in the release bundle is planned
+([#472](https://github.com/polder-ai/polder/issues/472)).
+
+A PDF with no text and no pictures, and any other file without text, ends as failed with "No text
+could be found in this file". Files that carry a text layer need no OCR.
+
+If you run Polder from a source checkout, you can add OCR yourself. That needs three things on the
+machine that runs the filesystem agent:
 
 - The Tesseract program, installed and on `PATH`, with the language data you need
   (`parsers.ocr.languages` in the agent's `config.yaml`, `eng` by default).
@@ -158,9 +169,8 @@ on the machine that runs the filesystem agent:
   read the license first. Polder never installs it for you.
 
 [Deployment](deployment.md#1-bootstrap) lists the extras and how to add them. Polder reads
-only the first `parsers.ocr.max_pages` pages of a scan (10 by default). Without these parts a
-scanned PDF ends as failed with "No text could be found in this file". Files that carry a text
-layer need none of this.
+only the first `parsers.ocr.max_pages` pages of a scan (10 by default). A scan that this OCR
+cannot read ends as "No text could be found in this file".
 
 ## Ask a question
 
@@ -220,8 +230,8 @@ arithmetic that is exactly right. An ordinary answer cannot promise either, so a
 calculations: Polder reads the value from every document and computes the figures in code.
 
 Calculations are a first version, and a result can be incomplete: not every layout can be read yet
-(for example PDF tables with several numbers on a line), and calculating over only some of the
-periods is not possible. Check the figures against the sources.
+(for example PDF tables with several numbers on a line), and a selection of periods relies on the
+periods and dates in the document names. Check the figures against the sources.
 
 1. In the composer, choose your project under "Answer from".
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a
@@ -236,11 +246,39 @@ cancels the calculation. The label applies to one question: the next one is an o
 again, unless you choose **Calculate** once more.
 
 Polder can calculate the average, the total, the lowest and the highest value (with the
-documents it is in), and the change from the first to the last period. A calculation always
-covers every document in the project. A question that names them all in other words, such as
-"over all periods" or "over de vier periodes" in a project of four documents, is calculated as
-usual; one that counts fewer periods or lists than the project holds ("over the first three
-periods") is refused. The order of the periods
+documents it is in), and the change from the first to the last period. A calculation covers every
+document in the project, unless the question names some of the periods. A question that names them
+all in other words, such as "over all periods" or "over de vier periodes" in a project of four
+documents, covers every document; so does "from the first period to the last".
+
+### A selection of periods
+
+A question can limit the calculation to some periods, in English or Dutch:
+
+| You ask | Polder uses |
+|---|---|
+| "in March", "in maart 2026" | the documents of that month |
+| "in Q3", "in het derde kwartaal van 2026", "in 2025" | the documents of that quarter or year |
+| "from March to June", "van maart t/m juni", "between March and June" | March up to and including June |
+| "in March and April" | both months |
+| "in the first six periods", "de laatste twee lijsten", "the latest list" | those documents, in the order of the periods |
+| "except the first", "behalve de eerste twee", "except Q3" | every document but those |
+| "in period 3", "periods 3-5", "week 12" | the documents with that period number in their name |
+
+Polder tells a document's period from its name, the same way it orders them (below). The answer
+says which documents the selection kept: "Calculated over the periods the question names: 3 of the
+13 documents in this project". A document whose name does not tell whether it belongs, such as
+`Supplier A.xlsx` for "in March", `Q1 2026.xlsx` for "in March", or `Period 3.xlsx` (no year) for
+"in 2026", is left out and named with the reason, and the result is marked incomplete. When no
+document is in the periods, Polder says so instead of calculating over all of them.
+
+Polder asks you to name the periods more plainly, and calculates nothing, when it cannot read them
+for sure: "van maart tot juni" (is June included? write "t/m juni"), "since the 2nd list", "the
+summer", "the first half", an abbreviation such as "jan", a date such as "2026-03", or a period and
+an exclusion together ("Q3 except August"). It does the same when the question counts more periods
+than the project holds ("the first six periods" of four).
+
+The order of the periods
 comes from the period or date in the documents' names, such as `Price list P3.xlsx`,
 `periode 03.pdf`, `week 12.docx`, `2026-01.xlsx` or `prices January 2026.pdf`. A number without
 a period word (`Supplier 3`) is not a period. When the names do not give one clear order (a name
@@ -296,7 +334,9 @@ Polder gives no result, and says why, when:
 - the question does not name the figure ("the average of Example grain A") and the documents hold
   more than one figure for the item, such as a price per kg and a price per ton: name the figure,
   for example "the average price of Example grain A";
-- the question asks about some of the periods only (not possible yet: ask about all documents);
+- the question may be about some of the periods, but Polder cannot read which (see
+  [A selection of periods](#a-selection-of-periods));
+- the question names periods, and no document's name puts it in them;
 - only the change was asked, and the documents' names do not give the order of the periods, or
   fewer than two documents have a value;
 - the project holds more documents than one calculation reads (50 by default).
@@ -364,7 +404,7 @@ for how the copy works), then restart Polder.
 | `projects.maxDocumentsPerProject` | `200` | Documents in one project |
 | `projects.maxProjectsPerUser` | `50` | Projects per user |
 | `projects.maxBytesPerUser` | `1073741824` (1 GiB) | Total size of one user's documents |
-| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files, incognito chats and document analysis (`/api/documents/extract`). One user's uploads may hold at most half of it. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this (or than half of it, for one user) is accepted only while no other upload runs (of that user). The logo upload under **Administration** is not counted: it is small and for administrators only. |
+| `projects.maxUploadMemoryMb` | `256` | Megabytes that the files being uploaded right now may hold in the gateway's memory together, across all users and across projects, chat files, incognito chats and document analysis (`/api/documents/extract`). One user's uploads may hold at most half of it: with sign-in, one user is one signed-in account; without sign-in, it is one client address, and every upload from the computer itself (or through a reverse proxy on it) counts as one user. An upload that does not fit is refused with 503 `upload_busy` before it is read; try again in a moment. One upload larger than this (or than half of it, for one user) is accepted only while no other upload runs (of that user). The logo upload under **Administration** is not counted: it is small and for administrators only. |
 | `projects.uploadTimeoutMs` | `120000` | Milliseconds a client has to send the whole of one upload once it was accepted into `projects.maxUploadMemoryMb`. A slower upload is cut off (the connection is closed) and its memory freed, so a slow client cannot hold its share for long. |
 | `projects.timeoutMs` | `30000` | Timeout of one call to the filesystem agent |
 | `projects.topK` | `8` | Passages taken from the project for each question (1 to 50) |

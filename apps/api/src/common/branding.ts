@@ -11,6 +11,8 @@
  * - `colors.{light,dark}.{accent,secondary}`: `#rrggbb`. Only the format is checked here and
  *   for polder.yaml; a change through PUT /api/settings must also pass the WCAG 2.2 AA contrast
  *   gate of common/palette.ts (SettingsService), as the settings page does before it saves.
+ * - `mascot` (default true): whether the web app shows the cow on the start screen. Only on or
+ *   off: her looks are fixed and take no brand color.
  *
  * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
  */
@@ -23,6 +25,7 @@ export interface BrandingColorsConfig {
 export interface BrandingConfig {
   productName: string;
   colors: { light: BrandingColorsConfig; dark: BrandingColorsConfig };
+  mascot: boolean;
 }
 
 /**
@@ -35,6 +38,7 @@ export const DEFAULT_BRANDING: Readonly<BrandingConfig> = Object.freeze({
     light: { accent: '#2a7354', secondary: '#7a5810' },
     dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
   },
+  mascot: true,
 });
 
 /** Longest product name, in code points after NFC normalization and trimming. */
@@ -43,6 +47,14 @@ export const PRODUCT_NAME_MAX_LENGTH = 60;
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const INVISIBLE_OR_MARKUP = /[\p{C}\p{Zl}\p{Zp}<>]/u;
 const TEMPLATE_DELIMITER = /\{\{|\}\}/;
+
+/**
+ * Whether `text` holds `{{` or `}}`: Transloco would interpolate it again when the web app passes
+ * it into a translated text (#268).
+ */
+export function hasTemplateDelimiter(text: string): boolean {
+  return TEMPLATE_DELIMITER.test(text);
+}
 
 /**
  * Returns `raw` NFC-normalized and trimmed, or throws an Error saying why it is not a valid
@@ -60,7 +72,7 @@ export function normalizeProductName(raw: unknown): string {
   if (INVISIBLE_OR_MARKUP.test(name)) {
     throw new Error('must not contain control, invisible or line-break characters, or < >');
   }
-  if (TEMPLATE_DELIMITER.test(name)) {
+  if (hasTemplateDelimiter(name)) {
     throw new Error('must not contain {{ or }}');
   }
   return name;

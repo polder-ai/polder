@@ -23,7 +23,9 @@
  *   - GET  /api/setup/jobs/:id          a job's state, progress and result
  *   - POST /api/setup/jobs/:id/cancel   cancels it; answers the job as it is now
  *   - POST /api/setup/finish            run-all reloads (202; follow it in the status)
- *   - POST /api/setup/index             starts indexing (202), or it already runs (200)
+ *   - POST /api/setup/index             starts indexing (202), or it already runs (200); the
+ *                                       optional body {retryFailed: true} also parses the files
+ *                                       that failed before (issue #402)
  *
  * The two routes the wizard polls (status, a job) get POLL_THROTTLE instead of the global
  * limit (`rateLimit`, 30 a minute by default), so polling every second or two does not lock the
@@ -61,6 +63,7 @@ import {
   parseDownloadRequest,
   parseFolderRequest,
   parseImportRequest,
+  parseIndexRequest,
   parseJobId,
   parseLibreOfficeRequest,
 } from './setup.dto';
@@ -171,8 +174,11 @@ export class SetupController {
 
   @Post('index')
   @Header('Cache-Control', 'no-store')
-  async index(@Res({ passthrough: true }) res: Response): Promise<SetupIndexResponse> {
-    const answer = await this.setup.index();
+  async index(
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<SetupIndexResponse> {
+    const answer = await this.setup.index(parseIndexRequest(body));
     res.status(answer.index === 'started' ? HttpStatus.ACCEPTED : HttpStatus.OK);
     return answer;
   }

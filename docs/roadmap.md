@@ -30,7 +30,7 @@ In the repository today:
       `pdf-fallback-agpl` extra
 - [x] Services: answer fusion with citation validation, cross-encoder reranking, document tools
 - [x] Web UI and API gateway with OIDC (Keycloak-compatible) and a local single-user mode
-- [x] System profiles: CPU-only (`cpu-16gb`), Apple Silicon (`apple-silicon-16gb`,
+- [x] System profiles: CPU-only (`cpu-16gb`, `cpu-32gb`, `cpu-48gb`), Apple Silicon (`apple-silicon-16gb`,
       `apple-silicon-32gb`, `apple-silicon-48gb`, `apple-silicon-64gb`, `apple-silicon-36gb`),
       AMD unified memory (`amd-unified-64gb`, `strix-halo-128gb`). Only `cpu-16gb` has been run end
       to end, on macOS and Windows 11
@@ -226,9 +226,9 @@ In detail:
       [ADR 0020](adr/0020-upload-targets-and-incognito-sessions.md))
 - [x] An administrator switch that detects an installed LibreOffice and opts in to it for `.doc` and
       `.xls` ([#239](https://github.com/polder-ai/polder/issues/239),
-      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it. What is
-      left, such as reading files again after switching, is in
-      [#356](https://github.com/polder-ai/polder/issues/356)
+      [ADR 0021](adr/0021-installed-libreoffice-opt-in.md)); the setup wizard points to it, and
+      the next indexing run reads the files again after you switch
+      ([#356](https://github.com/polder-ai/polder/issues/356))
 - [x] A hard time and memory limit per parse, and no retry of unchanged failed files
       ([#244](https://github.com/polder-ai/polder/issues/244))
 - [x] Files indexed while the inference server is down are classified again instead of staying in
@@ -424,13 +424,13 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
           ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
           launch ([#287](https://github.com/polder-ai/polder/issues/287))
-    - [ ] Documentation for non-developers that assumes no terminal. The guide
+    - [x] Documentation for non-developers that assumes no terminal. The guide
           [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
-          item shipped in rc.1; left is a walkthrough by someone who has never used a terminal
+          item shipped in rc.1, and a non-developer has followed the guide to a first answer
           ([#283](https://github.com/polder-ai/polder/issues/283))
-    - [ ] The gateway keeps logging the signed-in user name for audits, and the security
+    - [x] The gateway keeps logging the signed-in user name for audits, and the security
           documentation says so ([#465](https://github.com/polder-ai/polder/issues/465))
-    - [ ] An automated update test: a new build starts on the data folder of the previous release
+    - [x] An automated update test: a new build starts on the data folder of the previous release
           and keeps its threads, settings, and index, or rebuilds the index with a clear message
           ([#471](https://github.com/polder-ai/polder/issues/471))
 - [ ] Speed, measured in one round per machine:
@@ -440,7 +440,8 @@ blocking the release; a profile nobody could measure ships marked as not measure
           replaces the current model only if the fusion evaluation does not regress
           ([#288](https://github.com/polder-ai/polder/issues/288))
     - [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
-          4B model of `cpu-16gb` ([#429](https://github.com/polder-ai/polder/issues/429))
+          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in and measured on one fast
+          machine; a computer that really has 32 or 48 GB is open ([#429](https://github.com/polder-ai/polder/issues/429))
     - [ ] llama-server shares one 16k KV cache across 4 slots: measure two long answers at once,
           then set the slots or queue requests ([#464](https://github.com/polder-ai/polder/issues/464))
     - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
@@ -457,16 +458,16 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [ ] A follow-up question in a chat is rewritten into a standalone search query before
           retrieval, so "and what does that cost?" finds the subject of the conversation
           ([#433](https://github.com/polder-ai/polder/issues/433))
-    - [ ] A calculation asks back when the question narrows the documents but the model extracted
+    - [x] A calculation asks back when the question narrows the documents but the model extracted
           no filter, instead of computing over every document
           ([#460](https://github.com/polder-ai/polder/issues/460))
 - [ ] Text that is indexed today without a warning missing:
-    - [ ] Word text in content controls, tracked insertions, and `customXml` is indexed
+    - [x] Word text in content controls, tracked insertions, and `customXml` is indexed
           ([#463](https://github.com/polder-ai/polder/issues/463))
-    - [ ] Word headers, footers, footnotes, comments, and text boxes are indexed, in the same parser
+    - [x] Word headers, footers, footnotes, comments, and text boxes are indexed, in the same parser
           version as #463 so files are read again once
           ([#354](https://github.com/polder-ai/polder/issues/354))
-    - [ ] The documentation and the indexing page say plainly that the release bundle does not read
+    - [x] The documentation and the indexing page say plainly that the release bundle does not read
           scans; bundling OCR is in the backlog
           ([#355](https://github.com/polder-ai/polder/issues/355))
 
@@ -487,7 +488,7 @@ current milestone first when there is room. Every open issue carries an effort e
 
 - [ ] Answers and retrieval:
     - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
-    - [ ] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
+    - [x] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
     - [ ] Snippets that score far below the best one after reranking are left out before they reach
           the model, off until measured ([#449](https://github.com/polder-ai/polder/issues/449))
     - [ ] Structure-aware parsing: tables and heading paths preserved in chunks ([#297](https://github.com/polder-ai/polder/issues/297))
@@ -497,13 +498,13 @@ current milestone first when there is room. Every open issue carries an effort e
           two chunks is complete ([#435](https://github.com/polder-ai/polder/issues/435))
     - [ ] A stronger multilingual reranker evaluated on the retrieval sets, and adopted only if it
           wins ([#450](https://github.com/polder-ai/polder/issues/450))
-    - [ ] One setting decides the answer language for fusion and the gateway
+    - [x] One setting decides the answer language for fusion and the gateway
           ([#461](https://github.com/polder-ai/polder/issues/461))
     - [ ] Calculations work out ambiguous numbers across languages instead of leaving the document out
           ([#357](https://github.com/polder-ai/polder/issues/357))
     - [ ] Diagram questions are answered with a rendered diagram for every agent, and the Jira and
           Confluence chunkers keep a diagram whole ([#462](https://github.com/polder-ai/polder/issues/462))
-    - [ ] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
+    - [x] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
     - [ ] ADR: the model plans once, the code executes, and the model is asked again only for a new
           decision ([#436](https://github.com/polder-ai/polder/issues/436))
     - [ ] Query routing across agents, and model routing per system profile (small model for routing and
@@ -513,20 +514,20 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Switch large shards to an HNSW index, only when exact search gets measurably slow
           ([#440](https://github.com/polder-ai/polder/issues/440))
 - [ ] Indexing, projects, and uploads:
-    - [ ] Retry failed files from the web app, not only with `--retry-failed`
+    - [x] Retry failed files from the web app, not only with `--retry-failed`
           ([#402](https://github.com/polder-ai/polder/issues/402))
-    - [ ] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
+    - [x] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
           ([#356](https://github.com/polder-ai/polder/issues/356))
-    - [ ] The free-space check of a model download counts Hugging Face files and re-downloads
+    - [x] The free-space check of a model download counts Hugging Face files and re-downloads
           ([#405](https://github.com/polder-ai/polder/issues/405))
-    - [ ] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
+    - [x] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
           ([#404](https://github.com/polder-ai/polder/issues/404))
     - [ ] Read scanned documents with OCR from the release bundle ([#472](https://github.com/polder-ai/polder/issues/472))
-    - [ ] Replacing a document never loses both versions when the agent's delete outlives the
+    - [x] Replacing a document never loses both versions when the agent's delete outlives the
           gateway's timeout ([#456](https://github.com/polder-ai/polder/issues/456))
     - [ ] The indexing page shows how many files wait for the classifier
           ([#401](https://github.com/polder-ai/polder/issues/401))
-    - [ ] A crash between parse and classify no longer leaves a changed file with its old domain
+    - [x] A crash between parse and classify no longer leaves a changed file with its old domain
           ([#400](https://github.com/polder-ai/polder/issues/400))
     - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
@@ -569,12 +570,12 @@ current milestone first when there is room. Every open issue carries an effort e
           2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
           badge ([#217](https://github.com/polder-ai/polder/issues/217))
     - [ ] Incognito chat: close the swap race on the temporary folder ([#410](https://github.com/polder-ai/polder/issues/410))
-    - [ ] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
-    - [ ] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
+    - [x] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
+    - [x] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
           ([#457](https://github.com/polder-ai/polder/issues/457))
-    - [ ] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
+    - [x] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
           ([#399](https://github.com/polder-ai/polder/issues/399))
-    - [ ] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
+    - [x] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
 
 ## Considered and not planned
 

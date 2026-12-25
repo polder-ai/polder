@@ -281,6 +281,13 @@
       "button": "Knop",
       "focus": "Knop met focus"
     },
+    "mascot": "Koe op het startscherm",
+    "mascotOptions": {
+      "true": "Tonen",
+      "false": "Verbergen"
+    },
+    "mascotReset": "Serverconfiguratie gebruiken",
+    "mascotHint": "De koe op het invoerveld van een nieuw gesprek. Dit geldt voor iedereen; mensen kunnen de koe ook in hun eigen browser verbergen. De kleuren staan vast en volgen de huisstijlkleuren niet.",
     "assistant": "Assistent",
     "assistantName": "Naam van de assistent",
     "assistantGender": "Gender van de assistent",
@@ -307,7 +314,14 @@
   },
   "indexing": {
     "title": "Indexeren",
-    "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering."
+    "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering.",
+    "retryHint": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je OCR of LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
+    "retryButton": "Mislukte bestanden opnieuw proberen ({{ count }})",
+    "retryRunning": "Het indexeren loopt. Je kunt de mislukte bestanden opnieuw proberen als het klaar is.",
+    "retryStarted": "Het indexeren is gestart: de mislukte bestanden worden opnieuw gelezen.",
+    "retryStartedCount": "Het indexeren is gestart: {{ count }} mislukte bestanden worden opnieuw gelezen.",
+    "retryAlreadyRunning": "Het indexeren loopt al. Probeer de mislukte bestanden opnieuw als het klaar is.",
+    "retryNeedsCommand": "Opnieuw proberen vanaf deze pagina werkt alleen met de enkelgebruikersinstelling. Voer in plaats daarvan “polder index --retry-failed” uit."
   },
   "indexStatus": {
     "adminsOnly": "Alleen beheerders kunnen de indexeerstatus zien.",
@@ -332,6 +346,8 @@
     "filesOf": "{{ done }} van {{ total }} bestanden",
     "files": "{{ done }} bestanden",
     "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
+    "unclassifiedFiles": "Bestanden die nog niet zijn ingedeeld: {{ count }}. De volgende indexering deelt ze in.",
+    "noOcr": "Deze versie van Polder leest geen scans: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
     "folders": "Mappen in de index",
     "noFolders": "Er is geen map ingesteld."
   },
@@ -368,7 +384,7 @@
       "offLater": "LibreOffice staat uit. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
       "restartFailed": "De instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw om de instelling toe te passen."
     },
-    "after": "Een wijziging geldt voor bestanden die vanaf nu worden gelezen. Bestanden die eerder zijn gelezen, of niet gelezen konden worden, worden pas opnieuw gelezen als ze veranderen. Kan LibreOffice een bestand niet lezen, dan probeert de ingebouwde lezer het.",
+    "after": "Een wijziging geldt vanaf de volgende indexeerronde: dan worden de .doc- en .xls-bestanden opnieuw gelezen, ook die eerder niet gelezen konden worden. Kan LibreOffice een bestand niet lezen, dan probeert de ingebouwde lezer het.",
     "why": {
       "title": "Waarom zou ik LibreOffice gebruiken?",
       "body": "De eigen lezers van {{ product }} zijn snel en hebben niets extra nodig. Ze lezen de hoofdtekst van .doc-bestanden en de cellen van .xls-bestanden. Een geïnstalleerde LibreOffice leest meer:",

@@ -42,6 +42,7 @@ describe('parseBranding', () => {
       primaryColor: { light: '#1D4ED8', dark: '#93C5FD' },
       secondaryColor: { light: '#7C2D12', dark: '#FDBA74' },
       logoId: null,
+      mascot: false,
     });
   });
 
@@ -80,7 +81,18 @@ describe('withGatewayBranding', () => {
       name: 'Acme Docs',
       primaryColor: { light: '#112233', dark: '#778899' },
       secondaryColor: { light: '#445566', dark: '#aabbcc' },
+      mascot: true,
     });
+  });
+
+  it('shows the cow only once the gateway has answered, unless it says no', () => {
+    const file = parseBranding({ mascot: true });
+    expect(file.mascot).toBe(false);
+    expect(withGatewayBranding(file, null).mascot).toBe(false);
+    expect(withGatewayBranding(file, { mascot: false }).mascot).toBe(false);
+    expect(withGatewayBranding(file, { mascot: true }).mascot).toBe(true);
+    // A gateway that predates the setting.
+    expect(withGatewayBranding(file, {}).mascot).toBe(true);
   });
 
   it('takes a well-formed logo id, and drops anything else', () => {
@@ -104,7 +116,7 @@ describe('withGatewayBranding', () => {
     expect(withGatewayBranding(base, null)).toEqual(base);
     expect(
       withGatewayBranding(base, { productName: ' ', colors: { light: { accent: 'red' } } }),
-    ).toEqual(base);
+    ).toEqual({ ...base, mascot: true });
   });
 });
 

@@ -93,6 +93,8 @@ export interface SessionUser {
   sub: string;
   username?: string;
   name?: string;
+  /** First name (`given_name`), when the provider sends one. Never derived from `name`. */
+  givenName?: string;
   email?: string;
   /** True when the user was a member of `keycloak.requiredGroup` at login. */
   authorized: boolean;

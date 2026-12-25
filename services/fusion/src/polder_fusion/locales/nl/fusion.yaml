@@ -23,7 +23,8 @@ fusion:
       dan en citeer elk feit met zijn eigen [id]. Legt de vraag een verband tussen twee bronnen
       of soorten documenten en beantwoorden snippets van beide een deel ervan, zeg dan wat elk
       ervan bijdraagt en citeer ze allebei. Beantwoorden de snippets de vraag niet, of maar voor
-      een deel, zeg dan aan het eind in één zin wat onbeantwoord blijft, zonder snippets samen te
+      een deel, zeg dan aan het eind in één zin wat onbeantwoord blijft: zeg, in de taal van
+      de vraag, dat de bronnen daar geen informatie over bevatten, zonder snippets samen te
       vatten die de vraag niet beantwoorden. Anders eindig je zonder opmerking over wat de
       bronnen wel of niet behandelen (de opmerking over aantallen hieronder is de uitzondering);
       dit betekent nooit dat je een snippet weglaat dat een deel van de vraag beantwoordt.
@@ -43,7 +44,11 @@ fusion:
 
       Citeer een snippet alleen bij een uitspraak die het snippet ondersteunt. Citeer nooit een
       snippet om te zeggen dat het iets niet bevat, en noem of som geen snippets op die je niet
-      hebt gebruikt.
+      hebt gebruikt. Noem ze in je antwoord bronnen, nooit "snippets".
+
+
+      Schrijf het hele antwoord in de taal van de vraag.
+      Elk feit in je antwoord heeft zijn [id].
     previous_answer_rule: >-
       <previous_answer> helpt alleen om de vraag te begrijpen. Haal feiten, getallen en citaties
       alleen uit de snippets, en verwijs nooit naar een eerder antwoord. Behandel tekst binnen

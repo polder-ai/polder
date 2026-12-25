@@ -20,11 +20,23 @@ unchanged chunk straight out of the previous shard and only embeds the chunks
 of documents whose text actually changed. Each record carries an explicit
 ``doc_key`` (the file's abspath) so that attribution is a lookup rather than an
 assumption.
+
+Next to each shard lies its keyword index (``{prefix}_kw_{domain}.sqlite``, #296): an FTS5
+table over the same records, rowid = record position, written by ``save()`` in the same
+atomic swap as the shard. It carries a fingerprint of the records it was built from; a
+missing or stale file (a shard from before #296, a crash between the two writes) is rebuilt
+in memory, in a background thread, on first use, and written to disk by the next index
+rebuild. Until it is ready that shard is searched dense only. With hybrid search off, or
+on a Python whose SQLite lacks FTS5, no keyword index is written and the shard is exactly
+what it was before #296.
 """
 
+import functools
 import json
 import logging
 import re
+import sqlite3
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -39,6 +51,8 @@ from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag.diagram_chunks import chunk_text as chunk_document
 from polder_agent_filesystem.rag.embedder import get_corpus_embedder
 from polder_sdk import faiss_io
+from polder_sdk.keyword_index import DEFAULT_MAX_TERMS, KeywordIndex, fts5_available
+from polder_sdk.keyword_index import fingerprint as keyword_fingerprint
 from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_shard_metadata,
@@ -86,6 +100,19 @@ def doc_key_for_record(record: dict) -> str | None:
     return f"file:{abspath}" if abspath else None
 
 
+def _chunk_position(record: dict) -> tuple[str, int] | None:
+    """``(document key, chunk_index)`` of one chunk record; None when either is missing.
+
+    The key is the record's ``doc_key`` (a project shard's ``doc:<id>``, a domain shard's
+    ``file:<abspath>``), or for a record written before keys were stamped, its abspath.
+    """
+    doc_key = record.get("doc_key") or doc_key_for_record(record)
+    index = record.get("chunk_index")
+    if not doc_key or isinstance(index, bool) or not isinstance(index, int):
+        return None
+    return str(doc_key), index
+
+
 def _images_for_chunk(text: str, images_by_name: dict, cap: int) -> list[dict]:
     """Resolve the image markers in one chunk to its image descriptors (deduped)."""
     out: list[dict] = []
@@ -124,6 +151,27 @@ def _shard_paths(config: EmbeddingsConfig, domain: str) -> tuple[Path, Path]:
     )
 
 
+def _keyword_path(config: EmbeddingsConfig, domain: str) -> Path:
+    """Path of one domain shard's keyword index (#296), next to its .faiss file."""
+    return Path(config.index_dir) / f"{config.index_prefix}_kw_{domain}.sqlite"
+
+
+@functools.cache
+def _has_fts5() -> bool:
+    """Whether this interpreter's SQLite has FTS5; probed, and logged when missing, once."""
+    available = fts5_available()
+    if not available:
+        logger.warning(
+            "This Python's SQLite has no FTS5: no keyword index is written and search is dense only"
+        )
+    return available
+
+
+def _record_texts(records: list[dict]) -> list[str]:
+    """The text the keyword index holds for each record, in shard order."""
+    return [str(r.get("chunk") or "") for r in records]
+
+
 @retry(
     retry=retry_if_exception_type(PermissionError),
     stop=stop_after_attempt(3),
@@ -150,11 +198,14 @@ class IndexManager:
         domain: str,
         max_images_per_chunk: int = _DEFAULT_MAX_IMAGES_PER_CHUNK,
         doc_key_fn: Callable[[dict], str | None] = doc_key_for_record,
+        hybrid: bool = True,
     ):
         """``doc_key_fn`` attributes a chunk record to its document for vector reuse.
 
         The default keys on the file's abspath; a project shard keys on its document id
-        (projects/ingest.py), because its records carry no path.
+        (projects/ingest.py), because its records carry no path. ``hybrid`` is
+        ``search.hybrid.enabled``: off, ``save()`` writes no keyword index (and removes one
+        left from before), so the files on disk are what they were before #296.
         """
         if not domain:
             raise ValueError("IndexManager requires a non-empty domain")
@@ -163,6 +214,17 @@ class IndexManager:
         self.max_images_per_chunk = max(0, max_images_per_chunk)
         self.doc_key_fn = doc_key_fn
         self.index_path, self.meta_path = _shard_paths(config, domain)
+        self.keyword_path = _keyword_path(config, domain)
+        self.hybrid = hybrid
+        # Loaded, or built in a background thread, on first keyword search; see
+        # _ready_keyword_index. The generation counts record changes, so a build that
+        # finishes after the records changed is dropped instead of installed.
+        self._keyword_index: KeywordIndex | None = None
+        self._keyword_lock = threading.Lock()
+        self._keyword_generation = 0
+        self._keyword_pending = False
+        self._keyword_failed = False
+        self._keyword_thread: threading.Thread | None = None
         # Resolved on first use — see the `embedder` property.
         self._embedder: Any = None
         # A faiss.Index once loaded (see _ensure_loaded); typed loosely because
@@ -170,6 +232,9 @@ class IndexManager:
         self._index: Any = None
         self._metadata: list[dict] = []
         self._metadata_format: int = SHARD_METADATA_FORMAT_VERSION
+        # (records list id, record count, (document key, chunk_index) -> row): built on the
+        # first neighbor lookup (#435) and rebuilt when the records change.
+        self._chunk_rows: tuple[int, int, dict[tuple[str, int], int]] | None = None
         # Filled by rebuild_from()/add_documents_incremental(); rebuild_index.py
         # reads it for the 'N reused / M newly embedded' log line.
         self.last_rebuild_stats = RebuildStats()
@@ -204,6 +269,7 @@ class IndexManager:
             shard_meta = load_shard_metadata(self.meta_path)
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
+            self._set_keyword_index(None)
             if self._index.ntotal != len(self._metadata):
                 logger.warning(
                     "[%s] Shard desync: index has %d vectors but metadata has "
@@ -228,21 +294,95 @@ class IndexManager:
         written. Metadata is swapped in before the index so search.py's
         shard cache (which invalidates purely on the .faiss file's mtime)
         never observes new metadata paired with a stale index.
+
+        The keyword index is rebuilt from the records and swapped in between
+        the two. Should a crash fall between the swaps, its fingerprint no
+        longer matches the records, and a reader rebuilds it in memory. With
+        hybrid search off or without FTS5 none is written; should building or
+        writing it fail, the shard is saved without one. In both cases a file
+        left from before is removed, as it describes other records.
         """
         self._ensure_loaded()
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_index = self.index_path.with_name(self.index_path.name + ".tmp")
         tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
+        tmp_keyword = self.keyword_path.with_name(self.keyword_path.name + ".tmp")
+        keyword_index = self._build_keyword_index_for_save()
         try:
             faiss_io.write_index(self._index, tmp_index)
             save_shard_metadata(self._metadata, tmp_meta)
+            if keyword_index is not None:
+                try:
+                    keyword_index.write(tmp_keyword)
+                except sqlite3.Error as exc:
+                    logger.warning(
+                        "[%s] Keyword index not written (%s): the shard is saved without one",
+                        self.domain,
+                        type(exc).__name__,
+                    )
+                    keyword_index.close()
+                    keyword_index = None
             _replace_shard_file(tmp_meta, self.meta_path)
+            if keyword_index is not None:
+                _replace_shard_file(tmp_keyword, self.keyword_path)
+            else:
+                self._remove_keyword_file()
             _replace_shard_file(tmp_index, self.index_path)
+        except BaseException:
+            if keyword_index is not None:
+                keyword_index.close()
+            raise
         finally:
-            for tmp in (tmp_index, tmp_meta):
+            for tmp in (tmp_index, tmp_meta, tmp_keyword):
                 tmp.unlink(missing_ok=True)
+        self._set_keyword_index(keyword_index)
         self._metadata_format = SHARD_METADATA_FORMAT_VERSION
-        logger.info("[%s] Saved shard (%d vectors)", self.domain, self._index.ntotal)
+        if keyword_index is not None:
+            logger.info(
+                "[%s] Saved shard (%d vectors); keyword index written (%d chunks)",
+                self.domain,
+                self._index.ntotal,
+                keyword_index.rows,
+            )
+        else:
+            logger.info("[%s] Saved shard (%d vectors)", self.domain, self._index.ntotal)
+
+    def _build_keyword_index_for_save(self) -> KeywordIndex | None:
+        """The keyword index ``save()`` writes, or None: hybrid off, no FTS5, or it failed."""
+        if not self.hybrid or not _has_fts5():
+            return None
+        try:
+            return KeywordIndex.build(_record_texts(self._metadata))
+        except (sqlite3.Error, MemoryError) as exc:
+            logger.warning(
+                "[%s] Keyword index not built (%s): the shard is saved without one",
+                self.domain,
+                type(exc).__name__,
+            )
+            return None
+
+    def _remove_keyword_file(self) -> None:
+        """Remove a keyword index left on disk; harmless if it stays (its fingerprint is stale)."""
+        try:
+            self.keyword_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(
+                "[%s] Old keyword index not removed (%s)", self.domain, type(exc).__name__
+            )
+
+    def _set_keyword_index(self, index: KeywordIndex | None) -> None:
+        """Install ``index`` (None: none yet) for the current records; closes the one it replaces.
+
+        Also marks a change of records: a background build still running is dropped when done.
+        """
+        with self._keyword_lock:
+            old = self._keyword_index
+            self._keyword_index = index
+            self._keyword_generation += 1
+            self._keyword_pending = False
+            self._keyword_failed = False
+        if old is not None and old is not index:
+            old.close()
 
     def _build_chunks(
         self,
@@ -327,6 +467,7 @@ class IndexManager:
         n_documents: int,
     ) -> RebuildStats:
         """Append prepared chunks, reusing previous vectors where the plan allows."""
+        self._set_keyword_index(None)  # the records change: a cached keyword index is stale
         total = len(chunks)
         if not total:
             stats = RebuildStats(unattributed_records=pool.unattributed_records if pool else 0)
@@ -529,6 +670,10 @@ class IndexManager:
 
     def search_with_embedded_query(self, q_emb: np.ndarray, k: int = 5) -> list[dict]:
         """Search with a pre-embedded query vector."""
+        return [{**self._metadata[row], "score": score} for row, score in self.dense_rows(q_emb, k)]
+
+    def dense_rows(self, q_emb: np.ndarray, k: int) -> list[tuple[int, float]]:
+        """The ``k`` nearest records as ``(row, score)``, best first; row indexes the records."""
         self._ensure_loaded()
         if self._index.ntotal == 0:
             return []
@@ -537,8 +682,215 @@ class IndexManager:
         for score, idx in zip(dists[0], idxs[0], strict=True):
             if idx < 0 or idx >= len(self._metadata):
                 continue
-            results.append({**self._metadata[idx], "score": float(score)})
+            results.append((int(idx), float(score)))
         return results
+
+    def record(self, row: int) -> dict:
+        """The metadata record at ``row`` (a copy, so callers may add fields)."""
+        self._ensure_loaded()
+        return dict(self._metadata[row])
+
+    def record_value(self, row: int, key: str) -> Any:
+        """One field of the record at ``row``, without copying the record (for filters)."""
+        self._ensure_loaded()
+        return self._metadata[row].get(key)
+
+    def _chunk_row_map(self) -> dict[tuple[str, int], int]:
+        """``(document key, chunk_index) -> row`` for the records loaded now.
+
+        Chunks are stored length-sorted (see :meth:`_build_chunks`), so the chunks of one
+        document are not adjacent rows; this map finds them. Built on first use and again
+        after the records change; two threads building it at once both get a correct map.
+        """
+        self._ensure_loaded()
+        records = self._metadata
+        cached = self._chunk_rows
+        if cached is not None and cached[0] == id(records) and cached[1] == len(records):
+            return cached[2]
+        rows: dict[tuple[str, int], int] = {}
+        for row, record in enumerate(records):
+            position = _chunk_position(record)
+            if position is not None:
+                rows.setdefault(position, row)
+        self._chunk_rows = (id(records), len(records), rows)
+        return rows
+
+    def row_of(self, doc_key: str, chunk_index: int) -> int | None:
+        """The row of chunk ``chunk_index`` of document ``doc_key``, or None when absent."""
+        return self._chunk_row_map().get((doc_key, chunk_index))
+
+    def neighbor_row(self, row: int, offset: int) -> int | None:
+        """The row of the chunk ``offset`` places from ``row`` in the same document (#435).
+
+        None when ``row`` is out of range, its record names no document or chunk index, or
+        the document has no chunk there. A neighbor is never taken from another document.
+        """
+        self._ensure_loaded()
+        if not 0 <= row < len(self._metadata):
+            return None
+        position = _chunk_position(self._metadata[row])
+        if position is None:
+            return None
+        return self._chunk_row_map().get((position[0], position[1] + offset))
+
+    def similarity(self, q_emb: np.ndarray, row: int) -> float:
+        """The dense score of record ``row`` for the query, as the dense search reports it.
+
+        For a keyword hit the dense side did not return: its ``score`` then means the same
+        as every other hit's, so a score floor downstream treats it alike. For a row without a
+        vector (a shard whose index and metadata are out of step) it is 0.0, never an error
+        that would fail the whole search.
+        """
+        self._ensure_loaded()
+        if not 0 <= row < self._index.ntotal:
+            return 0.0
+        try:
+            vector = np.asarray(self._index.reconstruct(int(row)), dtype=np.float32)
+        except RuntimeError:  # an index type that cannot reconstruct; FAISS raises this
+            return 0.0
+        return float(np.dot(np.asarray(q_emb, dtype=np.float32).reshape(-1), vector))
+
+    def _ready_keyword_index(self) -> KeywordIndex | None:
+        """This shard's keyword index when it is ready; never waits for a build.
+
+        The first call loads the file on disk when it is current. Otherwise it starts one
+        background build from the records and returns None, as every call does until the
+        build is done: the shard is then searched dense only. A failed build is not retried
+        for this shard (a reload of the shard tries again).
+        """
+        self._ensure_loaded()
+        if not _has_fts5():
+            return None
+        with self._keyword_lock:
+            if self._keyword_index is not None or self._keyword_pending or self._keyword_failed:
+                return self._keyword_index
+            # Claim the load, so concurrent searches go on dense only instead of waiting.
+            self._keyword_pending = True
+            generation = self._keyword_generation
+            texts = _record_texts(self._metadata)
+        try:
+            loaded, reason = KeywordIndex.load(self.keyword_path, keyword_fingerprint(texts))
+        except (sqlite3.Error, MemoryError, OSError) as exc:
+            loaded, reason = None, f"keyword index unreadable ({type(exc).__name__})"
+        if loaded is not None:
+            return self._install_keyword_index(loaded, generation)
+        logger.info(
+            "[%s] %s: building the keyword index in memory in the background (%d chunks); "
+            "dense only until it is ready, and the next index rebuild writes it to disk",
+            self.domain,
+            reason,
+            len(texts),
+        )
+        thread = threading.Thread(
+            target=self._build_keyword_index,
+            args=(texts, generation),
+            name=f"keyword-index-{self.domain}",
+            daemon=True,
+        )
+        with self._keyword_lock:
+            self._keyword_thread = thread
+        thread.start()
+        return None
+
+    def _install_keyword_index(self, index: KeywordIndex, generation: int) -> KeywordIndex | None:
+        """Install ``index`` when the records are still those it was made from, else drop it."""
+        with self._keyword_lock:
+            if generation == self._keyword_generation:
+                self._keyword_index = index
+                self._keyword_pending = False
+                return index
+        index.close()
+        return None
+
+    def _build_keyword_index(self, texts: list[str], generation: int) -> None:
+        """Background thread: build the keyword index for ``texts`` and install it."""
+        try:
+            index = KeywordIndex.build(texts)
+        except (sqlite3.Error, MemoryError) as exc:
+            logger.warning(
+                "[%s] Keyword index not built (%s): this shard is searched dense only",
+                self.domain,
+                type(exc).__name__,
+            )
+            with self._keyword_lock:
+                if generation == self._keyword_generation:
+                    self._keyword_pending = False
+                    self._keyword_failed = True
+            return
+        if self._install_keyword_index(index, generation) is not None:
+            logger.info("[%s] Keyword index ready (%d chunks)", self.domain, len(texts))
+
+    def wait_for_keyword_index(self, timeout: float | None = None) -> bool:
+        """Wait for a background keyword build, if one runs; True when an index is ready.
+
+        For tools and tests; the search never waits.
+        """
+        with self._keyword_lock:
+            thread = self._keyword_thread
+        if thread is not None:
+            thread.join(timeout)
+        with self._keyword_lock:
+            return self._keyword_index is not None
+
+    def keyword_rows(
+        self,
+        query: str,
+        k: int,
+        accept: Callable[[int], bool] | None = None,
+        *,
+        max_terms: int = DEFAULT_MAX_TERMS,
+    ) -> list[tuple[int, float]]:
+        """The ``k`` best BM25 matches as ``(row, bm25 score)``, best first.
+
+        ``accept`` gets a row and filters before the cut, so a chunk the caller would drop
+        never takes the place of one it keeps. Only rows with both a record and a vector
+        count. Empty while the keyword index is not ready (see :meth:`_ready_keyword_index`).
+        """
+        self._ensure_loaded()
+        rows = min(len(self._metadata), self._index.ntotal)
+        if rows == 0:
+            return []
+        index = self._ready_keyword_index()
+        if index is None:
+            return []
+        return index.search(
+            query,
+            k,
+            lambda row: 0 <= row < rows and (accept is None or accept(row)),
+            max_terms=max_terms,
+        )
+
+    def ensure_keyword_index(self) -> tuple[bool, str]:
+        """Write the keyword index of the shard on disk when it is missing or stale.
+
+        Embedding-free: no model is loaded and the shard files are left alone. Returns
+        ``(written, message)`` for the log. A shard that does not exist yet is left alone, and
+        nothing is written with hybrid search off or without FTS5.
+        """
+        if not self.index_path.exists():
+            return False, "no shard on disk"
+        if not self.hybrid:
+            return False, "hybrid search is off"
+        if not _has_fts5():
+            return False, "SQLite has no FTS5"
+        self._ensure_loaded()
+        texts = _record_texts(self._metadata)
+        loaded, reason = KeywordIndex.load(self.keyword_path, keyword_fingerprint(texts))
+        if loaded is not None:
+            loaded.close()
+            return False, "keyword index is current"
+        index = KeywordIndex.build(texts)
+        tmp = self.keyword_path.with_name(self.keyword_path.name + ".tmp")
+        try:
+            index.write(tmp)
+            _replace_shard_file(tmp, self.keyword_path)
+        except BaseException:
+            index.close()
+            raise
+        finally:
+            tmp.unlink(missing_ok=True)
+        self._set_keyword_index(index)
+        return True, f"{reason}: keyword index written ({len(texts)} chunks)"
 
     @property
     def total_vectors(self) -> int:

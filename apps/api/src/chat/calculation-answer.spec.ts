@@ -25,12 +25,14 @@ const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const NOTES = {
   en:
     '*Calculations are a first version and the result can be incomplete: not every layout can ' +
-    'be read yet (for example PDF tables with several numbers on a line), and calculating over ' +
-    'only some of the periods is not possible. Check the figures against the sources.*',
+    'be read yet (for example PDF tables with several numbers on a line), and a selection of ' +
+    'periods relies on the periods and dates in the document names. Check the figures against ' +
+    'the sources.*',
   nl:
     '*Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak kan ' +
-    'worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en rekenen ' +
-    'over alleen een deel van de periodes kan nog niet. Controleer de getallen in de bronnen.*',
+    'worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en een ' +
+    'keuze van perioden gaat uit van de perioden en datums in de namen van de documenten. ' +
+    'Controleer de getallen in de bronnen.*',
 } as const;
 
 /** The id of synthetic document `i` (1 to 13). */
@@ -604,6 +606,125 @@ describe('buildCalculationAnswer', () => {
       'en',
     );
     expect(mixed.text).not.toContain('Not used');
+  });
+
+  it('names the documents a calculation uses when the question may narrow it (#460), in en and nl', () => {
+    const { targets } = thirteen();
+    const narrowed = result({
+      refusal: 'period_unsupported',
+      request: null,
+      rows: [],
+      results: [],
+    });
+    const en = buildCalculationAnswer(narrowed, targets, PID, 'en');
+    expect(en.text).toBe(
+      'The question may be about only some of the periods, and I could not tell which. Name ' +
+        'them as months, quarters, years or periods, for example "in March 2026", "in Q3", ' +
+        '"from period 3 to 5" or "in the first six periods", or ask without limiting the ' +
+        'periods to use every document in this project: period-01.xlsx, period-02.xlsx, ' +
+        `period-03.xlsx and 10 more.\n\n${NOTES.en}`,
+    );
+    expect(en.snippets).toEqual([]);
+    expect(en.summary.results).toEqual([]);
+    expect(en.summary.documentsUsed).toBe(0);
+    const two = buildCalculationAnswer(narrowed, targets.slice(0, 2), PID, 'nl');
+    expect(two.text).toBe(
+      'De vraag gaat misschien over een deel van de perioden, en ik kon niet opmaken welke. ' +
+        'Noem ze als maanden, kwartalen, jaren of perioden, bijvoorbeeld "in maart 2026", ' +
+        '"in Q3", "van periode 3 t/m 5" of "in de eerste zes periodes", of stel de vraag ' +
+        'zonder de perioden te beperken om elk document in dit project te gebruiken: ' +
+        `period-01.xlsx, period-02.xlsx.\n\n${NOTES.nl}`,
+    );
+    // Display names are data: escaped like everywhere else in the answer.
+    const odd = buildCalculationAnswer(
+      narrowed,
+      [{ id: doc(1), name: 'a|b [prj-0-0].md' }, targets[1]],
+      PID,
+      'en',
+    );
+    expect(odd.text).not.toContain('[prj-0-0]');
+    expect(odd.text).not.toContain('a|b');
+  });
+
+  it('says which documents a selection of periods used and leaves the others out of "Not used" (#353)', () => {
+    const { targets, rows } = thirteen();
+    // Periods 1 to 3 asked; period 2 has no value, period 3's name does not tell its period.
+    const selectedRows = rows.map((row, i): AgentCalculationRow => {
+      if (i === 1) return { ...row, status: 'not_found', value: null, excerpt: null };
+      if (i === 2) return { ...row, status: 'period_unknown', value: null, excerpt: null };
+      if (i > 2) return { ...row, status: 'not_selected', value: null, excerpt: null };
+      return row;
+    });
+    const selection = result({
+      rows: selectedRows,
+      results: [{ operation: 'average', value: '0.201', display: '0.201' }],
+      documentsUsed: 1,
+      documentsSelected: 2,
+    });
+    const en = buildCalculationAnswer(selection, targets, PID, 'en');
+    expect(en.text).toContain(
+      'Calculated over the periods the question names: 2 of the 13 documents in this project ' +
+        '(period-01.xlsx, period-02.xlsx).',
+    );
+    expect(en.text).toContain(
+      '**This result is incomplete: 2 of 3 documents are not counted (see below).**',
+    );
+    expect(en.text).toContain(
+      `Used 1 of 3 documents. Not used: period-02.xlsx (${CALCULATION_TEXTS.en.reasons.not_found}), ` +
+        `period-03.xlsx (${CALCULATION_TEXTS.en.reasons.period_unknown}).`,
+    );
+    expect(en.text).not.toContain(CALCULATION_TEXTS.en.reasons.not_selected);
+    expect(en.text).not.toContain('period-04.xlsx');
+    expect(en.snippets.map((snippet) => snippet.title)).toEqual(['period-01.xlsx']);
+    expect(en.summary.documentsSelected).toBe(2);
+    expect(en.summary.documentsTotal).toBe(13);
+    expect(en.summary.rows[4].status).toBe('not_selected');
+    const nl = buildCalculationAnswer(selection, targets, PID, 'nl');
+    expect(nl.text).toContain(
+      'Berekend over de perioden die de vraag noemt: 2 van de 13 documenten in dit project ' +
+        '(period-01.xlsx, period-02.xlsx).',
+    );
+    expect(nl.text).toContain(`period-03.xlsx (${CALCULATION_TEXTS.nl.reasons.period_unknown})`);
+    // Without a selection the summary has no documentsSelected.
+    expect(buildCalculationAnswer(result(), targets, PID, 'en').summary).not.toHaveProperty(
+      'documentsSelected',
+    );
+  });
+
+  it('refuses a selection of periods without a document and says which names tell no period, in en and nl', () => {
+    const { targets } = thirteen();
+    const three = targets.slice(0, 3);
+    const none = result({
+      refusal: 'period_no_match',
+      results: [],
+      documentsUsed: 0,
+      documentsSelected: 0,
+      rows: three.map((t, i) => ({
+        documentId: t.id,
+        status: i === 2 ? 'period_unknown' : 'not_selected',
+        value: null,
+        unit: null,
+        currency: null,
+        excerpt: null,
+      })),
+    });
+    const en = buildCalculationAnswer(none, three, PID, 'en');
+    expect(en.text).toBe(
+      'None of the documents in this project is from the periods the question names, as far as ' +
+        'their names tell: period-01.xlsx, period-02.xlsx, period-03.xlsx. A document counts for ' +
+        'a period when its name holds that period or date, such as "Period 3" or "2026-03". ' +
+        `Not used: period-03.xlsx (${CALCULATION_TEXTS.en.reasons.period_unknown}).\n\n${NOTES.en}`,
+    );
+    expect(en.snippets).toEqual([]);
+    expect(en.summary.refusal).toBe('period_no_match');
+    const nl = buildCalculationAnswer(none, three, PID, 'nl');
+    expect(nl.text).toBe(
+      'Geen van de documenten in dit project is uit de perioden die de vraag noemt, voor zover ' +
+        'hun namen dat zeggen: period-01.xlsx, period-02.xlsx, period-03.xlsx. Een document telt ' +
+        'voor een periode als zijn naam die periode of datum bevat, zoals "Periode 3" of ' +
+        `"2026-03". Niet gebruikt: period-03.xlsx (${CALCULATION_TEXTS.nl.reasons.period_unknown}).` +
+        `\n\n${NOTES.nl}`,
+    );
   });
 
   it('asks to name the figure when the question named none (measure_missing), in en and nl', () => {

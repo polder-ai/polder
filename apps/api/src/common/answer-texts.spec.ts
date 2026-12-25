@@ -18,6 +18,7 @@ import {
   coverageText,
   cutOffText,
   sourcesCoverageText,
+  foldAnswer,
   isAnswerText,
   stripCoverageNote,
   answerText,
@@ -231,5 +232,31 @@ describe('the coverage note (#318)', () => {
       expect(isAnswerText(answerText('no_results', language), language)).toBe(false);
       expect(isAnswerText('The total is 12.', language)).toBe(true);
     }
+  });
+
+  it('matches the nothing-found sentence the way fusion does (#406)', () => {
+    for (const language of ['en', 'nl'] as const) {
+      const sentence = answerText('no_results', language);
+      for (const variant of [
+        sentence.toUpperCase(),
+        `**${sentence}**`,
+        `"${sentence}"`,
+        `  _${sentence.replace('.', '')}_ \n`,
+        sentence.replace(/ /g, '  \n'),
+      ]) {
+        expect(isAnswerText(variant, language)).toBe(false);
+      }
+      // Fusion also accepts the English sentence under any language.
+      expect(isAnswerText(answerText('no_results', 'en'), language)).toBe(false);
+      expect(isAnswerText(`${sentence} The total is 12.`, language)).toBe(true);
+    }
+    // The Dutch sentence is no abstention under English, as in fusion.
+    expect(isAnswerText(answerText('no_results', 'nl'), 'en')).toBe(true);
+    expect(isAnswerText('**', 'en')).toBe(false);
+  });
+
+  it('folds an answer as fusion does', () => {
+    expect(foldAnswer('  **No  Information\tfound.**  ')).toBe('no information found');
+    expect(foldAnswer(`"'_. x ._'"`)).toBe('x');
   });
 });

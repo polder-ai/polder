@@ -125,6 +125,18 @@ export interface AgentCalculationBody {
   documentIds: string[];
   /** `documentIds` are in the order of their periods: `change` may go from first to last. */
   ordered: boolean;
+  /**
+   * Per document, in the order of `documentIds`, the period or date read from its display name
+   * (calculation-order.ts `periodKey`), or null: what a question about some periods is compared
+   * with (#353). Never the name itself: the agent does not know names (ADR 0017).
+   */
+  periods?: (AgentPeriodKey | null)[];
+}
+
+/** A document's period as calculation-order.ts reads it: `date` [y, m, d] or `period:year` [y, n]. */
+export interface AgentPeriodKey {
+  kind: string;
+  parts: number[];
 }
 
 /** What the agent understood the question to ask. */
@@ -168,6 +180,8 @@ export interface AgentCalculationResult {
   unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
+  /** How many documents the question's periods selected (#353); absent or null: every one. */
+  documentsSelected?: number | null;
   /**
    * A short text to add after the figures (checked by the agent), or null for none. It may
    * hold `{lowest_document}`, `{highest_document}`, `{first_document}` and `{last_document}`,
@@ -413,6 +427,9 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
   const notes = raw['notes'] ?? [];
   const documentsUsed = countOf(raw['documentsUsed']);
   const documentsTotal = countOf(raw['documentsTotal']);
+  // Absent from an agent before #353; null without a selection.
+  const selected = raw['documentsSelected'] ?? null;
+  const documentsSelected = selected === null ? null : countOf(selected);
   if (
     request === undefined ||
     rows === undefined ||
@@ -427,7 +444,8 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
     !Array.isArray(notes) ||
     !notes.every(isCalculationNote) ||
     documentsUsed === undefined ||
-    documentsTotal === undefined
+    documentsTotal === undefined ||
+    documentsSelected === undefined
   ) {
     return undefined;
   }
@@ -444,6 +462,7 @@ function parseCalculationResult(raw: Record<string, unknown>): AgentCalculationR
     refusal: refusal as CalculationRefusal | null,
   };
   if (unitKind !== null) result.unitKind = unitKind;
+  if (documentsSelected !== null) result.documentsSelected = documentsSelected;
   return result;
 }
 

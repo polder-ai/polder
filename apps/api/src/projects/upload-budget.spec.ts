@@ -105,6 +105,8 @@ describe('UploadMemoryInterceptor', () => {
     destroyed: boolean;
     readableEnded: boolean;
     userId?: string;
+    session?: { sub: string };
+    socket: { remoteAddress?: string };
     destroy: jest.Mock;
     [UPLOAD_SIZE_CAP]?: number;
   };
@@ -113,12 +115,16 @@ describe('UploadMemoryInterceptor', () => {
     headers: Record<string, string>,
     cap = MIB,
     userId: string | null = 'user-a',
+    peer: { sub?: string; address?: string } = {},
   ): { ctx: ExecutionContext; req: FakeRequest; res: EventEmitter } {
     const req = Object.assign(new EventEmitter(), {
       headers,
       destroyed: false,
       readableEnded: false,
       userId: userId ?? undefined,
+      // What the AuthGuard puts on a signed-in request; IdentityMiddleware alone sets none.
+      session: peer.sub === undefined ? undefined : { sub: peer.sub },
+      socket: { remoteAddress: peer.address ?? '127.0.0.1' },
       destroy: jest.fn(),
       [UPLOAD_SIZE_CAP]: cap,
     }) as FakeRequest;
@@ -209,19 +215,102 @@ describe('UploadMemoryInterceptor', () => {
   it("503 upload_busy when it does not fit in the user's half, while another user fits", () => {
     const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
     const interceptor = new UploadMemoryInterceptor(budget);
-    const held = budget.tryReserve(MIB / 2, 'user-a');
+    const held = budget.tryReserve(MIB / 2, 'user:user-a');
     const next = handler();
-    expect(
-      codeOf(() => interceptor.intercept(context({ 'content-length': '10' }).ctx, next)),
-    ).toEqual({ status: 503, code: 'upload_busy' });
+    const mine = context({ 'content-length': '10' }, MIB, 'user-a', { sub: 'user-a' });
+    expect(codeOf(() => interceptor.intercept(mine.ctx, next))).toEqual({
+      status: 503,
+      code: 'upload_busy',
+    });
     expect(next.handle).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-a', userBytesInFlight: MIB / 2 }),
     );
-    const other = context({ 'content-length': '10' }, MIB, 'user-b');
+    const other = context({ 'content-length': '10' }, MIB, 'user-b', { sub: 'user-b' });
     interceptor.intercept(other.ctx, next);
     expect(next.handle).toHaveBeenCalledTimes(1);
     held?.();
+  });
+
+  describe("the user's share is keyed on what the client cannot shed (#457)", () => {
+    /** Half of a 1 MiB budget, as the share's Content-Length. */
+    const HALF = String(MIB / 2);
+
+    it('without sign-in, a fresh polder_uid (a dropped cookie) still counts in the same share', () => {
+      const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
+      const interceptor = new UploadMemoryInterceptor(budget);
+      const next = handler();
+      const first = context({ 'content-length': HALF }, MIB, 'uid-first');
+      interceptor.intercept(first.ctx, next);
+      expect(next.handle).toHaveBeenCalledTimes(1);
+      // IdentityMiddleware minted a new anonymous id for the request without the cookie.
+      const fresh = context({ 'content-length': '10' }, MIB, 'uid-minted-fresh');
+      expect(codeOf(() => interceptor.intercept(fresh.ctx, next))).toEqual({
+        status: 503,
+        code: 'upload_busy',
+      });
+      expect(next.handle).toHaveBeenCalledTimes(1);
+      first.res.emit('close');
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+
+    it('every loopback source address, IPv4-mapped or not, is one share', () => {
+      for (const address of ['127.0.0.2', '::ffff:127.0.0.1', '::1', '127.255.255.254']) {
+        const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
+        const interceptor = new UploadMemoryInterceptor(budget);
+        const held = budget.tryReserve(MIB / 2, 'address:loopback');
+        const next = handler();
+        const req = context({ 'content-length': '10' }, MIB, 'uid-other', { address });
+        expect(codeOf(() => interceptor.intercept(req.ctx, next)).code).toBe('upload_busy');
+        held?.();
+      }
+    });
+
+    it('without sign-in, two peer addresses are two shares', () => {
+      const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
+      const interceptor = new UploadMemoryInterceptor(budget);
+      const next = handler();
+      const a = context({ 'content-length': HALF }, MIB, 'uid-a', { address: '192.0.2.10' });
+      const b = context({ 'content-length': HALF }, MIB, 'uid-b', {
+        address: '::ffff:198.51.100.7',
+      });
+      for (const { ctx } of [a, b]) interceptor.intercept(ctx, next);
+      expect(next.handle).toHaveBeenCalledTimes(2);
+      expect(budget.userBytesInFlight('address:192.0.2.10')).toBe(MIB / 2);
+      expect(budget.userBytesInFlight('address:198.51.100.7')).toBe(MIB / 2);
+      for (const { res } of [a, b]) res.emit('close');
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+
+    it('signed in, the share is the session sub: one address, two users, two shares', () => {
+      const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
+      const interceptor = new UploadMemoryInterceptor(budget);
+      const next = handler();
+      const a = context({ 'content-length': HALF }, MIB, 'sub-a', { sub: 'sub-a' });
+      const b = context({ 'content-length': HALF }, MIB, 'sub-b', { sub: 'sub-b' });
+      for (const { ctx } of [a, b]) interceptor.intercept(ctx, next);
+      expect(next.handle).toHaveBeenCalledTimes(2);
+      expect(budget.userBytesInFlight('user:sub-a')).toBe(MIB / 2);
+      expect(budget.userBytesInFlight('address:loopback')).toBe(0);
+      for (const { res } of [a, b]) res.emit('close');
+      expect(budget.uploadsInFlight).toBe(0);
+    });
+
+    it('one anonymous user keeps the whole half: two uploads within it both fit', () => {
+      const budget = new UploadMemoryBudget({ maxUploadMemoryMb: 1 });
+      const interceptor = new UploadMemoryInterceptor(budget);
+      const next = handler();
+      const quarter = String(MIB / 4);
+      const uploads = [
+        context({ 'content-length': quarter }),
+        context({ 'content-length': quarter }),
+      ];
+      for (const { ctx } of uploads) interceptor.intercept(ctx, next);
+      expect(next.handle).toHaveBeenCalledTimes(2);
+      expect(budget.userBytesInFlight('address:loopback')).toBe(MIB / 2);
+      for (const { res } of uploads) res.emit('close');
+      expect(budget.uploadsInFlight).toBe(0);
+    });
   });
 
   it('releases when the handler succeeds, and once only when the response closes after', async () => {

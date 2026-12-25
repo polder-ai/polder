@@ -100,11 +100,14 @@ Key settings:
 | `language` | `en` or `nl`: language of the status page, the classifier prompt, and the synthesized answers |
 | `sources.roots` | Folders to index; `key` is stored in the database. Keep it stable: after a rename or removal, the next index run takes documents that no configured folder contains out of search. A disabled root keeps its documents only under the same key |
 | `sources.exclude_patterns` | File and folder names to skip everywhere (lock files, credential stores) |
-| `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing |
+| `domains.known_file` | Taxonomy file: one shard per domain, keywords for classification and routing. The optional `names` of a domain (`{en: "human resources", nl: "personeelszaken"}`) are its name inside a sentence, for the example questions of the web app; the classifier does not see them |
 | `parsers.*` | Per-extension toggles and limits, OCR, redaction, and for `.doc`/`.xls` the reader (`method`) and the optional LibreOffice path |
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
+| `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
+| `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
 | `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
@@ -182,7 +185,8 @@ it changed or because a new parser version reads it, its text, its image referen
 chunks in the index go. Its last text is kept as an earlier version first, so `--rollback` brings
 it back into search. A rolled-back file is parsed again on the next run when the parser version
 changed. To parse all failed files again, for example after you raise a limit or set up OCR, run
-`polder-filesystem-pipeline --retry-failed` once.
+`polder-filesystem-pipeline --retry-failed` once. Without a terminal, use **Retry failed files** on
+**Administration > Indexing** in the web app, or run `polder index --retry-failed`.
 
 **Upgrading.** Files that failed before this version are parsed once more on the next run, and
 from then on only when they change.
@@ -218,7 +222,10 @@ workbook with more than 4096 sheets, or a worksheet with more than 5,000,000 kep
 The text of one document or workbook is cut at 10 million characters.
 
 **An unsupported file is not retried.** The agent stores its parser version, size, modification
-time, and hash, so it tries the file again only when the file or the parser version changes. Before
+time, and hash, so it tries the file again only when the file or the parser version changes, or
+when the LibreOffice switch changes how `.doc` and `.xls` files are read: the agent remembers the
+way it read them (`agent_state`), and when it differs at the start of a run it forgets the parser
+version of those files, so they, the unsupported and failed ones too, are read again in that run. Before
 this, a `.doc` or `.xls` that failed became an error row and was retried, with one warning per
 file, on every run. A file that was indexed and becomes unsupported leaves the index, and its earlier versions (the
 ones `--rollback` can restore) and image references are deleted, so none of its old text or images
@@ -364,6 +371,107 @@ Polder keeps working with the built-in readers. Don't switch the limit off for t
 the profile, run `sudo apparmor_parser -R /etc/apparmor.d/bwrap` and remove the file. Verified on
 Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
 
+## Hybrid search
+
+Dense search finds passages that mean the same as the question, but it misses exact tokens: an
+invoice number, a year, a surname. Next to every shard (each domain shard and each project or
+incognito shard) lies a keyword index, `<prefix>_kw_<domain>.sqlite`: a SQLite FTS5 table over
+the same chunks, ranked with BM25 (#296).
+
+- **Search.** Both sides search the same shards. The dense side returns its best
+  `search.hybrid.dense_top_k` chunks, the keyword side its best `search.hybrid.bm25_top_k`;
+  reciprocal rank fusion (`1 / (rrf_k + rank)`, summed over both lists) orders the union and the
+  best `top_k` are returned. Every filter applies to both sides before candidates are counted: a
+  project or incognito search keeps only documents that are ready, so a keyword match never
+  brings back a deleted document. The `score` of each hit stays the dense similarity (computed
+  from its stored vector for a chunk only the keyword side found), so a gateway `scoreFloor`
+  means what it did; the order follows the fusion. A chunk found only by keywords can be below a
+  strict `scoreFloor`.
+- **Question.** The question is data, never query syntax: it is split into words, every word is
+  quoted, and the terms are joined with `OR`. A code such as `INV-2024-0042` also counts as one
+  phrase. Case and diacritics are ignored (`unicode61 remove_diacritics 2`). At most
+  `search.hybrid.max_query_terms` terms (default 32) are taken from the start of the question, so
+  a pasted page costs no more than a sentence.
+- **Index.** The rebuild writes the keyword index in the same atomic swap as the shard. It carries
+  a fingerprint of the chunks it was built from; a missing or stale file (a shard from before
+  hybrid search) is rebuilt in memory on the first search, in a background thread and with a log
+  line, and written to disk by the next `rebuild-index` run. The search never waits for it: until
+  it is ready, that shard is searched dense only. Should the keyword index of a shard fail to
+  build or to search, that shard is searched dense only too, with a warning in the log. No
+  re-embedding is needed, in either direction.
+- **Memory.** Every shard the search process holds in its cache keeps its keyword index in
+  memory as well, next to its vectors and records: about the size of its
+  `<prefix>_kw_<domain>.sqlite` file. Every domain shard stays cached once searched; project and
+  incognito shards are bounded by `projects.shard_cache_size`. With hybrid search off nothing is
+  loaded.
+- **Off.** `search.hybrid.enabled: false` searches dense only, exactly as before, and the next
+  rebuild writes no keyword index (and removes one left from before). A Python whose SQLite lacks
+  FTS5 behaves the same, with one warning in the log.
+
+## Question filters
+
+"The PDFs about the lease from 2024" asks for documents of one period and one file type. Dense
+and keyword search rank a 2019 Word file just as high when its text matches, so the agent reads
+the period and file type from the question and searches only the documents that match (#437).
+The rules are in `rag/question_filter.py`: no model call, English and Dutch.
+
+- **Periods.** Years (`2025`, `in 2024`, `van 2023`; several years span from the first to the
+  last), months with or without a year (`March 2025`, `maart`: the latest March up to today),
+  quarters (`Q3 2025`, `derde kwartaal`), `this year`/`dit jaar`, `last year`/`vorig jaar` (the
+  previous calendar year) and the same for months and quarters. `since`/`sinds`/`vanaf` leave the
+  end open, `before`/`vóór` and `until`/`tot`/`t/m` the start.
+- **File types.** PDF; Excel, spreadsheet, xlsx, xls; Word, docx; text files; Markdown; HTML;
+  JSON; XML. The agent indexes no e-mail files, so there is no e-mail type.
+- **Not a filter.** A year inside a code or number (`INV-2024-0042`, `2024/2025`, `2.025`), next
+  to an amount or unit (`2025 euro`, `€ 2025`, `2000 m2`), after a number word
+  (`factuurnummer 2024`) or a product name (`Office 2019`, a capitalized word inside the
+  sentence), and a file type that is a tool or a conversion target (`in Excel`,
+  `convert to PDF`, `opslaan als PDF`). `afgelopen jaar` is ambiguous (the past twelve months or
+  last year) and is not read.
+- **Which date.** A document matches a period when its modification time, its creation date, or a
+  year in its file name or path falls inside it, so `Jaarrekening 2024.pdf` saved in 2025 still
+  counts for 2024.
+- **Both sides, before the cut.** The filter applies to the dense and the keyword side before
+  their candidates are counted, as the ready filter of a project search does.
+- **Never empty because of a filter.** When the filter matches no document, the search runs again
+  without it. The response says so: `/search`, `/ask`, `/v1/search`, and `/v1/ask` carry an
+  optional `question_filter`, `{"applied": true, "date_from": "2024-01-01", "date_to":
+  "2024-12-31", "file_types": ["pdf"]}` (dates inclusive, `null` for an open end), with
+  `applied: false` after a fallback. Without a recognized filter the key is absent. The question
+  and the filter are not logged above debug level.
+- **Off.** `search.question_filters.enabled: false` searches the question as it reads, as before.
+  Project and incognito searches do not read question filters.
+
+## Neighboring chunks
+
+A hit is one chunk of at most `embeddings.chunk_max_chars` characters. When an answer runs across
+two chunks, such as a list of steps or a table that continues, the model sees only half of it.
+With `search.neighbors.window` above 0 the agent merges the neighboring chunks of each hit into
+the hit's text after the final ranking (small-to-big, #435).
+
+- **Same document only.** A neighbor is the chunk before or after the hit in the same document
+  (its `doc_key` and `chunk_index`), never a chunk of another document. No re-indexing is needed.
+- **Same filters.** A neighbor that the search's filters would reject (the question filter that
+  was applied, the ready documents of a project) is left out.
+- **Each chunk once.** Hits are handled best first. A neighbor that is itself a hit, or is already
+  merged into a better hit, is not added again. Hits are never dropped or reordered.
+- **One passage.** The chunks nearest the hit come first, the next chunk before the previous one
+  at each distance. A side stops at the first chunk that is missing, rejected, already shown, or
+  too long for what is left of `max_extra_chars`, so the text never skips a chunk.
+- **No repeated overlap.** Two pieces of one split paragraph share `chunk_overlap_chars`
+  characters; the merged text keeps them once and reads as the paragraph did. Chunks from
+  different paragraphs are joined by a blank line. The document heading appears once.
+- **What changes in a hit.** Only its text (`chunk`, the contract's `text`) is longer. It keeps
+  its rank, scores, `chunk_index` (citations point at the chunk that matched), and images.
+  `/search` adds `context_chunks`, the chunk indexes the text spans in order; the key is absent
+  when nothing was added.
+- **Context budget.** The fusion service budgets every snippet by tokens and cuts the end of one
+  that is too long (#318, #381), so a longer text never pushes out another hit. Keep
+  `chunk_max_chars` plus `max_extra_chars` within fusion's `token_budget_per_source`, about four
+  characters per token, so the hit itself is not cut. The agent's own `/ask` cuts each snippet at
+  `research.chunk_char_limit`.
+- **Off.** `window: 0`, the default until the retrieval evaluation (#282) has measured it.
+
 ## Endpoints
 
 | Endpoint | Purpose |
@@ -374,7 +482,7 @@ Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
 | `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 | `GET /healthz` | Liveness and shard inventory |
 | `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
-| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header) |
+| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
 | `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, search, and calculate over the documents of one project; for the API gateway only (bearer token; see [Projects](#projects) and [Calculations](#calculations)) |
 | `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
@@ -389,7 +497,8 @@ Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
   "roots": [{"key": "docs", "path": "/srv/docs"}],
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
           "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
-  "uploads_folder": "/srv/docs/Polder uploads"
+  "uploads_folder": "/srv/docs/Polder uploads",
+  "files_to_retry": 3
 }
 ```
 
@@ -409,14 +518,24 @@ Ubuntu 24.04 with bubblewrap 0.9.0 and AppArmor 4.0.1 (#467).
   there now; `null` otherwise (see
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
   nothing.
+- `files_to_retry`: how many files failed their last parse, and so are parsed again by a run that
+  retries failed files (below). It is a count of the files in that state now, not of the last
+  run's failures.
 
 The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
 ([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
 [`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
 `POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
-`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), and `POST /v1/admin/run` and
-`POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The unversioned endpoints above stay
-until the API gateway calls only `/v1`.
+`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), `GET /v1/topics`, and
+`POST /v1/admin/run` and `POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The
+unversioned endpoints above stay until the API gateway calls only `/v1`.
+
+`GET /v1/topics` says what the shards are about, so the web app can propose example questions that
+have an answer: `{"topics": [{"shard": "HR", "name": "Human resources", "names": {"nl":
+"personeelszaken"}, "documents": 12, "latest": "2026-03-01"}]}`, the largest shard first. A topic is
+a domain of the taxonomy with at least three files that search can find now. The fallback domain
+and a domain that is no longer in the taxonomy are left out, and no file name or suggested domain is
+returned. `latest` is the day the newest file was modified, or `null`.
 
 ## Projects
 
@@ -467,7 +586,8 @@ subprocess, as the index rebuild does. The job parses each queued document, then
 project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
 `failed` with a reason code. The agent queues documents that a crash left half-done again when it
 starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
-(see [Install](#install)); without them such a document fails with `no_text`. Uploaded `.doc` and
+(see [Install](#install)); without them a PDF whose pages hold images but no text fails with
+`scanned`, and any other document without text with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
 (see [Older Word and Excel files](#older-word-and-excel-files)); a password-protected one, or one
 in an unsupported format, ends `failed` with the reason `parse_failed`. Each document is parsed in
@@ -504,14 +624,23 @@ routes. Calculations are a first version and **on by default**; set
    question into an item, a measure, and operations, in one schema-constrained call that carries
    only the question. Code checks the answer: the item and any measure must occur in the
    question (a measure that does not is refused as `request_unclear`, never dropped; one of only
-   calculation words, such as "gemiddelde", is no measure), and a question about only some
-   periods is refused (`period_unsupported`), because this version computes over every document
-   it is given. Code also reads the question itself: a count of periods, lists, documents or
+   calculation words, such as "gemiddelde", is no measure). Code reads the periods a question
+   selects by rules, without the model (`projects/calculation/periods.py`, #353): months,
+   quarters, years, ranges, positions ("the first six periods"), period numbers and one
+   exclusion ("except the first"), in English and Dutch; the request then carries the
+   selection. Periods it cannot read for sure ("since the 2nd", "the summer", a bare "tot") are
+   refused as `period_unsupported`. Without a selection, code also reads the question itself: a count of periods, lists, documents or
    weeks that equals the number of documents ("over de vier periodes" with four), or "all
    periods" without a year, month or numbered period, covers every document, whatever the model
    said; a count of periods, lists, documents or files that does not is refused, also when the
-   model missed it.
-2. **Values, without a model.** Only documents with status `ready` are read; the others get
+   model missed it. So is a question with a word that may narrow it ("except the first", "the
+   latest list", "Q3", "behalve", "laatste") over more than one document, when the model saw no
+   limit: it is not computed over every document without saying so (#460). The "first" and
+   "last" of "from the first period to the last", and words of the item's name, narrow nothing.
+2. **Values, without a model.** With a selection, each document's period key from the gateway
+   decides: outside it is `not_selected`, a period that cannot be told is `period_unknown`,
+   neither is read, and no document left is the refusal `period_no_match`. Only documents with
+   status `ready` are read; the others get
    `not_ready`. An `.xlsx` is read from its stored original in the parse isolation child process
    (the memory and time limits of `parsers`, and the parser's archive checks): each cell's number,
    column, number format (decimals, percent) and the currency the format names, with merged
@@ -562,11 +691,17 @@ Request body:
 
 ```json
 {"question": "What is the average price per kg of Example grain A?", "language": "en",
- "documentIds": ["<document id>", "..."], "ordered": true}
+ "documentIds": ["<document id>", "..."], "ordered": true,
+ "periods": [{"kind": "date", "parts": [2026, 3, 0]}, null]}
 ```
 
 `question` holds 1 to 4,000 characters, `language` is `en` or `nl`, `documentIds` lists lowercase
 UUIDs without duplicates, and `ordered` (default `false`) says that the ids are in period order.
+`periods` (optional, one per id) is the period or date the gateway read from each document's name:
+`kind` `date` with `[year, month, day or 0]`, or `period`, `week`, `quarter` or `month` with
+`:year` or `:none` and `[year or 0, number]`; `null` for a name without one. It is never the
+name. A question that selects periods compares them; without `periods` no document's period can
+be told.
 Before the stream starts, the route answers 404 for an invalid project or document id or a project
 without a database, 409 `calculation_unavailable` while calculations are off or there is no
 loopback model URL, 422 `invalid_request` for a malformed body, and 429 `calculation_busy` while
@@ -577,7 +712,7 @@ The answer is `application/x-ndjson`, one JSON object per line:
 | Line | When |
 |---|---|
 | `{"type": "request", "request": {"item", "measure", "operations"}}` | The question is understood |
-| `{"type": "progress", "done": 7, "total": 13}` | After each document |
+| `{"type": "progress", "done": 7, "total": 13}` | After each document read (`total`: the documents read, the selected ones with a selection) |
 | `{"type": "result", ...}` | Last line: rows, results, explanation, or a refusal |
 | `{"type": "error", "code": "time_limit"}` | Instead of a result: `time_limit`, `model_unavailable`, or `internal` |
 
@@ -585,7 +720,8 @@ A result holds:
 
 - `rows`: one per document, in the request's order, with `documentId`, `status` (`used`,
   `not_found`, `ambiguous`, `ambiguous_number`, `currency_unknown`, `unit_unknown`, `scaled`,
-  `unsupported_type`, `unreadable`, `truncated`, or `not_ready`), `value` (exact decimal string), `display`,
+  `unsupported_type`, `unreadable`, `truncated`, `not_ready`, `not_selected`, or
+  `period_unknown`), `value` (exact decimal string), `display`,
   `currency`, `unit`, `unitKind`, and `excerpt` (the matched row or line, at most 200 characters,
   for a `used` row only). `unitKind` says what the unit stands for: `per` when the value is on a
   per-unit basis (a price per kg: "per kg" or "/kg" in the header or line, or in the value cell
@@ -605,9 +741,11 @@ A result holds:
   `fromDocumentId`, `toDocumentId`, `percent` and `percentDisplay` against the first value
   (`null` when that is 0).
 - `currency`, `unit`, `unitKind` (the kind of the used rows' unit, or `null` when none says),
-  `documentsUsed`, `documentsTotal`, `explanation`, and `notes`:
+  `documentsUsed`, `documentsTotal`, `documentsSelected` (how many documents a selection of
+  periods kept, `null` without one), `explanation`, and `notes`:
   `change_order_unclear` or `change_needs_two_values` when the change was left out.
-- `refusal`: `null`, or `request_unclear`, `period_unsupported`, `too_many_documents`,
+- `refusal`: `null`, or `request_unclear`, `period_unsupported`, `period_no_match`,
+  `too_many_documents`,
   `no_values`, `measure_missing`, `mixed_currency`, `mixed_unit`, `change_order_unclear`, or
   `change_needs_two_values` (the last two when only the change was asked). A refusal before the
   documents are read has no rows.

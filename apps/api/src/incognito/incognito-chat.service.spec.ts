@@ -7,6 +7,7 @@
 import { Observable, of } from 'rxjs';
 import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
 
+import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import type { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
 import type { RerankService } from '../rerank/rerank.service';
@@ -46,12 +47,13 @@ describe('IncognitoChatService', () => {
     search: jest.Mock;
     historySummary: jest.Mock;
     recordTurn: jest.Mock;
+    followupTurns: jest.Mock;
   };
   let fusionChunks: FusionStreamChunk[];
   let fusion: { synthesizeStream: jest.Mock };
   let filesystem: { search: jest.Mock };
 
-  const make = (language: 'en' | 'nl' = 'en') => {
+  const make = (language: 'en' | 'nl' = 'en', rewrite?: FollowupRewriteService) => {
     const gateway = new GatewayService(
       new Map([
         ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue([]) }],
@@ -68,6 +70,7 @@ describe('IncognitoChatService', () => {
       rerank,
       incognito as unknown as IncognitoService,
       () => language,
+      rewrite,
     );
   };
 
@@ -76,6 +79,7 @@ describe('IncognitoChatService', () => {
       search: jest.fn().mockResolvedValue([OWN]),
       historySummary: jest.fn().mockReturnValue('Previous question: before?'),
       recordTurn: jest.fn(),
+      followupTurns: jest.fn().mockReturnValue([{ question: 'Who is ACME?', answer: 'A firm.' }]),
     };
     filesystem = { search: jest.fn().mockResolvedValue([SHARED]) };
     fusionChunks = [
@@ -119,6 +123,49 @@ describe('IncognitoChatService', () => {
       'What did I add?',
       'The answer [inc-0-1].',
     );
+  });
+
+  it('searches a follow-up as its standalone query and keeps only the question (#433)', async () => {
+    const rewrite = {
+      enabled: true,
+      searchQuery: jest.fn().mockResolvedValue('who founded ACME'),
+    } as unknown as FollowupRewriteService & { searchQuery: jest.Mock };
+    const svc = make('en', rewrite);
+    const rerank = (svc as unknown as { rerank: { rerank: jest.Mock } }).rerank;
+    await collect(
+      svc.stream({ question: 'who founded it?', topK: 4 }, 'req-r', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    expect(rewrite.searchQuery).toHaveBeenCalledWith(
+      'who founded it?',
+      [{ question: 'Who is ACME?', answer: 'A firm.' }],
+      expect.objectContaining({ requestId: 'req-r' }),
+    );
+    expect(incognito.search).toHaveBeenCalledWith(SID, 'who founded ACME', 4, expect.anything());
+    expect(filesystem.search.mock.calls[0][0]).toBe('who founded ACME');
+    expect(rerank.rerank.mock.calls[0][0]).toBe('who founded ACME');
+    expect(fusion.synthesizeStream.mock.calls[0][0]).toBe('who founded it?');
+    // The session keeps the user's question as the turn, and nothing else.
+    expect(incognito.recordTurn).toHaveBeenCalledTimes(1);
+    expect(incognito.recordTurn).toHaveBeenCalledWith(SID, 'who founded it?', expect.any(String));
+  });
+
+  it('searches as typed while rewriting is off (#433)', async () => {
+    const rewrite = {
+      enabled: false,
+      searchQuery: jest.fn(),
+    } as unknown as FollowupRewriteService & { searchQuery: jest.Mock };
+    await collect(
+      make('en', rewrite).stream({ question: 'who founded it?' }, 'req-o', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    expect(incognito.followupTurns).not.toHaveBeenCalled();
+    expect(rewrite.searchQuery).not.toHaveBeenCalled();
+    expect(incognito.search.mock.calls[0][1]).toBe('who founded it?');
   });
 
   it('answers no_results without a thread and keeps that turn too', async () => {

@@ -189,7 +189,7 @@ def _as_index_doc(row: dict[str, Any]) -> dict[str, Any]:
 
 def _remove_shard(mgr: IndexManager) -> None:
     index_path, meta_path = _shard_paths(mgr.config, mgr.domain)
-    for path in (meta_path, index_path):
+    for path in (meta_path, mgr.keyword_path, index_path):
         remove_file(path)
 
 
@@ -211,6 +211,7 @@ def _index(
         domain=SHARD_DOMAIN,
         max_images_per_chunk=0,  # project images are never served in beta.1
         doc_key_fn=doc_key,
+        hybrid=settings.search.hybrid.enabled,
     )
     if embedder is not None:
         mgr.embedder = embedder

@@ -1,7 +1,8 @@
 /**
  * IndexStatusComponent (issue #225): how far the indexing run is and which folders the shared
  * index covers, from `GET /api/index/status` (admins only). It sits on the setup wizard and on
- * Administration → Indexing, both admin pages; it has no start button.
+ * Administration → Indexing, both admin pages; it has no start button (the pages around it
+ * have: they get each answer from `statusChange`).
  *
  * Polling is a `setTimeout` chain of 2 s: the next timer starts only after the previous answer
  * is in, so requests never overlap. It pauses while the tab is hidden (and fetches again when
@@ -14,6 +15,9 @@
  * "Starting…" and keeps polling, for at most 60 s; after that it says calmly that indexing did
  * not appear to start, and stops. `undefined` (the default) does not wait for a run. A new value
  * starts a new wait.
+ *
+ * Below the state it counts the files that could not be processed and, while nothing runs, the
+ * files that wait for the classifier (`filesUnclassified`, issue #401).
  *
  * Accessibility: the sentence about the state sits in a polite live region; the moving counter
  * and the progress bar stay outside it, so a screen reader does not read them out every 2 s.
@@ -29,6 +33,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -92,6 +97,12 @@ function sentenceOf(key: string, params: Record<string, string | number>): Sente
               {{ KEY + 'failedFiles' | transloco: { count: st.failed } }}
             </p>
           }
+          @if (unclassified() > 0) {
+            <p class="numbers" data-testid="index-unclassified-files">
+              {{ KEY + 'unclassifiedFiles' | transloco: { count: unclassified() } }}
+            </p>
+          }
+          <p class="muted" data-testid="index-no-ocr">{{ KEY + 'noOcr' | transloco }}</p>
           <div class="folders" data-testid="index-roots">
             <p class="label">{{ KEY + 'folders' | transloco }}</p>
             @if (roots().length > 0) {
@@ -165,6 +176,12 @@ export class IndexStatusComponent {
   /** Keep checking, every 10 s, while nothing runs (a page that is only about indexing). */
   readonly watch = input(false);
 
+  /**
+   * Each answer of the status route, as it comes in: null after a failed request. For a page
+   * that acts on it (Administration → Indexing offers "Retry failed files").
+   */
+  readonly statusChange = output<IndexStatusResponse | null>();
+
   protected readonly KEY = KEY;
 
   /** The latest answer; null before the first one and after a failed request. */
@@ -176,6 +193,13 @@ export class IndexStatusComponent {
   protected readonly status = computed<IndexStatus | null>(() => this.response()?.status ?? null);
   protected readonly roots = computed<IndexRoot[]>(() => this.status()?.roots ?? []);
   protected readonly running = computed(() => this.status()?.lastRun?.state === 'running');
+  /**
+   * Files that wait for the classifier (issue #401), shown when no run is going: during a run the
+   * files parsed but not yet classified would count too.
+   */
+  protected readonly unclassified = computed(() =>
+    this.running() ? 0 : (this.status()?.filesUnclassified ?? 0),
+  );
 
   /** Still waiting for the run the caller asked for: the latest run has not changed yet. */
   private readonly awaiting = computed(() => {
@@ -287,6 +311,7 @@ export class IndexStatusComponent {
       this.forbidden.set(false);
       this.failed.set(false);
       this.response.set(response);
+      this.statusChange.emit(response);
       this.wasRunning = response.status?.lastRun?.state === 'running';
       if (this.awaiting() && Date.now() - this.waitStartedAt >= START_WAIT_MS) {
         this.gaveUp.set(true);
@@ -294,6 +319,7 @@ export class IndexStatusComponent {
     } catch (err) {
       if (this.destroyed || (err instanceof DOMException && err.name === 'AbortError')) return;
       this.response.set(null);
+      this.statusChange.emit(null);
       if (err instanceof IndexStatusError && err.forbidden) {
         this.forbidden.set(true);
       } else {

@@ -49,6 +49,7 @@
     "incognito_disabled": "Incognito chats are not available on this Polder.",
     "incognito_session_not_found": "This incognito chat has ended. Its questions and files were deleted from Polder.",
     "incognito_session_limit_reached": "Too many incognito chats are open right now. Try again later.",
+    "incognito_session_starting": "An incognito chat is already starting, perhaps in another tab. Wait a moment and try again.",
     "incognito_storage_limit_reached": "This incognito chat cannot hold more files. Remove a file first.",
     "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
     "calculation_busy": "Another calculation is running. Try again when it is done.",

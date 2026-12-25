@@ -847,3 +847,101 @@ def test_passage_count_is_capped() -> None:
     tiny = bench.Calibration(per_passage=0.001, frame=0)
     assert tiny.passages_for(bench.MAX_SIZE_TOKENS) == bench.MAX_SIZE_TOKENS // 5
     assert bench.Calibration(per_passage=40.0, frame=50).passages_for(1000) == 24
+
+
+# --- --parallel, --prefix-reuse, --label (#464, #434, #468) -------------------------------------
+
+
+def test_parallel_sends_concurrent_answers_and_reports_each(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches --parallel sending one after another, or a failed answer hidden in a median."""
+    arrived = threading.Barrier(3, timeout=5)
+
+    def hold(index: int, doc: dict[str, Any]) -> dict[str, Any]:
+        if index >= 1:  # the measured requests wait until all three are in the server
+            arrived.wait()
+        if index == 3:
+            doc["timings"]["predicted_n"] = 2
+        return doc
+
+    fake = start_fake(body_hook=hold)
+    code, out, _err = run(capsys, fake.url, "--parallel", "3", "--sizes", "200")
+
+    assert code == 0, out
+    assert len(fake.chats()) == 1 + 3
+    document = yaml.safe_load("measured:\n" + out[out.index("  inference_parallel:") :])
+    block = document["measured"]["inference_parallel"]
+    assert block["concurrent"] == 3
+    assert sorted(r["status"] for r in block["results"]) == ["cut short", "ok", "ok"]
+    assert all(seen.body["cache_prompt"] is False for seen in fake.chats())
+
+
+def test_parallel_keeps_a_failed_answer_and_exits_1(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches --parallel stopping at the first error or exiting 0 when one answer failed."""
+    fake = start_fake(fail_chat_from=2, chat_error="Context size has been exceeded.")
+    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+
+    assert code == 1
+    assert "Traceback" not in err
+    assert "failed: /v1/chat/completions: HTTP 500: Context size has been exceeded." in out
+    assert any(line.rstrip().endswith("  ok") for line in out.splitlines())
+
+
+def test_prefix_reuse_sends_the_same_system_prompt_twice_with_cache_on(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches a cold and a warm question that differ in the system prompt, or cache off."""
+
+    def warm_reuses(index: int, doc: dict[str, Any]) -> dict[str, Any]:
+        if index >= 1 and index % 2 == 0:  # every second measured request is the warm one
+            doc["timings"]["cache_n"] = 150
+            doc["timings"]["prompt_ms"] = 10.0
+        return doc
+
+    fake = start_fake(body_hook=warm_reuses)
+    code, out, _err = run(
+        capsys, fake.url, "--prefix-reuse", "--sizes", "200", "--repeats", "2", "--label", "base"
+    )
+
+    assert code == 0, out
+    measured = fake.chats()[1:]
+    assert len(measured) == 4
+    for cold, warm in zip(measured[::2], measured[1::2], strict=True):
+        assert cold.body["cache_prompt"] is True
+        assert warm.body["cache_prompt"] is True
+        assert cold.body["messages"][0] == warm.body["messages"][0]
+        assert cold.body["messages"][1] != warm.body["messages"][1]
+    assert measured[0].body["messages"][0] != measured[2].body["messages"][0]
+    document = yaml.safe_load("measured:\n" + out[out.index("  inference_prefix_reuse:") :])
+    block = document["measured"]["inference_prefix_reuse"]
+    assert block["variant"] == "base"
+    assert block["warm_cached_tokens"] == 150
+    assert block["warm_time_to_first_token_s"] < block["cold_time_to_first_token_s"]
+
+
+def test_label_lands_in_the_block(start_fake: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    """Catches a variant run (#468) whose block cannot be told apart from the baseline."""
+    fake = start_fake()
+    code, out, _err = run(capsys, fake.url, "--label", "spec-ngram-mod")
+
+    assert code == 0, out
+    assert parsed_block(out)["variant"] == "spec-ngram-mod"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--parallel", "1"],
+        ["--parallel", "17"],
+        ["--parallel", "2", "--prefix-reuse"],
+        ["--label", "has space"],
+        ["--label", "-x"],
+    ],
+)
+def test_mode_options_are_validated(options: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        bench.build_parser().parse_args(options)
+    assert exc.value.code == 2

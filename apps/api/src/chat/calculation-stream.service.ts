@@ -11,7 +11,9 @@
  *      A calculation is never answered as an ordinary question instead.
  *   2. The project's documents (ProjectsService.calculationTargets: the 404s), put in the order
  *      of the period or date in their names when that order is unambiguous
- *      (calculation-order.ts); the agent gets `ordered` and leaves `change` out without it.
+ *      (calculation-order.ts); the agent gets `ordered` and leaves `change` out without it, and
+ *      each document's period key (`periods`, never the name) for a question about some
+ *      periods (#353).
  *   3. `POST /projects/{pid}/calculate` is sent and its status awaited: the agent's 429
  *      `calculation_busy` (one calculation at a time) becomes 429 `calculation_busy`, its 409,
  *      503 or no answer 409 `calculation_unavailable`. An empty project skips the agent.
@@ -77,7 +79,7 @@ import { type CalculationTarget, ProjectsService } from '../projects/projects.se
 import { ThreadsService } from '../threads/threads.service';
 
 import { buildCalculationAnswer } from './calculation-answer';
-import { orderByPeriod } from './calculation-order';
+import { orderByPeriod, periodKey } from './calculation-order';
 
 /** The stream error codes a calculation ends with. */
 export type CalculationErrorCode = Extract<
@@ -201,7 +203,13 @@ export class CalculationStreamService {
       try {
         events = await this.agent.startCalculation(
           req.projectId,
-          { question: req.question, language, documentIds: targets.map((t) => t.id), ordered },
+          {
+            question: req.question,
+            language,
+            documentIds: targets.map((t) => t.id),
+            ordered,
+            periods: targets.map((t) => periodKey(t.name)),
+          },
           { requestId, signal: abort.signal },
         );
       } catch (err) {
@@ -380,6 +388,8 @@ export class CalculationStreamService {
     if (req.threadId) {
       await this.threads.getOwned(userId, req.threadId);
       threadId = req.threadId;
+      // A retry of a failed question replaces that turn instead of storing it twice (#458).
+      await this.threads.dropFailedTurn(threadId, req.question);
     } else {
       threadId = (await this.threads.create(userId, this.threads.deriveTitle(req.question))).id;
     }

@@ -53,6 +53,11 @@
           "properties": {
             "backend": { "type": "string", "minLength": 1 },
             "gpu_layers": { "type": "integer", "minimum": 0 },
+            "parallel": {
+              "description": "Slots of the inference server (llama-server --parallel). Unset: llama.cpp's default of 4 slots sharing one inference.ctx_size context. Set: inference.ctx_size is split, each slot gets ctx_size / parallel tokens.",
+              "type": "integer",
+              "minimum": 1
+            },
             "dir": { "type": "string" }
           }
         },

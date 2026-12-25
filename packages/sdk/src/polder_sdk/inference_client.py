@@ -31,6 +31,12 @@ Finish reason
     stream; its native ``stop_type`` and ``stopped_limit`` fields are read as a fallback. The
     return values stay plain text, so callers that do not pass the callback see no change.
 
+Extra request fields
+    ``chat_completion`` (sync and async) takes ``extra_body``: fields added to the request
+    body, such as ``response_format`` for a schema-constrained answer or
+    ``chat_template_kwargs``. A field the client sets itself (``messages``, ``max_tokens``,
+    ``temperature``, ``stream``, ...) always wins over the same key in ``extra_body``.
+
 Why a shared module
     Every consumer talks to the inference server the same way: same wire
     format, same error mapping, same streaming behavior. Keeping that in one
@@ -125,6 +131,13 @@ def _payload(
     if return_progress:
         body["return_progress"] = True
     return body
+
+
+def _with_extra(body: dict[str, Any], extra_body: dict[str, Any] | None) -> dict[str, Any]:
+    """``body`` plus the fields of ``extra_body``; a field of ``body`` wins over the same key."""
+    if not extra_body:
+        return body
+    return {**extra_body, **body}
 
 
 def _parse_sse_line(line: str) -> dict[str, Any] | None:
@@ -316,16 +329,20 @@ class InferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         on_finish: FinishCallback | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> str:
         """Run a non-streaming completion and return the full assistant
         message text. Raises InferenceError on non-2xx."""
-        body = _payload(
-            messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            stop=stop,
-            seed=seed,
-            stream=False,
+        body = _with_extra(
+            _payload(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                stop=stop,
+                seed=seed,
+                stream=False,
+            ),
+            extra_body,
         )
         r = self._client.post(
             f"{self._base_url}/v1/chat/completions", json=self._named(body), headers=self._headers
@@ -548,14 +565,18 @@ class AsyncInferenceClient:
         stop: list[str] | None = None,
         seed: int | None = None,
         on_finish: FinishCallback | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> str:
-        body = _payload(
-            messages,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            stop=stop,
-            seed=seed,
-            stream=False,
+        body = _with_extra(
+            _payload(
+                messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                stop=stop,
+                seed=seed,
+                stream=False,
+            ),
+            extra_body,
         )
         r = await self._client.post(
             f"{self._base_url}/v1/chat/completions", json=self._named(body), headers=self._headers

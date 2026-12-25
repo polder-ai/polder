@@ -11,6 +11,9 @@ const cfg: RerankConfig = {
   timeoutMs: 1000,
   topKAfterRerank: 5,
   modelName: 'cross-encoder/mmarco-mMiniLMv2-L12-H384-v1',
+  maxScoreGap: null,
+  minSnippetScore: null,
+  minSnippetsKept: 1,
 };
 
 function jsonResponse(body: unknown, status = 200): Response {

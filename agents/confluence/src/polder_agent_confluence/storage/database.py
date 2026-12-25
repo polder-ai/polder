@@ -839,6 +839,23 @@ class Database:
         ).fetchall()
         return [r["space_key"] for r in rows]
 
+    def count_searchable_pages(self) -> list[dict]:
+        """Per space: its key, its name, and how many of its pages are in the shard now.
+
+        ``embedded_text_hash`` marks a page whose current text is in the shard: a new or changed
+        page has none, and one without text an empty one. Attachments are not counted.
+        """
+        conn = self._get_conn()
+        rows = conn.execute(
+            """
+            SELECT s.space_key, s.name, COUNT(*) AS documents
+            FROM pages p JOIN spaces s ON s.space_key = p.space_key
+            WHERE p.full_text IS NOT NULL AND p.embedded_text_hash != ''
+            GROUP BY s.space_key, s.name
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     # --- Pipeline run tracking ---
 
     def start_pipeline_run(self, source: str) -> int:

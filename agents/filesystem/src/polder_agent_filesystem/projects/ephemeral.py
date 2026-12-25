@@ -34,10 +34,13 @@ Rules:
   (``shutil.rmtree`` treats them as files), and a session path that resolves outside the
   directory is refused like an invalid id.
 
-  The checks and the deletes are separate system calls. Someone who can already write next to
-  the ephemeral directory could swap it for a link between the check and the delete; the
-  marker and the per-entry link checks narrow that window but cannot close it without
-  handle-based deletes (``openat``/``unlinkat``), which Windows lacks. Keep the directory's
+  On Linux and macOS (``FD_DELETES``) every delete holds the directory open (``O_NOFOLLOW``)
+  and checks, lists, renames and deletes relative to that handle (``openat``/``unlinkat``,
+  ``shutil.rmtree(dir_fd=)``): swapping the directory for a link after the check moves nothing
+  the delete acts on, so it can never reach the link's target (#410). Windows has no such
+  calls: there the checks and the deletes are separate system calls, and someone who can
+  already write next to the ephemeral directory could still swap it for a junction between
+  them; the marker and the per-entry link checks narrow that window. Keep the directory's
   parent writable by the Polder account only.
 - **Out of every other search.** The directory is outside ``projects.dir`` and the index
   directory (``config.py`` refuses an overlap), and the pipeline's scan skips it.
@@ -52,11 +55,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import secrets
 import shutil
 import sqlite3
 import stat
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -99,6 +103,29 @@ TMP_VARIABLES = ("TMPDIR", "TEMP", "TMP")
 MARKER = ".polder-ephemeral"
 #: Detail of a delete that left files behind (the gateway retries).
 BUSY_DETAIL = "busy"
+#: True where deletes can act relative to an open directory handle (Linux, macOS; not
+#: Windows): then a swap of the ephemeral directory cannot redirect them (see the module
+#: docstring).
+FD_DELETES: bool = bool(
+    shutil.rmtree.avoids_symlink_attacks
+    and {os.open, os.stat, os.unlink, os.rename} <= os.supports_dir_fd
+    and os.scandir in os.supports_fd
+    and getattr(os, "O_DIRECTORY", 0)
+    and getattr(os, "O_NOFOLLOW", 0)
+)
+#: Flags that open the ephemeral directory itself, never a link in its place.
+_OPEN_DIRECTORY = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_retry_os_error = retry(
+    retry=retry_if_exception_type(OSError),
+    stop=stop_after_attempt(5),
+    wait=wait_exponential(multiplier=0.1, min=0.1, max=1.0),
+    reraise=True,
+)
 
 
 def session_settings(settings: Settings) -> Settings:
@@ -140,15 +167,20 @@ def _onexc(func: Callable[..., Any], path: str, exc: BaseException) -> None:
     raise exc
 
 
-@retry(
-    retry=retry_if_exception_type(OSError),
-    stop=stop_after_attempt(5),
-    wait=wait_exponential(multiplier=0.1, min=0.1, max=1.0),
-    reraise=True,
-)
-def _rmtree(path: Path) -> None:
-    if os.path.lexists(path):
-        shutil.rmtree(path, onexc=_onexc)
+def _raise(_func: Callable[..., Any], _path: str, exc: BaseException) -> None:
+    """rmtree ``onexc`` relative to a directory handle: every failure is raised (retried)."""
+    raise exc
+
+
+@_retry_os_error
+def _rmtree(path: Path, *, dir_fd: int | None = None) -> None:
+    """Remove the tree ``path``; with ``dir_fd``, ``path`` is a name relative to that handle."""
+    if dir_fd is None:
+        if os.path.lexists(path):
+            shutil.rmtree(path, onexc=_onexc)
+        return
+    with suppress(FileNotFoundError):
+        shutil.rmtree(path, dir_fd=dir_fd, onexc=_raise)
 
 
 def has_marker(base: Path) -> bool:
@@ -190,10 +222,8 @@ def claim(base: Path) -> bool:
 
 def remaining(base: Path, prefix: str = "") -> list[str]:
     """Names of the entries under ``base`` starting with ``prefix`` (the marker left out)."""
-    if not _real_directory(base):
-        return []
-    with os.scandir(base) as entries:
-        return sorted(e.name for e in entries if e.name != MARKER and e.name.startswith(prefix))
+    with _held(base) as directory:
+        return [] if directory is None else directory.names(prefix)
 
 
 def _remove_entry(path: Path) -> None:
@@ -206,15 +236,87 @@ def _remove_entry(path: Path) -> None:
         _remove_link(path)  # a plain file: unlink never follows anything
 
 
-def remove_entries(base: Path, names: list[str]) -> list[str]:
-    """Remove each named entry of ``base``; returns the names that could not be removed.
+class _Directory:
+    """The ephemeral directory as checked: an open handle where ``FD_DELETES``, else its path.
+
+    Everything goes through the handle when there is one, so the checks and the deletes act on
+    the same directory even when its path is swapped for a link in between (#410).
+    """
+
+    def __init__(self, path: Path, fd: int | None) -> None:
+        self.path = path
+        self.fd = fd
+
+    def lstat(self, name: str) -> os.stat_result:
+        if self.fd is None:
+            return os.lstat(self.path / name)
+        return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+
+    def has_marker(self) -> bool:
+        try:
+            return stat.S_ISREG(self.lstat(MARKER).st_mode)
+        except OSError:
+            return False
+
+    def is_empty(self) -> bool:
+        with os.scandir(self.path if self.fd is None else self.fd) as entries:
+            return next(entries, None) is None
+
+    def names(self, prefix: str = "") -> list[str]:
+        """Names of the entries starting with ``prefix`` (the marker left out)."""
+        with os.scandir(self.path if self.fd is None else self.fd) as entries:
+            return sorted(e.name for e in entries if e.name != MARKER and e.name.startswith(prefix))
+
+    @_retry_os_error
+    def rename(self, source: str, target: str) -> None:
+        if self.fd is None:
+            os.rename(self.path / source, self.path / target)
+        else:
+            os.rename(source, target, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+
+    def remove(self, name: str) -> None:
+        """Remove one entry; a link itself, never its target."""
+        if self.fd is None:
+            _remove_entry(self.path / name)
+            return
+        try:
+            mode = self.lstat(name).st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISDIR(mode):
+            _rmtree(Path(name), dir_fd=self.fd)
+        else:
+            _remove_link(Path(name), dir_fd=self.fd)  # a file or a link: never followed
+
+
+@contextmanager
+def _held(base: Path) -> Iterator[_Directory | None]:
+    """``base`` held for a delete; None when it is a link, a junction, or not a directory."""
+    if not FD_DELETES:
+        yield _Directory(base, None) if _real_directory(base) else None
+        return
+    try:
+        fd = os.open(base, _OPEN_DIRECTORY)
+    except OSError:
+        fd = -1
+    if fd < 0:
+        yield None
+        return
+    try:
+        yield _Directory(base, fd)
+    finally:
+        os.close(fd)
+
+
+def remove_entries(directory: _Directory, names: list[str]) -> list[str]:
+    """Remove each named entry of ``directory``; returns the names that could not be removed.
 
     One failure does not stop the others: everything that can go, goes.
     """
     failed: list[str] = []
     for name in names:
         try:
-            _remove_entry(base / name)
+            directory.remove(name)
         except OSError:
             failed.append(name)
     return failed
@@ -231,31 +333,30 @@ def wipe(base: Path) -> bool:
     """
     if not os.path.lexists(base):
         return True
-    if not _real_directory(base):
-        return False
-    if not has_marker(base):
-        return _is_empty(base)
-    failed = remove_entries(base, remaining(base))
+    with _held(base) as directory:
+        if directory is None:
+            return False
+        if not directory.has_marker():
+            return directory.is_empty()
+        failed = remove_entries(directory, directory.names())
     if failed:
         raise OSError(f"{len(failed)} entr{'y' if len(failed) == 1 else 'ies'} not deleted")
     return _real_directory(base)
 
 
-@retry(
-    retry=retry_if_exception_type(OSError),
-    stop=stop_after_attempt(5),
-    wait=wait_exponential(multiplier=0.1, min=0.1, max=1.0),
-    reraise=True,
-)
-def _remove_link(path: Path) -> None:
-    """Remove a file, a symbolic link or a junction itself, never what it points to."""
+@_retry_os_error
+def _remove_link(path: Path, *, dir_fd: int | None = None) -> None:
+    """Remove a file, a symbolic link or a junction itself, never what it points to.
+
+    With ``dir_fd``, ``path`` is a name relative to that handle.
+    """
     try:
-        os.unlink(path)
+        os.unlink(path, dir_fd=dir_fd)
     except FileNotFoundError:
         return
     except (IsADirectoryError, PermissionError):
         # A directory link or junction on Windows: rmdir removes the link, not the target.
-        if not is_link(path):
+        if dir_fd is not None or not is_link(path):
             raise
         os.rmdir(path)
 
@@ -337,13 +438,27 @@ class EphemeralService(ProjectsService):
         """Remove a session and sweep every session tombstone; OSError while any is left.
 
         Unlike a project delete, a session delete is only done when its files are gone: the
-        caller answers 503 and the gateway retries.
+        caller answers 503 and the gateway retries. The rename to a tombstone and every delete
+        act on the ephemeral directory held open (see ``_held``), never through a link that
+        took its place.
         """
-        count = self.remove_project(paths)
-        failed = remove_entries(self.base, remaining(self.base, TOMBSTONE_PREFIX))
-        left = [*failed, *remaining(self.base, paths.project_id)]
-        own_tombstone = f"{TOMBSTONE_PREFIX}{paths.project_id}-"
-        if any(name == paths.project_id or name.startswith(own_tombstone) for name in left):
+        count = 0
+        if _real_directory(paths.root):
+            with suppress(sqlite3.Error), open_project_db(paths.db_path, create=False) as db:
+                count = db.document_count()
+        search_mod.evict_shards_under(paths.root)
+        if not os.path.lexists(self.base):
+            return count
+        session_id = paths.project_id
+        own_tombstone = f"{TOMBSTONE_PREFIX}{session_id}-"
+        with _held(self.base) as directory:
+            if directory is None:
+                raise OSError("the ephemeral directory is not a plain directory")
+            if session_id in directory.names(session_id):
+                directory.rename(session_id, f"{own_tombstone}{secrets.token_hex(4)}")
+            failed = remove_entries(directory, directory.names(TOMBSTONE_PREFIX))
+            left = [*failed, *directory.names(session_id)]
+        if any(name == session_id or name.startswith(own_tombstone) for name in left):
             raise OSError("session files left")
         return count
 

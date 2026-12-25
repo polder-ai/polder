@@ -13,8 +13,10 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **Only one profile has been run end to end.** The quickstart is verified with the `cpu-16gb`
   profile on macOS (Apple Silicon) and on Windows 11 (x86-64). The language models of
   `apple-silicon-16gb`, `apple-silicon-32gb`, `apple-silicon-48gb`, and `apple-silicon-64gb` are
-  measured on one 64 GB Mac only. Speed on a Mac with 16, 32, or 48 GB is unverified. The numbers
-  in `amd-unified-64gb` come from one community machine that the maintainers have not verified.
+  measured on one 64 GB Mac only. Speed on a Mac with 16, 32, or 48 GB is unverified.
+  `amd-unified-64gb`, `cpu-32gb` and `cpu-48gb` are measured on one Windows 11 laptop (Ryzen AI
+  Max+ PRO 395, 128 GB), not on Linux. That processor has more memory bandwidth than most
+  computers with 32 or 48 GB, so expect the CPU profiles to be slower on yours.
   A Mac with 8 GB has no serving profile: it falls back to
   `cpu-16gb` with a warning, so use Polder in the browser against a serving machine. See
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).
@@ -77,6 +79,10 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 
 ## Indexing
 
+- **The release bundle does not read scans.** The shared index has no OCR in the release bundle:
+  text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that
+  could not be processed, which the indexing page shows, and its error says "scanned document".
+  OCR in the bundle is planned ([#472](https://github.com/polder-ai/polder/issues/472)).
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
   `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
@@ -87,8 +93,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice
   conversion, which also harvested images, is still available as an opt-in: an installed
   LibreOffice can be found, checked, and switched on under Administration > Settings > Older
-  Office files, or with `python -m polder_sdk.libreoffice` (files that earlier runs stored are not
-  read again when you switch). See the
+  Office files, or with `python -m polder_sdk.libreoffice` (the next indexing run reads the stored
+  `.doc` and `.xls` files again when you switch). See the
   [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files)
   and [ADR 0021](adr/0021-installed-libreoffice-opt-in.md).
 
@@ -97,9 +103,11 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **Text files in a project must be UTF-8.** A `.txt`, `.md`, or `.html` file in another encoding,
   including UTF-16, is refused with "The content of the file does not match its file type".
   Save the file as UTF-8 and upload it again. See [Projects](projects.md).
-- **Scanned PDFs need three extra parts.** Tesseract, the `ocr` extra, and the AGPL-licensed
-  `pdf-fallback-agpl` extra. Without them such a PDF ends as failed with "No text could be found
-  in this file". See [Scanned PDFs](projects.md#scanned-pdfs).
+- **The release bundle does not read scans.** It has no OCR, so a scanned PDF ends as failed with
+  "Scanned document: this version of Polder does not read scans (no OCR)". OCR in the bundle is
+  planned ([#472](https://github.com/polder-ai/polder/issues/472)). In a source checkout it needs
+  three extra parts: Tesseract, the `ocr` extra, and the AGPL-licensed `pdf-fallback-agpl` extra.
+  See [Scanned PDFs](projects.md#scanned-pdfs).
 - **Deleting a project has not been checked on Windows.** Windows refuses to delete a folder
   while a program holds a file in it. The agent keeps its database connections short and retries
   the removal, but nobody has run it on real hardware yet. If a delete fails there, try it again

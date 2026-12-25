@@ -30,11 +30,14 @@ models on their own data without handing that data to a cloud AI vendor.
 ## Where to go next
 
 - [Install Polder (beta)](install.md): download one ZIP for Windows or macOS and start it
+- [Polder without a terminal](no-terminal.md): install, start, stop, update, and report a problem
+  by clicking
 - [Tutorial: get your first cited answer](first-answer.md): run it from a Git checkout
 - [Projects](projects.md): ask questions about your own documents
 - [Known issues](known-issues.md): what we know does not work yet
 - [Troubleshooting](troubleshooting.md): the messages you may see, and what fixes them
 - [What lives where](what-lives-where.md): what setup puts on your disk, and how to remove it
+- [Security and privacy](security.md): what the logs hold about signed-in users, and how long they stay
 - [Architecture overview](architecture/overview.md): what runs today, the target design, and the
   security model
 - [Architecture decision records](adr/index.md): why things are the way they are

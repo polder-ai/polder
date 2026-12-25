@@ -6,8 +6,10 @@
  * loading indicator stays in view). Not on every streamed token: the reader
  * keeps their place while an answer is being written.
  *
- * The onboarding title names the assistant once its name is known
- * (ASSISTANT_NAME).
+ * An empty chat shows what the parent projects: the start screen, placed before
+ * the log. The log itself is a live region, so the start screen must not be in
+ * it (its greeting changes with the clock), but it is always in the DOM: a
+ * screen reader only follows a live region that was there before its content.
  */
 
 import {
@@ -20,30 +22,16 @@ import {
   output,
   viewChild,
 } from '@angular/core';
-import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 
 import type { StreamPhase } from '@polder-ai/shared-types';
 
 import type { ChatMessage } from '../models/chat-message.model';
-import { ASSISTANT_NAME } from '../services/assistant.util';
 import { ErrorInlineComponent } from './error-inline.component';
 import type { SnippetImageRef } from './image-lightbox.component';
 import { LoadingIndicatorComponent } from './loading-indicator.component';
 import { MessageComponent, type CitationRef } from './message.component';
 import { ThinkingIndicatorComponent } from './thinking-indicator.component';
 import type { ChatErrorState } from '../services/chat.service';
-
-/**
- * Onboarding example prompts, as translation keys (plain text, no DOM
- * markup). Clicking a chip lifts the translated question into the composer
- * (no auto-submit).
- */
-export const ONBOARDING_PROMPTS: readonly string[] = [
-  'chat.onboarding.prompts.onboarding',
-  'chat.onboarding.prompts.issues',
-  'chat.onboarding.prompts.backup',
-  'chat.onboarding.prompts.release',
-];
 
 @Component({
   selector: 'pl-message-list',
@@ -52,31 +40,11 @@ export const ONBOARDING_PROMPTS: readonly string[] = [
     LoadingIndicatorComponent,
     ThinkingIndicatorComponent,
     ErrorInlineComponent,
-    TranslocoPipe,
   ],
   template: `
-    <div #scroller class="scroller" role="log" aria-live="polite">
-      @if (messages().length === 0 && !loading()) {
-        <section class="empty" data-testid="onboarding">
-          <h2 class="empty-title">
-            @if (assistantName(); as assistant) {
-              {{ 'chat.onboarding.titleNamed' | transloco: { assistant } }}
-            } @else {
-              {{ 'chat.onboarding.title' | transloco }}
-            }
-          </h2>
-          <p class="empty-sub">{{ 'chat.onboarding.subtitle' | transloco }}</p>
-          <ul class="prompt-chips" [attr.aria-label]="'chat.onboarding.examples' | transloco">
-            @for (chip of prompts; track chip) {
-              <li>
-                <button type="button" class="prompt-chip" (click)="pickPrompt(chip)">
-                  {{ chip | transloco }}
-                </button>
-              </li>
-            }
-          </ul>
-        </section>
-      } @else {
+    <ng-content />
+    <div #scroller class="scroller" [class.scroller-empty]="empty()" role="log" aria-live="polite">
+      @if (!empty()) {
         @for (msg of messages(); track msg.id) {
           <pl-message
             [message]="msg"
@@ -103,48 +71,10 @@ export const ONBOARDING_PROMPTS: readonly string[] = [
         padding: 24px 8px;
         scroll-behavior: smooth;
       }
-      .empty {
-        max-width: 560px;
-        margin: 12vh auto 0;
-        text-align: center;
-        color: var(--pl-fg-muted);
-      }
-      .empty-title {
-        margin: 0 0 8px;
-        font-size: 1.4rem;
-        font-weight: 500;
-        color: var(--pl-fg);
-      }
-      .empty-sub {
-        margin: 0;
-        font-size: 0.95rem;
-      }
-      .prompt-chips {
-        margin: 24px 0 0;
+      /* No room of its own while the chat is empty, but still there for screen readers. */
+      .scroller-empty {
+        flex: 0 0 0;
         padding: 0;
-        list-style: none;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        align-items: stretch;
-      }
-      .prompt-chip {
-        width: 100%;
-        text-align: left;
-        background: var(--pl-bg-muted);
-        border: 1px solid var(--pl-border);
-        color: var(--pl-fg);
-        padding: 10px 14px;
-        border-radius: 999px;
-        cursor: pointer;
-        font: inherit;
-        font-size: 0.9rem;
-        line-height: 1.4;
-        transition: background 120ms ease;
-      }
-      .prompt-chip:hover,
-      .prompt-chip:focus-visible {
-        background: var(--pl-hover);
       }
     `,
   ],
@@ -162,12 +92,9 @@ export class MessageListComponent {
   /** Bubbles up a thumbnail click (message strip or nested sources-list) so
    * the chat page can drive the single shared image lightbox. */
   readonly imageClick = output<SnippetImageRef>();
-  readonly promptPick = output<string>();
-  /** Onboarding prompt chips — exposed as a static class field for testability. */
-  readonly prompts = ONBOARDING_PROMPTS;
 
-  protected readonly assistantName = inject(ASSISTANT_NAME);
-  private readonly i18n = inject(TranslocoService);
+  /** A new chat without a message: only what the parent projects shows. */
+  protected readonly empty = computed(() => this.messages().length === 0 && !this.loading());
   private readonly scroller = viewChild<ElementRef<HTMLDivElement>>('scroller');
   /** Changes with the number of messages only, not with every streamed token. */
   private readonly messageCount = computed(() => this.messages().length);
@@ -189,11 +116,6 @@ export class MessageListComponent {
       });
       onCleanup(() => cancelAnimationFrame(frame));
     });
-  }
-
-  /** Emits the chip's text in the active language. */
-  protected pickPrompt(key: string): void {
-    this.promptPick.emit(this.i18n.translate(key));
   }
 
   // Test seam — used by ElementRef-free environments to assert the contract.

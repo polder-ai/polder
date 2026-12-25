@@ -160,10 +160,46 @@ describe('IndexStatusComponent', () => {
     expect(q('index-failed-files')!.textContent!.trim()).toBe(
       'Files that could not be processed: 2',
     );
+    expect(q('index-no-ocr')!.textContent).toContain('does not read scans');
     const paths = Array.from(el().querySelectorAll('[data-testid="index-roots"] li code')).map(
       (c) => c.textContent,
     );
     expect(paths).toEqual(['/srv/example/docs', '/srv/example/archive']);
+  });
+
+  it('counts the files waiting for the classifier while nothing runs (#401)', async () => {
+    service.answer = ok({ filesUnclassified: 4 });
+    await render();
+    expect(q('index-unclassified-files')!.textContent!.trim()).toBe(
+      'Files not yet sorted: 4. The next indexing run sorts them.',
+    );
+    fixture!.destroy();
+
+    for (const answer of [
+      ok({ filesUnclassified: 0 }),
+      ok(),
+      running('classify', 1, 5, { filesUnclassified: 4 }),
+    ]) {
+      service.answer = answer;
+      await render();
+      expect(q('index-unclassified-files')).toBeNull();
+      fixture!.destroy();
+    }
+  });
+
+  it('hands every answer, and a failed request as null, to the page around it (#402)', async () => {
+    const seen: (IndexStatusResponse | null)[] = [];
+    service.answer = ok({ filesToRetry: 3 });
+    fixture = TestBed.createComponent(IndexStatusComponent);
+    fixture.componentInstance.statusChange.subscribe((r) => seen.push(r));
+    fixture.componentRef.setInput('watch', true);
+    fixture.detectChanges();
+    await advance(0);
+    expect(seen).toEqual([ok({ filesToRetry: 3 })]);
+
+    service.answer = new IndexStatusError(0, i18nText('errors.network'));
+    await advance(10_000);
+    expect(seen[1]).toBeNull();
   });
 
   it('names every phase', async () => {

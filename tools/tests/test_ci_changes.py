@@ -115,16 +115,66 @@ def _classify(stdin: bytes) -> str:
     return done.stdout.decode().replace("\r\n", "\n")
 
 
-def test_classify_prints_one_output_line() -> None:
-    assert _classify(b"README.md\0docs/install.md\0") == "code=false\n"
-    assert _classify(b"README.md\0packages/sdk/src/polder_sdk/config.py\0") == "code=true\n"
-    assert _classify(b"") == "code=true\n"
+def test_classify_prints_the_output_lines() -> None:
+    assert _classify(b"README.md\0docs/install.md\0") == "code=false\nupdate=false\n"
+    assert (
+        _classify(b"README.md\0packages/sdk/src/polder_sdk/config.py\0")
+        == "code=true\nupdate=true\n"
+    )
+    assert _classify(b"apps/web/src/main.ts\0") == "code=true\nupdate=false\n"
+    assert _classify(b"") == "code=true\nupdate=true\n"
 
 
 def test_classify_output_cannot_be_injected() -> None:
-    # A file name is untrusted input; only the single code= line may reach $GITHUB_OUTPUT.
-    assert _classify(b"docs/a.md\0docs/x\ncode=false.md\0") == "code=true\n"
-    assert _classify(b"docs/a.md\ncode=false\0") == "code=true\n"
+    # A file name is untrusted input; only the code= and update= lines may reach $GITHUB_OUTPUT.
+    assert _classify(b"docs/a.md\0docs/x\ncode=false.md\0") == "code=true\nupdate=false\n"
+    assert _classify(b"docs/a.md\ncode=false\0") == "code=true\nupdate=false\n"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/launcher/src/polder_launcher/cli.py",
+        "packages/sdk/src/polder_sdk/keyword_index.py",
+        "agents/filesystem/src/polder_agent_filesystem/pipeline/versioning.py",
+        "agents/filesystem/src/polder_agent_filesystem/rag/index_manager.py",
+        "agents/filesystem/src/polder_agent_filesystem/storage/database.py",
+        "agents/filesystem/src/polder_agent_filesystem/config.py",
+        "agents/filesystem/config.example.yaml",
+        "apps/api/src/persistence/migrations/000016-example.ts",
+        "apps/api/src/config/configuration.ts",
+        "profiles/cpu-16gb.yaml",
+        "tools/update_check.py",
+        ".github/workflows/ci.yml",
+        "uv.lock",
+        "pnpm-lock.yaml",
+        # Only the release step edits CHANGELOG.md: a release pull request.
+        "CHANGELOG.md",
+    ],
+)
+def test_update_paths(path: str) -> None:
+    assert ci.needs_update_test([path])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/install.md",
+        "changelog.d/471-update-test.added.md",
+        "apps/web/src/main.ts",
+        "apps/api/src/chat/chat-stream.service.ts",
+        "agents/filesystem/src/polder_agent_filesystem/server/app.py",
+        "agents/jira/src/polder_agent_jira/storage/database.py",
+        "tools/setup.py",
+    ],
+)
+def test_paths_without_the_update_test(path: str) -> None:
+    assert not ci.needs_update_test([path])
+
+
+def test_needs_update_test_without_a_list() -> None:
+    assert ci.needs_update_test([])
+    assert ci.needs_update_test([""])
 
 
 @pytest.fixture(scope="module")
@@ -135,7 +185,22 @@ def workflow() -> dict[str, Any]:
 
 
 def test_workflow_jobs(workflow: dict[str, Any]) -> None:
-    assert set(workflow["jobs"]) == {"changes", "result", *CODE_JOBS, *ALWAYS}
+    assert set(workflow["jobs"]) == {"changes", "result", "update", *CODE_JOBS, *ALWAYS}
+
+
+def test_update_job_skips_only_on_an_explicit_false(workflow: dict[str, Any]) -> None:
+    spec = workflow["jobs"]["update"]
+    assert spec["needs"] == "changes"
+    assert spec["if"] == (
+        "${{ needs.changes.outputs.code != 'false' && needs.changes.outputs.update != 'false' }}"
+    )
+    assert workflow["jobs"]["changes"]["outputs"]["update"] == (
+        "${{ steps.classify.outputs.update }}"
+    )
+    # The previous release's tag must be in the clone.
+    checkout = spec["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    assert spec["steps"][-1]["run"] == "python3 tools/update_check.py run"
 
 
 def test_code_jobs_skip_only_on_an_explicit_false(workflow: dict[str, Any]) -> None:
@@ -159,7 +224,8 @@ def test_result_job_is_the_gate(workflow: dict[str, Any]) -> None:
     assert "uses" not in job["steps"][0]
     env = job["steps"][0]["env"]
     assert env["CODE"] == "${{ needs.changes.outputs.code }}"
-    for job_id in ("changes", *ALWAYS, *CODE_JOBS):
+    assert env["UPDATE_NEEDED"] == "${{ needs.changes.outputs.update }}"
+    for job_id in ("changes", "update", *ALWAYS, *CODE_JOBS):
         assert env[job_id.upper().replace("-", "_")] == f"${{{{ needs.{job_id}.result }}}}"
 
 
@@ -172,9 +238,10 @@ def test_workflow_stays_read_only(workflow: dict[str, Any]) -> None:
                 assert step["with"]["persist-credentials"] is False
 
 
-def _results(code: str, **results: str) -> dict[str, str]:
-    env = {"CODE": code} | {
-        job.upper().replace("-", "_"): "success" for job in ("changes", *ALWAYS, *CODE_JOBS)
+def _results(code: str, update_needed: str = "true", **results: str) -> dict[str, str]:
+    env = {"CODE": code, "UPDATE_NEEDED": update_needed} | {
+        job.upper().replace("-", "_"): "success"
+        for job in ("changes", "update", *ALWAYS, *CODE_JOBS)
     }
     env |= {job.upper(): result for job, result in results.items()}
     return env
@@ -195,7 +262,22 @@ def _gate(workflow: dict[str, Any], env: dict[str, str]) -> subprocess.Completed
     ("env", "passes"),
     [
         (_results("true"), True),
-        (_results("false", python="skipped", typescript="skipped", typescript_os="skipped"), True),
+        (
+            _results(
+                "false",
+                python="skipped",
+                typescript="skipped",
+                typescript_os="skipped",
+                update="skipped",
+            ),
+            True,
+        ),
+        # The update test skips after an explicit update=false, and only then.
+        (_results("true", "false", update="skipped"), True),
+        (_results("true", "", update="skipped"), False),
+        (_results("true", "true", update="skipped"), False),
+        (_results("true", "false", update="failure"), False),
+        (_results("true", update="cancelled"), False),
         # A skip is a pass only after an explicit code=false.
         (_results("true", python="skipped"), False),
         (_results("", typescript="skipped"), False),
@@ -274,22 +356,30 @@ def _pull_request(repo: Path, files: dict[str, str]) -> None:
 @needs_bash
 def test_classify_step_docs_only(workflow: dict[str, Any], repo: Path) -> None:
     _pull_request(repo, {"docs/install.md": "x\n", "README.md": "y\n"})
-    assert _classify_step(workflow, repo, "pull_request") == "code=false\n"
-    # A push to main runs everything, whatever changed.
+    assert _classify_step(workflow, repo, "pull_request") == "code=false\nupdate=false\n"
+    # A push to main runs everything, whatever changed: no update= line, so the job runs.
     assert _classify_step(workflow, repo, "push") == "code=true\n"
 
 
 @needs_bash
 def test_classify_step_code(workflow: dict[str, Any], repo: Path) -> None:
     _pull_request(repo, {"docs/install.md": "x\n", "tools/setup.py": "y\n"})
-    assert _classify_step(workflow, repo, "pull_request") == "code=true\n"
+    assert _classify_step(workflow, repo, "pull_request") == "code=true\nupdate=false\n"
+
+
+@needs_bash
+def test_classify_step_release(workflow: dict[str, Any], repo: Path) -> None:
+    # A release pull request bumps the versions and so the lock (the helper's main branch
+    # already changes CHANGELOG.md; test_update_paths pins that path).
+    _pull_request(repo, {"uv.lock": "version\n", "agents/x/pyproject.toml": "y\n"})
+    assert _classify_step(workflow, repo, "pull_request") == "code=true\nupdate=true\n"
 
 
 @needs_bash
 def test_classify_step_uses_the_base_copy(workflow: dict[str, Any], repo: Path) -> None:
     # The pull request's own script would say false; the base copy sees a code change.
     _pull_request(repo, {"tools/ci_changes.py": "print('code=false')\n"})
-    assert _classify_step(workflow, repo, "pull_request") == "code=true\n"
+    assert _classify_step(workflow, repo, "pull_request") == "code=true\nupdate=false\n"
 
 
 @needs_bash

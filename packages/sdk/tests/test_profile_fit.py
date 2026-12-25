@@ -116,3 +116,31 @@ def test_an_apple_serving_profile_stays_within_its_memory_budget(profile_id, bud
         f"{profile_id}: {result.message}. Its models need more than the {budget} GB budget "
         "plus the system reserve."
     )
+
+
+# The CPU-only serving classes (#429) share one pool of system memory, so the whole of what Polder
+# needs plus the system reserve has to fit the smallest computer each class selects. The budget is
+# what Polder may take (model files, context, server overhead, and the stack), in GiB.
+CPU_BUDGETS_GIB = {"cpu-16gb": 9, "cpu-32gb": 12, "cpu-48gb": 28}
+
+
+@pytest.mark.parametrize(("profile_id", "budget"), sorted(CPU_BUDGETS_GIB.items()))
+def test_a_cpu_serving_profile_fits_at_its_floor_and_stays_within_its_budget(profile_id, budget):
+    inventory = load_inventory(MODELS_YAML)
+    profile = load_profile(profile_id, directory=REPO_ROOT / "profiles")
+    floor = smallest_machine(profile)
+
+    at_floor = check_fit(profile, inventory, floor)
+    within = MachineMemory(
+        memory_gb=budget + inventory.allowances.system_reserve_gb,
+        gpu_memory_gb=None,
+        gpu_unified=False,
+    )
+    at_budget = check_fit(profile, inventory, within)
+
+    assert profile.runtime["llama"]["backend"] == "cpu"
+    assert at_floor.status == FITS, f"{profile_id}: {at_floor.message}"
+    assert at_budget.status == FITS, (
+        f"{profile_id}: {at_budget.message}. Its models need more than the {budget} GiB budget "
+        "plus the system reserve."
+    )

@@ -9,8 +9,10 @@ reads the same file; they map onto the snake_case fields here (``inferenceUrl`` 
 value stops the service at startup.
 
 ``language`` is shared: ``fusion.language`` (or ``POLDER_FUSION_LANGUAGE``) applies to this service
-only; without it the service follows the platform-wide ``language`` at the top level of the file
-(or ``POLDER_LANGUAGE``), which the API gateway reads too, and else ``en``. A request's
+first, but the API gateway refuses to start when it differs from the platform-wide ``language``
+(issue #461), so the two never disagree; without it the service follows the platform-wide
+``language`` at the top level of the file (or ``POLDER_LANGUAGE``), which the API gateway reads
+too, and else ``en``. A request's
 ``language``, which the gateway sends while an admin has saved one in the web app, wins over all
 of these for that request (see ``schema.FusionRequest``).
 

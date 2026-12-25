@@ -49,6 +49,7 @@
     "incognito_disabled": "Incognitogesprekken zijn niet beschikbaar in deze Polder.",
     "incognito_session_not_found": "Dit incognitogesprek is beëindigd. De vragen en bestanden zijn uit Polder verwijderd.",
     "incognito_session_limit_reached": "Er zijn nu te veel incognitogesprekken open. Probeer het later opnieuw.",
+    "incognito_session_starting": "Er wordt al een incognitogesprek gestart, misschien in een ander tabblad. Wacht even en probeer het opnieuw.",
     "incognito_storage_limit_reached": "Dit incognitogesprek kan geen bestanden meer bevatten. Verwijder eerst een bestand.",
     "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
     "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",

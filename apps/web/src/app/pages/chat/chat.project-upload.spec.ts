@@ -80,6 +80,7 @@ describe('ChatPageComponent — upload into a project', () => {
       projects: { available: true, maxFileSizeMb: 25, allowedExtensions: ['pdf', 'txt'] },
     };
     const api: Partial<ApiService> = {
+      getSuggestions: () => of({ topics: [] }),
       getCapabilities: () => of(caps),
       streamChat: () => new Subject<StreamEvent>().asObservable(),
       listThreads: () => of<ListThreadsResponse>({ threads: [] }),

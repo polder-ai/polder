@@ -27,7 +27,9 @@
  *     setting is saved and Polder must restart; the job's own error text is shown as plain text.
  *     When a change ends, focus moves to its outcome or error.
  *
- * A change applies to files read from now on; stored `.doc`/`.xls` rows are not re-parsed.
+ * A change applies at the next indexing run: the documents agent reads the stored `.doc` and
+ * `.xls` files again then (it remembers how it read them, and the files whose way changed count
+ * as never parsed; #356), also those that could not be read before.
  * Texts from the server (versions, paths, errors) are rendered with interpolation, never as HTML.
  */
 
@@ -59,6 +61,7 @@ import { BrandingService } from '../../services/branding.service';
 import {
   confinementProblemText,
   installationErrorText,
+  isEnglishFallback,
   libreOfficeProblemText,
   refusalText,
 } from '../setup/setup-texts';
@@ -626,6 +629,12 @@ export class OfficeFilesComponent {
 
   private ended(job: SetupJob): void {
     this.busy.set(null);
+    if (job.state === 'succeeded') {
+      // An error from before (a cancel that failed, a refused request) says nothing about a job
+      // that went on to succeed (#356).
+      this.error.set(null);
+      this.pathError.set(null);
+    }
     if (this.action === 'search') {
       const found = result<SetupFindLibreOfficeResult>(job, 'find-libreoffice');
       if (found !== null) {
@@ -719,8 +728,15 @@ export class OfficeFilesComponent {
     if (change) this.focusResult();
   }
 
-  /** Why run-all refused the request, in the page language where its code is known (#261). */
+  /**
+   * Why run-all refused the request, in the page language where its code is known (#261). A
+   * refusal without a code this page knows has only run-all's English text: it is left out of
+   * a page in another language (the general text above it says the request was refused), so a
+   * Dutch refusal never ends in an English sentence (#356).
+   */
   private refusal(err: SetupApiError): I18nText | null {
-    return refusalText(err.reason, err.serverMessage, this.language.lang());
+    const lang = this.language.lang();
+    const text = refusalText(err.reason, err.serverMessage, lang);
+    return text !== null && lang !== 'en' && isEnglishFallback(text) ? null : text;
   }
 }

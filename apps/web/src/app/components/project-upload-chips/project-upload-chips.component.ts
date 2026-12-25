@@ -78,7 +78,9 @@ export interface ConflictChoice {
                     (u.duplicate
                       ? chatFiles()
                         ? 'chat.upload.duplicateChat'
-                        : 'chat.upload.duplicate'
+                        : u.inbox
+                          ? 'chat.upload.duplicateInbox'
+                          : 'chat.upload.duplicate'
                       : 'chat.upload.ready'
                     ) | transloco
                   }}
@@ -290,6 +292,9 @@ export class ProjectUploadChipsComponent {
     const many = upload.notReplaced > 1;
     if (this.chatFiles()) {
       return many ? 'chat.upload.notReplacedChatMany' : 'chat.upload.notReplacedChat';
+    }
+    if (upload.inbox) {
+      return many ? 'chat.upload.notReplacedInboxMany' : 'chat.upload.notReplacedInbox';
     }
     return many ? 'chat.upload.notReplacedMany' : 'chat.upload.notReplaced';
   }

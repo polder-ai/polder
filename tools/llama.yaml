@@ -25,12 +25,12 @@
 # value and select it with `--backend` or `profile.llama.backend` in a profile.
 #
 # License: llama.cpp is MIT licensed. Not every archive carries upstream's LICENSE
-# file (the Windows b11803 archives carry none), so keep a copy next to the binaries.
+# file (the Windows b13581 archives carry none), so keep a copy next to the binaries.
 # The bundle build ships a pinned upstream LICENSE for this tag (see
 # `llama_cpp.license_file` in tools/bundle.yaml).
 
-version: "b11803"
-published: "2026-10-21"
+version: "b13581"
+published: "2026-12-21"
 
 # {version} and {name} are filled in from the selected asset. Only HTTPS
 # downloads from github.com are accepted.
@@ -44,65 +44,62 @@ assets:
   - os: linux
     arch: x86_64
     backend: cpu
-    name: "llama-b11803-bin-ubuntu-x64.tar.gz"
-    size: 22331049
-    sha256: "2c718373086c9eda54d1e994cd5197aa079a4247e3dc4ec9edee8254cee08746"
+    name: "llama-b13581-bin-ubuntu-x64.tar.gz"
+    size: 24801454
+    sha256: "f30eb3ad0f35bfe50349a894aeec289b9ed42f85fa2892e09b36ca4219862576"
   - os: linux
     arch: x86_64
     backend: vulkan
-    name: "llama-b11803-bin-ubuntu-vulkan-x64.tar.gz"
-    size: 34976185
-    sha256: "dac1fc5070dd9f737f97fce15965070a3f9b7d586c66186b509604a3a7ac731c"
+    name: "llama-b13581-bin-ubuntu-vulkan-x64.tar.gz"
+    size: 29472988
+    sha256: "37d9c4d747df73b1dd932f2fd4b675f5ee0aabc316b2f08e759b66ef04e03ddd"
   - os: linux
     arch: arm64
     backend: cpu
-    name: "llama-b11803-bin-ubuntu-arm64.tar.gz"
-    size: 18036531
-    sha256: "d15bfa2ececaa7c9d825af7d3fe8f87aaaf8fd246206ba0d9c850c62f900a1a7"
+    name: "llama-b13581-bin-ubuntu-arm64.tar.gz"
+    size: 20215117
+    sha256: "3b3eb0c4b3a30ad5660a78dcc25c49662bbeba7e14fbaee4b779b748d5c3dd7f"
   - os: linux
     arch: arm64
     backend: vulkan
-    name: "llama-b11803-bin-ubuntu-vulkan-arm64.tar.gz"
-    size: 28324584
-    sha256: "d7995c61c81c566a829adef73f48005ef3be5436df5421df5350fd41f48c891b"
+    name: "llama-b13581-bin-ubuntu-vulkan-arm64.tar.gz"
+    size: 24884054
+    sha256: "7df476823edb8beef19e603cd97fdfa532571d0181ea3bf47af779e9c5b067e4"
 
   # --- macOS ------------------------------------------------------------------
-  # The arm64 build uses Metal on the GPU by default.
+  # The arm64 build uses Metal on the GPU by default. There is no Intel Mac entry: llama.cpp
+  # stopped publishing a macOS x64 build on 2026-12-11 (ggml-org/llama.cpp PR #34402). An Intel
+  # Mac uses a self-built llama-server (`llama.dir` in a profile, or on PATH), which Polder does
+  # not verify.
   - os: macos
     arch: arm64
     backend: metal
-    name: "llama-b11803-bin-macos-arm64.tar.gz"
-    size: 16145482
-    sha256: "742ad51ee1bcf2606b5875d3a45824f8e6fd9000dc4d7488107448e0d40ddd12"
-  - os: macos
-    arch: x86_64
-    backend: cpu
-    name: "llama-b11803-bin-macos-x64.tar.gz"
-    size: 11882158
-    sha256: "9c85965695aa70cef61f89b7f584419fd788e07d184247c6cb32a9b9b8744e24"
+    name: "llama-b13581-bin-macos-arm64.tar.gz"
+    size: 17884709
+    sha256: "e7d2987f02ab75cd3d26a7fcdb5a342dc0598171625d631b4da5dd0fd1847fe7"
 
   # --- Windows ----------------------------------------------------------------
   - os: windows
     arch: x86_64
     backend: cpu
-    name: "llama-b11803-bin-win-cpu-x64.zip"
-    size: 24069022
-    sha256: "68a11f1f0ab78587bfc42071d2dbd4aa1b621357ddc375c1ee25a24e76d27954"
+    name: "llama-b13581-bin-win-cpu-x64.zip"
+    size: 27742332
+    sha256: "9760b160c061e02bb024f2d64de00a08dd5cd449654b4a831f13d350be3703a4"
   - os: windows
     arch: x86_64
     backend: vulkan
-    name: "llama-b11803-bin-win-vulkan-x64.zip"
-    size: 36865376
-    sha256: "01d38d95c7cb22eb615c2ea3269c9e1623d64b663b9df72c71de3ab1fec72716"
+    name: "llama-b13581-bin-win-vulkan-x64.zip"
+    size: 31125850
+    sha256: "da43d4ff72e94c50e95e4f3289d83373345602b4fa243a5792e20483c4ce5109"
   - os: windows
     arch: arm64
     backend: cpu
-    name: "llama-b11803-bin-win-cpu-arm64.zip"
-    size: 12692561
-    sha256: "315288ba2131fb18bb6776f9a1234de1d37d83c43ada9db7b54b761f783dd6ec"
+    name: "llama-b13581-bin-win-cpu-arm64.zip"
+    size: 15566544
+    sha256: "621c9f1065cae029e4ea886721b5c1ac9d081f1a9358bd14c17b68cf818ad249"
   - os: windows
     arch: arm64
     backend: vulkan
-    name: "llama-b11803-bin-win-vulkan-arm64.zip"
-    size: 25079115
-    sha256: "b2108ec07b6d7424af9a04c6ef3840ce72c5ec5fb94533b31501d5f6b4157040"
+    name: "llama-b13581-bin-win-vulkan-arm64.zip"
+    size: 20250828
+    sha256: "92f2d5e2a52adb5b19724f64fdc4659a15ea60287dea3ed3bd0ebc03f22c01ce"

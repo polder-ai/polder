@@ -152,8 +152,8 @@ class FakeSupervisor:
         report = StopReport(reason=reason, clean=["api", "inference"], killed=["rerank"])
         return 200, {"status": "stopped", "report": report.to_dict()}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
-        self.calls.append("index")
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
+        self.calls.append("index:retry-failed" if retry_failed else "index")
         return self.index_answer
 
     def close(self) -> None:
@@ -659,6 +659,100 @@ def test_index_reports_the_started_run(installation, supervisor):
 
     assert cli.main(["index"], _context(installation, recorder)) == cli.EXIT_OK
     assert "Indexing filesystem-agent started (through the running agent)." in recorder.text
+
+
+def test_a_plain_index_does_not_ask_to_retry(installation, supervisor):
+    assert cli.main(["index"], _context(installation, Recorder())) == cli.EXIT_OK
+    assert supervisor.calls[-1] == "index"
+
+
+def test_index_retry_failed_asks_the_supervisor_and_says_how_many_files(installation, supervisor):
+    supervisor.index_answer = (
+        202,
+        {
+            "results": [
+                {
+                    "service": "filesystem-agent",
+                    "status": "started",
+                    "via": "agent",
+                    "files_to_retry": 3,
+                }
+            ],
+            "retry_failed": True,
+        },
+    )
+    recorder = Recorder()
+
+    assert cli.main(["index", "--retry-failed"], _context(installation, recorder)) == cli.EXIT_OK
+
+    assert supervisor.calls[-1] == "index:retry-failed"
+    assert (
+        "Indexing filesystem-agent started (through the running agent). It retries 3 failed files."
+        in recorder.text
+    )
+    assert "does not retry failed files" not in recorder.text
+
+
+def test_index_retry_failed_says_one_file_in_the_singular(installation, supervisor):
+    supervisor.index_answer = (
+        202,
+        {
+            "results": [{"service": "a", "status": "started", "via": "agent", "files_to_retry": 1}],
+            "retry_failed": True,
+        },
+    )
+    recorder = Recorder()
+
+    cli.main(["index", "--retry-failed"], _context(installation, recorder))
+
+    assert "It retries 1 failed file." in recorder.text
+
+
+def test_index_retry_failed_on_a_run_that_is_already_going_says_to_run_again(
+    installation, supervisor
+):
+    supervisor.index_answer = (
+        200,
+        {
+            "results": [{"service": "filesystem-agent", "status": "already-running"}],
+            "retry_failed": True,
+        },
+    )
+    recorder = Recorder()
+
+    assert cli.main(["index", "--retry-failed"], _context(installation, recorder)) == cli.EXIT_OK
+
+    assert (
+        "filesystem-agent is already indexing. Run this again when it is done to retry the "
+        "files that failed." in recorder.text
+    )
+
+
+def test_index_retry_failed_warns_when_an_older_supervisor_ignored_it(installation, supervisor):
+    # The default answer has no `retry_failed`: what a supervisor without #402 sends.
+    recorder = Recorder()
+
+    assert cli.main(["index", "--retry-failed"], _context(installation, recorder)) == cli.EXIT_OK
+
+    assert "does not retry failed files; it started a plain run" in recorder.text
+
+
+def test_index_retry_failed_names_an_agent_that_cannot_retry(installation, supervisor):
+    supervisor.index_answer = (
+        409,
+        {
+            "error": "no agent could start indexing: x: it cannot retry failed files",
+            "results": [
+                {"service": "x", "status": "failed", "error": "it cannot retry failed files"}
+            ],
+        },
+    )
+    recorder = Recorder()
+
+    assert (
+        cli.main(["index", "--retry-failed"], _context(installation, recorder)) == cli.EXIT_FAILED
+    )
+    assert recorder.lines == ["Cannot index x: it cannot retry failed files"]
 
 
 def test_index_explains_why_it_cannot_run(installation, supervisor):

@@ -1,10 +1,10 @@
 # Settings and the admin token
 
-Some settings can be changed in the web app, under **Administration > Settings**, without a
-restart: the product name, the logo, the four brand colors, the assistant's name and gender, the
-language of the answers the gateway writes itself and of the instructions for the answer model,
-and the largest file people can add to a project. This page explains who may change them, where the admin token of a single-user
-installation lives, and how to lock the settings.
+Some settings can be changed in the web app, under **Administration > Settings**, without a restart:
+the product name, the logo, the four brand colors, whether the cow is shown, the assistant's name
+and gender, the language of the answers the gateway writes itself and of the instructions for the
+answer model, and the largest file people can add to a project. This page explains who may change
+them, where the admin token of a single-user installation lives, and how to lock the settings.
 
 ## Where a value comes from
 
@@ -18,7 +18,8 @@ Each setting has three sources. The first one that has a value wins:
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
 value from the next request on. It also sends a saved language to the fusion service with each
 question, so fusion's prompt and its "nothing found" answer follow it without a restart. A saved
-language wins over `fusion.language`.
+language wins over `fusion.language`. A `fusion.language` that differs from the top-level
+`language` stops the gateway at startup, so the two never disagree.
 
 ## Branding: product name and colors
 
@@ -29,8 +30,7 @@ The product name appears in:
 - the text beside the mark, when you set a name other than "Polder AI" and no logo of your own;
 - the sign-in texts, and the error messages that say the product is still starting.
 
-The assistant's name appears in the question field, in the title of the welcome screen, and in the
-label above each answer.
+The assistant's name appears in the question field and in the label above each answer.
 
 Each theme, light and dark, has two brand colors:
 
@@ -41,6 +41,14 @@ The page background, panels, borders, and gray text take the accent's hue at a l
 so a blue brand gets blue-gray surfaces instead of the default green-gray ones. With the default
 accent they keep their original values. The colors for success, errors, and warnings never
 change.
+
+### The cow on the start screen
+
+A Holstein cow, the one from the Polder logo, stands on the question field of a new chat. She
+leaves when the first question is sent. `branding.mascot` turns her off for everyone, in
+`polder.yaml` or on the settings page. Everyone can also hide her in their own browser, with
+**Hide the cow** on the start screen. There is nothing else to set: her looks are fixed and do not
+follow the brand colors.
 
 ### The contrast check
 
@@ -178,9 +186,9 @@ the built-in readers always read them.
 - The page then says whether Polder restarted its documents agent, which reads the setting when it
   starts. If the restart failed, the setting is saved and you restart Polder to apply it.
 
-A change applies to files read from now on. Files that earlier index runs stored, or could not
-read, are not read again until they change (or, for failed files, until you index with
-`--retry-failed`); see the
+A change applies at the next indexing run. The documents agent remembers how it read `.doc` and
+`.xls` files; when the way changed, it reads all of them again at that run, also the ones that
+could not be read before. Other files are not touched. See the
 [filesystem agent README](https://github.com/polder-ai/polder/blob/main/agents/filesystem/README.md#older-word-and-excel-files).
 When LibreOffice cannot read a file, the built-in reader tries it.
 

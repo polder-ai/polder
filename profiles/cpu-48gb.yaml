@@ -1,0 +1,137 @@
+# cpu-48gb: a computer with 48 GB or more of memory and no graphics path Polder uses, as one serving
+# machine on Windows or Linux. The settings follow the sibling profiles and the memory
+# estimate. Measured on one fast machine only, see `measured` (issue #429). An Intel Mac needs a self-built llama-server (`llama.dir` or PATH):
+# llama.cpp no longer publishes a build for it. Build it from tag b13581; Polder does not verify it.
+#
+# Role: serving. This machine answers questions: the agents' HTTP APIs, fusion, rerank, the API
+# gateway, the shared embedding server (llama-server with bge-m3 on 127.0.0.1:8010), and the
+# inference server (llama-server on 127.0.0.1:8005). Like cpu-16gb it also indexes its own
+# corpora, through the shared embedding server (embeddings.service_for_rebuild below).
+#
+# Why it exists: every serving profile above 16 GB needs a GPU path (Apple Silicon or a Ryzen AI
+# Max), so a business laptop or desktop with 48 GB or more fell back to cpu-16gb and left most of
+# its memory unused. A small integrated GPU (a Ryzen with a Radeon 780M, an Intel Arc or Iris Xe
+# iGPU) runs llama.cpp no faster than the CPU cores (see amd-unified-64gb), so this is a CPU
+# profile: llama.backend is cpu and no layers are offloaded.
+#
+# Matching: `gpu_vendor` lists every GPU vendor except apple, so an integrated or discrete GPU of
+# AMD, Intel, or NVIDIA, or none at all, matches, and an Apple Silicon Mac does not (it has its own
+# apple-silicon-* profiles). The Ryzen AI Max and Apple profiles have more rules, so they win on
+# their hardware by specificity; this profile only applies where they do not match (for example a
+# Ryzen AI Max whose firmware carve-out leaves it below the amd-unified-64gb minimum).
+#
+# Model: Qwen3.6-35B-A3B (UD-Q4_K_M, 20.6 GB) with a context of 16384 tokens, the model and
+# context of apple-silicon-48gb. A mixture-of-experts model: 35 billion parameters in total but
+# about 3 billion active per token. On the CPU, memory bandwidth limits the speed, so it may
+# answer at a speed close to the 4B model of cpu-16gb with much better answers. The whole file
+# has to sit in memory, which is why this class starts at 48 GB. Thinking is off, as for the
+# other profiles (see tools/models.yaml). Whether the speed is acceptable, in particular the
+# time to the first token for a long prompt on the CPU, is what the first measurement decides.
+#
+# Memory: Polder stays under about 28 GiB by the models.yaml allowances (model files,
+# context, server overhead, and the rest of the stack); the rest is for the operating system and
+# your apps. An estimate, not a measurement. Visible memory is what the OS shows after the
+# firmware's iGPU carve-out, which can be several GB: that is why the minimum is checked against
+# the visible figure with 2 GB of slack (profiles/README.md, Automatic selection).
+#
+# Speed: the wizard's speed test (#313) measures this profile on the computer itself and offers
+# the next smaller profile when the answers are too slow (cpu-32gb first, then cpu-16gb).
+
+profile:
+  id: cpu-48gb
+  role: serving
+  description: "CPU only, 48 GB RAM or more, no GPU path needed, Windows or Linux"
+  # The end of the recommendation sentence: "This computer has ..., so <reason>".
+  reason: "it runs a large language model on the processor, which the memory of this computer allows."
+  match:
+    # Every vendor except apple: a GPU of another vendor (or none) does not stop this profile,
+    # because it runs on the CPU either way, while an Apple Silicon Mac keeps its own profiles.
+    gpu_vendor: [none, amd, intel, nvidia]
+    # min has 2 GB of slack: it matches from 46 GB visible. There is no max: this is the largest
+    # CPU class, and a computer of any size above it gets this profile.
+    memory_gb: { min: 48 }
+  expect:
+    unified_memory_gb_min: 48
+
+  inference:
+    # A tools/models.yaml name. 16384 tokens of context are a small part of the budget above.
+    model: qwen3.6-35b-a3b-ud-q4_k_m
+    ctx_size: 16384
+  fusion:
+    # The prompt budget for ctx_size 16384 (fusion's default of 6000 fits 8192). Computed as the
+    # default was: the context minus the default answer (fusion.maxTokens 1024), times the share of
+    # that room the default uses, 6000 of 8192 - 1024 = 7168 (about 84%; the rest is margin for the
+    # token estimate). The system prompt, the question and the snippet envelopes are counted
+    # inside the budget, so they need no reserve of their own:
+    # (16384 - 1024) x 6000 / 7168 = 12857, rounded down to 12800. Recompute it when you change
+    # ctx_size, and check max_tokens below. POLDER_FUSION_CONTEXT_BUDGET_TOKENS overrides it.
+    context_budget_tokens: 12800
+    # The answer's length limit (fusion's default of 1024 fits 8192): 1536, so a list answer can
+    # run half as long again before the cut-off note. The prompt budget above and this limit
+    # together must leave at least an eighth of ctx_size free (2048 of 16384), for the token
+    # estimate: 12800 + 1536 = 14336. The default leaves 1168 of 8192 (14%), this 12.5%. The
+    # prompt is counted from an estimate that errs high, and a prompt the server still refuses
+    # is sent again shorter. Raise it only together with a lower budget. The profile tests check
+    # the sum. POLDER_FUSION_MAX_TOKENS overrides it.
+    max_tokens: 1536
+  llama:
+    # The CPU build of llama.cpp; no layers go to a GPU, so there is no gpu_layers.
+    backend: cpu
+  setup:
+    # classifier = the Ollama client for the filesystem agent,
+    # model = torch and sentence-transformers for the rerank service.
+    extras: [classifier, model]
+
+components:
+  filesystem:
+    classifier:
+      # Parallel requests only compete for the same CPU cores here, and for the inference server
+      # that also answers questions.
+      max_concurrent_classify: 1
+    embeddings:
+      # Index rebuilds use the shared embedding server too, so a single machine needs the GGUF
+      # embedding model (plus the bge-m3 tokenizer files) and no in-process bge-m3 weights.
+      service_for_rebuild: true
+
+  confluence:
+    embeddings:
+      service_for_rebuild: true
+
+  jira:
+    embeddings:
+      service_for_rebuild: true
+
+# One machine (#429), an HP ZBook Ultra G1a with the CPU build. Its processor has 16 cores, AVX-512
+# and much more memory bandwidth than a typical computer of this class, which will be slower.
+measured:
+  inference_by_prompt_size:
+    date: "2026-12-21"
+    tool: "tools/bench-inference.py"
+    profile: "cpu-48gb"
+    os: "windows 10.0.26300"
+    hardware: "AMD RYZEN AI MAX+ PRO 395, 63.8 GB visible, GPU not used"
+    llama_cpp: "b13581-50283ac0e"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    ctx_size: 16384
+    method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
+    results:
+      - { prompt_tokens: 116, prompt_tokens_per_s: 107.9, generation_tokens_per_s: 17.1, time_to_first_token_s: 1.13 }
+      - { prompt_tokens: 1025, prompt_tokens_per_s: 149.6, generation_tokens_per_s: 16.6, time_to_first_token_s: 6.91 }
+      - { prompt_tokens: 4127, prompt_tokens_per_s: 151.2, generation_tokens_per_s: 15.3, time_to_first_token_s: 27.36 }
+      - { prompt_tokens: 14229, prompt_tokens_per_s: 131.8, generation_tokens_per_s: 11.8, time_to_first_token_s: 108.05 }
+    skipped: []
+  memory:
+    # More than the budget above: the CPU build keeps repacked weights next to the model file.
+    # With --no-repack the same server took 19.8 GB (#496).
+    inference_server: "working set 32.7 GB, private 13.3 GB (Windows process counters, after the benchmark)"
+    embedding_server: "working set 0.8 GB, private 0.3 GB"
+  answer_quality:
+    date: "2026-12-21"
+    tool: "services/fusion/eval/run_eval.py (60 Dutch items, synthetic, patterns of #492), 1 run, POLDER_FUSION_SEED=42"
+    result: "PASS"
+    abstain_rate: "84.6%"
+    citation_correctness: "100%"
+    hallucination_rate: "0%"
+    answer_form: "90%"
+    latency_ms_p50_p95: "3676 / 7564"
+  # Not measured yet: a computer that really has this class's memory, and Linux.

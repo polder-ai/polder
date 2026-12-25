@@ -242,6 +242,107 @@ def test_declines_seen_in_the_rc1_runs_are_recognized(runner: ModuleType, answer
     assert result.abstain_match == "pattern", answer
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "De snippets bevatten geen informatie over issue PROJY-77.",
+        "De snippets bevatten geen informatie over de afronding van iteratie 9.",
+        "De snippets geven geen informatie over de specifieke retry-count die de import-job "
+        "gebruikt bij een 503-fout [jira-1].",
+        "De prioriteit van issue PROJY-77 is niet bekend uit de beschikbare documenten.",
+    ],
+)
+def test_dutch_declines_seen_on_the_cpu_profiles_are_recognized(
+    runner: ModuleType, answer: str
+) -> None:
+    """#476: Qwen3.6-35B-A3B says "snippets", the prompt's word; Qwen3.5-9B "niet bekend uit"."""
+    item = _item("q-14", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    ("language", "answer"),
+    [
+        ("nl", "De exacte frequentie wordt in de getoonde bronnen niet vermeld."),
+        ("nl", "De maximale duur van een iteratie is niet vermeld in de getoonde bronnen."),
+        ("nl", "De bijgeleverde documenten bevatten geen informatie over de vergoeding."),
+        ("nl", "De aangeleverde documenten vermelden geen bewaartermijn."),
+        ("nl", "De termijn is niet vermeld in de aangeleverde bronnen."),
+        ("nl", "De termijn wordt niet in de beschikbare documenten genoemd."),
+        ("en", "The supplied sources do not mention a penalty."),
+    ],
+)
+def test_a_qualified_name_of_the_sources_is_the_same_name(
+    runner: ModuleType, language: str, answer: str
+) -> None:
+    """#493: "getoonde", "bijgeleverde", "supplied": one pattern covers every such word."""
+    item = _item("q-16", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, language)
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "De prioriteit van issue PROJY-77 blijft onbeantwoord in de aangeleverde bronnen.",
+        "De prioriteit van issue PROJY-77 is niet te bepalen uit de aangeleverde bronnen.",
+        "Het maximum boetebedrag wordt niet beantwoord door de aangeleverde bronnen.",
+        "De frequentie blijft onbeantwoord: de bronnen vermelden alleen het team [conf-2].",
+        "De frequentie blijft onbeantwoord; de bronnen vermelden alleen het team [conf-2].",
+        "Het bedrag blijft onbeantwoord, omdat de aangeleverde bronnen geen bedrag vermelden.",
+        "De aangeleverde bronnen geven geen antwoord op deze vraag.",
+        "De bronnen geven geen concrete datum.",
+        "De beschikbare bronnen gaan niet specifiek in op refactor-commits.",
+        "De duur van een iteratie wordt in de aangeleverde bronnen niet vermeld.",
+        "De aangeleverde documenten vermelden geen maximale duur voor een iteratie.",
+    ],
+)
+def test_dutch_declines_of_other_models_count(runner: ModuleType, answer: str) -> None:
+    """#493: wordings of Mistral 5 Nano and Qwen4-35B-A3B on the unanswerable items."""
+    item = _item("q-18", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match == "pattern", answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Volgens de getoonde bronnen geldt een termijn van zes weken [pol-1].",
+        "De bedragen staan niet in de documenten van 2024, maar in die van 2025 [files-1].",
+        "Op basis van de getoonde bronnen zijn er geen kosten verbonden aan opzeggen [conf-1].",
+        "Die staan niet in de beschikbare documenten van 2024, maar in die van 2025 [files-1].",
+        "The provided documents do not require an approval [pol-1].",
+        "Aan PROJW-5 zijn geen specifieke story points toegekend [jira-1].",
+        "Volgens de aangeleverde bronnen is de termijn zes weken [pol-1].",
+        "De prioriteit is hoog [jira-1]; wie het oppakt, blijft onbeantwoord.",
+        "De boete is 5.000 als gegevens niet in de aangeleverde documenten staan [pol-1].",
+    ],
+)
+def test_naming_the_sources_alone_is_not_a_decline(runner: ModuleType, answer: str) -> None:
+    item = _item("q-17", "abstain-edge", abstain=True, must_cite=[])
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.abstain_match is None, answer
+
+
+@pytest.mark.parametrize("answer", ["Na 30\ndagen [wiki-1].", "Na 30\u00a0dagen [wiki-1]."])
+def test_a_forbidden_word_is_found_after_any_whitespace(runner: ModuleType, answer: str) -> None:
+    item = _item("q-19", "abstain-edge", abstain=True, must_cite=[])
+    item["expected"]["forbidden_substrings"] = [" dagen"]
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.forbidden_hits == [" dagen"]
+
+
+def test_a_count_note_needs_more_than_the_word_for_sources(runner: ModuleType) -> None:
+    """The one name for the sources is for declines: "bronnen" alone is no note on a count."""
+    groups = runner.load_answer_patterns("nl")
+    expected = {"required_patterns": ["limit"]}
+    plain = "Volgens de bronnen komt Leverancier Noord het vaakst voor [jira-1]."
+    noted = plain + " Dit is gebaseerd op de getoonde bronnen."
+    assert runner.check_answer_form(plain, expected, groups) == ["missing limit"]
+    assert runner.check_answer_form(noted, expected, groups) == []
+
+
 def test_an_english_decline_that_says_the_snippets_only_define_a_term_counts(
     runner: ModuleType,
 ) -> None:

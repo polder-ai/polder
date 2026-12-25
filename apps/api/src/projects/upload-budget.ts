@@ -8,9 +8,11 @@
  *     admitted uploads may hold together: `projects.maxUploadMemoryMb`. An upload is admitted
  *     while the sum stays within it; an upload larger than the whole budget only while no other
  *     upload is in flight, so a small budget never blocks the largest allowed file forever.
- *     One user's uploads (keyed by the authenticated user id, `req.userId`) may hold at most
- *     half of the budget together, with the same exception for one upload on its own, so a
- *     single user cannot hold the whole budget with slow uploads.
+ *     One user's uploads may hold at most half of the budget together, with the same exception
+ *     for one upload on its own, so a single user cannot hold the whole budget with slow
+ *     uploads. The share is keyed on what the client cannot shed (#457, uploadShareKey): the
+ *     signed-in user's `sub`, and without sign-in the connection's peer address, never the
+ *     anonymous `polder_uid` cookie, which a client can drop to get a fresh id.
  *   - UploadMemoryInterceptor: bound after the route's size-cap interceptor and before the
  *     FileInterceptor, so it runs before multer reads a byte of the body. It reserves the
  *     request's Content-Length (Node's parser never delivers more body than that), refuses
@@ -36,6 +38,8 @@
  * more than that, so the budget is a bound on the number and size of uploads in flight rather
  * than an exact figure of the process's memory.
  */
+
+import { isIPv4 } from 'node:net';
 
 import {
   type CallHandler,
@@ -123,7 +127,7 @@ export class UploadMemoryBudget {
     return this.total.uploads;
   }
 
-  /** The bytes that `userId`'s admitted uploads hold now. */
+  /** The bytes that the admitted uploads of `userId` (a share key, uploadShareKey) hold now. */
   userBytesInFlight(userId: string): number {
     return this.users.get(userId)?.bytes ?? 0;
   }
@@ -158,6 +162,32 @@ export class UploadMemoryBudget {
 /** True when `bytes` more fit next to what `held` holds, or `held` holds nothing. */
 function fits(held: Held, bytes: number, limit: number): boolean {
   return held.uploads === 0 || held.bytes + bytes <= limit;
+}
+
+/**
+ * The holder of a request's share of the budget (#457).
+ *
+ *   - Signed in (the AuthGuard put the verified session on the request): the session's `sub`.
+ *   - Otherwise the user id is the anonymous `polder_uid` cookie (or `X-User-Id`), which the
+ *     client chooses: without it the next request gets a fresh id. So the share is keyed on the
+ *     connection's peer address instead. The socket's address, not `req.ip`: `trust proxy`
+ *     takes X-Forwarded-For from loopback, and a client on loopback can set that header itself.
+ *     Every loopback address is one holder, as a local client can pick any of 127.0.0.0/8 as its
+ *     source. Behind a local reverse proxy all anonymous uploads therefore share one half.
+ */
+export function uploadShareKey(req: Request): string {
+  const sub = (req as Request & { session?: { sub?: unknown } }).session?.sub;
+  if (typeof sub === 'string' && sub.length > 0) return `user:${sub}`;
+  return `address:${peerAddress(req.socket?.remoteAddress)}`;
+}
+
+/** The peer address as one holder: IPv4-mapped IPv6 unwrapped, every loopback address as one. */
+function peerAddress(raw: string | undefined): string {
+  if (typeof raw !== 'string' || raw.length === 0) return 'unknown';
+  const lower = raw.toLowerCase();
+  const addr = lower.startsWith('::ffff:') && isIPv4(lower.slice(7)) ? lower.slice(7) : lower;
+  if (addr === '::1' || (isIPv4(addr) && addr.startsWith('127.'))) return 'loopback';
+  return addr;
 }
 
 /** The request's Content-Length, or null when it is absent or not a plain decimal number. */
@@ -218,7 +248,8 @@ export class UploadMemoryInterceptor implements NestInterceptor {
     // A connection that went away before its body was in: multer would wait for a body that
     // never comes. (A body that some parser already read to its end is destroyed too, and fine.)
     if (req.destroyed && !req.readableEnded) throw uploadInterrupted();
-    const reserved = this.budget.tryReserve(length, userId);
+    const share = uploadShareKey(req);
+    const reserved = this.budget.tryReserve(length, share);
     if (reserved === null) {
       this.logger.warn({
         msg: 'upload refused: the memory budget of uploads in flight is used up',
@@ -227,7 +258,7 @@ export class UploadMemoryInterceptor implements NestInterceptor {
         bytesInFlight: this.budget.bytesInFlight,
         uploadsInFlight: this.budget.uploadsInFlight,
         limitBytes: this.budget.limitBytes,
-        userBytesInFlight: this.budget.userBytesInFlight(userId),
+        userBytesInFlight: this.budget.userBytesInFlight(share),
         userLimitBytes: this.budget.userLimitBytes,
       });
       throw uploadBusy();

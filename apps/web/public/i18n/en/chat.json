@@ -11,8 +11,12 @@
     "analyzePdf": "Analyze a PDF (not saved)",
     "addToProject": "Add to project {{ name }} (only you)",
     "addToProjectNone": "Add to a project (first choose one under the box)",
+    "addToProjectPending": "Add to a project (the project you chose is not available yet)",
     "addToInbox": "Add to my inbox (only you)",
     "projectFileInput": "Choose a file to add to the project",
+    "projectFileInputNamed": "Choose a file to add to project {{ name }}",
+    "inboxFileInput": "Choose a file to add to your inbox",
+    "incognitoFileInput": "Choose a file to add to this incognito chat",
     "stop": "Stop answer",
     "dropOverlay": "Drop a PDF to upload",
     "addToShared": "Add to shared documents (everyone can see it)",
@@ -41,12 +45,14 @@
     "indexing": "Indexing…",
     "ready": "Ready to ask",
     "duplicate": "Already in this project",
+    "duplicateInbox": "Already in your inbox",
     "duplicateChat": "Already in this chat",
     "failed": "Failed: {{ reason }}",
     "gone": "The document is no longer in the project.",
     "goneChat": "The file is no longer in this chat.",
     "notRemoved": "removing it did not work, so it is still in this chat. {{ reason }}",
     "inboxFailed": "your inbox could not be opened. Add the file again.",
+    "projectPending": "the project you chose is not available yet, so the file was not added. Wait a moment, or choose the project again under the box, and add the file again.",
     "retry": "Try again",
     "retryLabel": "Try again to add {{ name }}",
     "removeLabel": "Remove {{ name }} from this list",
@@ -54,15 +60,21 @@
     "cancelLabel": "Do not add {{ name }}",
     "notReplaced": "{{ name }} was added, but the older document it replaces could not be removed. It is still in project {{ project }}; delete it there if you no longer need it.",
     "notReplacedMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in project {{ project }}; delete them there if you no longer need them.",
+    "notReplacedInbox": "{{ name }} was added, but the older document it replaces could not be removed. It is still in your inbox; delete it there if you no longer need it.",
+    "notReplacedInboxMany": "{{ name }} was added, but {{ count }} older documents it replaces could not be removed. They are still in your inbox; delete them there if you no longer need them.",
     "notReplacedChat": "{{ name }} was added, but the older file it replaces could not be removed. It is still in this chat; remove it if you no longer need it.",
     "notReplacedChatMany": "{{ name }} was added, but {{ count }} older files it replaces could not be removed. They are still in this chat; remove them if you no longer need them.",
     "conflictChat": "This chat already has a file named {{ name }}, with different content. Replace the old file with this one (suggested), or keep both?",
     "conflictChatMany": "This chat already has {{ count }} files named {{ name }}, with different content. Replace those {{ count }} files with this one (suggested), or keep them all?",
     "announce": {
       "started": "Uploading {{ name }} to project {{ project }}.",
+      "startedInbox": "Uploading {{ name }} to your inbox.",
       "ready": "{{ name }} is ready to ask about.",
+      "readyInbox": "{{ name }} is in your inbox and ready to ask about.",
       "duplicate": "{{ name }} is already in project {{ project }}.",
+      "duplicateInbox": "{{ name }} is already in your inbox.",
       "readyElsewhere": "{{ name }} is ready in project {{ project }}. To ask about it, choose that project under \"Answer from\".",
+      "readyElsewhereInbox": "{{ name }} is ready in your inbox. To ask about it, choose your inbox under \"Answer from\".",
       "sharedStarted": "Adding {{ name }} to the shared documents.",
       "sharedReady": "{{ name }} is in the shared documents and ready to ask about.",
       "chatStarted": "Adding {{ name }} to this chat.",
@@ -86,16 +98,67 @@
   "loading": {
     "label": "Composing the answer..."
   },
-  "onboarding": {
-    "title": "Ask your first question",
-    "titleNamed": "Ask {{ assistant }} your first question",
-    "subtitle": "Or pick one of the examples below.",
+  "start": {
     "examples": "Example questions",
-    "prompts": {
-      "onboarding": "What is the procedure for onboarding a new team member?",
-      "issues": "Show the open issues from last week.",
-      "backup": "Which documents describe the backup policy?",
-      "release": "Combine information from all sources about the release process."
+    "subtitle": "What are we looking for?",
+    "greeting": {
+      "morning": "Good morning",
+      "morningNamed": "Good morning, {{ name }}",
+      "afternoon": "Good afternoon",
+      "afternoonNamed": "Good afternoon, {{ name }}",
+      "evening": "Good evening",
+      "eveningNamed": "Good evening, {{ name }}",
+      "night": "Working late?",
+      "nightNamed": "Working late, {{ name }}?"
+    },
+    "hint": {
+      "documents": "Ask a question about your documents.",
+      "documentsOrFile": "Ask a question about your documents, or add a file with +.",
+      "project": "Ask a question about the documents in the chosen project.",
+      "incognito": "Ask your question. This chat is not saved."
+    },
+    "period": {
+      "thisMonth": "this month",
+      "lastMonth": "last month",
+      "thisQuarter": "this quarter",
+      "lastQuarter": "last quarter",
+      "thisYear": "this year",
+      "lastYear": "last year"
+    },
+    "questions": {
+      "filesystem": {
+        "period": "What do the documents from {{ period }} say about {{ topic }}?",
+        "which": "Which documents are about {{ topic }}?",
+        "summary": "Summarize what our documents say about {{ topic }}.",
+        "about": "What can I find in our documents about {{ topic }}?"
+      },
+      "confluence": {
+        "which": "Name a few pages from the Confluence space “{{ topic }}”.",
+        "summary": "Summarize the main points of the Confluence space “{{ topic }}”.",
+        "about": "What is the Confluence space “{{ topic }}” about?"
+      },
+      "jira": {
+        "which": "Name a few issues from the Jira project “{{ topic }}”.",
+        "summary": "Summarize the issues in “{{ topic }}”.",
+        "about": "What are the issues in “{{ topic }}” about?"
+      },
+      "other": {
+        "which": "Which sources are about “{{ topic }}”?",
+        "summary": "Summarize what our sources say about “{{ topic }}”.",
+        "about": "What can I find about “{{ topic }}”?"
+      }
+    },
+    "mascot": {
+      "hide": "Hide the cow",
+      "show": "Show the cow",
+      "says": {
+        "moo": "Moo!",
+        "tipNewLine": "Tip: Shift+Enter starts a new line.",
+        "mooing": "Mooing is allowed here.",
+        "tipStop": "Answer taking too long? The send button is a stop button until it is done.",
+        "grazing": "Don't mind me, I'm just grazing.",
+        "awake": "Huh? I'm awake!"
+      }
     }
   },
   "thinking": {

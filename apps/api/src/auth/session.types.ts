@@ -26,6 +26,12 @@ export interface SessionPayload {
   username?: string;
   /** Display name as returned by the identity provider. */
   name?: string;
+  /**
+   * First name (`given_name`), for the greeting on the start screen. Absent when the provider sends
+   * none, when it breaks the rule of normalizeGivenName(), when the cookie would not fit with it,
+   * and on sessions minted before this field: the web app then greets without a name.
+   */
+  givenName?: string;
   /** Email, when present in the access token. */
   email?: string;
   /**

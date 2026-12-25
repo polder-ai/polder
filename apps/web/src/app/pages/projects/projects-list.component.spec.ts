@@ -106,6 +106,25 @@ describe('ProjectsListPageComponent', () => {
     expect(row(P2).querySelector('[data-testid="project-rename"]')).not.toBeNull();
   });
 
+  it('names the inbox, not its stored name, in the labels a screen reader reads (#404)', async () => {
+    await open([project(P1, 'Inbox', { inbox: true }), project(P2, 'HR files')]);
+    const inbox = row(P1);
+    expect(q('[data-testid="project-open"]', inbox).getAttribute('aria-label')).toBe(
+      'Open my inbox',
+    );
+    expect(q('[data-testid="project-delete"]', inbox).getAttribute('aria-label')).toBe(
+      'Delete my inbox',
+    );
+    expect(q('[data-testid="project-open"]', row(P2)).getAttribute('aria-label')).toBe(
+      'Open project HR files',
+    );
+    q<HTMLButtonElement>('[data-testid="project-delete"]', inbox).click();
+    await settle();
+    expect(root.querySelector('.dialog:not(.dialog-leave) .message')?.textContent).toContain(
+      'Your inbox and its documents',
+    );
+  });
+
   it('says so when there are no projects yet', async () => {
     await open([]);
     expect(q('[data-testid="projects-empty"]').textContent).toContain('You have no projects yet');

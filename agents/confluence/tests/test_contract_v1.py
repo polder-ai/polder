@@ -172,7 +172,7 @@ def test_the_agent_passes_the_contract_suite(agent: _Agent, manifest: dict[str, 
     checks = check_agent_contract(
         agent.client, manifest, shard="HANDBOOK", expect_hits=True, media_id=agent.media_id
     )
-    assert checks == ["manifest", "healthz", "search", "ask", "media"]
+    assert checks == ["manifest", "healthz", "search", "ask", "media", "topics"]
 
 
 def test_the_manifest_declares_the_contract_and_the_package_version(

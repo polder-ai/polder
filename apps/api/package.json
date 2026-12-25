@@ -8,7 +8,7 @@
     "serve": "nest start",
     "build": "nest build",
     "start": "node dist/main.js",
-    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\"",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" && prettier --check src test",
     "test": "node scripts/check-node.mjs && node --test scripts/node-version.test.mjs && node --experimental-vm-modules node_modules/jest/bin/jest.js --passWithNoTests",
     "migration:run": "typeorm-ts-node-commonjs migration:run -d ./src/persistence/data-source.ts",
     "migration:generate": "typeorm-ts-node-commonjs migration:generate -d ./src/persistence/data-source.ts"

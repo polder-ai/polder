@@ -120,7 +120,7 @@ Chat files follow the limits of [projects](projects.md#limits), with one excepti
 | `projects.maxFileSizeMb` (or the value saved under **Administration > Settings**) | Yes |
 | `projects.allowedExtensions` | Yes |
 | `projects.maxDocumentsPerProject` | Yes, for the files of one chat |
-| `projects.maxUploadMemoryMb` | Yes. It is shared by the uploads of projects, chat files, incognito chats and document analysis, and one user may hold at most half of it; an upload that does not fit gets 503 `upload_busy`. The administrator's logo upload is not counted. |
+| `projects.maxUploadMemoryMb` | Yes. It is shared by the uploads of projects, chat files, incognito chats and document analysis, and one user (without sign-in: one client address) may hold at most half of it; an upload that does not fit gets 503 `upload_busy`. The administrator's logo upload is not counted. |
 | `projects.uploadTimeoutMs` | Yes |
 
 ## What stays where

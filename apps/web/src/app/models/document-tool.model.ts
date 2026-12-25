@@ -22,9 +22,11 @@ export function inferResultFields(payload: Record<string, unknown>): DocumentToo
     if (typeof value === 'boolean') return { key, label: key, kind: 'boolean' };
     if (Array.isArray(value) && value.length > 0 && value.every(isPlainObject)) {
       const keys = [...new Set(value.flatMap((row) => Object.keys(row)))];
-      const columns = keys.map(
-        (column): DocumentToolResultColumn => ({ key: column, label: column, kind: 'text' }),
-      );
+      const columns = keys.map((column): DocumentToolResultColumn => ({
+        key: column,
+        label: column,
+        kind: 'text',
+      }));
       return { key, label: key, kind: 'table', columns };
     }
     if (Array.isArray(value)) return { key, label: key, kind: 'list' };
@@ -66,7 +68,9 @@ export function formatResultDate(value: string, locale: string): string {
   try {
     return new Intl.DateTimeFormat(
       locale,
-      dateOnly ? { dateStyle: 'medium', timeZone: 'UTC' } : { dateStyle: 'medium', timeStyle: 'short' },
+      dateOnly
+        ? { dateStyle: 'medium', timeZone: 'UTC' }
+        : { dateStyle: 'medium', timeStyle: 'short' },
     ).format(millis);
   } catch {
     return value;

@@ -339,6 +339,18 @@ describe('ControlChannelClient', () => {
     await expect(c.status()).rejects.toBeInstanceOf(ControlChannelUnavailableError);
   });
 
+  it('sends {retry_failed: true} to /index only when asked to retry the failed files', async () => {
+    channel.routes.set('POST /index', () => ({ status: 202, body: {} }));
+    await client().index();
+    await client().index({ retryFailed: false });
+    await client().index({ retryFailed: true });
+    expect(authorized(channel).map((r) => r.body)).toEqual([
+      undefined,
+      undefined,
+      { retry_failed: true },
+    ]);
+  });
+
   it('answers /index with its status instead of throwing', async () => {
     channel.routes.set('POST /index', () => ({ status: 409, body: { error: 'no agent' } }));
     expect(await client().index()).toEqual({ status: 409, body: { error: 'no agent' } });

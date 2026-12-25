@@ -7,6 +7,10 @@
  *   2a. if the question asks who the assistant is ("what is your name?", see
  *      common/assistant-intent.ts), answer with the configured name
  *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
+ *   2b. in a thread with earlier turns, and with `threads.followupRewrite.enabled`, ask
+ *      FollowupRewriteService for a standalone search query (#433); it is the question as
+ *      typed on any failure. Steps 3 and 5 (agents, project search, rerank) search with it;
+ *      fusion, the stored messages, and the intent checks keep the user's own question
  *   3. fan out the question across the granted agents (parallel); with a
  *      `projectId`, search only that project instead (one `project`
  *      retrieval, no agent; the controller checked ownership). A failed
@@ -22,14 +26,25 @@
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
+ *   6a. an error that ends the answer (fusion unavailable or failed, anything else) is
+ *      recorded in the thread as a role `error` row with the stream route's code, as the
+ *      chat stream does (#389, #458), and then still thrown; asking the same question again
+ *      in that thread replaces the failed turn (ThreadsService.dropFailedTurn) instead of
+ *      storing the question twice
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source
  *
  * A `no_results` or `identity` answer is the gateway's own and is never uncited.
  */
 
-import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type {
+  AnswerCode,
+  AskRequest,
+  AskResponse,
+  Snippet,
+  StreamErrorCode,
+} from '@polder-ai/shared-types';
 
 import {
   answerText,
@@ -44,7 +59,10 @@ import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
+import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
+import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
+import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadsService } from '../threads/threads.service';
@@ -65,8 +83,19 @@ export interface AskInvocationContext {
   userId?: string;
 }
 
+/** The failure code stored for an error that ended the answer, as the stream route names it. */
+function failureCode(err: unknown): StreamErrorCode {
+  if (err instanceof FusionUnavailableError) return 'fusion_unavailable';
+  if (err instanceof FusionFailedError) {
+    return err.code === 'context_overflow' ? 'fusion_context_overflow' : 'fusion_error';
+  }
+  return 'stream_failed';
+}
+
 @Injectable()
 export class AskService {
+  private readonly logger = new Logger(AskService.name);
+
   constructor(
     private readonly gateway: GatewayService,
     private readonly fusion: FusionService,
@@ -79,6 +108,8 @@ export class AskService {
     private readonly assistant: SettingSource<AssistantConfig> = DEFAULT_ASSISTANT,
     /** Project questions (AskRequest.projectId); absent in hand-built specs without projects. */
     @Optional() private readonly projects?: ProjectsService,
+    /** Follow-up rewriting (#433); absent in hand-built specs, which then search as typed. */
+    @Optional() private readonly followupRewrite?: FollowupRewriteService,
   ) {}
 
   async ask(
@@ -90,11 +121,17 @@ export class AskService {
 
     let threadId: string | undefined;
     let threadSummary: string | undefined;
+    let earlierTurns: { question: string; answer: string }[] = [];
     if (ctx.userId) {
       if (req.threadId) {
         await this.threads.getOwned(ctx.userId, req.threadId);
         threadId = req.threadId;
+        // A retry of a failed question replaces that turn instead of storing it twice (#458).
+        await this.threads.dropFailedTurn(threadId, req.question);
         threadSummary = await this.threads.buildThreadSummary(threadId, req.question);
+        if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
+          earlierTurns = await this.threads.followupTurns(threadId, REWRITE_MAX_TURNS);
+        }
       } else {
         const thread = await this.threads.create(
           ctx.userId,
@@ -109,6 +146,25 @@ export class AskService {
       });
     }
 
+    try {
+      return await this.respond(req, requestId, ctx, start, threadId, threadSummary, earlierTurns);
+    } catch (err) {
+      // A failed answer is recorded like the stream route does (#458); the error still ends the request.
+      if (threadId) await this.recordFailure(threadId, err);
+      throw err;
+    }
+  }
+
+  /** Steps 2a to 7 of the file comment, once the question is stored. */
+  private async respond(
+    req: AskRequest,
+    requestId: string,
+    ctx: AskInvocationContext,
+    start: number,
+    threadId: string | undefined,
+    threadSummary: string | undefined,
+    earlierTurns: { question: string; answer: string }[],
+  ): Promise<AskResponse> {
     if (isAssistantIdentityQuestion(req.question)) {
       const identity = answerText(IDENTITY_ANSWER_CODE, readSetting(this.language), {
         name: readSetting(this.assistant).name,
@@ -122,14 +178,20 @@ export class AskService {
       };
     }
 
-    const fan = await this.gateway.fanOut(req.question, {
+    // Retrieval searches with the standalone query of a follow-up (#433), else the question.
+    const searchQuery =
+      this.followupRewrite && earlierTurns.length > 0
+        ? await this.followupRewrite.searchQuery(req.question, earlierTurns, { requestId })
+        : req.question;
+
+    const fan = await this.gateway.fanOut(searchQuery, {
       sources: req.sources,
       topK: req.topK,
       requestId,
       project:
         req.projectId === undefined
           ? undefined
-          : projectSearch(this.projects, ctx.userId, req.projectId, req.question, {
+          : projectSearch(this.projects, ctx.userId, req.projectId, searchQuery, {
               topK: req.topK,
               requestId,
             }),
@@ -163,7 +225,7 @@ export class AskService {
     // the top-K before fusion. On a disabled or unreachable reranker,
     // RerankService returns the input order unchanged, so the chat flow never
     // breaks because the rerank service is degraded.
-    const rerankOutcome = await this.rerank.rerank(req.question, fan.snippets, {
+    const rerankOutcome = await this.rerank.rerank(searchQuery, fan.snippets, {
       requestId,
       topK: rerankTopK(req.projectId, fan.snippets),
     });
@@ -225,6 +287,19 @@ export class AskService {
       Date.now() - start,
     );
     return uncited ? { ...res, uncited: true } : res;
+  }
+
+  /** Records in the thread that the answer failed (#389, #458): a role `error` row; never throws. */
+  private async recordFailure(threadId: string, err: unknown): Promise<void> {
+    try {
+      await this.threads.persistMessage({
+        threadId,
+        role: 'error',
+        content: failureCode(err),
+      });
+    } catch (recordErr) {
+      this.logger.warn(`failed to record the failed answer: ${errorSummary(recordErr)}`);
+    }
   }
 
   private assemble(

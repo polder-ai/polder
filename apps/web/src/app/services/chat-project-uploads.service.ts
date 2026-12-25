@@ -20,6 +20,11 @@
  * upload goes to the user's personal inbox, found or created first through
  * ProjectsService.inbox.
  *
+ * A refused file (too big, wrong type) is a failed chip and never opens or creates the inbox. A
+ * project that "Answer from" names but the project list does not hold (not loaded yet, or gone)
+ * is never replaced by the inbox: `projectPending` is true, the menu says so, and a file added
+ * meanwhile is a failed chip that asks to try again (#404).
+ *
  * An upload goes to the project "Answer from" shows when the file is added. The
  * selection is never changed by an upload: when the user chose another project
  * meanwhile (a project answers only from itself, ADR 0017), the announcement
@@ -78,6 +83,8 @@ export interface ChatUpload {
   duplicate: boolean;
   /** How many older documents a replace could not delete. */
   notReplaced: number;
+  /** The target is the user's personal inbox: texts and labels say so, not "project". */
+  inbox?: boolean;
   /** The file goes to the shared documents folder (ChatSharedUploads), not to a project. */
   shared?: boolean;
   /** Shared, `indexing`: files done of total in the index run's current phase, when known. */
@@ -128,11 +135,23 @@ export class ChatProjectUploads {
     }
     return { id, name: project.inbox ? this.i18n.translate('projects.inboxName') : project.name };
   });
+  /** The project "Answer from" points at is the personal inbox. */
+  readonly targetIsInbox = computed<boolean>(() => {
+    const id = this.chat.projectId();
+    return id !== null && this.projects.projects().some((p) => p.id === id && p.inbox === true);
+  });
+  /**
+   * A project is chosen under "Answer from" but the project list does not hold it (not loaded
+   * yet, or gone): no upload target. The inbox never takes its place.
+   */
+  readonly projectPending = computed<boolean>(
+    () => this.offered() && !!this.chat.projectId() && this.target() === null,
+  );
   /** No project chosen, and uploads go to the personal inbox (ADR 0020). */
   readonly inboxDefault = computed<boolean>(
     () =>
       this.offered() &&
-      this.target() === null &&
+      !this.chat.projectId() &&
       this.capabilities.capabilities().uploads?.autoTarget === 'personal',
   );
   /** Value of the file input's `accept`. */
@@ -158,38 +177,68 @@ export class ChatProjectUploads {
   add(file: File): void {
     const target = this.target();
     if (target) {
-      this.addTo(file, target);
+      this.addTo(file, target, this.targetIsInbox());
+      return;
+    }
+    if (this.projectPending()) {
+      this.addFailed(file, { id: '', name: '' }, i18nText('chat.upload.projectPending'));
       return;
     }
     if (!this.inboxDefault()) {
       return;
     }
+    // A file the page refuses anyway must not create an empty inbox.
+    const problem = checkProjectFile(file, this.limits());
+    if (problem) {
+      this.addFailed(file, { id: '', name: this.inboxName() }, problem, true);
+      return;
+    }
     const call = this.projects.inbox().subscribe({
-      next: (res) => this.addTo(file, { id: res.project.id, name: this.inboxName() }),
-      error: () => {
-        // Shown as a failed chip, like a refused upload; adding the file again tries again.
-        const key = ++this.seq;
-        this._uploads.update((all) => [
-          ...all,
-          {
-            ...this.chip(key, file, { id: '', name: this.inboxName() }),
-            phase: 'failed',
-            percent: null,
-            reason: i18nText('chat.upload.inboxFailed'),
-            retryable: false,
-          },
-        ]);
-      },
+      next: (res) => this.addTo(file, { id: res.project.id, name: this.inboxName() }, true),
+      // Shown as a failed chip, like a refused upload; adding the file again tries again.
+      error: () =>
+        this.addFailed(
+          file,
+          { id: '', name: this.inboxName() },
+          i18nText('chat.upload.inboxFailed'),
+          true,
+        ),
     });
     this.inboxCalls.add(call);
+  }
+
+  /** A chip that ended before it started: nothing was sent, and sending again cannot help. */
+  private addFailed(
+    file: File,
+    target: { id: string; name: string },
+    reason: I18nText,
+    inbox = false,
+  ): void {
+    const key = ++this.seq;
+    this._uploads.update((all) => [
+      ...all,
+      {
+        ...this.chip(key, file, target, inbox),
+        phase: 'failed',
+        percent: null,
+        reason,
+        retryable: false,
+      },
+    ]);
   }
 
   private inboxName(): string {
     return this.i18n.translate('projects.inboxName');
   }
 
-  private chip(key: number, file: File, target: { id: string; name: string }): ChatUpload {
+  private chip(
+    key: number,
+    file: File,
+    target: { id: string; name: string },
+    inbox = false,
+  ): ChatUpload {
     return {
+      ...(inbox ? { inbox: true } : {}),
       key,
       name: file.name,
       file,
@@ -205,18 +254,14 @@ export class ChatProjectUploads {
     };
   }
 
-  private addTo(file: File, target: { id: string; name: string }): void {
-    const key = ++this.seq;
-    const base = this.chip(key, file, target);
+  private addTo(file: File, target: { id: string; name: string }, inbox = false): void {
     const problem = checkProjectFile(file, this.limits());
     if (problem) {
-      this._uploads.update((all) => [
-        ...all,
-        { ...base, phase: 'failed', percent: null, reason: problem, retryable: false },
-      ]);
+      this.addFailed(file, target, problem, inbox);
       return;
     }
-    this._uploads.update((all) => [...all, base]);
+    const key = ++this.seq;
+    this._uploads.update((all) => [...all, this.chip(key, file, target, inbox)]);
     this.start(key);
   }
 
@@ -260,7 +305,10 @@ export class ChatProjectUploads {
       duplicate: false,
       notReplaced: 0,
     });
-    this.announce('chat.upload.announce.started', { name: item.name, project: item.projectName });
+    this.announce(this.announceKey('started', item), {
+      name: item.name,
+      project: item.projectName,
+    });
     // Stored before subscribing: a call that ends at once must still find itself in the map.
     const call = new Subscription();
     this.calls.set(key, call);
@@ -337,13 +385,18 @@ export class ChatProjectUploads {
     }
     const params = { name: item.name, project: item.projectName };
     if (item.duplicate) {
-      this.announce('chat.upload.announce.duplicate', params);
+      this.announce(this.announceKey('duplicate', item), params);
     } else if (this.chat.projectId() === item.projectId) {
-      this.announce('chat.upload.announce.ready', params);
+      this.announce(this.announceKey('ready', item), params);
     } else {
       // The user chose another "Answer from" since the file was added: that choice stays.
-      this.announce('chat.upload.announce.readyElsewhere', params);
+      this.announce(this.announceKey('readyElsewhere', item), params);
     }
+  }
+
+  /** The announcement for a chip: the personal inbox has its own wording, not "project". */
+  private announceKey(kind: string, item: ChatUpload): string {
+    return `chat.upload.announce.${kind}${item.inbox ? 'Inbox' : ''}`;
   }
 
   private pollerFor(projectId: string): ProjectStatusPoller {

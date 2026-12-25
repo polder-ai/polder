@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      update: ${{ steps.classify.outputs.update }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +141,37 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r test
 
+  update:
+    # The data folder of the previous release must work with this build (#471).
+    # tools/update_check.py checks out the newest release tag in a git worktree, writes a data
+    # folder with that code (synthetic documents, stand-in models, threads.db from that
+    # release's migrations), then opens it with this checkout. Runs when a path that writes or
+    # reads the data folder changed, or on a release pull request (tools/ci_changes.py), and on
+    # every push. Linux only: the checks are about file formats, not the OS.
+    name: Update from the previous release
+    needs: changes
+    if: ${{ needs.changes.outputs.code != 'false' && needs.changes.outputs.update != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The previous release's tag and its commit.
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: uv sync --all-packages --locked
+      - run: pnpm install --frozen-lockfile --filter "@polder-ai/api..."
+      - run: python3 tools/update_check.py run
+
   hygiene:
     name: Public hygiene
     runs-on: ubuntu-latest
@@ -171,18 +203,20 @@ jobs:
     # The rule lives here, not in a script, so no file outside .github/workflows decides it.
     name: CI result
     if: ${{ always() }}
-    needs: [changes, python, typescript, typescript-os, hygiene, docs]
+    needs: [changes, python, typescript, typescript-os, update, hygiene, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           CODE: ${{ needs.changes.outputs.code }}
+          UPDATE_NEEDED: ${{ needs.changes.outputs.update }}
           CHANGES: ${{ needs.changes.result }}
           HYGIENE: ${{ needs.hygiene.result }}
           DOCS: ${{ needs.docs.result }}
           PYTHON: ${{ needs.python.result }}
           TYPESCRIPT: ${{ needs.typescript.result }}
           TYPESCRIPT_OS: ${{ needs.typescript-os.result }}
+          UPDATE: ${{ needs.update.result }}
         run: |
           failed=0
           for job in "changes=$CHANGES" "hygiene=$HYGIENE" "docs=$DOCS"; do
@@ -200,5 +234,11 @@ jobs:
             echo "::error::${job%%=*}: $result (code=$CODE)"
             failed=1
           done
+          # The update test may also skip after an explicit update=false, the rule of its if:.
+          if [ "$UPDATE" != success ] && ! { [ "$UPDATE" = skipped ] \
+              && { [ "$CODE" = false ] || [ "$UPDATE_NEEDED" = false ]; }; }; then
+            echo "::error::update: $UPDATE (code=$CODE, update=$UPDATE_NEEDED)"
+            failed=1
+          fi
           if [ "$failed" = 0 ]; then echo "CI passed"; fi
           exit "$failed"

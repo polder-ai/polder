@@ -10,6 +10,7 @@
                                                  (it changes neither)
     polder status                                what runs, and whether it answers
     polder index                                 index the documents (no second terminal)
+    polder index --retry-failed                  also parse the files that failed before
     polder stop                                  stop cleanly, then report
     polder logs [--follow]                       the supervisor's log
     polder doctor                                check what Polder needs; plain-language fixes
@@ -988,8 +989,9 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
     if client is None:
         ctx.out(f"Start it first with `{installation.polder_command('start')}`.")
         return EXIT_NOT_RUNNING
+    retry = bool(getattr(args, "retry_failed", False))
     try:
-        code, body = client.index()
+        code, body = client.index(retry_failed=True) if retry else client.index()
     except ChannelError as exc:
         ctx.out(f"Polder did not answer: {exc}.")
         return EXIT_FAILED
@@ -1003,12 +1005,19 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
         name, status = result.get("service"), result.get("status")
         how = "through the running agent" if result.get("via") == "agent" else "as a pipeline run"
         if status == "started":
-            ctx.out(f"Indexing {name} started ({how}).")
+            ctx.out(f"Indexing {name} started ({how}).{_retrying(result)}")
         elif status == "already-running":
-            ctx.out(f"{name} is already indexing.")
+            ctx.out(f"{name} is already indexing.{_not_retried(retry)}")
         else:
             ctx.out(f"Cannot index {name}: {result.get('error') or status}")
     if code in (200, 202):
+        if retry and body.get("retry_failed") is not True:
+            # An older supervisor ignores the request and starts a plain run.
+            ctx.out(
+                "This Polder is older than the command and does not retry failed files; it "
+                f"started a plain run. Run `{installation.polder_command('stop')}` and "
+                f"`{installation.polder_command('start')}` to update it."
+            )
         ctx.out(
             f"`{installation.polder_command('logs --follow')}` shows the progress; "
             f"`{installation.polder_command('status')}` shows "
@@ -1016,6 +1025,20 @@ def cmd_index(args: argparse.Namespace, ctx: Context) -> int:
         )
         return EXIT_OK
     return EXIT_FAILED
+
+
+def _retrying(result: dict[str, Any]) -> str:
+    """A sentence for a run that also retries the files that failed, with how many."""
+    count = result.get("files_to_retry")
+    if not isinstance(count, int) or isinstance(count, bool):
+        return ""
+    noun = "file" if count == 1 else "files"
+    return f" It retries {count} failed {noun}."
+
+
+def _not_retried(retry: bool) -> str:
+    """A run that was already going does not take the files that failed along."""
+    return " Run this again when it is done to retry the files that failed." if retry else ""
 
 
 # ---------------------------------------------------------------------------
@@ -1264,7 +1287,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="show what runs").set_defaults(handler=cmd_status)
     sub.add_parser("stop", help="stop Polder cleanly").set_defaults(handler=cmd_stop)
-    sub.add_parser("index", help="index the documents").set_defaults(handler=cmd_index)
+    index = sub.add_parser("index", help="index the documents")
+    index.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="also parse the files that failed before, for example after setting up OCR or "
+        "LibreOffice (they are skipped otherwise until they change)",
+    )
+    index.set_defaults(handler=cmd_index)
 
     logs = sub.add_parser("logs", help="show the log")
     logs.add_argument("--follow", "-f", action="store_true", help="keep showing new lines")

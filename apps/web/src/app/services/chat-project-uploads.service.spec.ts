@@ -187,6 +187,94 @@ describe('ChatProjectUploads', () => {
     });
   });
 
+  describe('inbox edge cases (#404)', () => {
+    const INBOX = '5c4b3a29-1807-4f6e-8d5c-4b3a29180716';
+    const PERSONAL: CapabilitiesResponse = {
+      projects: { available: true, maxFileSizeMb: 1, allowedExtensions: ['pdf', 'txt'] },
+      uploads: { autoTarget: 'personal' },
+    } as CapabilitiesResponse;
+
+    it('a file the page refuses does not open or create the inbox', async () => {
+      await setup(PERSONAL);
+      chosen.set(null);
+      store.add(new File(['x'], 'tool.exe'));
+      http.expectNone(`${BASE}/inbox`);
+      expect(chip()).toMatchObject({
+        phase: 'failed',
+        retryable: false,
+        projectName: 'My inbox',
+        inbox: true,
+      });
+      http.expectNone(`${BASE}/${INBOX}/documents`);
+    });
+
+    it('a chosen project that is not in the list yet never falls back to the inbox', async () => {
+      await setup(PERSONAL);
+      const unknown = '9e8d7c6b-5a49-4382-b1a0-9f8e7d6c5b4a';
+      chosen.set(unknown);
+
+      expect(store.target()).toBeNull();
+      expect(store.projectPending()).toBe(true);
+      expect(store.inboxDefault()).toBe(false);
+      store.add(FILE);
+      http.expectNone(`${BASE}/inbox`);
+      http.expectNone(POST);
+      expect(chip()).toMatchObject({
+        phase: 'failed',
+        retryable: false,
+        reason: i18nText('chat.upload.projectPending'),
+      });
+
+      // Once the list holds it, the file goes there.
+      TestBed.inject(ProjectsService).list().subscribe();
+      http.expectOne(BASE).flush({ projects: [project(unknown, 'Late project')] });
+      expect(store.projectPending()).toBe(false);
+      store.add(FILE);
+      http.expectOne(`${BASE}/${unknown}/documents`);
+    });
+
+    it('says inbox, not project, in the announcements of a file that goes to the inbox', async () => {
+      await setup(PERSONAL);
+      chosen.set(null);
+      store.add(FILE);
+      http
+        .expectOne(`${BASE}/inbox`)
+        .flush(
+          { project: { ...project(INBOX, 'Inbox'), inbox: true } },
+          { status: 201, statusText: 'Created' },
+        );
+      await flushed();
+      expect(chip().inbox).toBe(true);
+      expect(store.announcement()).toBe('Uploading Contract.pdf to your inbox.');
+      http.expectOne(`${BASE}/${INBOX}/documents`).flush(
+        {
+          document: doc({ projectId: INBOX, status: 'ready' }),
+          project: project(INBOX, 'Inbox'),
+          outcome: 'added',
+        },
+        ACCEPTED,
+      );
+      await flushed();
+      expect(chip().phase).toBe('ready');
+      expect(store.announcement()).toBe(
+        'Contract.pdf is ready in your inbox. To ask about it, choose your inbox under "Answer from".',
+      );
+    });
+
+    it('knows when the chosen project is the inbox', async () => {
+      await setup(PERSONAL);
+      chosen.set(INBOX);
+      TestBed.inject(ProjectsService).list().subscribe();
+      http.expectOne(BASE).flush({
+        projects: [{ ...project(INBOX, 'Inbox'), inbox: true }, project(PID, 'Contracts')],
+      });
+      expect(store.targetIsInbox()).toBe(true);
+      expect(store.target()).toEqual({ id: INBOX, name: 'My inbox' });
+      chosen.set(PID);
+      expect(store.targetIsInbox()).toBe(false);
+    });
+  });
+
   it('walks uploading (real progress) -> reading -> indexing -> ready, announcing the milestones', async () => {
     await setup();
     store.add(FILE);

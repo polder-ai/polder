@@ -12,21 +12,25 @@ shows each task by clicking, and says where one pasted line is still needed.
 If you want to work on Polder itself, follow the [first-answer tutorial](first-answer.md)
 instead. It uses a Git checkout.
 
-!!! warning "Unsigned beta builds"
-    The beta downloads are **not signed**. Windows and macOS show a warning the first time you
-    open them, and this page shows how to continue. Continue only with a file you downloaded from
-    the project's release page and whose checksum you checked. The reasons and the plan to sign
-    later are in [ADR 0014](adr/0014-signing-and-distribution.md).
+> **Warning: unsigned beta builds**
+>
+> The beta downloads are **not signed**. Windows and macOS show a warning the first time you
+> open them, and this page shows how to continue. Continue only with a file you downloaded from
+> the project's release page and whose checksum you checked. The reasons and the plan to sign
+> later are in [ADR 0014](adr/0014-signing-and-distribution.md).
 
-!!! note "What has been verified"
-    The Windows and macOS warning dialogs below follow the vendors' documentation. The author
-    has not yet checked each step against a published release, and the wording of a dialog can
-    differ between operating-system versions. Before the release, a bundle built from the
-    repository reached a first cited answer on Windows 11 and on macOS 27. Neither test machine
-    was freshly installed, and the Windows test did not use a downloaded file. The macOS
-    quarantine step has been checked on the author's Mac only. A real Gatekeeper stop that ends in
-    the message `Polder.command` prints has not been verified yet. The downloads are built for
-    Windows (x86-64) and macOS (Apple silicon). Linux is not covered by this page.
+<!-- keeps the two quotes apart -->
+
+> **What has been verified**
+>
+> The Windows and macOS warning dialogs below follow the vendors' documentation. The author
+> has not yet checked each step against a published release, and the wording of a dialog can
+> differ between operating-system versions. Before the release, a bundle built from the
+> repository reached a first cited answer on Windows 11 and on macOS 27. Neither test machine
+> was freshly installed, and the Windows test did not use a downloaded file. The macOS
+> quarantine step has been checked on the author's Mac only. A real Gatekeeper stop that ends in
+> the message `Polder.command` prints has not been verified yet. The downloads are built for
+> Windows (x86-64) and macOS (Apple silicon). Linux is not covered by this page.
 
 ## What you need
 
@@ -95,60 +99,60 @@ Pick a **short path**. Do not extract into a deep folder such as `Documents` ins
 Polder's folder holds many nested files, and Windows can refuse paths longer than about 260
 characters.
 
-=== "Windows"
+**On Windows**
 
-    Extract to `%LOCALAPPDATA%\Programs\Polder\polder-<release>`, a folder of your own: only you
-    (and the administrators) may change what is in it.
+Extract to `%LOCALAPPDATA%\Programs\Polder\polder-<release>`, a folder of your own: only you
+(and the administrators) may change what is in it.
 
-    1. In File Explorer, click the address bar, type `%LOCALAPPDATA%\Programs`, and press Enter.
-       If Windows cannot find it, type `%LOCALAPPDATA%` instead, press Enter, and create a folder
-       named `Programs` there. Open it.
-    2. Create a folder named `Polder` and open it. In it, create a folder named
-       `polder-<release>` and open that.
-    3. Click the address bar and copy the path that it shows (Ctrl+C). It ends in
-       `AppData\Local\Programs\Polder\polder-<release>`.
-    4. Right-click the ZIP and choose **Extract All...**. Explorer proposes a new folder named
-       after the ZIP, next to the ZIP. That default path can be too long, especially in
-       `Downloads` or `Documents` under OneDrive. Replace it with the path you copied (Ctrl+V).
-    5. Click **Extract**.
+1. In File Explorer, click the address bar, type `%LOCALAPPDATA%\Programs`, and press Enter.
+   If Windows cannot find it, type `%LOCALAPPDATA%` instead, press Enter, and create a folder
+   named `Programs` there. Open it.
+2. Create a folder named `Polder` and open it. In it, create a folder named
+   `polder-<release>` and open that.
+3. Click the address bar and copy the path that it shows (Ctrl+C). It ends in
+   `AppData\Local\Programs\Polder\polder-<release>`.
+4. Right-click the ZIP and choose **Extract All...**. Explorer proposes a new folder named
+   after the ZIP, next to the ZIP. That default path can be too long, especially in
+   `Downloads` or `Documents` under OneDrive. Replace it with the path you copied (Ctrl+V).
+5. Click **Extract**.
 
-    A folder directly on your system drive, such as `Polder\polder-<release>` there, gives a
-    shorter path, but on most computers every account on the computer may change what is in it.
-    Polder trusts the agent files in its install folder like program code, so another account
-    could change what Polder runs. Use such a folder only when nobody else has an account on the
-    computer; `polder doctor` warns when other accounts can change the install folder or the
-    folders above it.
+A folder directly on your system drive, such as `Polder\polder-<release>` there, gives a
+shorter path, but on most computers every account on the computer may change what is in it.
+Polder trusts the agent files in its install folder like program code, so another account
+could change what Polder runs. Use such a folder only when nobody else has an account on the
+computer; `polder doctor` warns when other accounts can change the install folder or the
+folders above it.
 
-    If you get a security warning later, you can avoid part of it now: before you extract,
-    right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
-    click **OK**. Do this only after you checked the checksum.
+If you get a security warning later, you can avoid part of it now: before you extract,
+right-click the ZIP, choose **Properties**, tick **Unblock** at the bottom if it is there, and
+click **OK**. Do this only after you checked the checksum.
 
-    **Faster: with tar.** The ZIP holds tens of thousands of files, and Explorer can take a long
-    time to extract them. On one Windows 11 machine with real-time endpoint protection, about
-    38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
-    with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
-    download, run these commands. They use the same folder of your own. Replace `<release>` with
-    the release in the name of your ZIP first:
+**Faster: with tar.** The ZIP holds tens of thousands of files, and Explorer can take a long
+time to extract them. On one Windows 11 machine with real-time endpoint protection, about
+38,500 files took 11 minutes 44 seconds with Explorer and 53 seconds with `tar`, which comes
+with Windows. Check the checksum first. Then, in PowerShell in the folder that holds the
+download, run these commands. They use the same folder of your own. Replace `<release>` with
+the release in the name of your ZIP first:
 
-    ```powershell
-    mkdir "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
-    tar -xf .\polder-<release>-windows-x86_64.zip -C "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
-    ```
+```powershell
+mkdir "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
+tar -xf .\polder-<release>-windows-x86_64.zip -C "$env:LOCALAPPDATA\Programs\Polder\polder-<release>"
+```
 
-    `tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the
-    extracted files, so you do not need the **Unblock** step on this route.
+`tar` does not pass the ZIP's "downloaded from the internet" mark (Mark-of-the-Web) on to the
+extracted files, so you do not need the **Unblock** step on this route.
 
-=== "macOS"
+**On macOS**
 
-    1. Move the ZIP to a short folder in your home folder, for example `~/Polder`.
-    2. Double-click the ZIP. Archive Utility extracts it into a new folder named after the ZIP,
-       such as `~/Polder/polder-<release>-macos-arm64`.
+1. Move the ZIP to a short folder in your home folder, for example `~/Polder`.
+2. Double-click the ZIP. Archive Utility extracts it into a new folder named after the ZIP,
+   such as `~/Polder/polder-<release>-macos-arm64`.
 
-    Do not move the files out of that folder. Do not extract into `Downloads`, `Desktop`,
-    `Documents`, your home folder, the root of an external drive, or a folder that a cloud
-    service syncs: the next section removes a security mark from the whole install folder, and
-    that must not touch your other files. The install folder must be new and empty, created by
-    extracting the ZIP. Do not put your own files into it.
+Do not move the files out of that folder. Do not extract into `Downloads`, `Desktop`,
+`Documents`, your home folder, the root of an external drive, or a folder that a cloud
+service syncs: the next section removes a security mark from the whole install folder, and
+that must not touch your other files. The install folder must be new and empty, created by
+extracting the ZIP. Do not put your own files into it.
 
 The extracted folder is your **install folder**. It holds `Polder.cmd` (Windows) or
 `Polder.command` and `Polder.app` (macOS), a `runtime` folder with the Python, Node.js, and
@@ -215,18 +219,19 @@ Remove the mark from the install folder instead. Do the steps in this order:
 3. **Start Polder** by double-clicking `Polder.command`, as described in
    [Start Polder for the first time](#start-polder-for-the-first-time).
 
-!!! warning "Use this command with care"
-    It switches off macOS's download check for **every file** in that folder. Run it only on a
-    folder that you extracted from a ZIP whose checksum you verified, and check the path before
-    you press Return. Never run it on your home folder, `/Applications`, `Downloads`, `Desktop`,
-    `Documents`, the root of an external drive, or a folder that a cloud service syncs.
-
-    The checksum proves that your download is intact. It does not prove who built it: the
-    `.sha256` file comes from the same release page as the ZIP. The attestation check in
-    [Download and verify](#download-and-verify) (step 4) covers that.
-
-    This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
-    planned for launch.
+> **Warning: use this command with care**
+>
+> It switches off macOS's download check for **every file** in that folder. Run it only on a
+> folder that you extracted from a ZIP whose checksum you verified, and check the path before
+> you press Return. Never run it on your home folder, `/Applications`, `Downloads`, `Desktop`,
+> `Documents`, the root of an external drive, or a folder that a cloud service syncs.
+>
+> The checksum proves that your download is intact. It does not prove who built it: the
+> `.sha256` file comes from the same release page as the ZIP. The attestation check in
+> [Download and verify](#download-and-verify) (step 4) covers that.
+>
+> This is a workaround for unsigned beta builds, not a fix. Signing and notarization are
+> planned for launch.
 
 Polder never runs this command for you. When `Polder.command` finds the quarantine mark, before
 it starts Polder or after macOS stopped the Python, it prints the command for its own install
@@ -260,18 +265,18 @@ above, then start Polder again.
 
 ## Start Polder for the first time
 
-=== "Windows"
+**On Windows**
 
-    Double-click `Polder.cmd` in the install folder.
+Double-click `Polder.cmd` in the install folder.
 
-=== "macOS"
+**On macOS**
 
-    Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
-    not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
-    quarantine](#macos-gatekeeper-and-quarantine). If the mark is still there, macOS refuses to
-    open `Polder.command` and offers to move it to the Trash: choose **Done** and remove the mark
-    first. When `Polder.command` runs with the mark still on the other files, it does not start
-    Polder: the window explains the mark, prints the command, and waits for Return.
+Double-click `Polder.command` in the install folder. Terminal opens and runs it. If you have
+not yet removed the quarantine mark, do that first: see [macOS: Gatekeeper and
+quarantine](#macos-gatekeeper-and-quarantine). If the mark is still there, macOS refuses to
+open `Polder.command` and offers to move it to the Trash: choose **Done** and remove the mark
+first. When `Polder.command` runs with the mark still on the other files, it does not start
+Polder: the window explains the mark, prints the command, and waits for Return.
 
 A window prints what Polder does. After a short wait your browser opens the **setup wizard**. The
 wizard guides you through the rest of the setup, including the models and the language Polder
@@ -344,23 +349,23 @@ press Enter. On macOS, open Terminal and run `cd` followed by a space and your i
 | `doctor` | Checks what Polder needs and says how to fix each problem. |
 | `logs` | Shows the last lines Polder wrote. |
 
-=== "Windows"
+**On Windows**
 
-    ```powershell
-    .\Polder.cmd stop
-    .\Polder.cmd status
-    .\Polder.cmd doctor
-    .\Polder.cmd logs
-    ```
+```powershell
+.\Polder.cmd stop
+.\Polder.cmd status
+.\Polder.cmd doctor
+.\Polder.cmd logs
+```
 
-=== "macOS"
+**On macOS**
 
-    ```bash
-    ./Polder.command stop
-    ./Polder.command status
-    ./Polder.command doctor
-    ./Polder.command logs
-    ```
+```bash
+./Polder.command stop
+./Polder.command status
+./Polder.command doctor
+./Polder.command logs
+```
 
 Double-clicking the file again, or running it with `start`, starts Polder. If Polder already runs,
 it opens the browser again and does not start a second copy.
@@ -540,6 +545,31 @@ The new version uses the same data folder, so your configuration, models, and in
 ([ADR 0007](adr/0007-per-user-data-directory.md)). Polder does not check for updates by itself.
 Watch the releases page for new versions.
 
+What an update keeps, and what the new version builds again:
+
+| Part of the data folder | After the update |
+|---|---|
+| `state.json`: the chosen system profile | Kept. |
+| `config/`: `polder.yaml` and the agents' configuration | Kept. A setting the new version adds takes its default until you set it. |
+| `models/` | Kept. A profile that now runs another model asks for it in the setup wizard (see below). |
+| `db/threads.db`: chats, roles, saved settings, projects | Kept. The new version adds what it needs to the database when it starts. |
+| `index/`: the extracted text and the search index | Kept, and searchable at once. The next indexing run reads again only the files whose reader changed, and the index rebuild after it embeds only their text again. |
+
+Indexing after an update to 0.1.0:
+
+- **Word files are read again.** The Word reader now also reads headers, footers, footnotes,
+  comments, and text boxes, so the next indexing run reads every `.docx` file again, and a `.doc`
+  file when it is really a `.docx` or LibreOffice reads it. The log shows them as `resume` in its
+  `Partition:` line. Until that run ends, search uses the text that was indexed before.
+- **The keyword index is added.** Hybrid search needs a keyword index next to each part of the
+  search index. Until it exists, the first search builds it in memory and the log says
+  `building the keyword index in memory`; the next index rebuild writes it to disk (`keyword
+  index written`) without embedding anything again.
+
+A CI job checks this for every change that touches the data folder: the previous release writes a
+data folder, and the new version must open it with the thread, the settings, and the index intact
+([#471](https://github.com/polder-ai/polder/issues/471)).
+
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 needs one extra step only on a Mac that uses the
 `apple-silicon-32gb` profile. That profile now runs Qwen3.5-9B, a model file that beta.3 did not
 download. Until it is there, Polder runs without its answer model, and the setup wizard offers it
@@ -553,8 +583,14 @@ download. Until it is there, Polder runs without its answer model, and the setup
 3. Polder then restarts its services with the new model by itself. Your settings, documents
    folder, index, and chats stay.
 
-Other profiles keep their models. A question asked before the model is installed gets an answer
-that names the missing model and links to the setup page.
+Other profiles keep their models in that update. A question asked before the model is installed
+gets an answer that names the missing model and links to the setup page.
+
+Updating to 0.1.0 from an earlier version needs the same step on a computer that uses the
+`amd-unified-64gb` profile (AMD Ryzen AI Max). That profile now runs Qwen3.6-35B-A3B, a file of
+22 GB, instead of Qwen3.5-4B. Until it is there, indexing sorts files into domains by keywords
+only, and the next index run classifies the rest
+([#288](https://github.com/polder-ai/polder/issues/288)).
 
 ## Uninstall
 

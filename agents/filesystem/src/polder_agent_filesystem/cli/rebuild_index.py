@@ -29,7 +29,7 @@ import logging
 import multiprocessing
 import os
 import sys
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,21 @@ if os.name == "nt":
 logger = logging.getLogger("filesystem.rebuild_index")
 
 
+def _iso(ts: float | None) -> str:
+    """The day of ``ts`` on this computer's clock, as ``YYYY-MM-DD`` ("" without a time).
+
+    Local, not UTC (#437): a file saved on 1 January at 00:30 in Amsterdam belongs to the new
+    year, which is how the question filter and the user read it. Windows cannot convert some
+    local times near or before 1970; the UTC day is then close enough.
+    """
+    if not ts:
+        return ""
+    try:
+        return datetime.fromtimestamp(ts).date().isoformat()
+    except (OverflowError, OSError, ValueError):
+        return datetime.fromtimestamp(ts, tz=UTC).date().isoformat()
+
+
 def _to_doc(row: dict[str, Any], settings: Any, db: Any) -> dict[str, Any]:
     """Map a files row to the IndexManager document format.
 
@@ -54,14 +69,7 @@ def _to_doc(row: dict[str, Any], settings: Any, db: Any) -> dict[str, Any]:
     the image markers inside each chunk and then drops it; underscore-prefixed
     keys are never persisted into a shard.
     """
-    from datetime import datetime
-
     from polder_agent_filesystem.links import build_file_url, display_path
-
-    def _iso(ts: float | None) -> str:
-        if not ts:
-            return ""
-        return datetime.fromtimestamp(ts, tz=UTC).date().isoformat()
 
     filename = row["relpath"].replace("/", "\\").rsplit("\\", 1)[-1]
     images_by_name = {
@@ -106,10 +114,13 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
     from polder_agent_filesystem.storage.database import compute_text_hash
 
     max_images = settings.media.max_per_source
+    hybrid = settings.search.hybrid.enabled
 
     def _rebuild() -> tuple[str, int, int, int]:
         all_files = db.get_files_with_text_for_domain(domain)
-        mgr = IndexManager(settings.embeddings, domain=domain, max_images_per_chunk=max_images)
+        mgr = IndexManager(
+            settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
+        )
         if not all_files:
             # Domain emptied out (all moved/deleted): remove the shard files.
             mgr.rebuild_from([])
@@ -136,8 +147,11 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         return _rebuild()
 
     candidates = db.get_files_to_embed_for_domain(domain, EMBEDDING_VERSION)
-    mgr = IndexManager(settings.embeddings, domain=domain, max_images_per_chunk=max_images)
+    mgr = IndexManager(
+        settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
+    )
     if not candidates:
+        _backfill_keyword_index(mgr, domain)
         logger.info("[%s] up-to-date (%d vectors), skip", domain, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
@@ -155,6 +169,22 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         stats.as_log_fragment(),
     )
     return "incremental", mgr.total_vectors, stats.reused, stats.embedded
+
+
+def _backfill_keyword_index(mgr: Any, domain: str) -> None:
+    """Write the keyword index of an unchanged shard when it lacks one (#296).
+
+    A shard from before hybrid search, or one whose keyword index a crash left stale, gets
+    its keyword index here without embedding anything. A failure is logged and leaves the
+    shard as it is: the search then builds the keyword index in memory.
+    """
+    try:
+        written, message = mgr.ensure_keyword_index()
+    except Exception as exc:  # the dense shard is fine; never fail the domain for this
+        logger.warning("[%s] keyword index not written: %s", domain, type(exc).__name__)
+        return
+    if written:
+        logger.info("[%s] %s", domain, message)
 
 
 def _known_domains_from_disk(settings: Any) -> list[str]:

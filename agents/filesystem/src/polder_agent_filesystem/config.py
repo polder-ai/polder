@@ -40,6 +40,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from importlib import resources
@@ -56,6 +57,9 @@ from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
 
 logger = logging.getLogger("filesystem.config")
+
+#: Key of a domain's ``names``: a language code, as the web app names its languages.
+_LANGUAGE_CODE = re.compile(r"[a-z]{2}")
 
 #: Package that ships the message catalogs (``locales/<language>/*.yaml``).
 CATALOG_PACKAGE = "polder_agent_filesystem"
@@ -105,6 +109,9 @@ class DomainConfig:
     name: str = ""
     keywords: list[str] = field(default_factory=list)
     path_hints: list[str] = field(default_factory=list)
+    # The name per UI language, written to read well inside a sentence, for the example questions
+    # of the web app: {en: "human resources", nl: "personeelszaken"}. Not used to classify.
+    names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -494,8 +501,66 @@ class RecencyBoostConfig:
 
 
 @dataclass
+class HybridSearchConfig:
+    """Keyword (BM25) search next to the dense search, merged by reciprocal rank fusion (#296).
+
+    Dense retrieval misses exact tokens such as invoice numbers, years and surnames; the
+    keyword index of each shard matches them. Both sides return their best candidates, and
+    reciprocal rank fusion orders the union. Off: the search is dense-only, as before.
+    No re-embedding is needed to switch it either way.
+    """
+
+    enabled: bool = True
+    # Candidates the dense side contributes to the fusion (at least the requested top_k).
+    dense_top_k: int = 20
+    # Candidates the keyword side contributes to the fusion (at least the requested top_k).
+    bm25_top_k: int = 20
+    # The constant k of reciprocal rank fusion: score = sum of 1 / (rrf_k + rank). A larger
+    # value flattens the difference between the first places of each list.
+    rrf_k: int = 60
+    # At most this many terms of a question go into the keyword query.
+    max_query_terms: int = 32
+
+
+@dataclass
+class QuestionFiltersConfig:
+    """A period or file type named in the question filters the search (#437).
+
+    "The PDFs from 2024" searches only PDF files of 2024: the rules in
+    ``rag/question_filter.py`` read the period and the file type (English and Dutch, no model
+    call). A filter that would leave no hits is dropped for that search. Off: the question is
+    searched as it reads, as before.
+    """
+
+    enabled: bool = True
+
+
+@dataclass
+class NeighborsConfig:
+    """Neighboring chunks of a hit go into its text (small-to-big, #435).
+
+    An answer that runs across two chunks, such as a list of steps or a table that continues,
+    reaches the model whole: the previous and next chunks of the same document are merged into
+    the hit's text, best hits first, without repeating the chunk overlap. A neighbor is never
+    taken from another document, never one the search's filters would reject, and never one
+    that is already a hit or another hit's neighbor. Off by default until the retrieval
+    evaluation (#282) has measured it. No re-indexing is needed to switch it.
+    """
+
+    # Chunks taken on each side of a hit: 0 is off, 1 the previous and the next chunk.
+    window: int = 0
+    # At most this many characters added to one hit. A neighbor that does not fit is left
+    # out whole, and the side stops there, so the text stays one continuous passage. Keep
+    # chunk_max_chars plus this within the fusion service's token_budget_per_source.
+    max_extra_chars: int = 2000
+
+
+@dataclass
 class SearchConfig:
     recency_boost: RecencyBoostConfig = field(default_factory=RecencyBoostConfig)
+    hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
+    question_filters: QuestionFiltersConfig = field(default_factory=QuestionFiltersConfig)
+    neighbors: NeighborsConfig = field(default_factory=NeighborsConfig)
 
 
 @dataclass
@@ -1028,6 +1093,60 @@ def _check_ephemeral_dir(
             )
 
 
+def _build_question_filters(data: Any) -> QuestionFiltersConfig:
+    """Validate ``search.question_filters``: ``enabled`` is true or false."""
+    filters = _build_dataclass(QuestionFiltersConfig, data)
+    if not isinstance(filters.enabled, bool):
+        raise ValueError("search.question_filters.enabled must be true or false")
+    return filters
+
+
+def _build_neighbors(data: Any) -> NeighborsConfig:
+    """Validate ``search.neighbors``: ``window`` and ``max_extra_chars`` are 0 or more."""
+    neighbors = _build_dataclass(NeighborsConfig, data)
+    for name in ("window", "max_extra_chars"):
+        value = getattr(neighbors, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"search.neighbors.{name} must be a whole number of 0 or more")
+    return neighbors
+
+
+def _build_hybrid(data: Any) -> HybridSearchConfig:
+    """Validate ``search.hybrid``: the candidate counts and query terms at least 1, rrf_k 0+."""
+    hybrid = _build_dataclass(HybridSearchConfig, data)
+    if not isinstance(hybrid.enabled, bool):
+        raise ValueError("search.hybrid.enabled must be true or false")
+    for name in ("dense_top_k", "bm25_top_k", "max_query_terms"):
+        value = getattr(hybrid, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"search.hybrid.{name} must be a whole number of at least 1")
+    if isinstance(hybrid.rrf_k, bool) or not isinstance(hybrid.rrf_k, int) or hybrid.rrf_k < 0:
+        raise ValueError("search.hybrid.rrf_k must be a whole number of 0 or more")
+    return hybrid
+
+
+def _build_domain(data: dict[str, Any]) -> DomainConfig:
+    """One taxonomy entry, with ``names`` checked: a language code to one short line of text."""
+    # Imported here: it loads httpx, which the other users of this module do not need.
+    from polder_sdk.agent_contract import TOPIC_NAME_MAX, is_topic_name
+
+    domain: DomainConfig = _build_dataclass(DomainConfig, data)
+    names = {} if domain.names is None else domain.names
+    where = f"domains.known: {domain.key}: names"
+    if not isinstance(names, dict):
+        raise ValueError(f"{where} must map a language code to a name")
+    for language, name in names.items():
+        # An unquoted `no:` is false in YAML, hence the check on the type.
+        if not isinstance(language, str) or not _LANGUAGE_CODE.fullmatch(language):
+            raise ValueError(f"{where} has a key that is not a language code such as 'en'")
+        if not is_topic_name(name):
+            raise ValueError(
+                f"{where}.{language} must be one line of 1 to {TOPIC_NAME_MAX} characters"
+            )
+    domain.names = names
+    return domain
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -1038,8 +1157,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     Raises:
         FileNotFoundError: the configuration file or the taxonomy file it names is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
-        ValueError: the file is not a mapping, the taxonomy is empty, ``language`` has no
-            message catalog, or ``server.host`` is not a loopback address.
+        ValueError: the file is not a mapping, the taxonomy is empty or has invalid ``names``,
+            ``language`` has no message catalog, or ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -1101,7 +1220,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     domains = DomainsConfig(
         fallback_domain=fallback_domain,
         known_file=known_file,
-        known=[_build_dataclass(DomainConfig, d) for d in known_list],
+        known=[_build_domain(d) for d in known_list],
     )
 
     parsers_data = raw.get("parsers", {}) or {}
@@ -1135,6 +1254,9 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     search_data = raw.get("search", {}) or {}
     search = SearchConfig(
         recency_boost=_build_dataclass(RecencyBoostConfig, search_data.get("recency_boost")),
+        hybrid=_build_hybrid(search_data.get("hybrid")),
+        question_filters=_build_question_filters(search_data.get("question_filters")),
+        neighbors=_build_neighbors(search_data.get("neighbors")),
     )
 
     # Anchoring index_dir matters most: a rebuild started from another working

@@ -19,6 +19,7 @@
     "listLabel": "Your projects",
     "open": "Open",
     "openLabel": "Open project {{ name }}",
+    "openInboxLabel": "Open my inbox",
     "rename": "Rename",
     "renameLabel": "Rename project {{ name }}",
     "renameField": "New name of project {{ name }}",
@@ -26,8 +27,10 @@
     "saveLabel": "Save the new name of project {{ name }}",
     "delete": "Delete",
     "deleteLabel": "Delete project {{ name }}",
+    "deleteInboxLabel": "Delete my inbox",
     "deleteTitle": "Delete this project?",
     "deleteMessage": "The project “{{ name }}” and its documents ({{ count }}) are removed for good. Answers you already received keep their text, but lose their sources from this project.",
+    "deleteInboxMessage": "Your inbox and its documents ({{ count }}) are removed for good. Answers you already received keep their text, but lose their sources from your inbox.",
     "deleteConfirm": "Delete project"
   },
   "detail": {
@@ -83,6 +86,7 @@
   "document": {
     "error": {
       "no_text": "No text could be found in this file. A scanned document needs text recognition (OCR), which may not be installed on this computer. An empty file has nothing to read.",
+      "scanned": "Scanned document: this version of Polder does not read scans (no OCR), so the text on these pages cannot be used. Add a version of the file that has real text.",
       "unsupported_type": "The content of this file does not match its file type.",
       "too_large": "The content of this file is too large to process, although the file itself is within the upload limit.",
       "parse_failed": "The file could not be read. It may be damaged or protected with a password.",

@@ -54,6 +54,7 @@ import type {
   SetupFinishResponse,
   SetupFolderRequest,
   SetupFolderState,
+  SetupIndexRequest,
   SetupIndexResponse,
   SetupJob,
   SetupJobKind,
@@ -283,11 +284,21 @@ export class SetupService {
     return { reload: 'started' };
   }
 
-  async index(): Promise<SetupIndexResponse> {
+  async index(request: SetupIndexRequest = {}): Promise<SetupIndexResponse> {
     const channel = this.requireChannel();
-    const answer = await this.guard('index', () => channel.index());
-    if (answer.status === 202) return { index: 'started' };
-    if (answer.status === 200) return { index: 'already-running' };
+    const retryFailed = request.retryFailed === true;
+    const answer = await this.guard('index', () => channel.index({ retryFailed }));
+    if (answer.status === 202 || answer.status === 200) {
+      const index = answer.status === 202 ? 'started' : 'already-running';
+      if (!retryFailed) return { index };
+      if (answer.body['retry_failed'] !== true) {
+        // An older run-all ignores the body and starts a plain run: say so in the log.
+        this.logger.warn('setup index: run-all did not retry the failed files (an older run-all)');
+        return { index };
+      }
+      const filesToRetry = filesToRetryOf(answer.body);
+      return filesToRetry === null ? { index } : { index, filesToRetry };
+    }
     throw this.mapError(
       'index',
       new ControlChannelHttpError(answer.status, errorText(answer.body), answer.body),
@@ -384,6 +395,21 @@ function endedWithin(job: SetupJob, maxAgeMs: number): boolean {
   if (Number.isNaN(ended)) return false;
   const age = Date.now() - ended;
   return age >= 0 && age <= maxAgeMs;
+}
+
+/** The files a retrying run parses again: the sum over the agents' `results`, null if none said. */
+function filesToRetryOf(body: Record<string, unknown>): number | null {
+  const results = body['results'];
+  if (!Array.isArray(results)) return null;
+  let total: number | null = null;
+  for (const result of results) {
+    if (!isRecord(result)) continue;
+    const count = result['files_to_retry'];
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+      total = (total ?? 0) + count;
+    }
+  }
+  return total;
 }
 
 function errorName(err: unknown): string {

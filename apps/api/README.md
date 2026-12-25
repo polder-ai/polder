@@ -83,6 +83,7 @@ code default:
 | ------------------------------------------------- | --------------------------------- | ---------------------------- |
 | `branding.productName`                            | `branding.productName`, Polder AI | 1 to 60 characters, one line |
 | `branding.colors.{light,dark}.{accent,secondary}` | `branding.colors.*`               | `#rrggbb`                    |
+| `branding.mascot`                                 | `branding.mascot`, on             | `true` or `false`            |
 | `assistant.name`, `assistant.gender`              | the `assistant` section           | as in the section            |
 | `language`                                        | top-level `language`              | `en` or `nl`                 |
 
@@ -91,8 +92,9 @@ code default:
   gateway also sends it with every fusion request as `language`, so fusion's prompt, its "nothing
   found" answer and its uncited check follow it without a restart, and it wins over
   `fusion.language`. Without a saved language the field is left out and fusion uses its own.
-- `GET /api/branding` is public: the product name, the colors and the assistant's name, nothing
-  else. The web app loads it at startup, with `public/branding.json` as the fallback.
+- `GET /api/branding` is public: the product name, the colors, the assistant's name and whether
+  the web app shows the mascot (`mascot`), nothing else. The web app loads it at startup, with
+  `public/branding.json` as the fallback.
 - `GET /api/settings` and `PUT /api/settings` are for admins. `PUT` takes a partial update by
   key (`{"branding.productName": "Acme Docs", "language": null}`; `null` removes the override).
   An invalid value is a 400 `invalid` with `fieldErrors` per key, and nothing is written. Every
@@ -108,6 +110,19 @@ code default:
 - `api.corsOrigins` is empty by default: the gateway serves the web app on its own origin.
   `run-all --dev` sets `POLDER_API_CORS_ORIGINS` for the `ng serve` dev server on :4200 and
   points `POLDER_API_WEB_ROOT` at a folder without a build, so the gateway is an API only.
+
+### Example questions on the start screen
+
+`GET /api/suggestions` answers with the topics the web app builds its example questions from:
+what each agent with the `topics` capability says its shards are about (`GET /v1/topics`, ADR
+0025). It holds labels only, no document counts, shard keys or titles.
+
+- A user sees topics of the sources their role grants, and none without local questions. The
+  gateway caches per agent (60 seconds, 5 after a failure) and applies the role to every request.
+- The sources take turns, at most 12 topics. An agent that is down, slow (3 seconds) or older
+  than this route adds nothing; with no topics the web app shows no example questions.
+- A label that is not one printable line of at most 60 characters, or holds `{{` or `}}`, is
+  dropped. The log gets the number, never the label.
 
 ### Admin in single-user mode
 
@@ -177,6 +192,9 @@ can read the token is the admin, of these settings and of roles and permissions 
   non-loopback host.
 - The session is our own HS256 JWT in an HTTP-only cookie (`polder_session`); the sign-in checks
   state, PKCE and the id_token nonce, and verifies tokens against the provider's JWKS.
+- `GET /api/auth/me` returns the first name (`givenName`) only from the `given_name` claim, when
+  that is one printable line of at most 40 characters; it is never derived from `name`. When the
+  session cookie would not fit with it, the gateway signs the user in without it.
 - Group names for the sign-in gate, admin access and custom roles come from config
   (`identity.keycloak.requiredGroup`, `adminGroup`, `access.roleGroupPrefixes`).
 - Cookies, authorization headers (`Authorization`, `Proxy-Authorization`, `X-API-Key`) and the
@@ -211,7 +229,8 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `GET`, `POST`, `PATCH`, `DELETE` | `/api/projects/*`             | Private projects, indexed by the filesystem agent        |
 | `GET`                            | `/api/media/:source/:mediaId` | Images referenced by hits, proxied from the owning agent |
 | `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
-| `GET`                            | `/api/branding`               | Product name, colors and assistant name (public)         |
+| `GET`                            | `/api/suggestions`            | Topics for the example questions, per user               |
+| `GET`                            | `/api/branding`               | Product name, colors, assistant name, mascot (public)    |
 | `GET`, `PUT`                     | `/api/settings`               | Runtime settings (admins only)                           |
 | `GET`                            | `/api/index/status`           | Indexing progress and indexed folders (admins only)      |
 | `GET`                            | `/admin/claim?code=…`         | Single-user admin sign-in: sets `polder_admin`           |

@@ -32,7 +32,7 @@ class SetupController:
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
         return 200, {}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
         return 409, {}
 
     def submit_job(self, kind: str, args: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -61,7 +61,7 @@ class OldController:
     def stop(self, reason: str) -> tuple[int, dict[str, Any]]:
         return 200, {}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
         return 409, {}
 
 

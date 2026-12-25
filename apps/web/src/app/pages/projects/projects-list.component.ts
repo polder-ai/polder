@@ -132,7 +132,10 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                   <a
                     class="row-name"
                     [routerLink]="['/projects', p.id]"
-                    [attr.aria-label]="'projects.list.openLabel' | transloco: { name: p.name }"
+                    [attr.aria-label]="
+                      (p.inbox ? 'projects.list.openInboxLabel' : 'projects.list.openLabel')
+                        | transloco: { name: p.name }
+                    "
                     data-testid="project-open"
                     >{{ p.inbox ? ('projects.inboxName' | transloco) : p.name }}</a
                   >
@@ -164,7 +167,10 @@ import { formatBytes, projectErrorText } from '../../services/projects.util';
                     type="button"
                     class="pl-btn pl-btn--danger"
                     data-testid="project-delete"
-                    [attr.aria-label]="'projects.list.deleteLabel' | transloco: { name: p.name }"
+                    [attr.aria-label]="
+                      (p.inbox ? 'projects.list.deleteInboxLabel' : 'projects.list.deleteLabel')
+                        | transloco: { name: p.name }
+                    "
                     [disabled]="busyId() === p.id"
                     (click)="askDelete(p)"
                   >
@@ -319,10 +325,10 @@ export class ProjectsListPageComponent {
     const target = this.deleteTarget();
     this.language.lang();
     return target
-      ? this.i18n.translate('projects.list.deleteMessage', {
-          name: target.name,
-          count: target.documentCount,
-        })
+      ? this.i18n.translate(
+          target.inbox ? 'projects.list.deleteInboxMessage' : 'projects.list.deleteMessage',
+          { name: target.name, count: target.documentCount },
+        )
       : '';
   });
 

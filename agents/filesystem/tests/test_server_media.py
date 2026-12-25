@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from polder_agent_filesystem.config import EmbeddingsConfig, MediaConfig, Settings
+from polder_agent_filesystem.rag.search import SearchOutcome
 from polder_agent_filesystem.server.app import create_app
 from polder_agent_filesystem.storage.database import Database
 from polder_sdk.mediastore import MediaStore
@@ -241,7 +242,8 @@ def test_search_endpoint_drops_boilerplate_images(env, monkeypatch):
     client, _media_id, _, db = env
     _seed_refs(db)
     monkeypatch.setattr(
-        "polder_agent_filesystem.rag.search.search", lambda *a, **kw: [_hit(LOGO_ID, SCREENSHOT_ID)]
+        "polder_agent_filesystem.rag.search.search_detailed",
+        lambda *a, **kw: SearchOutcome([_hit(LOGO_ID, SCREENSHOT_ID)]),
     )
 
     res = client.post("/search", json={"query": "how do I add a signature"})
@@ -269,7 +271,8 @@ def test_ask_drops_boilerplate_before_the_sources_payload(env, monkeypatch):
     client, _, _, db = env
     _seed_refs(db)
     monkeypatch.setattr(
-        "polder_agent_filesystem.rag.search.search", lambda *a, **kw: [_hit(LOGO_ID, SCREENSHOT_ID)]
+        "polder_agent_filesystem.rag.search.search_detailed",
+        lambda *a, **kw: SearchOutcome([_hit(LOGO_ID, SCREENSHOT_ID)]),
     )
     monkeypatch.setattr("polder_agent_filesystem.rag.synthesize.InferenceClient", _StubInference)
 

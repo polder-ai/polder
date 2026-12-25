@@ -3,7 +3,9 @@
 Exposes ``POST /synthesize`` and its streaming variant ``POST /synthesize/stream``, which fuse
 the snippets retrieved by the agents into one answer with validated ``[id]`` citations, using
 an OpenAI-compatible inference server. The service binds to loopback only (see
-:mod:`polder_fusion.config`); run it with the ``polder-fusion`` command.
+:mod:`polder_fusion.config`); run it with the ``polder-fusion`` command. ``POST /rewrite``
+turns a follow-up question into a standalone search query for the gateway (#433, see
+:mod:`polder_fusion.rewrite`).
 
 The prompt is kept within ``context_budget_tokens`` by an estimate (see
 :mod:`polder_fusion.prompt`). No snippet is cut below ``min_token_budget_per_source``: when the
@@ -41,6 +43,7 @@ from polder_fusion import citations as citations_mod
 from polder_fusion import llm as llm_mod
 from polder_fusion import prompt as prompt_mod
 from polder_fusion import queue as queue_mod
+from polder_fusion import rewrite as rewrite_mod
 from polder_fusion.config import (
     AssistantSettings,
     FusionSettings,
@@ -54,6 +57,8 @@ from polder_fusion.schema import (
     FusionRequest,
     FusionResponse,
     FusionStreamChunk,
+    RewriteRequest,
+    RewriteResponse,
     Snippet,
 )
 from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
@@ -759,6 +764,83 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         droppedSnippetIds=rendered.dropped or None,
         finishReason=finish.reason,
     )
+
+
+@app.post("/rewrite", response_model=RewriteResponse)
+async def rewrite(request: RewriteRequest, http_request: Request) -> RewriteResponse:
+    """Rewrite a follow-up question into a standalone search query (#433).
+
+    One short, schema-constrained chat completion at temperature 0 (see
+    :mod:`polder_fusion.rewrite`). The gateway falls back to the question as typed on any answer
+    but a 200 with a query, so this endpoint never waits for the model:
+
+    * 503 when the inference server is not reachable, or busy with a synthesis (the lock of
+      :mod:`polder_fusion.queue` is held, or was not free within ``timeoutMs``). A synthesis
+      that arrives during a rewrite waits for it, at most ``timeoutMs``.
+    * 504 when the model did not answer within ``timeoutMs``, counted from before the wait
+      for the lock; the call is cancelled.
+    * 502 when the inference server answered with an error.
+    * 200 with ``query`` None when the reply held no query that could be read.
+
+    Logs carry lengths and codes only, never the question, the turns, or the query.
+    """
+    request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    settings = state.settings or get_settings()
+    client = state.model
+    if client is None:
+        logger.info("rewrite_unavailable", extra={"request_id": request_id})
+        raise HTTPException(status_code=503, detail="inference server not ready")
+    lock = queue_mod.get_synthesis_lock()
+    if lock.locked():
+        logger.info("rewrite_busy", extra={"request_id": request_id})
+        raise HTTPException(status_code=503, detail="inference server busy")
+
+    messages = rewrite_mod.build_messages(
+        request.question, [(turn.question, turn.answer) for turn in request.turns]
+    )
+    started = time.monotonic()
+    # One deadline covers the wait for the lock and the model call: a rewrite never queues
+    # behind a synthesis that took the lock after the check above, and never reaches the model
+    # after the gateway stopped waiting for it.
+    acquired = False
+    try:
+        async with asyncio.timeout(request.timeoutMs / 1000), lock:
+            acquired = True
+            text = await client.chat_completion(
+                messages,
+                max_tokens=rewrite_mod.MAX_TOKENS,
+                temperature=0.0,
+                seed=settings.seed,
+                extra_body=rewrite_mod.EXTRA_BODY,
+            )
+    except TimeoutError as exc:
+        if not acquired:
+            logger.info("rewrite_busy", extra={"request_id": request_id})
+            raise HTTPException(status_code=503, detail="inference server busy") from exc
+        logger.info(
+            "rewrite_timeout",
+            extra={"request_id": request_id, "timeout_ms": request.timeoutMs},
+        )
+        raise HTTPException(status_code=504, detail="rewrite timed out") from exc
+    except (InferenceError, httpx.HTTPError) as exc:
+        logger.warning(
+            "rewrite_failed",
+            extra={"request_id": request_id, "error_type": type(exc).__name__},
+        )
+        raise HTTPException(status_code=502, detail="rewrite failed") from exc
+
+    query = rewrite_mod.parse_query(text)
+    logger.info(
+        "rewrite_done",
+        extra={
+            "request_id": request_id,
+            "question_len": len(request.question),
+            "turns": len(request.turns),
+            "query_len": None if query is None else len(query),
+            "latency_ms": round((time.monotonic() - started) * 1000),
+        },
+    )
+    return RewriteResponse(query=query)
 
 
 def _sse_pack(chunk: FusionStreamChunk) -> str:

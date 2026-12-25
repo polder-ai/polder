@@ -290,7 +290,8 @@ def test_the_shipped_domains_example_matches_the_schema():
     assert set(data) == {"known"}
     assert 6 <= len(data["known"]) <= 10
     for domain in data["known"]:
-        assert set(domain) == {"key", "name", "keywords", "path_hints"}
+        # ``names`` is optional; test_topics.py checks which domains have it.
+        assert set(domain) - {"names"} == {"key", "name", "keywords", "path_hints"}
         assert all(isinstance(term, str) for term in domain["keywords"] + domain["path_hints"])
 
 

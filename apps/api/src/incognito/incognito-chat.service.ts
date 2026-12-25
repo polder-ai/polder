@@ -4,7 +4,10 @@
  *
  *   1. `gateway.start`
  *   2. fan out to the agents the caller may read (read-only) plus the session's own files
- *      (`agent.incognito.*`, source `incognito`)
+ *      (`agent.incognito.*`, source `incognito`); a follow-up, with
+ *      `threads.followupRewrite.enabled`, is searched (and reranked) as the standalone query
+ *      FollowupRewriteService makes from the session's in-memory turns (#433), which stores
+ *      nothing
  *   3. rerank, `fusion.start`, then either the `no_results` answer or the fusion stream, with
  *      the session's in-memory history as the thread summary
  *   4. a `done` without `thread`: nothing is stored, and a finished answer is kept only in the
@@ -16,8 +19,8 @@
  * history. Nothing is logged about the question or the answer beyond lengths and codes.
  */
 
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { Observable } from 'rxjs';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { from, Observable, of, switchMap } from 'rxjs';
 import type {
   AgentSource,
   Citation,
@@ -41,6 +44,7 @@ import {
 } from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
 import { RerankService } from '../rerank/rerank.service';
@@ -64,6 +68,8 @@ export class IncognitoChatService {
     private readonly rerank: RerankService,
     private readonly incognito: IncognitoService,
     @Inject(GATEWAY_LANGUAGE) private readonly language: SettingSource<Language> = DEFAULT_LANGUAGE,
+    /** Follow-up rewriting (#433); absent in hand-built specs, which then search as typed. */
+    @Optional() private readonly followupRewrite?: FollowupRewriteService,
   ) {}
 
   stream(
@@ -94,18 +100,39 @@ export class IncognitoChatService {
 
       subscriber.next({ type: 'phase', phase: 'gateway.start', meta: {} });
 
-      const fanOutSub = this.gateway
-        .fanOutObservable(req.question, {
-          sources: ctx.sources,
-          topK: req.topK,
-          requestId,
-          signal: controller.signal,
-          incognito: () =>
-            this.incognito.search(ctx.sessionId, req.question, req.topK, {
+      // A follow-up is searched as a standalone query when the model makes one in time (#433);
+      // the session's turns are only read. Without a rewrite the fan-out starts at once.
+      let searchQuery = req.question;
+      const turns = this.followupRewrite?.enabled
+        ? this.incognito.followupTurns(ctx.sessionId)
+        : [];
+      const query$: Observable<string> =
+        this.followupRewrite && turns.length > 0
+          ? from(
+              this.followupRewrite.searchQuery(req.question, turns, {
+                requestId,
+                signal: controller.signal,
+              }),
+            )
+          : of(req.question);
+
+      const fanOutSub = query$
+        .pipe(
+          switchMap((query) => {
+            searchQuery = query;
+            return this.gateway.fanOutObservable(query, {
+              sources: ctx.sources,
+              topK: req.topK,
               requestId,
               signal: controller.signal,
-            }),
-        })
+              incognito: () =>
+                this.incognito.search(ctx.sessionId, query, req.topK, {
+                  requestId,
+                  signal: controller.signal,
+                }),
+            });
+          }),
+        )
         .subscribe({
           next: (evt) => {
             const m: Record<string, string | number> = {};
@@ -131,7 +158,7 @@ export class IncognitoChatService {
           complete: () => {
             if (cancelled) return;
             void this.rerank
-              .rerank(req.question, snippets, { requestId, signal: controller.signal })
+              .rerank(searchQuery, snippets, { requestId, signal: controller.signal })
               .then((outcome) => {
                 if (cancelled) return;
                 snippets.splice(0, snippets.length, ...outcome.snippets);

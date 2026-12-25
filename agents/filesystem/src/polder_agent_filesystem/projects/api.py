@@ -14,7 +14,7 @@ route answers ``503 {"detail": "projects_unavailable"}``).
     DELETE /projects/{pid}                         jobs cancelled, directory removed
     POST   /projects/{pid}/search                  {"query", "topK"} -> hits of that project
     POST   /projects/{pid}/calculate               {"question", "language", "documentIds",
-                                                    "ordered"} -> NDJSON events (see below)
+                                                    "ordered", "periods"} -> NDJSON events
 
 Every id must be a lowercase UUIDv4; anything else is a 404 before the disk is touched. An
 upload streams to ``files/<did>.<ext>.part`` under the size cap, must pass the parsers' own
@@ -70,6 +70,7 @@ from polder_agent_filesystem.projects import (
     STATUS_QUEUED,
     is_valid_id,
 )
+from polder_agent_filesystem.projects.calculation.periods import PeriodKey
 from polder_agent_filesystem.projects.calculation.service import (
     BUSY_DETAIL,
     CalculationService,
@@ -126,6 +127,15 @@ class SearchBody(BaseModel):
     top_k: int = Field(default=5, ge=1, le=50, alias="topK")
 
 
+class PeriodKeyBody(BaseModel):
+    """One document's period key: ``date`` (year, month, day or 0) or a period word's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field(pattern=r"^(?:date|(?:period|week|quarter|month):(?:year|none))$")
+    parts: list[int] = Field(min_length=2, max_length=3)
+
+
 class CalculateBody(BaseModel):
     """Body of POST /projects/{pid}/calculate (ids are checked with is_valid_id afterwards)."""
 
@@ -138,6 +148,10 @@ class CalculateBody(BaseModel):
     # The gateway sorted the documents by the period or date in their names: "change" may go
     # from the first to the last. False (the default) leaves "change" out.
     ordered: bool = False
+    # Per document, in the order of documentIds, the period or date the gateway read from its
+    # name (calculation-order.ts periodKey), or null: what a selection of periods compares
+    # (#353). Absent: no document's period can be told. Never a name (ADR 0017).
+    periods: list[PeriodKeyBody | None] | None = Field(default=None, max_length=10_000)
 
 
 #: Media type of the calculation stream.
@@ -607,6 +621,16 @@ def build_router(service: ProjectsService) -> APIRouter:
             _document_id_or_404(document_id)
         if len(set(body.document_ids)) != len(body.document_ids):
             raise HTTPException(status_code=422, detail="invalid_request")
+        if body.periods is not None and len(body.periods) != len(body.document_ids):
+            raise HTTPException(status_code=422, detail="invalid_request")
+        periods = (
+            [
+                PeriodKey(key.kind, tuple(key.parts)) if key is not None else None
+                for key in body.periods
+            ]
+            if body.periods is not None
+            else None
+        )
         if not await asyncio.to_thread(paths.db_path.is_file):
             raise HTTPException(status_code=404, detail="not_found")
         refusal = calculation.too_many(body.document_ids)
@@ -633,6 +657,7 @@ def build_router(service: ProjectsService) -> APIRouter:
             body.document_ids,
             request.is_disconnected,
             ordered=body.ordered,
+            periods=periods,
         )
         return _ReleasingStream(_ndjson(events), slot.release)
 

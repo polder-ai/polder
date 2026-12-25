@@ -130,6 +130,27 @@ Only administrators see it: in single-user mode the administrator session, with 
 administrator group. From a terminal, `polder status` shows whether the run is still going, and
 `polder logs` shows the log.
 
+### Retrying failed files (#402)
+
+Polder skips a file whose last parse failed (an error, no text, or a parse that was stopped at
+`parsers.file_timeout_s` or `parsers.file_memory_limit_mb`) until the file changes. After you set
+up OCR or LibreOffice, or raised a limit, read those files again:
+
+- **Administration > Indexing** shows **Retry failed files (N)** while N files wait for it, and
+  nothing when none do. N counts the files in that state now, not only the last run's failures.
+  The button is off while a run is going. It starts a run that also parses those files, then the
+  page follows the run as usual. If a run is going already, it says so and starts nothing.
+- `polder index --retry-failed` does the same from a terminal and prints how many files it
+  retries.
+
+The button uses `POST /api/setup/index` with `{"retryFailed": true}`. Like every setup route it
+exists in single-user mode only: with sign-in through an identity provider the page says to run
+`polder index --retry-failed`. run-all passes the request on as `POST /index` with
+`{"retry_failed": true}` and starts the agent's run with `?retry_failed=true`, or
+`polder-filesystem-pipeline --retry-failed` when the agent's key is not set (the `retry_query`
+and `retry_arg` of its `index:` block, see [run-all](run-all.md)). An agent whose block has
+neither does not start for such a request.
+
 ### Models: download or import
 
 The two ways are equal ([ADR 0008](../adr/0008-network-policy-and-model-provisioning.md)):
@@ -196,14 +217,16 @@ and a rough download time at a stated connection speed; the download confirmatio
 and the space again. The figures come from the `size` fields in `tools/models.yaml`: the sum of
 the profile's GGUF files, with `download_estimate.headroom_fraction` on top for the advised space
 and `download_estimate.reference_mbit_s` for the time. Hugging Face snapshots (the bge-m3
-tokenizer and the reranker, about 0.5 GB together) have no size there and are not counted. The
+tokenizer and the reranker, about 0.5 GB together) have no size there and are not in these figures (the check below counts them). The
 largest Apple Silicon profiles show about 23.3 GB of GGUF files and advise about 29.1 GB free.
 
 Before anything downloads, `tools/download-models.py` checks that the GGUF files still to fetch
-fit in the free space of the models folder, with no margin: a file that is already there counts
-as free space, because the download keeps it when it verifies and deletes it first when it does
-not. When the space is short it stops with a message that names the space needed and the space
-free.
+fit in the free space of the models folder, with no margin. It also counts the Hugging Face
+snapshot files, with sizes from the repository listing (one request per snapshot, #405). A file that is
+already there and passes its hash counts nothing. A file that fails its hash, including one of
+the right size, is downloaded again in full and counts in full, because the download keeps the old
+file until the new one verifies. What a `.part` file already holds is not counted twice. When the
+space is short it stops with a message that names the space needed and the space free.
 
 None of the current models needs a license to be accepted before the download.
 

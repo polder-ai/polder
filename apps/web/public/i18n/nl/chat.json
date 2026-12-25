@@ -11,8 +11,12 @@
     "analyzePdf": "PDF analyseren (niet bewaard)",
     "addToProject": "Toevoegen aan project {{ name }} (alleen jij)",
     "addToProjectNone": "Toevoegen aan een project (kies er eerst een onder het invoervak)",
+    "addToProjectPending": "Toevoegen aan een project (het gekozen project is nog niet beschikbaar)",
     "addToInbox": "Toevoegen aan mijn inbox (alleen jij)",
     "projectFileInput": "Kies een bestand om aan het project toe te voegen",
+    "projectFileInputNamed": "Kies een bestand om aan project {{ name }} toe te voegen",
+    "inboxFileInput": "Kies een bestand om aan je inbox toe te voegen",
+    "incognitoFileInput": "Kies een bestand om aan dit incognitogesprek toe te voegen",
     "stop": "Antwoord stoppen",
     "dropOverlay": "Sleep een PDF om te uploaden",
     "addToShared": "Toevoegen aan gedeelde documenten (iedereen kan het zien)",
@@ -41,9 +45,11 @@
     "indexing": "Indexeren…",
     "ready": "Klaar om vragen over te stellen",
     "duplicate": "Staat al in dit project",
+    "duplicateInbox": "Staat al in je inbox",
     "duplicateChat": "Staat al in dit gesprek",
     "failed": "Mislukt: {{ reason }}",
     "inboxFailed": "je inbox kon niet worden geopend. Voeg het bestand opnieuw toe.",
+    "projectPending": "het gekozen project is nog niet beschikbaar, dus het bestand is niet toegevoegd. Wacht even, of kies het project opnieuw onder het veld, en voeg het bestand opnieuw toe.",
     "gone": "Het document staat niet meer in het project.",
     "goneChat": "Het bestand staat niet meer in dit gesprek.",
     "notRemoved": "verwijderen is niet gelukt, dus het staat nog in dit gesprek. {{ reason }}",
@@ -54,15 +60,21 @@
     "cancelLabel": "{{ name }} niet toevoegen",
     "notReplaced": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in project {{ project }}; verwijder het daar als je het niet meer nodig hebt.",
     "notReplacedMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in project {{ project }}; verwijder ze daar als je ze niet meer nodig hebt.",
+    "notReplacedInbox": "{{ name }} is toegevoegd, maar het oudere document dat het vervangt kon niet worden verwijderd. Het staat nog in je inbox; verwijder het daar als je het niet meer nodig hebt.",
+    "notReplacedInboxMany": "{{ name }} is toegevoegd, maar {{ count }} oudere documenten die het vervangt konden niet worden verwijderd. Ze staan nog in je inbox; verwijder ze daar als je ze niet meer nodig hebt.",
     "notReplacedChat": "{{ name }} is toegevoegd, maar het oudere bestand dat het vervangt kon niet worden verwijderd. Het staat nog in dit gesprek; verwijder het als je het niet meer nodig hebt.",
     "notReplacedChatMany": "{{ name }} is toegevoegd, maar {{ count }} oudere bestanden die het vervangt konden niet worden verwijderd. Ze staan nog in dit gesprek; verwijder ze als je ze niet meer nodig hebt.",
     "conflictChat": "Dit gesprek heeft al een bestand met de naam {{ name }}, met een andere inhoud. Het oude bestand vervangen door dit bestand (aanbevolen), of beide houden?",
     "conflictChatMany": "Dit gesprek heeft al {{ count }} bestanden met de naam {{ name }}, met een andere inhoud. Die {{ count }} bestanden vervangen door dit bestand (aanbevolen), of ze allemaal houden?",
     "announce": {
       "started": "{{ name }} wordt geüpload naar project {{ project }}.",
+      "startedInbox": "{{ name }} wordt geüpload naar je inbox.",
       "ready": "{{ name }} is klaar om over te vragen.",
+      "readyInbox": "{{ name }} staat in je inbox en is klaar om over te vragen.",
       "duplicate": "{{ name }} staat al in project {{ project }}.",
+      "duplicateInbox": "{{ name }} staat al in je inbox.",
       "readyElsewhere": "{{ name }} staat klaar in project {{ project }}. Kies dat project onder \"Antwoord uit\" om erover te vragen.",
+      "readyElsewhereInbox": "{{ name }} staat klaar in je inbox. Kies je inbox onder \"Antwoord uit\" om erover te vragen.",
       "sharedStarted": "{{ name }} wordt toegevoegd aan de gedeelde documenten.",
       "sharedReady": "{{ name }} staat in de gedeelde documenten en is klaar om naar te vragen.",
       "chatStarted": "{{ name }} wordt toegevoegd aan dit gesprek.",
@@ -86,16 +98,67 @@
   "loading": {
     "label": "Bezig met antwoord opstellen..."
   },
-  "onboarding": {
-    "title": "Stel je eerste vraag",
-    "titleNamed": "Stel {{ assistant }} je eerste vraag",
-    "subtitle": "Of pak één van de voorbeelden hieronder.",
+  "start": {
     "examples": "Voorbeeldvragen",
-    "prompts": {
-      "onboarding": "Wat is de procedure voor onboarding van een nieuwe medewerker?",
-      "issues": "Toon openstaande issues van afgelopen week.",
-      "backup": "Welke documenten beschrijven het back-upbeleid?",
-      "release": "Combineer info uit alle bronnen over het releaseproces."
+    "subtitle": "Waar zoeken we naar?",
+    "greeting": {
+      "morning": "Goedemorgen",
+      "morningNamed": "Goedemorgen, {{ name }}",
+      "afternoon": "Goedemiddag",
+      "afternoonNamed": "Goedemiddag, {{ name }}",
+      "evening": "Goedenavond",
+      "eveningNamed": "Goedenavond, {{ name }}",
+      "night": "Nog laat bezig?",
+      "nightNamed": "Nog laat bezig, {{ name }}?"
+    },
+    "hint": {
+      "documents": "Stel een vraag over je documenten.",
+      "documentsOrFile": "Stel een vraag over je documenten, of voeg een bestand toe met +.",
+      "project": "Stel een vraag over de documenten in het gekozen project.",
+      "incognito": "Stel je vraag. Dit gesprek wordt niet bewaard."
+    },
+    "period": {
+      "thisMonth": "deze maand",
+      "lastMonth": "vorige maand",
+      "thisQuarter": "dit kwartaal",
+      "lastQuarter": "vorig kwartaal",
+      "thisYear": "dit jaar",
+      "lastYear": "vorig jaar"
+    },
+    "questions": {
+      "filesystem": {
+        "period": "Wat staat er in de documenten van {{ period }} over {{ topic }}?",
+        "which": "Welke documenten gaan over {{ topic }}?",
+        "summary": "Vat samen wat onze documenten zeggen over {{ topic }}.",
+        "about": "Wat kan ik in onze documenten vinden over {{ topic }}?"
+      },
+      "confluence": {
+        "which": "Noem een paar pagina's uit de Confluence-ruimte “{{ topic }}”.",
+        "summary": "Vat de hoofdpunten van de Confluence-ruimte “{{ topic }}” samen.",
+        "about": "Waar gaat de Confluence-ruimte “{{ topic }}” over?"
+      },
+      "jira": {
+        "which": "Noem een paar issues uit het Jira-project “{{ topic }}”.",
+        "summary": "Vat de issues in “{{ topic }}” samen.",
+        "about": "Waar gaan de issues in “{{ topic }}” over?"
+      },
+      "other": {
+        "which": "Welke bronnen gaan over “{{ topic }}”?",
+        "summary": "Vat samen wat onze bronnen zeggen over “{{ topic }}”.",
+        "about": "Wat kan ik vinden over “{{ topic }}”?"
+      }
+    },
+    "mascot": {
+      "hide": "Verberg de koe",
+      "show": "Toon de koe",
+      "says": {
+        "moo": "Boe!",
+        "tipNewLine": "Tip: met Shift+Enter begin je een nieuwe regel.",
+        "mooing": "Loeien mag hier.",
+        "tipStop": "Duurt een antwoord te lang? De verzendknop is dan een stopknop.",
+        "grazing": "Let niet op mij, ik graas even.",
+        "awake": "Hè? Ik ben wakker!"
+      }
     }
   },
   "thinking": {

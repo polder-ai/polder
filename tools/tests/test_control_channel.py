@@ -33,8 +33,8 @@ class FakeController:
         self.calls.append(f"stop:{reason}")
         return 200, {"status": "stopped", "report": StopReport(clean=["api"]).to_dict()}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
-        self.calls.append("index")
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
+        self.calls.append("index:retry" if retry_failed else "index")
         raise RuntimeError("index exploded")
 
 
@@ -54,12 +54,15 @@ def _request(
     *,
     token: str | None = "secret-token-123",
     headers: dict[str, str] | None = None,
+    body: bytes | None = None,
 ) -> tuple[int, dict[str, Any]]:
     connection = http.client.HTTPConnection("127.0.0.1", channel.port, timeout=5)
     sent = dict(headers or {})
     if token is not None:
         sent.setdefault("Authorization", f"Bearer {token}")
-    connection.request(method, path, body=b"" if method == "POST" else None, headers=sent)
+    if body is None:
+        body = b"" if method == "POST" else None
+    connection.request(method, path, body=body, headers=sent)
     response = connection.getresponse()
     body = json.loads(response.read() or b"{}")
     connection.close()
@@ -146,6 +149,26 @@ def test_a_failing_route_answers_500_and_the_channel_keeps_serving(channel):
     assert status == 500
     assert body == {"error": "RuntimeError"}
     assert _request(channel, "GET", "/status")[0] == 200
+
+
+def test_index_takes_retry_failed_from_a_json_body_and_a_plain_run_without_one(channel):
+    _request(channel, "POST", "/index", body=b'{"retry_failed": true}')
+    _request(channel, "POST", "/index", body=b'{"retry_failed": false}')
+    _request(channel, "POST", "/index")
+
+    assert channel.controller.calls == ["index:retry", "index", "index"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b"[]", b"not json", b'{"retry_failed": "yes"}', b'{"retry_failed": 1}', b'{"other": true}'],
+)
+def test_an_index_body_that_is_not_retry_failed_is_refused_before_the_controller(channel, body):
+    status, answer = _request(channel, "POST", "/index", body=body)
+
+    assert status == 400
+    assert "error" in answer
+    assert channel.controller.calls == []
 
 
 def test_stop_passes_the_reason_and_returns_the_report(channel):

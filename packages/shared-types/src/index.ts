@@ -348,6 +348,30 @@ export interface CapabilitiesResponse {
   agents?: AgentInfo[];
 }
 
+/**
+ * A topic the example questions on the start screen can be about: what an agent says one of its
+ * shards holds (AgentTopic), checked by the gateway and without the document count.
+ */
+export interface SuggestionTopic {
+  source: AgentSource;
+  name: string;
+  names?: Partial<Record<AppLanguage, string>>;
+  /** `YYYY-MM-DD`; present only when a question about a period makes sense for this source. */
+  latest?: string;
+}
+
+/**
+ * Answer of GET /api/suggestions, per user: topics of the sources this user may search, the
+ * sources taking turns, at most SUGGESTION_TOPICS_MAX. Empty when nothing is known, which the web
+ * app shows as no example questions: it never makes one up.
+ */
+export interface SuggestionsResponse {
+  topics: SuggestionTopic[];
+}
+
+/** Most topics in a SuggestionsResponse. */
+export const SUGGESTION_TOPICS_MAX = 12;
+
 /** CapabilitiesResponse.projects: whether projects can be used, and the upload limits. */
 export interface ProjectsCapability {
   available: boolean;
@@ -804,7 +828,13 @@ export function isCalculationOperation(value: unknown): value is CalculationOper
  *     the item's row holds a formula without a saved result;
  *   - `truncated`: the document is larger than one calculation reads (text or
  *     sheet size), so a value in the part not read could be missed;
- *   - `not_ready`: the document is still being read or indexed.
+ *   - `not_ready`: the document is still being read or indexed;
+ *   - `not_selected`: the question asks for some periods (#353) and the
+ *     document's name puts it outside them; it was not read;
+ *   - `period_unknown`: the question asks for some periods and the document's
+ *     name does not tell whether it is in them (no period or date in the name,
+ *     a period that only partly overlaps, or no order of periods for "the
+ *     first six"); it was not read, so the result may be incomplete.
  */
 export const CALCULATION_ROW_STATUSES = [
   'used',
@@ -818,6 +848,8 @@ export const CALCULATION_ROW_STATUSES = [
   'unreadable',
   'truncated',
   'not_ready',
+  'not_selected',
+  'period_unknown',
 ] as const;
 export type CalculationRowStatus = (typeof CALCULATION_ROW_STATUSES)[number];
 
@@ -866,9 +898,12 @@ export function isCalculationUnitKind(value: unknown): value is CalculationUnitK
  *   - `measure_missing`: the question named no measure ("the average of X"),
  *     and documents hold more than one value for the item (a price per kg and
  *     a price per ton), so none could be chosen; the answer asks to name it;
- *   - `period_unsupported`: the question limits the calculation to some
- *     periods, which v1 does not do (a question that counts every document,
- *     "over the four periods" of four, is not such a limit);
+ *   - `period_unsupported`: the question may limit the calculation to some
+ *     periods, and it could not be told which ("since the 2nd list", "the
+ *     summer", "the first six periods" of four); a question that counts
+ *     every document, "over the four periods" of four, is not such a limit;
+ *   - `period_no_match`: the question selects some periods (#353) and no
+ *     document's name puts it in them;
  *   - `too_many_documents`: the project holds more documents than one
  *     calculation reads (the agent's limit);
  *   - `change_order_unclear`, `change_needs_two_values`: only `change` was
@@ -881,6 +916,7 @@ export const CALCULATION_REFUSALS = [
   'no_values',
   'measure_missing',
   'period_unsupported',
+  'period_no_match',
   'too_many_documents',
   'change_order_unclear',
   'change_needs_two_values',
@@ -932,6 +968,11 @@ export interface CalculationSummary {
   unitKind?: CalculationUnitKind;
   documentsUsed: number;
   documentsTotal: number;
+  /**
+   * When the question selects some periods (#353): how many documents are in
+   * them. Absent: every document counts.
+   */
+  documentsSelected?: number;
   rows: CalculationRow[];
   /** Operations left out, and why. */
   notes: CalculationNote[];
@@ -1438,6 +1479,9 @@ export function isProjectDocumentStatus(value: unknown): value is ProjectDocumen
  * Why a document `failed`. The web app shows its own text for each code:
  *   - `no_text`: no text could be extracted, e.g. a scanned PDF while OCR
  *     (Tesseract) is not installed, or an empty file;
+ *   - `scanned`: no text could be extracted from a PDF whose pages hold images,
+ *     and OCR is not available (the release bundle has none), so it is
+ *     probably a scan;
  *   - `unsupported_type`: the agent's own content check does not recognize
  *     the file as its extension's type;
  *   - `too_large`: the content exceeds a parse limit (for example the
@@ -1453,6 +1497,7 @@ export function isProjectDocumentStatus(value: unknown): value is ProjectDocumen
  */
 export const PROJECT_DOCUMENT_ERROR_CODES = [
   'no_text',
+  'scanned',
   'unsupported_type',
   'too_large',
   'parse_failed',
@@ -2384,6 +2429,9 @@ export interface AccessAdminErrorBody {
  *     session, or a session of another user;
  *   - `incognito_session_limit_reached` (503): the gateway already holds
  *     `incognito.maxSessions` sessions; try again later;
+ *   - `incognito_session_starting` (409): a session start of the same user
+ *     is still on its way (another tab started one at the same moment);
+ *     nothing was created, try again once it is done;
  *   - `incognito_storage_limit_reached` (409): the upload would take the
  *     session above `incognito.maxBytes`; nothing was stored;
  *   - `calculation_requires_project` (400): POST /api/chat/stream with
@@ -2448,6 +2496,7 @@ export const API_ERROR_CODES = [
   'incognito_disabled',
   'incognito_session_not_found',
   'incognito_session_limit_reached',
+  'incognito_session_starting',
   'incognito_storage_limit_reached',
   'calculation_requires_project',
   'calculation_unavailable',
@@ -2479,6 +2528,7 @@ export const APP_SETTING_KEYS = [
   'branding.colors.light.secondary',
   'branding.colors.dark.accent',
   'branding.colors.dark.secondary',
+  'branding.mascot',
   'assistant.name',
   'assistant.gender',
   'language',
@@ -2505,6 +2555,11 @@ export interface AppSettings {
   branding: {
     productName: string;
     colors: { light: BrandingColors; dark: BrandingColors };
+    /**
+     * Whether the web app shows the cow on the start screen. Only on or off: her looks are
+     * fixed and take no brand color. Sent as `'true'` or `'false'` in AppSettingsUpdate.
+     */
+    mascot: boolean;
   };
   assistant: { name: string; gender: AssistantGender };
   language: AppLanguage;
@@ -2570,6 +2625,8 @@ export interface BrandingResponse {
   productName: string;
   colors: { light: BrandingColors; dark: BrandingColors };
   assistantName: string;
+  /** `branding.mascot`; a gateway that predates it omits it, which reads as true. */
+  mascot?: boolean;
   /**
    * The uploaded logo's asset id, 32 lower-case hex digits; absent while the
    * default logo applies. Its files are at
@@ -2620,7 +2677,7 @@ export const LOGO_ID_PATTERN = /^[0-9a-f]{32}$/;
 
 /**
  * Every capability an agent may declare in its `agent.yaml` manifest (ADR 0025, "The manifest").
- * HTTP: `search` (required), `ask`, `media`, `index-status`, `admin`; gateway-only: `projects`,
+ * HTTP: `search` (required), `ask`, `media`, `index-status`, `topics`, `admin`; gateway-only: `projects`,
  * `uploads`, `ephemeral`; not HTTP: `ingest`. A later minor version may add capabilities, so a
  * consumer ignores a manifest value it does not know instead of rejecting the manifest.
  */
@@ -2630,6 +2687,7 @@ export const AGENT_CAPABILITIES = [
   'ingest',
   'media',
   'index-status',
+  'topics',
   'admin',
   'projects',
   'uploads',
@@ -2791,9 +2849,49 @@ export interface AgentSearchHit {
   extra: Record<string, AgentSearchHitExtraValue>;
 }
 
+/**
+ * A period or file type an agent read from the question and searched with (schema
+ * `QuestionFilter`). Dates are `YYYY-MM-DD`, both inclusive; `null` is an open end.
+ */
+export interface AgentQuestionFilter {
+  /** False when the filter would have left no hits: the hits are then unfiltered. */
+  applied: boolean;
+  date_from: string | null;
+  date_to: string | null;
+  /** Extensions, lowercase without the dot; empty for every type. */
+  file_types: string[];
+}
+
 /** Response of `POST /v1/search` (schema `SearchResponse`): the hits, best first. */
 export interface AgentSearchResponse {
   hits: AgentSearchHit[];
+  /** Absent when the question names no period or file type, or the agent reads no filters. */
+  question_filter?: AgentQuestionFilter;
+}
+
+/**
+ * What one shard is about, from `GET /v1/topics` (schema `Topic`). A topic is a label an operator
+ * or the source system gave the shard (a taxonomy name, a space, a project), never a document
+ * title and never model output. Data, not markup or instructions.
+ */
+export interface AgentTopic {
+  shard: string;
+  /** The label, in the language it was written in. */
+  name: string;
+  /** The label per UI language (`en`, `nl`), written to read well inside a sentence. */
+  names?: Record<string, string>;
+  /** Documents in the shard that search can find now; at least 1. */
+  documents: number;
+  /**
+   * The day (`YYYY-MM-DD`, on the agent's clock) of the newest of those documents, only from an
+   * agent whose search understands a period in the question; null otherwise.
+   */
+  latest: string | null;
+}
+
+/** Response of `GET /v1/topics` (schema `TopicsResponse`), the largest shard first. */
+export interface AgentTopicsResponse {
+  topics: AgentTopic[];
 }
 
 /** Response of `GET /healthz` (schema `Health`). */
@@ -2820,6 +2918,43 @@ function isOptionalNullable(
 ): boolean {
   const value = record[key];
   return value === undefined || value === null || check(value);
+}
+
+/** Longest topic label the gateway passes on, in characters. */
+export const AGENT_TOPIC_NAME_MAX = 60;
+
+/** One printable line: no control, format (bidi, zero-width), surrogate or line separator. */
+const TOPIC_NAME_PATTERN = /^[^\p{C}\p{Zl}\p{Zp}]+$/u;
+
+function isTopicName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= AGENT_TOPIC_NAME_MAX &&
+    TOPIC_NAME_PATTERN.test(value)
+  );
+}
+
+/** A real calendar day as `YYYY-MM-DD`. */
+function isDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
+}
+
+/** Runtime guard for one untrusted topic. Unknown keys are allowed. */
+export function isAgentTopic(value: unknown): value is AgentTopic {
+  if (!isRecord(value)) return false;
+  const { shard, name, names, documents, latest } = value;
+  return (
+    typeof shard === 'string' &&
+    shard !== '' &&
+    isTopicName(name) &&
+    (names === undefined || (isRecord(names) && Object.values(names).every(isTopicName))) &&
+    isNonNegativeInteger(documents) &&
+    documents >= 1 &&
+    (latest === null || isDay(latest))
+  );
 }
 
 /** Runtime guard for an untrusted image entry of a hit. Unknown keys are allowed. */

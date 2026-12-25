@@ -24,8 +24,9 @@ The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is serve
 unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask,
 GET /v1/media/{media_id}, GET /v1/status (the ``index`` block), POST /v1/admin/run, and
 POST /v1/admin/rebuild-index. Each runs the same handler logic as its unversioned twin;
-polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /healthz also reports
-``agent``, ``version``, and ``contract``.
+polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /v1/topics has no twin
+(polder_agent_filesystem.server.topics). GET /healthz also reports ``agent``, ``version``, and
+``contract``.
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -65,6 +66,7 @@ from polder_agent_filesystem.projects.jobs import JobRunner
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.media_filter import filter_boilerplate_images
 from polder_agent_filesystem.rag.synthesize import synthesize
+from polder_agent_filesystem.server.topics import topics
 from polder_agent_filesystem.server.v1 import (
     AGENT_ID,
     CONTRACT,
@@ -105,6 +107,7 @@ _ENDPOINTS = (
     "POST /v1/ask",
     "GET /v1/media/{media_id}",
     "GET /v1/status",
+    "GET /v1/topics",
     "POST /v1/admin/run",
     "POST /v1/admin/rebuild-index",
 )
@@ -233,10 +236,17 @@ def create_app(
     def status_v1() -> dict[str, Any]:
         return {"index": index_block()}
 
+    @app.get("/v1/topics")
+    async def topics_v1() -> dict[str, Any]:
+        return {"topics": await asyncio.to_thread(topics, settings, db)}
+
     async def search_hits(
         query: str, top_k: int, domains: list[str] | None, route: str
-    ) -> list[dict[str, Any]]:
-        hits = await asyncio.to_thread(search_mod.search, query, settings, top_k, domains)
+    ) -> search_mod.SearchOutcome:
+        outcome = await asyncio.to_thread(
+            search_mod.search_detailed, query, settings, top_k, domains
+        )
+        hits = outcome.hits
         # Corpus dedupe on the way out: logos and letterheads shared by
         # dozens of documents are house style, not an answer to anything.
         dropped = await asyncio.to_thread(
@@ -244,38 +254,48 @@ def create_app(
         )
         if dropped:
             logger.info("Boilerplate filter dropped %d image(s) from %s", dropped, route)
-        return hits
+        return outcome
+
+    def with_filter(body: dict[str, Any], outcome: search_mod.SearchOutcome) -> dict[str, Any]:
+        """``body`` with ``question_filter`` when the question named a period or file type."""
+        if outcome.question_filter is not None:
+            body["question_filter"] = outcome.question_filter
+        return body
 
     async def ask(
         question: str, top_k: int, domains: list[str] | None
-    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        """Search and synthesize; returns the answer payload and the hits it numbers [n]."""
+    ) -> tuple[dict[str, Any], search_mod.SearchOutcome]:
+        """Search and synthesize; returns the answer payload and the search it numbers [n]."""
         async with ask_lock:  # LLM calls are serialized
-            hits = await asyncio.to_thread(search_mod.search, question, settings, top_k, domains)
+            outcome = await asyncio.to_thread(
+                search_mod.search_detailed, question, settings, top_k, domains
+            )
             # synthesize() drops boilerplate images from ``hits`` in place, so the hits
             # returned here match the sources it built.
-            result = await asyncio.to_thread(synthesize, question, hits, settings, db)
-        return result, hits
+            result = await asyncio.to_thread(synthesize, question, outcome.hits, settings, db)
+        return result, outcome
 
     @app.post("/search")
     async def search_endpoint(req: SearchRequest) -> dict[str, Any]:
-        return {"hits": await search_hits(req.query, req.top_k, req.domains, "/search")}
+        outcome = await search_hits(req.query, req.top_k, req.domains, "/search")
+        return with_filter({"hits": outcome.hits}, outcome)
 
     @app.post("/v1/search")
     async def search_v1(req: SearchRequestV1) -> dict[str, Any]:
         # ``shards`` has the meaning ``domains`` has: null routes, [] searches every shard.
-        hits = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
-        return {"hits": to_v1_hits(hits)}
+        outcome = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
+        return with_filter({"hits": to_v1_hits(outcome.hits)}, outcome)
 
     @app.post("/ask")
     async def ask_endpoint(req: AskRequest) -> dict[str, Any]:
-        result, _hits = await ask(req.question, req.top_k, req.domains)
-        return result
+        result, outcome = await ask(req.question, req.top_k, req.domains)
+        return with_filter(result, outcome)
 
     @app.post("/v1/ask")
     async def ask_v1(req: AskRequestV1) -> dict[str, Any]:
-        result, hits = await ask(req.question, req.top_k, req.shards)
-        return {"answer": result["answer"], "sources": to_v1_hits(hits)}
+        result, outcome = await ask(req.question, req.top_k, req.shards)
+        body = {"answer": result["answer"], "sources": to_v1_hits(outcome.hits)}
+        return with_filter(body, outcome)
 
     @app.get("/media/{media_id}")
     @app.get("/v1/media/{media_id}")
@@ -326,14 +346,19 @@ def create_app(
 
     @app.post("/api/run")
     @app.post("/v1/admin/run")
-    async def run_pipeline(request: Request) -> dict[str, str]:
+    async def run_pipeline(request: Request, retry_failed: bool = False) -> dict[str, Any]:
         _check_api_key(request)
         if scheduler is None:
             raise HTTPException(status_code=503, detail="Scheduler not initialized")
         if scheduler.is_running:
             return {"status": "already-running"}
-        scheduler.spawn(scheduler.run_pipeline_job())
-        return {"status": "started"}
+        # ``retry_failed`` (issue #402): also parse the unchanged files whose last parse failed,
+        # as ``polder-filesystem-pipeline --retry-failed`` does. The answer says how many.
+        answer: dict[str, Any] = {"status": "started"}
+        if retry_failed:
+            answer["files_to_retry"] = await asyncio.to_thread(db.count_failed_files)
+        scheduler.spawn(scheduler.run_pipeline_job(retry_failed=retry_failed))
+        return answer
 
     @app.post("/api/rebuild-index")
     @app.post("/v1/admin/rebuild-index")

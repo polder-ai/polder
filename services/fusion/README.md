@@ -123,6 +123,20 @@ Both endpoints share one lock, so the service runs one completion at a time. Whe
 client disconnects, the upstream request to the inference server is closed before the next
 request starts.
 
+### `POST /rewrite`
+
+Turns a follow-up question into a standalone search query for the gateway (#433, used only with
+`threads.followupRewrite.enabled`). The request holds the `question`, one or two earlier `turns`
+(`question` and `answer`, the answer shortened by the gateway), and `timeoutMs` (100 to 10000).
+The turns and the question go to the model as one JSON document marked as data; the reply is
+constrained to `{"query": "..."}` (`response_format` with a JSON schema, temperature 0, at most
+96 tokens). The response is `{"query": "..."}`, or `{"query": null}` when the reply held none.
+
+The endpoint never waits for the model: 503 when the inference server is not ready or the lock
+is held by a synthesis, 504 after `timeoutMs` (the call is cancelled), 502 on a model error. The
+gateway then searches the question as typed. Logs hold lengths only, never the question, the
+turns, or the query.
+
 ### Labeled ids
 
 The model sometimes puts a label or a file name before the id inside the brackets. Fusion
@@ -242,9 +256,10 @@ or an invalid value stops the service at startup, and so does a non-loopback `ho
 `POLDER_FUSION_STARTUP_PROBE_DELAYS_S='[]'`.
 
 The language is a platform-wide setting: the top-level `language` key of `polder.yaml` (or
-`POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Set
-`fusion.language` (or `POLDER_FUSION_LANGUAGE`) only to give fusion a different language. The
-first of these that is set wins: the request's `language` (the gateway sends the language an
+`POLDER_LANGUAGE`), which the API gateway reads for its own fixed answers too. Leave
+`fusion.language` (or `POLDER_FUSION_LANGUAGE`) unset, or set it to the same language: the API
+gateway refuses to start when it names another one, because an answer would then mix two
+languages. The first of these that is set wins: the request's `language` (the gateway sends the language an
 admin saved in the web app, for that request only), `POLDER_FUSION_LANGUAGE`, `fusion.language`,
 `POLDER_LANGUAGE`, top-level `language`, then `en`.
 
@@ -283,6 +298,12 @@ probability model and must be replaced, not kept. To choose a value:
 
 When the gate fires, the service logs `synthesize_relevance_gate` with the best score and the
 threshold.
+
+The gate looks at the best score only: once it clears, every snippet the request carries reaches
+the model. The API gateway can drop the weak ones before the request is sent, with
+`rerank.maxScoreGap` and `rerank.minSnippetScore` (#449, off by default; see
+[the rerank service](../rerank/README.md#configuration)). That cut always keeps the best snippet,
+so the gate sees the same best score with or without it.
 
 A question about a project's documents as a whole, such as "Geef een lijst van alle documenten
 met één zin per document", scores low against every chunk, because no chunk is about "all

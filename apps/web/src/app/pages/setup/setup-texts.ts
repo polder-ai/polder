@@ -173,6 +173,8 @@ export const PROFILE_REASON_IDS: readonly string[] = [
   'apple-silicon-48gb',
   'apple-silicon-64gb',
   'cpu-16gb',
+  'cpu-32gb',
+  'cpu-48gb',
 ];
 
 /**
@@ -236,6 +238,11 @@ export const IDENTIFIER_PARAMS: ReadonlySet<string> = new Set([
 /** English text from the server, shown as it came (plain text). */
 export function englishText(text: string): I18nText {
   return i18nText('setup.job.errorText', { text });
+}
+
+/** True when `text` is a server's English text shown as it came (no code of this page). */
+export function isEnglishFallback(text: I18nText): boolean {
+  return text.key === 'setup.job.errorText';
 }
 
 /**

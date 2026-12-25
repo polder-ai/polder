@@ -119,7 +119,7 @@ import traceback
 import urllib.error
 import urllib.request
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -202,7 +202,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
 from polder_sdk.env import resolve_env_refs  # noqa: E402
 from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
-from polder_sdk.net import ENV_LLAMA_API_KEY  # noqa: E402
+from polder_sdk.net import ENV_LLAMA_API_KEY, without_llama_arg_env  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     DataDirError,
     config_dir,
@@ -533,9 +533,9 @@ def merge_no_proxy(values: list[str]) -> None:
     that is NO_PROXY alone.
     """
     env = dict(os.environ)
-    env["NO_PROXY"] = ",".join(
-        [env.get("NO_PROXY") or "", env.pop("no_proxy", None) or "", *values]
-    )
+    upper = env.get("NO_PROXY") or ""
+    lower = env.pop("no_proxy", None) or ""
+    env["NO_PROXY"] = ",".join([upper, lower, *values])
     merged = with_loopback_no_proxy(env)
     for name in ("NO_PROXY", "no_proxy"):
         if name in merged:
@@ -846,7 +846,8 @@ def proxy_env(config_path: Path, root: Path | None = None) -> dict[str, str]:
             f"({public_url!r}); the proxy serves the app at the root of :443"
         )
 
-    tls = api.get("tls") if isinstance(api.get("tls"), dict) else {}
+    tls_section = api.get("tls")
+    tls = tls_section if isinstance(tls_section, dict) else {}
     cert = str(tls.get("certPath") or "").strip()
     key = str(tls.get("keyPath") or "").strip()
     if not cert or not key:
@@ -1122,6 +1123,151 @@ def gpu_layer_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
     return ["--n-gpu-layers", str(layers)]
 
 
+# The spellings llama-server (b13581) accepts for the slot count and the unified KV cache.
+_PARALLEL_FLAGS = ("-np", "--parallel")
+_KV_UNIFIED_ON = ("-kvu", "--kv-unified")
+_KV_UNIFIED_OFF = ("-no-kvu", "--no-kv-unified")
+_KV_PER_SLOT_FLAG = "--kv-unified-per-slot"
+#: What llama-server (b13581) does without `--parallel`: 4 slots over one unified KV cache.
+LLAMA_AUTO_SLOTS = 4
+#: llama.cpp rounds the context of one slot up to a multiple of this when the cache is split.
+_LLAMA_CTX_PAD = 256
+
+
+def profile_parallel(profile: Profile | None) -> int | None:
+    """The profile's `llama.parallel` (slots of the inference server), or None when unset.
+
+    Raises ValueError for anything other than a whole number >= 1.
+    """
+    if profile is None:
+        return None
+    block = profile.runtime.get("llama") or {}
+    value = block.get("parallel") if isinstance(block, dict) else None
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(
+            f"profile '{profile.id}': llama.parallel must be a whole number >= 1, not {value!r}"
+        )
+    return value
+
+
+def parallel_args(spec: dict[str, Any], profile: Profile | None) -> list[str]:
+    """`--parallel <n>` from the profile's `llama.parallel`, for the inference server only.
+
+    Only a service that takes its model from the profile (`from_profile`, the inference server)
+    gets it: the embedding server keeps llama.cpp's own slots. Empty when the profile sets no
+    value, or when the service's `extra_args` already pass -np or --parallel.
+    """
+    slots = profile_parallel(profile)
+    if slots is None or not spec.get("from_profile"):
+        return []
+    with_value = tuple(f"{flag}=" for flag in _PARALLEL_FLAGS)
+    for arg in _str_args(spec, "extra_args"):
+        if arg in _PARALLEL_FLAGS or arg.startswith(with_value):
+            return []
+    return ["--parallel", str(slots)]
+
+
+@dataclass(frozen=True)
+class SlotLayout:
+    """How llama-server splits its context over its slots, read from its argv (#464).
+
+    Mirrors llama.cpp b13581: without `--parallel` the server runs 4 slots over one unified KV
+    cache, so one answer may use the whole context but concurrent answers share it. When the
+    cache runs full the server pauses the newest request and recomputes it later
+    (`--kv-unified-preempt`, on by default) instead of failing the running answers. With
+    `--parallel N` the cache is split (unless `--kv-unified`): every slot gets its own ctx/N
+    tokens, rounded up to a multiple of 256.
+    """
+
+    slots: int
+    unified: bool
+    auto: bool  # no --parallel: llama.cpp's default
+    ctx_size: int | None  # None: from the model (no -c)
+    per_slot: int | None  # the most one answer (prompt + output) can use; None when unknown
+
+    def describe(self) -> str:
+        if self.ctx_size is None:
+            return f"{self.slots} slots, context from the model"
+        if self.unified and self.slots > 1:
+            return (
+                f"{self.slots} slots share one {self.ctx_size}-token context "
+                f"(up to {self.per_slot} per answer)"
+            )
+        return f"{self.slots} slot{'s' if self.slots != 1 else ''} x {self.per_slot} tokens"
+
+
+def _flag_value(argv: Sequence[str], flags: Sequence[str]) -> str | None:
+    """The value of the last of ``flags`` in ``argv`` (`-c 8192` or `-c=8192`), or None."""
+    found: str | None = None
+    for i, arg in enumerate(argv):
+        if arg in flags and i + 1 < len(argv):
+            found = argv[i + 1]
+        else:
+            for flag in flags:
+                if arg.startswith(f"{flag}="):
+                    found = arg[len(flag) + 1 :]
+    return found
+
+
+def _int_or_none(text: str | None) -> int | None:
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
+def slot_layout(argv: Sequence[str]) -> SlotLayout:
+    """The slots and the context per slot a llama-server with ``argv`` runs with."""
+    ctx = _int_or_none(_flag_value(argv, _CTX_FLAGS))
+    if ctx is not None and ctx <= 0:  # -c 0: from the model
+        ctx = None
+    parallel = _int_or_none(_flag_value(argv, _PARALLEL_FLAGS))
+    auto = parallel is None or parallel < 0
+    if auto:
+        slots, unified = LLAMA_AUTO_SLOTS, True
+    else:
+        assert parallel is not None
+        slots = max(1, parallel)
+        unified = False
+        for arg in argv:  # the last of the two spellings wins, as in llama.cpp's parser
+            if arg in _KV_UNIFIED_ON:
+                unified = True
+            elif arg in _KV_UNIFIED_OFF:
+                unified = False
+    per_slot: int | None = None
+    if ctx is not None:
+        per_slot = ctx if unified else -(-(ctx // slots) // _LLAMA_CTX_PAD) * _LLAMA_CTX_PAD
+        cap = _int_or_none(_flag_value(argv, (_KV_PER_SLOT_FLAG,)))
+        if cap is not None and cap > 0:
+            per_slot = min(per_slot, cap)
+    return SlotLayout(slots=slots, unified=unified, auto=auto, ctx_size=ctx, per_slot=per_slot)
+
+
+def slot_budget_warning(name: str, layout: SlotLayout, profile: Profile | None) -> str:
+    """A warning when one answer of fusion's budget does not fit one slot, else ``""``.
+
+    Fusion budgets a prompt of `fusion.context_budget_tokens` plus an answer of
+    `fusion.max_tokens` (both from the profile); one slot must hold both. Only checked when
+    the profile sets both values.
+    """
+    if profile is None or layout.per_slot is None:
+        return ""
+    block = profile.runtime.get("fusion") or {}
+    budget = block.get("context_budget_tokens") if isinstance(block, dict) else None
+    answer = block.get("max_tokens") if isinstance(block, dict) else None
+    if not isinstance(budget, int) or not isinstance(answer, int):
+        return ""
+    if budget + answer <= layout.per_slot:
+        return ""
+    return (
+        f"{name}: one slot holds {layout.per_slot} tokens ({layout.describe()}), less than "
+        f"fusion's prompt budget plus answer ({budget} + {answer}); long answers will fail. "
+        "Raise inference.ctx_size or lower llama.parallel"
+    )
+
+
 def model_file(model: str) -> Path:
     """A service's `model:` path: repository-relative, or under the relocated models directory."""
     return model_path(model, root=REPO_ROOT, models=MODELS_DIR)
@@ -1232,12 +1378,19 @@ def _resolve_llama_server(name: str, spec: dict[str, Any]) -> ResolvedCommand:
         str(spec["port"]),
         *LLAMA_SERVER_HARDENING_ARGS,
         *ctx_size_args(spec, settings.ctx_size),
+        *parallel_args(spec, ACTIVE_PROFILE),
         *_str_args(spec, "extra_args"),
         *gpu_layer_args(spec, ACTIVE_PROFILE),
     ]
+    if spec.get("from_profile"):
+        layout = slot_layout(cmd)
+        info(f"{name}: {layout.describe()}")
+        problem = slot_budget_warning(name, layout, ACTIVE_PROFILE)
+        if problem:
+            _warn_once(problem)
     # The API key goes through the environment (LLAMA_API_KEY), never argv. An `--api-key` or
     # `--api-key-file` in extra_args adds keys of the operator's own: llama-server accepts those
-    # and this one (b11803), so they cannot lock the platform's own services out.
+    # and this one (b13581), so they cannot lock the platform's own services out.
     return ResolvedCommand(
         cmd=cmd,
         cwd=REPO_ROOT,
@@ -1304,6 +1457,13 @@ def _describe_llama_server(spec: dict[str, Any]) -> str:
         text += f"  {' '.join(ctx)}"
     if settings.source:
         text += f"  ({settings.source})"
+    if spec.get("from_profile"):
+        try:
+            slots = parallel_args(spec, ACTIVE_PROFILE)
+        except ValueError:
+            return f"{text}  [llama.parallel invalid]"
+        layout = slot_layout([*ctx, *slots, *_str_args(spec, "extra_args")])
+        text += f"  [{layout.describe()}]"
     return text
 
 
@@ -1680,8 +1840,13 @@ def child_env(resolved: ResolvedCommand) -> dict[str, str]:
     ``resolved.python_env`` (all last, so a service's `env` cannot replace them). The path is
     absolute but not resolved: a virtual environment's python is a link whose target lacks
     polder_sdk. For an agent that is not built in (``resolved.agent_env``) run-all's own
-    environment is first narrowed to what agent_env_allowed lets through."""
+    environment is first narrowed to what agent_env_allowed lets through. A llama-server
+    (``resolved.llama_key_env`` is LLAMA_SERVER_KEY_ENV) ignores the ``LLAMA_ARG_*`` variables of
+    run-all's own environment, which would change how it runs; the ones in the service's `env`
+    still reach it."""
     inherited: dict[str, str] = dict(os.environ)
+    if resolved.llama_key_env == LLAMA_SERVER_KEY_ENV:
+        inherited = without_llama_arg_env(inherited)
     if resolved.agent_env:
         inherited = {
             key: value
@@ -1858,7 +2023,7 @@ class Service:
         if self.new_group:
             if IS_WINDOWS:
                 # The group receives CTRL_BREAK on a stop (see request_clean_stop).
-                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+                group["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined,unused-ignore]
             else:
                 group["process_group"] = 0
         try:
@@ -1992,11 +2157,11 @@ class Service:
         info(f"asking {self.name} to stop (pid={proc.pid})")
         if IS_WINDOWS:
             if self.new_group:
-                proc.send_signal(signal.CTRL_BREAK_EVENT)
+                proc.send_signal(signal.CTRL_BREAK_EVENT)  # type: ignore[attr-defined,unused-ignore]
             else:
                 proc.terminate()
         elif self.new_group:
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGTERM)  # type: ignore[attr-defined,unused-ignore]
         else:
             proc.send_signal(signal.SIGTERM)
 
@@ -2011,7 +2176,7 @@ class Service:
             return
         warn(f"{self.name}: still running after the grace period; killing it (pid={proc.pid})")
         if self.new_group and not IS_WINDOWS:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
         else:
             proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -2027,7 +2192,7 @@ class Service:
         if self.proc is None or not self.new_group or IS_WINDOWS:
             return
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(self.proc.pid, signal.SIGKILL)
+            os.killpg(self.proc.pid, signal.SIGKILL)  # type: ignore[attr-defined,unused-ignore]
 
     @property
     def running(self) -> bool:
@@ -2409,15 +2574,15 @@ def add_agent_services(
             log(f"{name} not started: {why}")
             extra[name] = {"enabled": False, "agent": agent_id, "type": "uv"}
             continue
-        spec: dict[str, Any] = {
+        agent_spec: dict[str, Any] = {
             "enabled": True,
             "agent": agent_id,
             "type": "uv",
             "env": {"HF_HUB_OFFLINE": "1"},
             "restart": "on-failure",
         }
-        spec = apply(spec, agent_id)
-        port = None if spec.get(MANIFEST_SKIP) else service_port(spec)
+        agent_spec = apply(agent_spec, agent_id)
+        port = None if agent_spec.get(MANIFEST_SKIP) else service_port(agent_spec)
         clash = [
             other
             for other, other_spec in (*result.items(), *extra.items())
@@ -2427,11 +2592,11 @@ def add_agent_services(
             and service_port(other_spec) == port
         ]
         if clash:
-            spec[MANIFEST_SKIP] = (
+            agent_spec[MANIFEST_SKIP] = (
                 f"port {port} of agents/{agent_id}/{agent_discovery.MANIFEST_NAME} is the port "
                 f"of {clash[0]}; give the agent a port of its own"
             )
-        extra[name] = spec
+        extra[name] = agent_spec
     if not extra:
         return result
     # Stop order is the reverse of the inventory: the new agents go before the gateway.
@@ -3422,7 +3587,12 @@ def preflight_report(
     }
 
 
-INDEX_KEYS = ("run_path", "api_key_env", "pipeline")
+INDEX_KEYS = ("run_path", "api_key_env", "pipeline", "retry_query", "retry_arg")
+# `retry_query` is appended to `run_path`, `retry_arg` to the `pipeline` command, when the
+# request asks to retry the files that failed (#402). Both are fixed text from the inventory;
+# these patterns keep a typo from becoming more than one query parameter or one option.
+_RETRY_QUERY = re.compile(r"[A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+")
+_RETRY_ARG = re.compile(r"--[a-z0-9][a-z0-9-]*")
 
 
 def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
@@ -3443,6 +3613,10 @@ def index_block(name: str, spec: dict[str, Any]) -> dict[str, str] | None:
         raise ValueError(f"{name}: `index:` needs a `pipeline` or a `run_path`")
     if block["run_path"] and not block["run_path"].startswith("/"):
         raise ValueError(f"{name}: index.run_path must start with /")
+    if block["retry_query"] and not _RETRY_QUERY.fullmatch(block["retry_query"]):
+        raise ValueError(f"{name}: index.retry_query must be one `key=value` pair")
+    if block["retry_arg"] and not _RETRY_ARG.fullmatch(block["retry_arg"]):
+        raise ValueError(f"{name}: index.retry_arg must be one option such as --retry-failed")
     return block
 
 
@@ -3504,7 +3678,7 @@ def own_session() -> bool:
     if IS_WINDOWS:
         return False
     try:
-        return os.getsid(0) == os.getpid()
+        return os.getsid(0) == os.getpid()  # type: ignore[attr-defined,no-any-return,unused-ignore]
     except OSError:
         return False
 
@@ -4305,7 +4479,15 @@ class SupervisorControl:
             return 202, {"status": "stopping"}
         return 200, {"status": "stopped", "report": self._report.to_dict()}
 
-    def index(self) -> tuple[int, dict[str, Any]]:
+    def index(self, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
+        """Start an index run in every agent that can index.
+
+        ``retry_failed`` (#402): the run also parses the files whose last parse failed. An
+        agent whose `index:` block has no `retry_query` or `retry_arg` for the way it is
+        started does not start (a plain run would not be what was asked for). The answer
+        carries ``"retry_failed": true`` so a client can tell a supervisor that ignores the
+        request (an older one) from one that honored it.
+        """
         if self._stopping:
             return 409, {"error": "Polder is stopping"}
         with self._lock:
@@ -4337,7 +4519,7 @@ class SupervisorControl:
                     {"service": name, "status": "not-running", "error": f"{name} is not running"}
                 )
             else:
-                results.append(self._trigger(name, spec))
+                results.append(self._trigger(name, spec, retry_failed))
         statuses = {r["status"] for r in results}
         if "started" in statuses:
             code = 202
@@ -4346,31 +4528,53 @@ class SupervisorControl:
         else:
             return 409, {"error": refused_index_summary(results), "results": results}
         record_index_started()  # outside the lock: a random temporary name per write
-        return code, {"results": results}
+        return code, {"results": results, **({"retry_failed": True} if retry_failed else {})}
 
-    def _trigger(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+    def _trigger(
+        self, name: str, spec: dict[str, Any], retry_failed: bool = False
+    ) -> dict[str, Any]:
         block = index_block(name, spec) or {}
         port = service_port(spec)
         env = {**os.environ, **(spec.get("env") or {})}
         key = str(env.get(block.get("api_key_env") or "", "")).strip()
-        if key and port and block.get("run_path"):
-            url = f"http://127.0.0.1:{port}{block['run_path']}"
+        run_path = block.get("run_path") or ""
+        if retry_failed and run_path and not block.get("retry_query"):
+            run_path = ""  # no way to ask this agent to retry: the pipeline decides below
+        elif retry_failed and run_path:
+            run_path = f"{run_path}?{block['retry_query']}"
+        if key and port and run_path:
+            url = f"http://127.0.0.1:{port}{run_path}"
+            shown = run_path.split("?", 1)[0]
             try:
                 status, body = _post_loopback(url, {"X-API-Key": key})
             except OSError as exc:
-                warn(f"{name}: {block['run_path']} did not answer ({type(exc).__name__})")
+                warn(f"{name}: {shown} did not answer ({type(exc).__name__})")
             else:
                 if 200 <= status < 300:
                     answer = str(body.get("status") or "started")
                     self._index_via_agent[name] = (
                         datetime.now().astimezone().isoformat(timespec="seconds")
                     )
-                    info(f"index: {name} answered {answer} ({block['run_path']})")
-                    return {"service": name, "status": answer, "via": "agent"}
-                warn(f"{name}: {block['run_path']} answered HTTP {status}")
+                    info(f"index: {name} answered {answer} ({shown})")
+                    result: dict[str, Any] = {"service": name, "status": answer, "via": "agent"}
+                    retrying = body.get("files_to_retry")
+                    if (
+                        isinstance(retrying, int)
+                        and not isinstance(retrying, bool)
+                        and retrying >= 0
+                    ):
+                        result["files_to_retry"] = retrying
+                    return result
+                warn(f"{name}: {shown} answered HTTP {status}")
         pipeline = block.get("pipeline") or ""
         if not pipeline:
             return {"service": name, "status": "failed", "error": "no pipeline configured"}
+        if retry_failed and not block.get("retry_arg"):
+            return {
+                "service": name,
+                "status": "failed",
+                "error": "it cannot retry failed files",
+            }
         with self._lock:
             if self._stopping:
                 return {"service": name, "status": "not-running", "error": "Polder is stopping"}
@@ -4378,14 +4582,22 @@ class SupervisorControl:
             if current is not None and current.running:
                 return {"service": name, "status": "already-running", "via": "pipeline"}
             try:
-                resolved = _resolve_uv(f"{name}-index", {"command": pipeline, "env": env_of(spec)})
+                resolved = _resolve_uv(
+                    f"{name}-index",
+                    {
+                        "command": pipeline,
+                        "args": [block["retry_arg"]] if retry_failed else [],
+                        "env": env_of(spec),
+                    },
+                )
             except (FileNotFoundError, ValueError) as exc:
                 return {"service": name, "status": "failed", "error": str(exc)}
             run = Service(f"{name}-index", resolved, new_group=self.options.detached)
             if not run.start():
                 return {"service": name, "status": "failed", "error": "could not start"}
             self.index_runs[name] = run
-        info(f"index: started {pipeline} for {name}")
+        retrying = " (retrying failed files)" if retry_failed else ""
+        info(f"index: started {pipeline} for {name}{retrying}")
         return {"service": name, "status": "started", "via": "pipeline"}
 
 
@@ -5321,6 +5533,7 @@ def main() -> int:
         os.environ[ENV_PROFILE] = profile_id
         try:
             profile_gpu_layers(ACTIVE_PROFILE)
+            profile_parallel(ACTIVE_PROFILE)
         except ValueError as exc:
             err(str(exc))
             return 1
@@ -5516,6 +5729,7 @@ def reselect_services(
     profile_id = recorded_profile_id()
     profile = load_profile(profile_id)
     profile_gpu_layers(profile)
+    profile_parallel(profile)
     config_path = _resolve_config_path(config, profile_id)
     services = apply_mode_overrides(add_agent_services(load_services(config_path)), mode)
     selected = filter_services(services, only & set(services) if only else None, skip)

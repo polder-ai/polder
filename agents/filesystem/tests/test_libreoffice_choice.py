@@ -402,3 +402,34 @@ def test_the_copy_for_libreoffice_stops_at_the_size_cap(tmp_path, monkeypatch, c
             doc, extension, parsers, max_file_size_mb=1 if cap == "sources" else None
         )
     assert copies == []  # never checked, never handed over
+
+
+def test_legacy_route_says_libreoffice_only_when_it_would_really_be_used(tmp_path, monkeypatch):
+    fake = _soffice(tmp_path / "bin")
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: WRAPPED)
+    parsers = ParsersConfig(
+        extensions={
+            "doc": ParserExtensionConfig(enabled=True, method="libreoffice"),
+            "xls": ParserExtensionConfig(enabled=True, method="native"),
+        },
+        libreoffice_path=str(fake),
+    )
+
+    assert parser_registry.legacy_route(parsers, "doc") == "libreoffice"
+    assert parser_registry.legacy_route(parsers, "xls") == "builtin"
+    assert parser_registry.legacy_route(parsers, "pdf") == "builtin"
+
+    parsers.libreoffice_path = str(tmp_path / "missing" / "soffice")
+    assert parser_registry.legacy_route(parsers, "doc") == "builtin"
+
+
+def test_legacy_route_is_builtin_when_the_network_cannot_be_blocked(tmp_path, monkeypatch):
+    fake = _soffice(tmp_path / "bin")
+    status = libreoffice.Confinement(False, "bwrap", "bubblewrap (bwrap) is not installed")
+    monkeypatch.setattr(libreoffice, "confinement_status", lambda **_k: status)
+    parsers = ParsersConfig(
+        extensions={"doc": ParserExtensionConfig(enabled=True, method="libreoffice")},
+        libreoffice_path=str(fake),
+    )
+
+    assert parser_registry.legacy_route(parsers, "doc") == "builtin"

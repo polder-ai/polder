@@ -15,9 +15,10 @@
 
 # --- Platform-wide settings ----------------------------------------------------------------
 # Language of the answers Polder writes itself: en or nl. Read by the API gateway (its fixed
-# answers, such as "nothing found") and by fusion (its prompt and fixed answers) unless
-# fusion.language is set. A language saved in the web app (Administration > Settings) overrides
-# both. Document tools and the agents keep their own language settings.
+# answers, such as "nothing found") and by fusion (its prompt and fixed answers). A fusion.language
+# that names another language stops the API gateway at startup. A language saved in the web app
+# (Administration > Settings) overrides both. Document tools and the agents keep their own
+# language settings.
 language: en
 
 # Installation paths, read by tools/download-models.py (which setup runs), tools/run-all.py, and
@@ -40,9 +41,10 @@ assistant:
   # name rather than a pronoun, so every value reads right; kept for texts that need it later.
   gender: female
 
-# Product name and brand colors of the web app, read by the API gateway (POLDER_BRANDING_*). They
-# are the defaults of the runtime settings: an admin can change them, and the assistant and the
-# language above, in the web app under Administration > Settings, unless settings.locked is true.
+# Product name, brand colors, and mascot of the web app, read by the API gateway
+# (POLDER_BRANDING_*). They are the defaults of the runtime settings: an admin can change them, and
+# the assistant and the language above, in the web app under Administration > Settings, unless
+# settings.locked is true.
 branding:
   # Page titles, the logo's text alternative, and sign-in texts. 1 to 60 characters on one line.
   productName: Polder AI
@@ -57,6 +59,9 @@ branding:
     dark:
       accent: "#9ad3a9"
       secondary: "#e3c26b"
+  # true: the web app shows the Polder cow on the start screen. On or off only: her looks are
+  # fixed and take no brand color.
+  mascot: true
 
 # Runtime settings and the single-user admin, read by the API gateway (POLDER_SETTINGS_*).
 settings:
@@ -74,7 +79,8 @@ fusion:
   # HTTP port of the fusion service.
   port: 8001
   # Language of the system prompt and fixed answers: a catalog in polder_fusion/locales (en, nl).
-  # Unset, fusion follows the top-level language above; set it only to give fusion its own.
+  # Unset, fusion follows the top-level language above. Leave it unset: a value that differs
+  # from the top-level language stops the API gateway at startup (answers would mix languages).
   # A language saved in the web app (Administration > Settings) overrides both.
   # language: en
   # OpenAI-compatible inference server; must be on a loopback host, any port.
@@ -140,6 +146,15 @@ rerank:
   modelRevision: "1427fd652930e4ba29e8149678df786c240d8825"
   # Number of documents returned when a request carries no topK.
   topKAfterRerank: 5
+  # Score cut after rerank (#449), read by the API gateway: drop a snippet whose score is more
+  # than maxScoreGap below the best one of the question, or below minSnippetScore. A score
+  # difference, because the model above returns raw logits; re-measure both when you change
+  # rerank.modelName. The best minSnippetsKept snippets always stay, so fusion.minRerankScore
+  # sees the same best score; a project's snippets and a chat's own files are never cut. Off
+  # (null) until a gap is measured on hardware (see docs/operations/evaluation.md).
+  # maxScoreGap: null
+  # minSnippetScore: null
+  # minSnippetsKept: 1
   # Maximum tokens per (query, document) pair; lower it to cut latency on CPU.
   maxLength: 512
   # Torch intra-op threads for scoring; 0 = auto (1 on macOS, half the logical cores elsewhere).
@@ -267,6 +282,15 @@ threads:
   autoTitleMaxChars: 60
   # Minimum rerank score for the thread summary to reach the prompt; 0 always includes it.
   followupRelevanceThreshold: 0
+  # Rewrite a follow-up question ("and who signed it?") into a standalone search query before
+  # the sources are searched (#433). One short call of the local model through fusion, with the
+  # last one or two turns; the answer still gets the question as typed. Off until the gain is
+  # measured on hardware (docs/operations/evaluation.md).
+  followupRewrite:
+    enabled: false
+    # Wait at most this long (100 to 10000 ms); after it, or when the model is busy or off, the
+    # question is searched as typed.
+    timeoutMs: 1000
 
 # --- API gateway: identity and sign-in ----------------------------------------------------
 identity:

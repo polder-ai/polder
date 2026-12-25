@@ -195,9 +195,15 @@ export class ControlChannelClient {
     return this.call('POST', '/reload');
   }
 
-  /** `POST /index`: 202 started, 200 already running, 409 nothing to index (all answers). */
-  index(): Promise<ControlAnswer> {
-    return this.request('POST', '/index');
+  /**
+   * `POST /index`: 202 started, 200 already running, 409 nothing to index (all answers). With
+   * `retryFailed` the body is `{retry_failed: true}` (issue #402) and the answer says
+   * `retry_failed: true` back; a plain run sends no body, as before.
+   */
+  index(options: { retryFailed?: boolean } = {}): Promise<ControlAnswer> {
+    return options.retryFailed === true
+      ? this.request('POST', '/index', { retry_failed: true })
+      : this.request('POST', '/index');
   }
 
   /** A request whose answer must be 2xx; anything else is a ControlChannelHttpError. */

@@ -81,6 +81,7 @@ describe('ChatPageComponent — roles and permissions', () => {
   function providers(setup: Setup): (Provider | EnvironmentProviders)[] {
     const caps: CapabilitiesResponse = setup.access ? { access: setup.access } : {};
     const api: Partial<ApiService> = {
+      getSuggestions: () => of({ topics: [] }),
       getCapabilities: () => of(caps),
       streamChat: setup.stream ?? (() => new Subject<StreamEvent>().asObservable()),
       listThreads: () => of<ListThreadsResponse>({ threads: [] }),

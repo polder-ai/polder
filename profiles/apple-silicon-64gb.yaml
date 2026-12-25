@@ -44,21 +44,23 @@ profile:
     unified_memory_gb_min: 64
 
   inference:
-    # A tools/models.yaml name. 16384 tokens of context are a small part of the budget above.
+    # A tools/models.yaml name. 32768 tokens of context are a small part of the budget above.
     model: qwen3.6-35b-a3b-ud-q4_k_m
-    ctx_size: 16384
+    # Two slots of 16384 (llama.parallel below, #464): two long answers at the same time both
+    # finish. The KV cache of the second slot costs about 320 MiB.
+    ctx_size: 32768
   fusion:
-    # The prompt budget for ctx_size 16384 (fusion's default of 6000 fits 8192). Computed as the
+    # The prompt budget for one slot of 16384 tokens (fusion's default of 6000 fits 8192). Computed as the
     # default was: the context minus the default answer (fusion.maxTokens 1024), times the share of
     # that room the default uses, 6000 of 8192 - 1024 = 7168 (about 84%; the rest is margin for the
     # token estimate). The system prompt, the question and the snippet envelopes are counted
     # inside the budget, so they need no reserve of their own:
     # (16384 - 1024) x 6000 / 7168 = 12857, rounded down to 12800. Recompute it when you change
-    # ctx_size, and check max_tokens below. POLDER_FUSION_CONTEXT_BUDGET_TOKENS overrides it.
+    # the context of one slot (ctx_size / llama.parallel), and check max_tokens below. POLDER_FUSION_CONTEXT_BUDGET_TOKENS overrides it.
     context_budget_tokens: 12800
     # The answer's length limit (fusion's default of 1024 fits 8192): 1536, so a list answer can
     # run half as long again before the cut-off note. The prompt budget above and this limit
-    # together must leave at least an eighth of ctx_size free (2048 of 16384), for the token
+    # together must leave at least an eighth of one slot free (2048 of 16384), for the token
     # estimate: 12800 + 1536 = 14336. The default leaves 1168 of 8192 (14%), this 12.5%. The
     # prompt is counted from an estimate that errs high, and a prompt the server still refuses
     # is sent again shorter. Raise it only together with a lower budget. The profile tests check
@@ -68,6 +70,11 @@ profile:
     backend: metal
     # Layers offloaded to the GPU by every llama-server run-all starts.
     gpu_layers: 99
+    # Two slots, each with its own half of ctx_size (#464). Measured on the M5 Pro with two
+    # 13k-token answers of 1536 tokens at once: unset (4 slots sharing 16384) both failed with
+    # "Context size has been exceeded"; parallel 1 let the second wait about 33 s for its first
+    # token; parallel 2 with ctx_size 32768 finished both in 52 s. See measured below.
+    parallel: 2
   setup:
     # classifier = the Ollama client for the filesystem agent,
     # model = torch and sentence-transformers for the rerank service.
@@ -88,26 +95,64 @@ components:
     embeddings:
       service_for_rebuild: true
 
-# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with this profile and tools/run-all.yaml as
-# shipped (--cache-ram 1024). Memory is the resident size of the inference llama-server.
+# Measured on a 64 GB Apple Silicon Mac (M5 Pro) with tools/run-all.yaml as shipped
+# (--cache-ram 1024). The speed blocks were measured again on llama.cpp b13581 on 2026-12-22 with
+# the settings above (two slots of 16384 tokens): generation is about 10% faster than on b11803,
+# prompt speed and time to first token are the same within 7%. memory, answer_quality and
+# speculative_decoding are from b11803. Memory is the resident size of the inference
+# llama-server: 22.0 GB after the benchmark on b13581, as on b11803 (22.2 GB).
 measured:
   inference_by_prompt_size:
-    date: "2026-12-08"
+    date: "2026-12-22"
     tool: "tools/bench-inference.py"
     profile: "apple-silicon-64gb"
     os: "macos 27.2.1"
     hardware: "Apple M5 Pro"
-    llama_cpp: "b11803-a37cc4610"
+    llama_cpp: "b13581-50283ac0e"
     model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-    ctx_size: 16384
+    ctx_size: 16384  # of one slot
     method: "/v1/chat/completions, temperature 0, cache_prompt false, ignore_eos, 256 output tokens, median of 3 after 1 warm-up, server timings"
     results:
-      - { prompt_tokens: 116, prompt_tokens_per_s: 593.7, generation_tokens_per_s: 69.7, time_to_first_token_s: 0.21 }
-      - { prompt_tokens: 1025, prompt_tokens_per_s: 1585.4, generation_tokens_per_s: 69.2, time_to_first_token_s: 0.66 }
-      - { prompt_tokens: 4127, prompt_tokens_per_s: 1735.0, generation_tokens_per_s: 67.3, time_to_first_token_s: 2.39 }
-      - { prompt_tokens: 7445, prompt_tokens_per_s: 1667.2, generation_tokens_per_s: 65.4, time_to_first_token_s: 4.48 }
-      - { prompt_tokens: 13107, prompt_tokens_per_s: 1560.9, generation_tokens_per_s: 62.3, time_to_first_token_s: 8.41 }
+      - { prompt_tokens: 115, prompt_tokens_per_s: 552.3, generation_tokens_per_s: 76.7, time_to_first_token_s: 0.22 }
+      - { prompt_tokens: 1024, prompt_tokens_per_s: 1576.1, generation_tokens_per_s: 75.9, time_to_first_token_s: 0.66 }
+      - { prompt_tokens: 4126, prompt_tokens_per_s: 1755.5, generation_tokens_per_s: 73.8, time_to_first_token_s: 2.36 }
+      - { prompt_tokens: 7444, prompt_tokens_per_s: 1695.1, generation_tokens_per_s: 71.8, time_to_first_token_s: 4.41 }
+      - { prompt_tokens: 13106, prompt_tokens_per_s: 1589.6, generation_tokens_per_s: 68.3, time_to_first_token_s: 8.26 }
     skipped: []
+  # #464: two answers at once, 13099-13100 prompt tokens and 1536 output tokens each
+  # (tools/bench-inference.py --parallel 2 --sizes 12000 --output-tokens 1536). TTFT is the
+  # server's own; it leaves out the time an answer waits in the queue.
+  inference_parallel:
+    date: "2026-12-21"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    concurrent: 2
+    prompt_tokens_target: 12000
+    variants:
+      - { variant: "unset (4 slots share 16384)", results: "both failed: HTTP 500 Context size has been exceeded" }
+      - { variant: "parallel 1, ctx_size 16384", answer_1: { generation_tokens_per_s: 62.5, time_to_first_token_s: 8.34 }, answer_2: { generation_tokens_per_s: 62.3, time_to_first_token_s: 8.35 }, results: "both ok; the second waits for the first" }
+      - { variant: "parallel 2, ctx_size 32768", answer_1: { generation_tokens_per_s: 44.4, time_to_first_token_s: 16.81 }, answer_2: { generation_tokens_per_s: 38.5, time_to_first_token_s: 11.40 }, results: "both ok, 52 s wall clock for both" }
+      - { variant: "parallel 2, ctx_size 32768, llama.cpp b13581-50283ac0e (2026-12-22)", answer_1: { generation_tokens_per_s: 49.4, time_to_first_token_s: 16.65 }, answer_2: { generation_tokens_per_s: 42.3, time_to_first_token_s: 11.30 }, results: "both ok, 48 s wall clock for both" }
+  # #434: llama.cpp reuses the shared system prompt (shipped settings, prompt cache on).
+  inference_prefix_reuse:
+    date: "2026-12-22"
+    hardware: "Apple M5 Pro"
+    llama_cpp: "b13581-50283ac0e"
+    prompt_tokens: 1079
+    repeats: 5
+    cold_time_to_first_token_s: 0.75
+    warm_time_to_first_token_s: 0.15
+    warm_cached_tokens: 985
+    gain: "80%"
+  # #468: n-gram speculative decoding (--spec-type ngram-mod in extra_args), not enabled.
+  speculative_decoding:
+    date: "2026-12-21"
+    llama_cpp: "b11803-a37cc4610"
+    model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
+    bench_generation_tokens_per_s: "synthetic repeating prompt, an upper bound that varies wildly per setting: baseline 69.9 / 67.7 / 62.4 at ~1k / ~4k / ~13k; ngram-mod default 73.8 / 279.1 / 74.4; n-min 16, n-max 32: 73.0 / 287.8 / 257.5"
+    fusion_eval: "60 items: p50 757.85 -> 713.01 ms (6% faster), p95 unchanged (1633.86 -> 1634.13 ms); citations, hallucination, multi-source, answer form and abstain rate identical"
+    outcome: "below the 20% the issue asks for; not enabled"
   memory:
     inference_server_rss_gb: "21.7 idle, about 23 after the benchmark and the eval"
     kv_cache: "320 MiB at ctx 16384 (20480 bytes per token); recurrent state 251 MiB for 4 slots"
@@ -123,3 +168,43 @@ measured:
     compared: "UD-Q6_K (29.3 GB) against UD-Q4_K_M (22.1 GB), same eval, 3 runs each"
     q6_k: "citations 100%, hallucination 2%, multi-source 50-58%, 1 of 50 in English; TTFT 4.7 s at 7445 prompt tokens, 64 tok/s; server about 30 GB"
     outcome: "no visible quality difference; Q4_K_M kept (about 5% faster, 7 GB less memory)"
+  # Two other models tried on 2026-12-22 (#288); neither replaces Qwen3.6-35B-A3B. The runs used one
+  # slot of 24576 tokens and the prompts and scoring from before #503. abstain_by_hand counts the
+  # declines a reader sees; the eval's own patterns missed many wordings of both candidates.
+  model_candidates:
+    date: "2026-12-22"
+    hardware: "Apple M5 Pro, 64 GB"
+    llama_cpp: "b13581-50283ac0e"
+    method: "tools/bench-inference.py at about 4100 prompt tokens; first visible word: median of 7 questions; services/fusion/eval/run_eval.py, 60 items, seeds 42, 43 and 44"
+    results:
+      - model: "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf (shipped)"
+        generation_tokens_per_s: 71.6
+        first_visible_word_s: 2.3
+        all_of_polder_gb: 28.4
+        citation_correctness: "100%"
+        hallucination_rate: "0%"
+        multi_source_coherence: "32 of 36"
+        abstain_rate: "84.6-92.3%"
+        abstain_by_hand: "39 of 39"
+      - model: "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf (Mistral 5 Nano, 41.4 GB)"
+        settings: "--reasoning-effort low --reasoning-budget 512; the model always thinks and ignores --reasoning off"
+        generation_tokens_per_s: 43.2
+        first_visible_word_s: 8.9
+        all_of_polder_gb: 46.4
+        citation_correctness: "100%"
+        hallucination_rate: "0%"
+        multi_source_coherence: "33 of 36"
+        abstain_rate: "15.4-23.1%"
+        abstain_by_hand: "39 of 39"
+        outcome: "not adopted: first word later than the limit of 8 s, almost all of the 48 GB budget, no clear gain in answers; its license restricts large companies and model hosting"
+      - model: "Qwen4-35B-A3B-UD-Q4_K_M (35.2 GB with its n-gram table)"
+        generation_tokens_per_s: 55.3
+        first_visible_word_s: 3.5
+        all_of_polder_gb: "29.6 without the n-gram table, 41.1 with it"
+        citation_correctness: "100%"
+        hallucination_rate: "1.7% (one decline that quotes a snippet, counted wrongly)"
+        multi_source_coherence: "33 of 36"
+        abstain_rate: "46.2%"
+        abstain_by_hand: "39 of 39"
+        outcome: "not adopted: 77% of the shipped model's speed (limit 90%), no clear gain in answers"
+    not_measured: "the whole-chain citation check for both candidates; Mistral 5 Flash, whose smallest file of 192 GB is far over the 48 GB budget of this profile"

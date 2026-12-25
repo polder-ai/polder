@@ -57,7 +57,7 @@ agent; `polder.yaml` and the agent's own configuration still decide how it runs.
 | `display_name` | yes | Shown in the web app until a translation exists. The field the manifests already use; not renamed to `name`. |
 | `version` | yes | The agent's own version (its package version). |
 | `contract` | yes, new | The contract version the agent serves, `MAJOR.MINOR`: `"1.0"` for this ADR. |
-| `capabilities` | yes | What the agent offers. HTTP capabilities: `search` (required), `ask`, `media`, `index-status`, `admin`, and the gateway-only `projects`, `uploads`, `ephemeral`. Not HTTP: `ingest`. |
+| `capabilities` | yes | What the agent offers. HTTP capabilities: `search` (required), `ask`, `media`, `index-status`, `topics`, `admin`, and the gateway-only `projects`, `uploads`, `ephemeral`. Not HTTP: `ingest`. |
 | `port` | yes | The default port. The agent binds it on loopback; the manifest never names a host. |
 | `auth` | no, new | Routes the agent protects with a per-run bearer token: `{token_env, paths}`, for example `{token_env: POLDER_FILESYSTEM_PROJECTS_TOKEN, paths: [/projects, /uploads, /ephemeral]}`. Names the variable, never holds a token. `token_env` must match `^POLDER_[A-Z0-9_]+_TOKEN$`, so a manifest cannot point an agent at an unrelated variable such as a cloud credential. |
 | `default_enabled` | no, new | Whether the gateway queries the agent without an `agents.<id>` block in `polder.yaml`. Default `false`; `true` for the three built-in agents, so nothing changes for an existing installation. Honored only for the built-in agent ids shipped in the bundle (`filesystem`, `confluence`, `jira`); in any other manifest it is ignored, so a third-party manifest cannot enable itself. |
@@ -114,6 +114,7 @@ The contract is [`docs/contracts/agent-api.openapi.yaml`](../contracts/agent-api
 | `POST /v1/search` | `search`, required | `{query, top_k?, shards?}` → `{hits: [SearchHit]}`. Retrieval only. |
 | `POST /v1/ask` | `ask` | `{question, top_k?, shards?}` → `{answer, sources: [SearchHit]}`, synchronous. The gateway does not use it; it runs fusion over `/v1/search`. |
 | `GET /v1/media/{media_id}` | `media` | Image bytes by sha256, `?w=` for a thumbnail, immutable caching. Unknown and malformed ids give the same 404. |
+| `GET /v1/topics` | `topics` | `{topics: [{shard, name, names?, documents, latest}]}`: what each shard is about, for the example questions on the web app's start screen. Labels only; see [Topics](#topics). |
 | `GET /v1/status` | `index-status` | `{index: {run, roots?, uploads_folder?}}`, the filesystem agent's `index` block today. |
 | `POST /v1/admin/run`, `POST /v1/admin/rebuild-index` | `admin` | `X-API-Key`; disabled (403) without a configured key, as today. |
 
@@ -135,6 +136,29 @@ Common rules:
 - **`X-Request-ID`** is accepted on every route and used only for log correlation.
 - **No new authentication on read routes.** Search, ask, media, and status stay
   unauthenticated on loopback, as today; the token rule of ADR 0017 is unchanged.
+
+### Topics
+
+The start screen used to show four fixed example questions, also about sources that were not
+there. `GET /v1/topics` lets it propose only questions that the index can answer.
+
+- **A topic is a label that someone already gave the shard:** the name of a taxonomy domain, a
+  wiki space, or an issue-tracker project. The classification behind it is done locally when a
+  document is indexed. No model writes questions, and no route returns a document title: a title
+  can hold a name or a secret, and text from a document could steer what a user is told to ask.
+- **Unknown stays silent.** An agent leaves out the fallback domain, a shard with fewer than three
+  searchable documents, and a personal wiki space. Without topics the web app shows no example
+  questions.
+- **A name from a source system is opt-in.** The start screen shows labels unasked, so the name of
+  a restricted space or project would reach people who did not know of it. The Confluence and Jira
+  agents list only what the operator names in `topics.spaces` and `topics.projects`; both are empty
+  by default. The labels of the filesystem agent come from the operator's own taxonomy.
+- **`latest`** is the day of the newest document, only from an agent whose search understands a
+  period. The web app then asks about a period that is known to hold a document.
+- **Access follows the source.** The gateway returns topics only of the sources a user's role
+  grants. When [#289](https://github.com/polder-ai/polder/issues/289) adds access per document, an
+  agent that filters documents must filter its topics too: a label and a day say that a document
+  exists.
 
 ### Versioning and compatibility
 

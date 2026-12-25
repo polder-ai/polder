@@ -9,6 +9,8 @@
   the system, so a request to a local server never leaves the machine through a proxy. Clients
   use it, or httpx's ``trust_env=False``, only when :func:`is_loopback_url` is true: a remote
   server the user opted in to is reached through the configured proxy as before.
+- :func:`without_llama_arg_env` drops the ``LLAMA_ARG_*`` variables from an environment before a
+  llama-server is started with it.
 - :func:`llama_auth_headers` is the ``Authorization`` header for a local llama-server. run-all
   starts its llama-servers with a random API key per run and hands the key to the services it
   starts in :data:`ENV_LLAMA_API_KEY`. A program run-all did not start (a pipeline in a second
@@ -39,6 +41,10 @@ if TYPE_CHECKING:
 #: run-all started the process: the key of a running run-all then comes from its run file, and
 #: without one clients send no key, as a llama-server started by hand without one expects.
 ENV_LLAMA_API_KEY = "POLDER_LLAMA_API_KEY"
+
+#: llama-server reads each of its options also from a variable with this prefix (for example
+#: ``LLAMA_ARG_CACHE_DISK``), compared without regard to case.
+LLAMA_ARG_ENV_PREFIX = "LLAMA_ARG_"
 
 #: What a llama-server API key may look like: 16 to 512 characters of the base64, base64url
 #: and token alphabets, ASCII only, so it is always a valid header value
@@ -123,6 +129,21 @@ def loopback_hosts_only(app: ASGIApp, bind_host: str | None = None) -> ASGIApp:
     return TrustedHostMiddleware(
         app, allowed_hosts=loopback_host_names(bind_host), www_redirect=False
     )
+
+
+def without_llama_arg_env(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of ``env`` without the ``LLAMA_ARG_*`` variables.
+
+    llama-server reads every option also from a ``LLAMA_ARG_<NAME>`` variable, and some options
+    have no command-line flag that turns them off. A variable left in the shell from other
+    llama.cpp use would so change how a server that Polder starts runs. Callers filter the
+    environment they inherit with this and add the variables a service's own configuration sets
+    afterwards. The prefix is compared in upper case, because Windows environment names do not
+    differ by case.
+    """
+    return {
+        key: value for key, value in env.items() if not key.upper().startswith(LLAMA_ARG_ENV_PREFIX)
+    }
 
 
 def llama_auth_headers(url: str | None, environ: Mapping[str, str] | None = None) -> dict[str, str]:

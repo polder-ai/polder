@@ -18,6 +18,7 @@ The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is serve
 unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask
 (synchronous: ``{answer, sources}``, no job), and GET /v1/media/{media_id}. Each runs the same
 logic as its unversioned twin; polder_agent_confluence.server.v1 maps the hits to the v1 shapes.
+GET /v1/topics has no twin (polder_agent_confluence.server.topics).
 
 The UI text comes from the message catalog of ``settings.language``. Every value interpolated
 into the HTML is escaped, and the page script inserts data (answers, source titles, snippets)
@@ -342,6 +343,13 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         # hits) the answer cites nothing.
         hits = to_v1_hits(chunks, sources) if len(sources) == len(chunks) else []
         return {"answer": str(result.get("answer") or ""), "sources": hits}
+
+    @app.get("/v1/topics")
+    async def get_topics_v1() -> dict[str, Any]:
+        from polder_agent_confluence.server.topics import topics
+
+        db_path = _resolve_agent_path(root, settings.storage.database_path)
+        return {"topics": await asyncio.to_thread(topics, settings, db_path)}
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:

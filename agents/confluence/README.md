@@ -142,10 +142,19 @@ Without `space_keys` the keyword routing picks the spaces; `[]` searches all of 
 The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
 ([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
 [`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
-`POST /v1/ask` (a `shards` filter instead of `space_keys`, and a `Document` on every hit), and
-`GET /v1/media/{media_id}`. `POST /v1/ask` answers in the request, `{answer, sources}`, without a
-job; it waits while the queue's answer runs, so the LLM still answers one question at a time. The
-unversioned endpoints above stay until the API gateway calls only `/v1`.
+`POST /v1/ask` (a `shards` filter instead of `space_keys`, and a `Document` on every hit),
+`GET /v1/media/{media_id}`, and `GET /v1/topics`. `POST /v1/ask` answers in the request,
+`{answer, sources}`, without a job; it waits while the queue's answer runs, so the LLM still
+answers one question at a time. The unversioned endpoints above stay until the API gateway calls
+only `/v1`.
+
+`GET /v1/topics` says what the shards are about, so the web app can propose example questions that
+have an answer: `{"topics": [{"shard": "HANDBOOK", "name": "Employee handbook", "documents": 40,
+"latest": null}]}`, the largest shard first. The list is empty until you name spaces in
+`topics.spaces`: everyone who may search Confluence sees these names on the start screen, also of a
+space whose pages are restricted in Confluence. A named space is a topic when it has a name of its
+own and at least three pages that search can find now. Personal spaces (`~username`) are left out,
+and no page title is returned.
 
 ## Limitations
 

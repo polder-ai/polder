@@ -614,9 +614,23 @@ export interface SetupFinishResponse {
   reload: 'started';
 }
 
-/** Answer of POST /api/setup/index: 202 `started`, 200 `already-running`. */
+/**
+ * Body of POST /api/setup/index, which may also be sent without a body (a plain run). With
+ * `retryFailed: true` the run also parses the files whose last parse failed again (issue #402),
+ * for example after OCR or LibreOffice was set up.
+ */
+export interface SetupIndexRequest {
+  retryFailed?: boolean;
+}
+
+/**
+ * Answer of POST /api/setup/index: 202 `started`, 200 `already-running`. `filesToRetry`: for a
+ * run started with `retryFailed`, how many files it parses again; absent otherwise, and when the
+ * agent did not say.
+ */
 export interface SetupIndexResponse {
   index: 'started' | 'already-running';
+  filesToRetry?: number;
 }
 
 /* ---- errors --------------------------------------------------------- */

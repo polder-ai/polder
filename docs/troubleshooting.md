@@ -343,6 +343,13 @@ removes it. Look at the file named in the message. If Polder is not running and 
 expect it, delete it, then run `uv run polder start` again. If it is Polder's own file with a
 loosened mode (for example after copying the data directory), `chmod 600` it on macOS and Linux.
 
+On Windows, 0.1.0-rc.1 and earlier also refuse a run file (`… is not owned by you`) that a
+Polder started with "Run as administrator" left behind, for example because the computer was shut
+down while Polder ran. Restart the computer, so that no Polder runs, delete `run.json`, and start
+Polder the normal way. Later versions recognize that file as yours, unless its permissions also
+let in another account: then the message stays the same, and so does the remedy. You never need to
+run Polder as administrator.
+
 ### … is also open to …
 
 Windows only. Polder keeps its data directory and the folders in it (`config`, `models`, `index`,

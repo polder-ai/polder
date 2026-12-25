@@ -47,6 +47,7 @@ PENDING_STATUSES: Final = (STATUS_QUEUED, STATUS_PARSING, STATUS_INDEXING)
 
 #: shared-types PROJECT_DOCUMENT_ERROR_CODES.
 ERROR_NO_TEXT: Final = "no_text"
+ERROR_SCANNED: Final = "scanned"
 ERROR_UNSUPPORTED_TYPE: Final = "unsupported_type"
 ERROR_TOO_LARGE: Final = "too_large"
 ERROR_PARSE_FAILED: Final = "parse_failed"
@@ -54,6 +55,7 @@ ERROR_INDEX_FAILED: Final = "index_failed"
 ERROR_FILE_MISSING: Final = "file_missing"
 ERROR_CODES: Final = (
     ERROR_NO_TEXT,
+    ERROR_SCANNED,
     ERROR_UNSUPPORTED_TYPE,
     ERROR_TOO_LARGE,
     ERROR_PARSE_FAILED,

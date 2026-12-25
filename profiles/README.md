@@ -8,8 +8,10 @@ runnable on its own; a profile changes only what it names.
 | Profile | Role | Hardware class |
 |---|---|---|
 | [`cpu-16gb`](cpu-16gb.yaml) | serving | any x86-64 or ARM64 machine, 6 or more cores, 16 GB RAM, no GPU needed; verified on Apple Silicon. The fallback for every machine. |
+| [`cpu-32gb`](cpu-32gb.yaml) | serving | any computer with 32 to 45 GB of memory and no Apple Silicon or Ryzen AI Max GPU path, Windows or Linux; llama.cpp on the CPU with Qwen3.5-9B. Measured on one fast machine. An Intel Mac needs a self-built llama-server (`llama.dir` or PATH, built from tag b13581 and not verified by Polder), because llama.cpp no longer publishes one. |
+| [`cpu-48gb`](cpu-48gb.yaml) | serving | the same with 48 GB or more, with Qwen3.6-35B-A3B. Measured on one fast machine. |
 | [`apple-silicon-16gb`](apple-silicon-16gb.yaml) | serving | Apple Silicon, 16 to 24 GB unified memory, Metal |
-| [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux |
+| [`amd-unified-64gb`](amd-unified-64gb.yaml) | serving | AMD Ryzen AI Max, 64-128 GB unified memory, Vulkan, Windows or Linux, with Qwen3.6-35B-A3B |
 | [`apple-silicon-32gb`](apple-silicon-32gb.yaml) | serving | Apple Silicon, 32 to 36 GB unified memory, Metal |
 | [`apple-silicon-48gb`](apple-silicon-48gb.yaml) | serving | Apple Silicon, 48 GB unified memory, Metal |
 | [`apple-silicon-64gb`](apple-silicon-64gb.yaml) | serving | Apple Silicon, 64 GB unified memory or more, Metal |
@@ -18,8 +20,10 @@ runnable on its own; a profile changes only what it names.
 
 **Which one?** Let Polder choose: `python3 tools/setup.py --profile auto` detects the hardware and
 picks the serving profile that fits (see [Automatic selection](#automatic-selection)). By hand:
-one laptop, any platform: `cpu-16gb`; an AMD Ryzen AI Max or an Apple Silicon Mac with enough
-memory: the serving profile for that class (an Apple Silicon Mac with 8 GB has none, see
+one laptop, any platform: `cpu-16gb`, or `cpu-32gb` and `cpu-48gb` with 32 GB or 48 GB and more
+of memory (see [CPU-only computers with more memory](#cpu-only-computers-with-more-memory)); an
+AMD Ryzen AI Max or an Apple Silicon Mac with enough memory: the serving profile for that class (an
+Apple Silicon Mac with 8 GB has none, see
 [Apple Silicon: model and memory budget per class](#apple-silicon-model-and-memory-budget-per-class)).
 The two ingest profiles build indexes for larger corpora.
 
@@ -66,7 +70,9 @@ unverified: expect it to be lower, because those Macs often have fewer GPU cores
 
 All numbers come from one Apple M5 Pro Mac with 64 GB, macOS 27.2, and llama.cpp b11803 on Metal
 (December 2026). Time to first token (TTFT) is for a prompt of about 7.4k tokens. The evaluation
-is the fusion eval on 50 Dutch questions, three runs each.
+is the fusion eval on 50 Dutch questions, three runs each. With llama.cpp b13581,
+`apple-silicon-64gb` generates about 10% faster (72 tok/s at this prompt size) and TTFT is the same
+(4.4 s); the profile file has the numbers. The other profiles were not measured again.
 
 | Profile | Model | TTFT | Generation | Inference server memory | Evaluation |
 |---|---|---|---|---|---|
@@ -78,11 +84,53 @@ is the fusion eval on 50 Dutch questions, three runs each.
   its 35 billion parameters are active per token. It still needs the whole 22.1 GB file in memory.
 - The rest of the stack took about 1.3 GB for the embedding server and 1.7 GB for rerank. Fusion
   and document tools took less than 0.1 GB each. Agents and the gateway were not measured.
-- The evaluation reports no abstain rate: it reads 0% for every model, because it accepts only
-  the exact catalog phrase, although all models declined the unanswerable questions
+- These runs report no abstain rate: it read 0% for every model, because the evaluation then accepted
+  only the exact catalog phrase, although all models declined the unanswerable questions
   ([#310](https://github.com/polder-ai/polder/issues/310)).
+- Mistral 5 Nano and Qwen4-35B-A3B were tried on the 64 GB Mac on 2026-12-22 and not adopted: their
+  answers were not clearly better, and both were slower. The numbers are under `model_candidates` in
+  [`apple-silicon-64gb`](apple-silicon-64gb.yaml).
 - On a 16 GB Mac the measured stack comes close to the 10 GiB budget, so little room is left for
   other large apps.
+
+## CPU-only computers with more memory
+
+A Windows or Linux computer without an Apple Silicon or Ryzen AI Max GPU path ran `cpu-16gb`
+however much memory it had. Two more CPU profiles use that memory. They run llama.cpp on the CPU
+(`llama.backend: cpu`, no layers offloaded): a small integrated GPU (a Ryzen with a Radeon 780M, an
+Intel Arc or Iris Xe) runs llama.cpp no faster than the CPU cores, and no profile uses a discrete
+NVIDIA card yet.
+
+| Visible memory | Profile | Language model | Context | Budget |
+|---|---|---|---|---|
+| under 30 GB | `cpu-16gb` | Qwen3.5-4B Q4_K_M | 8192 tokens | up to 9 GiB |
+| 30 to 46 GB | `cpu-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 12 GiB |
+| 46 GB or more | `cpu-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 28 GiB |
+
+- **They are measured on one machine**, a Ryzen AI Max+ PRO 395 with the CPU build (issue #429). It
+  has more memory bandwidth than a typical computer of this class, so expect lower speeds. A
+  prompt of about 1000 tokens took 6 to 7 seconds to the first token, 4100 tokens 23 to 27
+  seconds, and 14,200 tokens 92 seconds (`cpu-32gb`) and 108 seconds (`cpu-48gb`); answers came at
+  10 to 17 tokens per second. Both pass the fusion evaluation with the default English prompt;
+  `cpu-32gb` does not yet with Polder set to Dutch (#493). The inference
+  server of `cpu-48gb` used 32.7 GB, more than the budget in the table (#496).
+- **The wizard's speed test still offers the smaller profile.** If the answers on `cpu-48gb` are too
+  slow, the test advises `cpu-32gb`, and from there `cpu-16gb`: the profiles that run on this
+  computer are ordered by memory floor, one per language model.
+- **Why 48 GB for the 35B model.** The model file is 20.6 GiB and has to sit in memory next to the
+  rest of the stack: the check needs 30 GB for it (see
+  [Memory: the models must fit](#memory-the-models-must-fit)), which leaves too little for the
+  operating system and your apps below 48 GB. A 64 GB computer with 4 GB reserved for its iGPU
+  shows about 60 GB and gets `cpu-48gb`.
+- **Which computers match.** `match.gpu_vendor: [none, amd, intel, nvidia]` holds for every
+  computer except an Apple Silicon Mac, which keeps its own profiles. The Ryzen AI Max profile and
+  the Apple Silicon profiles have more rules, so they win on their hardware; the CPU profiles
+  apply where those do not match, for example a Ryzen AI Max with so large a firmware carve-out
+  that it shows less than 62 GB. Visible memory counts, as for the other profiles, with 2 GB of
+  slack below each minimum. A 32 GB computer that reserves more than 2 GB for its iGPU shows less
+  than 30 GB and still gets `cpu-16gb`, with a warning that names `cpu-32gb`.
+- **The ranges meet without a gap.** `cpu-32gb` stops at 46 GB, where the slack of `cpu-48gb` starts,
+  so no computer falls back to `cpu-16gb` between them.
 
 ## Roles
 
@@ -181,6 +229,7 @@ profile:
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
+    parallel: 1               # optional: slots of the inference server (see below)
   ollama:                     # optional: only with classifier.backend ollama
     host: "http://127.0.0.1:11434"
     num_parallel_hint: 6      # what OLLAMA_NUM_PARALLEL should be at least
@@ -231,6 +280,28 @@ the GPU. `tools/run-all.py` passes it as `--n-gpu-layers <value>` to every `llam
 starts, unless that service's `extra_args` in `tools/run-all.yaml` already pass `-ngl`,
 `--gpu-layers`, or `--n-gpu-layers`. Without the key the command line is unchanged, and `--list`
 shows the flag where it applies.
+
+`llama.parallel` (a whole number, 1 or more) is the number of slots of the inference server:
+how many answers it computes at the same time. `tools/run-all.py` passes it as
+`--parallel <value>` to the services marked `from_profile: inference` only (the embedding server
+keeps llama.cpp's own slots), unless their `extra_args` already pass `-np` or `--parallel`. The
+trade-off, for the pinned llama.cpp build (b13581):
+
+| Setting | Slots | Context of one answer | What happens with two long answers at once |
+|---|---|---|---|
+| unset (shipped) | 4, one shared cache | all of `ctx_size` | They share `ctx_size`; when it runs full, llama.cpp pauses the newest answer and recomputes it later |
+| `parallel: 1` | 1 | all of `ctx_size` | The second waits in llama-server's queue until the first is done |
+| `parallel: N` | N, split cache | `ctx_size` / N, rounded up to 256 | Each runs in its own part; one part must hold a whole answer |
+
+One slot must hold fusion's prompt budget plus the answer (`context_budget_tokens` +
+`max_tokens`); with `parallel: N`, raise `ctx_size` N times (and check the memory budget) or the
+answers fail. run-all logs the slots and the context per slot of the inference server at every
+start, `--list` shows them, and it warns when one slot is smaller than the budget. The profile
+tests check fusion's budget against one slot. `apple-silicon-64gb` sets `parallel: 2` with
+`ctx_size: 32768`, after the measurement of
+[#464](https://github.com/polder-ai/polder/issues/464), and `amd-unified-64gb` sets it with
+`ctx_size: 16384`; the other profiles leave the key unset until they are measured. See
+[Inference benchmark](../docs/operations/maintenance.md#inference-benchmark).
 
 `ollama` is optional. Only a profile whose filesystem classifier runs on Ollama
 (`components.filesystem.classifier.backend: "ollama"`, as on the ingest profiles) needs it:

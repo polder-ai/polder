@@ -38,12 +38,23 @@ export const normalizeMaxFileSizeMb: SettingRule = (raw) => {
   return String(value);
 };
 
+/**
+ * `branding.mascot`: `'true'` or `'false'` (also with surrounding white space), or a JSON boolean;
+ * normalized to the string. The web app sends a string, as for every key.
+ */
+export const normalizeMascot: SettingRule = (raw) => {
+  const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'boolean' ? String(raw) : '';
+  if (text !== 'true' && text !== 'false') throw new Error('must be true or false');
+  return text;
+};
+
 export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
   'branding.productName': normalizeProductName,
   'branding.colors.light.accent': color,
   'branding.colors.light.secondary': color,
   'branding.colors.dark.accent': color,
   'branding.colors.dark.secondary': color,
+  'branding.mascot': normalizeMascot,
   'assistant.name': normalizeAssistantName,
   'assistant.gender': (raw) => {
     if (!isAssistantGender(raw)) {
@@ -85,6 +96,8 @@ export function settingValue(settings: AppSettings, key: AppSettingKey): string 
       return branding.colors.dark.accent;
     case 'branding.colors.dark.secondary':
       return branding.colors.dark.secondary;
+    case 'branding.mascot':
+      return String(branding.mascot);
     case 'assistant.name':
       return assistant.name;
     case 'assistant.gender':
@@ -117,6 +130,9 @@ export function withSetting(settings: AppSettings, key: AppSettingKey, value: st
       break;
     case 'branding.colors.dark.secondary':
       next.branding.colors.dark.secondary = value;
+      break;
+    case 'branding.mascot':
+      next.branding.mascot = value === 'true';
       break;
     case 'assistant.name':
       next.assistant.name = value;

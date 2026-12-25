@@ -100,7 +100,7 @@ def test_a_run_requested_during_a_run_follows_it(tmp_path, monkeypatch):
     runs: list[int] = []
 
     class _Orchestrator:
-        def run(self, rebuild_follows: bool = False, stop=None):
+        def run(self, rebuild_follows: bool = False, retry_failed: bool = False, stop=None):
             runs.append(len(runs) + 1)
             if len(runs) == 1:
                 # Two uploads arrive while the first run is going: one follow-up run.

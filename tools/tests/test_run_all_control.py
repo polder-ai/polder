@@ -577,11 +577,16 @@ def _control(children, selected, skipped=None, running=(AGENT,)):
 
 class AgentStub(http.server.BaseHTTPRequestHandler):
     keys: ClassVar[list[str]] = []
+    paths: ClassVar[list[str]] = []
     answer = 200
 
     def do_POST(self):
         AgentStub.keys.append(self.headers.get("X-API-Key", ""))
-        body = json.dumps({"status": "started"}).encode()
+        AgentStub.paths.append(self.path)
+        reply: dict[str, object] = {"status": "started"}
+        if "retry_failed=true" in self.path:
+            reply["files_to_retry"] = 3
+        body = json.dumps(reply).encode()
         self.send_response(AgentStub.answer)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -594,6 +599,7 @@ class AgentStub(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def agent_stub():
     AgentStub.keys = []
+    AgentStub.paths = []
     AgentStub.answer = 200
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AgentStub)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -667,6 +673,76 @@ def test_index_goes_through_the_agent_when_its_key_is_set(
     assert AgentStub.keys == ["k-123"]
     assert control.status()[1]["index"][0]["via"] == "agent"
     assert json.loads(index_marker.read_text(encoding="utf-8"))["index_started_at"]
+
+
+RETRY = {"retry_query": "retry_failed=true", "retry_arg": "--retry-failed"}
+
+
+def test_retry_failed_asks_the_agent_for_it_and_reports_how_many_files(
+    children, agent_stub, monkeypatch
+):
+    monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "k-123")
+    control = _control(children, [_spec(AGENT, agent_stub, index={**INDEX, **RETRY})])
+
+    code, body = control.index(retry_failed=True)
+
+    assert code == 202
+    assert body == {
+        "results": [{"service": AGENT, "status": "started", "via": "agent", "files_to_retry": 3}],
+        "retry_failed": True,
+    }
+    assert AgentStub.paths == ["/api/run?retry_failed=true"]
+    assert AgentStub.keys == ["k-123"]
+
+
+def test_a_plain_index_asks_for_no_retry(children, agent_stub, monkeypatch):
+    monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "k-123")
+    control = _control(children, [_spec(AGENT, agent_stub, index={**INDEX, **RETRY})])
+
+    code, body = control.index()
+
+    assert code == 202
+    assert "retry_failed" not in body
+    assert "files_to_retry" not in body["results"][0]
+    assert AgentStub.paths == ["/api/run"]
+
+
+def test_retry_failed_runs_the_pipeline_with_its_option_when_there_is_no_key(children, monkeypatch):
+    monkeypatch.delenv("POLDER_EXAMPLE_API_KEY", raising=False)
+    specs: list[dict] = []
+
+    def fake_resolve(name, spec):
+        specs.append(spec)
+        return run_all.ResolvedCommand(cmd=["pipeline"], cwd=TOOLS_DIR, env=spec["env"])
+
+    monkeypatch.setattr(run_all, "_resolve_uv", fake_resolve)
+    control = _control(children, [_spec(AGENT, 7777, index={**INDEX, **RETRY})])
+
+    code, body = control.index(retry_failed=True)
+
+    assert code == 202
+    assert body["results"] == [{"service": AGENT, "status": "started", "via": "pipeline"}]
+    assert body["retry_failed"] is True
+    assert [(s["command"], s["args"]) for s in specs] == [
+        ("polder-example-pipeline", ["--retry-failed"])
+    ]
+
+
+def test_an_agent_that_cannot_retry_is_not_started_for_a_retry_request(
+    children, agent_stub, monkeypatch, index_marker
+):
+    monkeypatch.setenv("POLDER_EXAMPLE_API_KEY", "k-123")
+    _pipeline(monkeypatch, [])
+    control = _control(children, [_spec(AGENT, agent_stub, index=INDEX)])
+
+    code, body = control.index(retry_failed=True)
+
+    assert code == 409
+    assert body["results"] == [
+        {"service": AGENT, "status": "failed", "error": "it cannot retry failed files"}
+    ]
+    assert AgentStub.paths == [], "the agent was not asked for a plain run either"
+    assert not index_marker.exists()
 
 
 def _pipeline(monkeypatch, resolved: list[str]):
@@ -1447,6 +1523,8 @@ def test_the_shipped_inventory_marks_the_gateway_and_the_indexing_agent():
         "run_path": "/api/run",
         "api_key_env": "POLDER_FILESYSTEM_API_KEY",
         "pipeline": "polder-filesystem-pipeline",
+        "retry_query": "retry_failed=true",
+        "retry_arg": "--retry-failed",
     }
     order = list(services)
     # A stop goes the other way round: the gateway first, the model servers last.
@@ -1480,6 +1558,10 @@ def test_an_invalid_shutdown_block_is_refused(raw, message):
         ({"pipeline": "p", "extra": 1}, "unknown key"),
         ({"api_key_env": "K"}, "needs a `pipeline` or a `run_path`"),
         ({"run_path": "api/run"}, "must start with /"),
+        ({"pipeline": "p", "retry_query": "a=1&b=2"}, "one `key=value` pair"),
+        ({"pipeline": "p", "retry_query": "retry_failed"}, "one `key=value` pair"),
+        ({"pipeline": "p", "retry_arg": "--a --b"}, "one option"),
+        ({"pipeline": "p", "retry_arg": "retry"}, "one option"),
     ],
 )
 def test_an_invalid_index_block_is_refused(raw, message):

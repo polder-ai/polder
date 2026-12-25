@@ -41,6 +41,7 @@ describe('SettingsService', () => {
             light: { accent: '#2a7354', secondary: '#7a5810' },
             dark: { accent: '#9ad3a9', secondary: '#e3c26b' },
           },
+          mascot: true,
         },
         assistant: { name: 'Berta', gender: 'female' },
         language: 'en',
@@ -108,6 +109,45 @@ describe('SettingsService', () => {
       expect(logged).toContain('assistant.name');
       expect(logged).toContain('theme.font');
       expect(logged).not.toContain('<script>');
+    });
+  });
+
+  describe('branding.mascot', () => {
+    it('defaults to polder.yaml, an override wins, survives a restart, null resets it', async () => {
+      h = await settingsHarness({ branding: { mascot: false } });
+      expect(h.service.effective().branding.mascot).toBe(false);
+      expect(h.service.branding().mascot).toBe(false);
+
+      const saved = await h.service.update({ 'branding.mascot': 'true' }, TEST_ACTOR);
+      expect(saved.settings.branding.mascot).toBe(true);
+      expect(saved.overridden).toEqual(['branding.mascot']);
+      expect(h.service.branding().mascot).toBe(true);
+      const audit = await h.ds.getRepository(AccessAuditEntity).find();
+      expect(audit.map((a) => [a.beforeJson, a.afterJson])).toEqual([
+        ['{"branding.mascot":"false"}', '{"branding.mascot":"true"}'],
+      ]);
+
+      await h.service.reload();
+      expect(h.service.effective().branding.mascot).toBe(true);
+
+      const reset = await h.service.update({ 'branding.mascot': null }, TEST_ACTOR);
+      expect(reset.settings.branding.mascot).toBe(false);
+      expect(reset.overridden).toEqual([]);
+    });
+
+    it('takes a JSON boolean too, stored as the string', async () => {
+      h = await settingsHarness();
+      const saved = await h.service.update({ 'branding.mascot': false }, TEST_ACTOR);
+      expect(saved.settings.branding.mascot).toBe(false);
+      const rows = await h.ds.getRepository(AppSettingEntity).find();
+      expect(rows.map((r) => [r.key, r.value])).toEqual([['branding.mascot', '"false"']]);
+    });
+
+    it.each(['yes', '', 'TRUE', 1, 0, {}, ['true']])('refuses %j', async (value) => {
+      h = await settingsHarness();
+      const err = await rejection(h.service.update({ 'branding.mascot': value }, TEST_ACTOR));
+      expect(err.body.fieldErrors).toEqual({ 'branding.mascot': 'must be true or false' });
+      expect(h.service.effective().branding.mascot).toBe(true);
     });
   });
 
@@ -344,6 +384,7 @@ describe('SettingsService', () => {
     expect(Object.keys(h.service.branding()).sort()).toEqual([
       'assistantName',
       'colors',
+      'mascot',
       'productName',
     ]);
     expect(JSON.stringify(h.service.branding())).not.toContain('male');

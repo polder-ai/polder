@@ -35,7 +35,10 @@
 #                 not installed. A damaged or foreign build folder or an unsafe active.json
 #                 stops the lookup with an error. The active profile's
 #                 `llama.gpu_layers` adds `--n-gpu-layers <value>` unless extra_args already
-#                 pass -ngl, --gpu-layers, or --n-gpu-layers.
+#                 pass -ngl, --gpu-layers, or --n-gpu-layers. Its `llama.parallel` adds
+#                 `--parallel <value>` to a `from_profile` service only, unless extra_args
+#                 already pass -np or --parallel; run-all logs the slots and the context per
+#                 slot of such a service at every start (#464).
 #                 `ctx_size: N` adds `--ctx-size N` unless extra_args already pass -c or
 #                 --ctx-size. `from_profile: <block>` takes `model` (a tools/models.yaml
 #                 name) and `ctx_size` from that block of the active profile when it sets
@@ -103,6 +106,10 @@
 #                 environment (shell or .env), through the agent's `run_path` endpoint with
 #                 that key as X-API-Key; otherwise, or when the endpoint refuses, as a one-off
 #                 `uv run --no-sync <pipeline>` under run-all, with the service's env.
+#                 `retry_query` (one `key=value`, added to `run_path`) and `retry_arg` (one
+#                 option, added to `pipeline`) say how to start the same run so that it also
+#                 retries the files that failed (`polder index --retry-failed`); an agent
+#                 without them does not start for such a request.
 #
 # Restart policy per service (optional; absent means "no"):
 #   restart: "no" | "on-failure"   # on-failure: restart on rc != 0, never on rc 0 and
@@ -292,12 +299,14 @@ services:
   # (`from_profile`); `model:` and `ctx_size:` here apply without a profile or when the
   # profile does not set them: Qwen3.5-4B Q4_K_M (Apache-2.0, tools/models.yaml pins its
   # SHA-256) with 8192 tokens, the values of cpu-16gb. Qwen3.5 thinks by default (<think>
-  # blocks); `--jinja --reasoning off` (llama.cpp b11803; it replaces the deprecated
+  # blocks); `--jinja --reasoning off` (llama.cpp b11803 and later; it replaces the deprecated
   # `--chat-template-kwargs '{"enable_thinking":false}'`) turns that off so
   # grounded answers stay clean and CPU latency does not double. `--cache-ram 1024` caps
   # llama-server's host-memory prompt cache at 1 GiB: its default (8 GiB) let the server grow
   # by 3.5 GB (Qwen3.5-4B) to 5.6 GB (Qwen3.6-35B-A3B) after a benchmark, outside the memory
-  # budget of the profiles, while 1 GiB measured as fast (issue #280). Point
+  # budget of the profiles, while 1 GiB measured as fast (issue #280). `--no-chat-input-special`
+  # (b13581) keeps chat-template markup inside a user message plain text; the fusion evaluation
+  # gave the same 60 answers with and without it. Point
   # fusion.inferenceUrl and the agents' qa_inference_url at this port.
   inference:
     enabled: true
@@ -308,7 +317,7 @@ services:
     from_profile: inference
     model: models/Qwen3.5-4B-Q4_K_M.gguf
     ctx_size: 8192
-    extra_args: ["--n-predict", "2048", "--cache-ram", "1024", "--log-disable", "--jinja", "--reasoning", "off"]
+    extra_args: ["--n-predict", "2048", "--cache-ram", "1024", "--log-disable", "--jinja", "--reasoning", "off", "--no-chat-input-special"]
     env:
       HF_HUB_OFFLINE: "1"
 
@@ -369,6 +378,10 @@ services:
       run_path: /api/run
       api_key_env: POLDER_FILESYSTEM_API_KEY
       pipeline: polder-filesystem-pipeline
+      # `polder index --retry-failed` and the web app's "Retry failed files" (#402): the same
+      # run, also parsing the files whose last parse failed.
+      retry_query: retry_failed=true
+      retry_arg: --retry-failed
 
   confluence-agent:
     enabled: true

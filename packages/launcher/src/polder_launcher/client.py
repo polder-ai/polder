@@ -108,15 +108,25 @@ class ControlClient:
         return f"ControlClient(127.0.0.1:{self.info.port})"
 
     def _send(
-        self, method: str, path: str, *, authorized: bool, timeout_s: float | None
+        self,
+        method: str,
+        path: str,
+        *,
+        authorized: bool,
+        timeout_s: float | None,
+        body: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         nonce = secrets.token_hex(16)
         headers = {NONCE_HEADER: nonce}
         if authorized:
             headers["Authorization"] = f"{AUTH_SCHEME} {self.info.token}"
+        data = b"" if method == "POST" else None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.info.port}{path}",
-            data=b"" if method == "POST" else None,
+            data=data,
             method=method,
             headers=headers,
         )
@@ -142,12 +152,12 @@ class ControlClient:
         if len(raw) > MAX_ANSWER_BYTES:
             raise ChannelError("the supervisor's answer is too large")
         try:
-            body = json.loads(raw.decode("utf-8")) if raw else {}
+            answer = json.loads(raw.decode("utf-8")) if raw else {}
         except ValueError as exc:
             raise ChannelError("the supervisor answered something that is not JSON") from exc
-        if not isinstance(body, dict):
+        if not isinstance(answer, dict):
             raise ChannelError("the supervisor answered something that is not a JSON object")
-        return status, body
+        return status, answer
 
     def verify(self) -> None:
         """Check, without sending the token, that the listener knows it.
@@ -160,10 +170,14 @@ class ControlClient:
             self._verified = True
 
     def request(
-        self, method: str, path: str, timeout_s: float | None = None
+        self,
+        method: str,
+        path: str,
+        timeout_s: float | None = None,
+        body: dict[str, Any] | None = None,
     ) -> tuple[int, dict[str, Any]]:
         self.verify()
-        return self._send(method, path, authorized=True, timeout_s=timeout_s)
+        return self._send(method, path, authorized=True, timeout_s=timeout_s, body=body)
 
     def status(self) -> tuple[int, dict[str, Any]]:
         return self.request("GET", "/status")
@@ -171,8 +185,10 @@ class ControlClient:
     def stop(self, timeout_s: float) -> tuple[int, dict[str, Any]]:
         return self.request("POST", "/stop", timeout_s=timeout_s)
 
-    def index(self) -> tuple[int, dict[str, Any]]:
-        return self.request("POST", "/index", timeout_s=30.0)
+    def index(self, *, retry_failed: bool = False) -> tuple[int, dict[str, Any]]:
+        """Start an index run; with ``retry_failed`` it also parses the files that failed (#402)."""
+        body = {"retry_failed": True} if retry_failed else None
+        return self.request("POST", "/index", timeout_s=30.0, body=body)
 
 
 def gateway_ready(url: str, timeout_s: float = 2.0) -> bool:

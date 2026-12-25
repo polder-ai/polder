@@ -1944,44 +1944,140 @@ def _shortfall_line(anchor: Path, total: int, free: int) -> str:
     return f"{anchor}: the models need {total / 1e9:.1f} GB, {free / 1e9:.1f} GB is free"
 
 
-def space_problems(entries: Sequence[ModelEntry]) -> list[str]:
-    """Volumes that lack room for the GGUF files the download still has to fetch (#279), as
+def space_problems(
+    entries: Sequence[ModelEntry],
+    downloader: Downloader | None = None,
+    *,
+    allow_unpinned: bool = True,
+) -> list[str]:
+    """Volumes that lack room for the files the download still has to write (#279, #405), as
     text; :func:`space_shortfalls` has the same volumes as figures.
     """
-    return [_shortfall_line(*shortfall) for shortfall in space_shortfalls(entries)]
+    return [
+        _shortfall_line(*shortfall)
+        for shortfall in space_shortfalls(entries, downloader, allow_unpinned=allow_unpinned)
+    ]
 
 
-def space_shortfalls(entries: Sequence[ModelEntry]) -> list[tuple[Path, int, int]]:
-    """Volumes that lack room for the GGUF files the download still has to fetch (#279), as
+def _part_bytes(part: Path, size: int) -> int:
+    """Bytes a ``.part`` file already holds of a file of ``size`` bytes; 0 when there is none."""
+    with contextlib.suppress(OSError):
+        if part.is_file():
+            return min(part.stat().st_size, size)
+    return 0
+
+
+def _gguf_bytes_to_write(entry: ModelEntry) -> tuple[Path, int] | None:
+    """``(target, bytes the download will write)`` for a GGUF entry; None when it writes none.
+
+    Nothing is written for a pinned file that is on disk and passes its hash: the same check
+    :func:`download_gguf` makes. A file of the right size with another hash (or an unpinned
+    entry's file) is downloaded again in full, because the existing file stays until the new
+    one verifies. What a ``.part`` file holds is not written twice.
+    """
+    target = entry.target_path
+    if entry.kind != "gguf" or not entry.size or target is None:
+        return None
+    with contextlib.suppress(OSError):
+        # A file of another size cannot have the pinned hash: do not read it for the check.
+        if (
+            entry.sha256
+            and target.is_file()
+            and target.stat().st_size == entry.size
+            and checksum_ok(target, entry.sha256)[0]
+        ):
+            return None
+    kept = _part_bytes(target.with_name(target.name + ".part"), entry.size)
+    return target.with_name(target.name + ".part"), entry.size - kept
+
+
+def _hf_bytes_to_write(
+    entry: ModelEntry, dl: Downloader, *, allow_unpinned: bool
+) -> list[tuple[Path, int]]:
+    """``(a path on the volume, bytes)`` of every file of an hf entry the download will write.
+
+    Sizes come from the repository listing (the Hub API, as :func:`download_hf` reads it): the
+    ``models.yaml`` entry has none. A file that is in the cache and passes its pin is not
+    written again; one that fails it (or an unpinned file with another pin) is, in full. A
+    listing that cannot be read counts nothing: the download then fails with its own reason.
+    A file the listing gives no size for cannot be counted.
+    """
+    if not entry.files and not allow_unpinned:
+        return []  # download_hf refuses this entry and writes nothing
+    try:
+        listing = list_repo_files(dl, entry)
+    except DownloadError:
+        return []
+    if entry.files:
+        paths = [path for path, _ in entry.files]
+    elif entry.allow_patterns and all(is_plain_pattern(p) for p in entry.allow_patterns):
+        paths = list(entry.allow_patterns)
+    else:
+        paths = sorted(listing)
+    pins = entry.file_pins
+    written: list[tuple[Path, int]] = []
+    for path in paths:
+        listed = listing.get(path)
+        size = listed.size if listed is not None else None
+        pin = pins.get(path)
+        present = cached_file(entry, path)
+        with contextlib.suppress(OSError):
+            if present is not None and (
+                pin is None
+                or (
+                    (size is None or present.stat().st_size == size)
+                    and checksum_ok(present, pin)[0]
+                )
+            ):
+                continue
+        if size is None:
+            continue
+        part = hf_part_path(entry, path)
+        written.append((part, size - _part_bytes(part, size)))
+    return written
+
+
+def space_shortfalls(
+    entries: Sequence[ModelEntry],
+    downloader: Downloader | None = None,
+    *,
+    allow_unpinned: bool = True,
+) -> list[tuple[Path, int, int]]:
+    """Volumes that lack room for the files the download will write (#279, #405), as
     ``(a folder on the volume, bytes needed, bytes free)``.
 
-    Counts each ``kind: gguf`` entry with a ``size``, less the bytes its ``.part`` file holds.
-    A pinned entry whose target already has that size counts as present. A same-size file
-    with the wrong hash is then downloaded again without being counted; that rare case is
-    accepted rather than hashing every file here. An existing file is never subtracted: the
-    download keeps it until the new one verifies. No margin: this checks that the download
-    fits, nothing more. Hugging Face snapshots have no size in ``models.yaml`` and are not
-    counted. Checked before anything downloads.
+    Counts every file the download will fetch: each ``kind: gguf`` entry with a ``size``, and
+    each file of a ``kind: hf`` snapshot (sizes from the repository listing, one Hub API
+    request per snapshot through ``downloader``). A file that is already there counts only when
+    it is not what the download wants: a pinned file that passes its hash is present and counts
+    nothing (it is hashed here, as the download hashes it); a file of the right size with another
+    hash, or a file of an unpinned entry, is downloaded again in full. An existing file is never
+    subtracted: the download keeps it until the new one verifies. The bytes a ``.part`` file
+    holds are not counted twice. With ``allow_unpinned`` False an entry the download refuses
+    for lack of a pin is not counted. No margin: this checks that the download fits, nothing
+    more. Checked before anything downloads.
     """
-    needed: dict[int, tuple[Path, int]] = {}
+    writes: list[tuple[Path, int]] = []
+    dl = downloader
     for entry in entries:
-        if entry.kind != "gguf" or not entry.size or entry.target_path is None:
-            continue
-        target = entry.target_path
-        kept = 0
-        with contextlib.suppress(OSError):
-            if entry.sha256 and target.is_file() and target.stat().st_size == entry.size:
-                continue
-            part = target.with_name(target.name + ".part")
-            if part.is_file():
-                kept = min(part.stat().st_size, entry.size)
-        folder = _existing_folder(target)
+        if entry.kind == "gguf":
+            if entry.sha256 is None and not allow_unpinned:
+                continue  # download_gguf refuses it
+            gguf = _gguf_bytes_to_write(entry)
+            if gguf is not None:
+                writes.append(gguf)
+        elif entry.kind == "hf":
+            dl = dl or Downloader()
+            writes.extend(_hf_bytes_to_write(entry, dl, allow_unpinned=allow_unpinned))
+    needed: dict[int, tuple[Path, int]] = {}
+    for path, size in writes:
+        folder = _existing_folder(path)
         try:
             device = folder.stat().st_dev
         except OSError:
             continue
         anchor, total = needed.get(device, (folder, 0))
-        needed[device] = (anchor, total + entry.size - kept)
+        needed[device] = (anchor, total + size)
     shortfalls = []
     for anchor, total in needed.values():
         try:
@@ -2014,7 +2110,7 @@ def cmd_download(
             f"restricted license not accepted: {names}", "download_license_refused", models=names
         )
         return 2
-    shortfalls = space_shortfalls(entries)
+    shortfalls = space_shortfalls(entries, dl, allow_unpinned=allow_unpinned)
     if shortfalls:
         for shortfall in shortfalls:
             line = _shortfall_line(*shortfall)

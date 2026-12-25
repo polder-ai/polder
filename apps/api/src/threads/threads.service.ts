@@ -102,6 +102,7 @@ export class ThreadsService {
         followupContextTurns: 1,
         autoTitleMaxChars: 60,
         followupRelevanceThreshold: 0,
+        followupRewrite: { enabled: false, timeoutMs: 1000 },
       }
     );
   }
@@ -248,6 +249,32 @@ export class ThreadsService {
   }
 
   /**
+   * Removes the failed turn that `question` asks again (#458): when the thread ends with a
+   * recorded failure (role `error`, #389) and the user message before it has the same text, both
+   * rows are deleted, so the retry stores the question once and a reload shows the new turn only.
+   * Call it before the retry's own question is stored, and before the summary and the follow-up
+   * turns are read. A thread that ends in anything else, or in another question, is left alone.
+   * Returns true when a turn was removed.
+   */
+  async dropFailedTurn(threadId: string, question: string): Promise<boolean> {
+    const [last, before] = await this.messages.find({
+      where: { threadId },
+      order: { createdAt: 'DESC' },
+      take: 2,
+    });
+    if (last?.role !== 'error' || before?.role !== 'user' || before.content !== question) {
+      return false;
+    }
+    await this.messages.delete({ id: In([last.id, before.id]) });
+    const thread = await this.threads.findOne({ where: { id: threadId } });
+    if (thread) {
+      thread.messageCount = Math.max(0, thread.messageCount - 2);
+      await this.threads.save(thread);
+    }
+    return true;
+  }
+
+  /**
    * Concatenate the last `followupContextTurns` user/assistant pairs into a
    * compact threadSummary string. Returns undefined when no prior turns
    * exist so the caller can omit the field on the FusionRequest.
@@ -291,6 +318,35 @@ export class ThreadsService {
       }
     }
     return parts.length > 0 ? parts.join('\n') : undefined;
+  }
+
+  /**
+   * The last `maxTurns` question-and-answer turns of the thread, oldest first, for rewriting a
+   * follow-up question into a search query (#433, FollowupRewriteService). Call it before the new
+   * question is stored. Rows with role `error` are left out, as in buildThreadSummary; a question
+   * whose answer is missing gets an empty answer. The answers keep their full text: the caller
+   * shortens them.
+   */
+  async followupTurns(
+    threadId: string,
+    maxTurns: number,
+  ): Promise<{ question: string; answer: string }[]> {
+    if (maxTurns <= 0) return [];
+    const rows = await this.messages.find({
+      where: { threadId, role: In(SUMMARY_ROLES) },
+      order: { createdAt: 'DESC' },
+      take: maxTurns * 2,
+    });
+    rows.reverse();
+    const turns: { question: string; answer: string }[] = [];
+    for (const m of rows) {
+      if (m.role === 'user') {
+        turns.push({ question: m.content, answer: '' });
+      } else if (m.role === 'assistant' && turns.length > 0 && turns.at(-1)?.answer === '') {
+        turns[turns.length - 1].answer = stripCoverageNote(m.content);
+      }
+    }
+    return turns.slice(-maxTurns);
   }
 
   /**

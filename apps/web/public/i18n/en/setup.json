@@ -80,7 +80,9 @@
         "apple-silicon-32gb": "it runs the language model and the embeddings on the graphics processor through Metal.",
         "apple-silicon-48gb": "it runs a large language model and the embeddings on the graphics processor through Metal.",
         "apple-silicon-64gb": "it runs a large language model and the embeddings on the graphics processor through Metal, and keeps room for your other apps.",
-        "cpu-16gb": "it runs the language model on the processor (on a Mac, on its graphics processor through Metal) and works on any computer with 16 GB of memory or more."
+        "cpu-16gb": "it runs the language model on the processor (on a Mac, on its graphics processor through Metal) and works on any computer with 16 GB of memory or more.",
+        "cpu-32gb": "it runs a larger language model on the processor, which the memory of this computer allows.",
+        "cpu-48gb": "it runs a large language model on the processor, which the memory of this computer allows."
       },
       "warnings": {
         "tie": "The profiles {{ profiles }} match this computer equally well; {{ profile }} is used. Make one of them more specific.",
@@ -208,7 +210,7 @@
     },
     "done": {
       "title": "{{ product }} is ready",
-      "started": "Indexing has started.",
+      "started": "You started indexing. The status below shows how far it is.",
       "alreadyRunning": "Indexing is running already.",
       "grow": "Answers grow as documents are indexed: ask now, and ask again later for answers from documents that were not indexed yet."
     },

@@ -20,6 +20,14 @@ export const incognitoSessionLimitReached = (): HttpException =>
     'Too many incognito sessions are open. Try again later.',
   );
 
+/** A start of the same user is still on its way (#409): not the session limit. */
+export const incognitoSessionStarting = (): HttpException =>
+  projectError(
+    409,
+    'incognito_session_starting',
+    'An incognito session start is already on its way. Try again once it is done.',
+  );
+
 export const incognitoStorageLimitReached = (): HttpException =>
   projectError(
     409,

@@ -33,6 +33,7 @@ from polder_agent_filesystem.projects.calculation.model import (
     CalculationRequest,
     validate_request,
 )
+from polder_agent_filesystem.projects.calculation.periods import KIND_MONTHS, PeriodSelection
 from polder_agent_filesystem.projects.calculation.service import CalculationService
 from polder_agent_filesystem.projects.store import ProjectStore, open_project_db
 from polder_agent_filesystem.server.app import create_app
@@ -234,10 +235,13 @@ def _post(
     language: str = "en",
     pid: str = PID,
     ordered: bool | None = True,
+    periods: list[Any] | None = None,
 ) -> httpx.Response:
     body: dict[str, Any] = {"question": question, "language": language, "documentIds": ids}
     if ordered is not None:
         body["ordered"] = ordered
+    if periods is not None:
+        body["periods"] = periods
     return client.post(f"/projects/{pid}/calculate", json=body, headers=AUTH)
 
 
@@ -561,16 +565,9 @@ def test_a_question_over_every_document_is_not_a_selection(question, period_filt
 @pytest.mark.parametrize(
     ("question", "period_filter", "documents"),
     [
-        # The model saw a filter, and the question names a period.
-        ("What is the total of Example grain A in April?", True, 13),
-        ("Wat is de gemiddelde prijs van Example grain A in periode 3?", True, 13),
-        # "All periods", but of one year.
-        ("Wat is de gemiddelde prijs van Example grain A over alle periodes van 2024?", True, 13),
         ("What is the average price of Example grain A over all periods?", True, None),
         # A count that is not every document, even when the model missed it.
         ("Wat is de gemiddelde prijs van Example grain A over de drie periodes?", False, 4),
-        ("What is the average price of Example grain A over the first 3 periods?", False, 13),
-        ("What is the average price of Example grain A over the last two lists?", True, 13),
         # Weeks that are not one per document, and the model saw a filter.
         ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 13),
         # A count of weeks never makes it every document, even when it matches (one
@@ -578,19 +575,12 @@ def test_a_question_over_every_document_is_not_a_selection(question, period_filt
         ("Wat is de gemiddelde prijs van Example grain A over de vier weken?", True, 4),
         ("What is the average price of Example grain A over the four months?", True, 4),
         ("What is the average price of Example grain A in every week?", True, 4),
-        # "All periods", narrowed: the model's filter stands.
-        (
-            "Wat is de gemiddelde prijs van Example grain A over alle periodes behalve de eerste?",
-            True,
-            4,
-        ),
-        ("What is the average price of Example grain A for each week in Q3?", True, 13),
+        # "All periods", narrowed in a way the rules do not read (#353): asked back.
         (
             "Wat is de gemiddelde prijs van Example grain A over alle periodes tot periode drie?",
             True,
             4,
         ),
-        ("What is the average price of Example grain A over all periods except the last?", True, 4),
         (
             "What is the average price of Example grain A over the four periods since the 2nd?",
             True,
@@ -627,6 +617,219 @@ def test_over_the_four_periods_of_four_documents_is_calculated(settings, client,
     events = _events(_post(client, ids=IDS[:3], question=question, language="nl"))
     assert [e["type"] for e in events] == ["result"]
     assert _result(events)["refusal"] == "period_unsupported"
+
+
+#: Questions that may narrow the calculation to some periods, with no count or period the code
+#: can check on its own: only the model could see the filter (#460).
+NARROWING = [
+    "What is the total of Example grain A since the 2nd list?",
+    "What is the average price of Example grain A in the first half?",
+    "What is the average price of Example grain A in Q3 except August?",
+    "What is the average price of Example grain A in jan?",
+    "What is the average price of Example grain A in 2026-03?",
+    "Wat is het totaal van Example grain A in de zomer?",
+    "Wat is de gemiddelde prijs van Example grain A vanaf de 3e lijst?",
+    # A bare "tot" may or may not include June: not read as a range.
+    "Wat is de gemiddelde prijs van Example grain A van maart tot juni?",
+]
+
+
+@pytest.mark.parametrize("question", NARROWING)
+def test_a_narrowing_the_model_missed_is_refused_not_computed_over_every_document(question):
+    # Before #460 the model's "no filter" stood and every document was used without a word.
+    answer = {**FILTERED, "period_filter": False}
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+    # With the filter the model saw, it was and stays refused.
+    assert validate_request({**answer, "period_filter": True}, question, 4) == (
+        REFUSAL_PERIOD_UNSUPPORTED
+    )
+    # One document is every document, whatever the question narrows: nothing to ask.
+    assert isinstance(validate_request(answer, question, 1), CalculationRequest)
+
+
+@pytest.mark.parametrize(
+    ("question", "item"),
+    [
+        # No narrowing word: every document, as before.
+        ("What is the average price of Example grain A?", "Example grain A"),
+        ("Wat is de gemiddelde prijs van Example grain A?", "Example grain A"),
+        # "From the first period to the last" spans every period (docs/projects.md).
+        ("How much did Example grain A rise from the first period to the last?", "Example grain A"),
+        (
+            "What is the change of Example grain A between the first and the last list?",
+            "Example grain A",
+        ),
+        ("Hoeveel steeg Example grain A van de eerste periode tot de laatste?", "Example grain A"),
+        (
+            "Hoeveel steeg Example grain A van de eerste tot en met de laatste lijst?",
+            "Example grain A",
+        ),
+        # A narrowing word in the item's name narrows nothing.
+        ("What is the average price of Last Mile grain?", "Last Mile grain"),
+        ("Wat is de gemiddelde prijs van Eerste Keus graan?", "Eerste Keus graan"),
+    ],
+)
+def test_a_question_without_a_narrowing_word_is_computed_over_every_document(question, item):
+    answer = {**FILTERED, "item": item, "period_filter": False}
+    assert isinstance(validate_request(answer, question, 4), CalculationRequest)
+
+
+def test_the_span_from_the_first_to_the_last_does_not_hide_another_narrowing():
+    answer = {**FILTERED, "period_filter": False}
+    question = "What is the change of Example grain A from the first to the last list, except Q3?"
+    request = validate_request(answer, question, 4)
+    assert isinstance(request, CalculationRequest)
+    assert request.selection == PeriodSelection(
+        KIND_MONTHS, months=frozenset((None, m) for m in (7, 8, 9)), exclude=True
+    )
+    question = "What is the change of Example grain A from the first to the last list, since Q3?"
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+    question = "Wat is de verandering van Example grain A van de eerste tot de derde lijst?"
+    assert validate_request(answer, question, 4) == REFUSAL_PERIOD_UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("question", "language"),
+    [
+        ("What is the average price per kg of Example grain A since the 2nd list?", "en"),
+        ("Wat is de gemiddelde prijs per kg van Example grain A vanaf de 3e lijst?", "nl"),
+    ],
+)
+def test_a_missed_narrowing_reads_no_document(settings, client, model, question, language):
+    for n, price in enumerate(PRICES[:4], start=1):
+        add_document(settings, doc_id(n), text_list(price.replace(".", ",")), ext="pdf")
+    model.request = {**REQUEST, "measure": "price per kg", "period_filter": False}
+    events = _events(_post(client, ids=IDS[:4], question=question, language=language))
+    # Refused before any document is read: no request, no progress, no figures.
+    assert [e["type"] for e in events] == ["result"]
+    result = _result(events)
+    assert result["refusal"] == "period_unsupported"
+    assert (result["rows"], result["results"], result["documentsUsed"]) == ([], [], 0)
+    assert result["documentsTotal"] == 4
+    # Without the narrowing word the same documents are computed.
+    plain = question.replace(" since the 2nd list", "").replace(" vanaf de 3e lijst", "")
+    result = _result(_events(_post(client, ids=IDS[:4], question=plain, language=language)))
+    assert result["refusal"] is None
+    assert result["documentsUsed"] == 4
+
+
+EN_KG = "What is the average price per kg of Example grain A"
+NL_KG = "Wat is de gemiddelde prijs per kg van Example grain A"
+
+
+# --- a selection of periods (#353) -------------------------------------------------------------
+
+
+def _month_lists(settings: Any, count: int = 4) -> list[dict[str, Any]]:
+    """``count`` text price lists of 2026, one per month from January, and their period keys."""
+    for n, price in enumerate(PRICES[:count], start=1):
+        add_document(settings, doc_id(n), text_list(price.replace(".", ",")), ext="pdf")
+    return [{"kind": "date", "parts": [2026, n, 0]} for n in range(1, count + 1)]
+
+
+def _statuses(result: dict[str, Any]) -> list[str]:
+    return [row["status"] for row in result["rows"]]
+
+
+@pytest.mark.parametrize(
+    ("question", "language", "selected"),
+    [
+        ("What is the average price per kg of Example grain A in March?", "en", [3]),
+        ("Wat is de gemiddelde prijs per kg van Example grain A in maart?", "nl", [3]),
+        ("What is the average price per kg of Example grain A in Q1 2026?", "en", [1, 2, 3]),
+        (NL_KG + " in het eerste kwartaal?", "nl", [1, 2, 3]),
+        (EN_KG + " in the first two lists?", "en", [1, 2]),
+        (NL_KG + " in de laatste twee lijsten?", "nl", [3, 4]),
+        (EN_KG + " except the first list?", "en", [2, 3, 4]),
+        (NL_KG + " behalve de eerste lijst?", "nl", [2, 3, 4]),
+        (EN_KG + " from February to March?", "en", [2, 3]),
+        (NL_KG + " van februari t/m maart?", "nl", [2, 3]),
+    ],
+)
+def test_a_selection_computes_over_exactly_its_documents(
+    settings, client, model, question, language, selected
+):
+    periods = _month_lists(settings)
+    model.request = {**REQUEST, "operations": ["average", "min", "max"]}
+    events = _events(
+        _post(client, ids=IDS[:4], question=question, language=language, periods=periods)
+    )
+    result = _result(events)
+    assert result["refusal"] is None, result
+    expected = ["used" if n in selected else "not_selected" for n in range(1, 5)]
+    assert _statuses(result) == expected
+    assert (result["documentsUsed"], result["documentsSelected"]) == (len(selected), len(selected))
+    assert result["documentsTotal"] == 4
+    values = [Decimal(PRICES[n - 1]) for n in selected]
+    figures = _figures(result)
+    assert Decimal(figures["min"]["value"]) == min(values)
+    assert Decimal(figures["max"]["value"]) == max(values)
+    assert Decimal(figures["average"]["value"]) * len(values) == pytest.approx(sum(values))
+    # Only the selected documents are read.
+    progress = [e for e in events if e["type"] == "progress"]
+    assert [(e["done"], e["total"]) for e in progress] == [
+        (n, len(selected)) for n in range(1, len(selected) + 1)
+    ]
+
+
+def test_a_document_whose_period_cannot_be_told_is_left_out_with_a_reason(settings, client, model):
+    periods = _month_lists(settings)
+    periods[3] = None  # the gateway read no period from its name
+    question = "What is the average price per kg of Example grain A in 2026?"
+    result = _result(_events(_post(client, ids=IDS[:4], question=question, periods=periods)))
+    assert result["refusal"] is None
+    assert _statuses(result) == ["used", "used", "used", "period_unknown"]
+    assert (result["documentsUsed"], result["documentsSelected"]) == (3, 3)
+    assert result["rows"][3]["value"] is None
+
+
+def test_a_selection_without_a_document_is_refused_not_computed_over_all(settings, client, model):
+    periods = _month_lists(settings)
+    question = "What is the average price per kg of Example grain A in December?"
+    events = _events(_post(client, ids=IDS[:4], question=question, periods=periods))
+    # Nothing is read: no progress, no figures.
+    assert [e["type"] for e in events] == ["result"]
+    result = _result(events)
+    assert result["refusal"] == "period_no_match"
+    assert _statuses(result) == ["not_selected"] * 4
+    assert (result["results"], result["documentsUsed"], result["documentsSelected"]) == ([], 0, 0)
+    # Without the period keys no document's period can be told: refused too, with the reason.
+    result = _result(
+        _events(_post(client, ids=IDS[:4], question=question.replace("December", "March")))
+    )
+    assert result["refusal"] == "period_no_match"
+    assert _statuses(result) == ["period_unknown"] * 4
+
+
+def test_more_periods_than_documents_is_asked_back(settings, client, model):
+    periods = _month_lists(settings)
+    question = "What is the average price per kg of Example grain A in the first six periods?"
+    events = _events(_post(client, ids=IDS[:4], question=question, periods=periods))
+    assert [e["type"] for e in events] == ["result"]
+    assert _result(events)["refusal"] == "period_unsupported"
+
+
+def test_a_question_without_periods_still_uses_every_document(settings, client, model):
+    periods = _month_lists(settings)
+    question = "What is the average price per kg of Example grain A?"
+    result = _result(_events(_post(client, ids=IDS[:4], question=question, periods=periods)))
+    assert result["refusal"] is None
+    assert _statuses(result) == ["used"] * 4
+    assert (result["documentsUsed"], result["documentsSelected"]) == (4, None)
+
+
+@pytest.mark.parametrize(
+    "periods",
+    [
+        [{"kind": "date", "parts": [2026, 1, 0]}],  # one key for four documents
+        [{"kind": "season", "parts": [2026, 1]}] * 4,
+        [{"kind": "date", "parts": [2026]}] * 4,
+        [{"kind": "date", "parts": [2026, 1, 0], "name": "Price list"}] * 4,
+    ],
+)
+def test_malformed_period_keys_are_422(settings, client, httpx_mock, periods):
+    response = _post(client, ids=IDS[:4], periods=periods)
+    assert response.status_code == 422
 
 
 def test_a_valid_request_is_cleaned_up():

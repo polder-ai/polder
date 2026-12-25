@@ -14,11 +14,14 @@ from fastapi.testclient import TestClient
 from polder_agent_filesystem.config import EmbeddingsConfig, MediaConfig, Settings
 from polder_agent_filesystem.server.app import create_app
 from polder_agent_filesystem.storage.database import Database
+from polder_agent_filesystem.storage.models import ScannedFile
 
 ENDPOINTS = ("/api/run", "/api/rebuild-index")
 
 
-def _client(tmp_path, api_key: str) -> tuple[TestClient, Database]:
+def _client(
+    tmp_path, api_key: str, jobs: list[bool] | None = None, running: bool = False
+) -> tuple[TestClient, Database]:
     settings = Settings()
     settings.server.api_key = api_key
     settings.media = MediaConfig(dir=str(tmp_path / "media"))
@@ -30,10 +33,15 @@ def _client(tmp_path, api_key: str) -> tuple[TestClient, Database]:
     async def job() -> None:
         return None
 
+    def run_pipeline_job(retry_failed: bool = False):
+        if jobs is not None:
+            jobs.append(retry_failed)
+        return job()
+
     scheduler = SimpleNamespace(
-        is_running=False,
+        is_running=running,
         spawn=lambda coro: (spawned.append(coro), coro.close()),
-        run_pipeline_job=job,
+        run_pipeline_job=run_pipeline_job,
         _rebuild_index_in_subprocess=job,
     )
     return TestClient(create_app(settings, db, scheduler)), db  # type: ignore[arg-type]
@@ -70,6 +78,70 @@ def test_correct_key_starts_the_job(tmp_path, path):
     assert res.json() == {"status": "started"}
 
 
+# --- retry_failed (#402) ---
+
+RUN_PATHS = ("/api/run", "/v1/admin/run")
+KEY = "test-key-not-a-secret"
+
+
+@pytest.mark.parametrize("path", RUN_PATHS)
+def test_a_run_without_retry_failed_does_not_retry(tmp_path, path):
+    jobs: list[bool] = []
+    client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
+    with client:
+        res = client.post(path, headers={"X-API-Key": KEY})
+    db.close()
+    assert res.json() == {"status": "started"}
+    assert jobs == [False]
+
+
+@pytest.mark.parametrize("path", RUN_PATHS)
+def test_retry_failed_starts_a_retrying_run_and_counts_the_files(tmp_path, path):
+    jobs: list[bool] = []
+    client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
+    for name in ("a.docx", "b.docx", "c.docx"):
+        fid = db.insert_file(
+            ScannedFile(
+                root_key="docs",
+                abspath=f"/srv/share/{name}",
+                relpath=name,
+                extension="docx",
+                size_bytes=10,
+                mtime=1.0,
+            ),
+            "hash",
+        )
+        if name != "c.docx":
+            db.mark_error(fid, "parse failed", 6, 10, 1.0, "hash")
+    with client:
+        res = client.post(f"{path}?retry_failed=true", headers={"X-API-Key": KEY})
+    db.close()
+    assert res.status_code == 200
+    assert res.json() == {"status": "started", "files_to_retry": 2}
+    assert jobs == [True]
+
+
+@pytest.mark.parametrize("path", RUN_PATHS)
+def test_retry_failed_still_needs_the_key(tmp_path, path):
+    jobs: list[bool] = []
+    client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
+    with client:
+        res = client.post(f"{path}?retry_failed=true", headers={"X-API-Key": "wrong"})
+    db.close()
+    assert res.status_code == 401
+    assert jobs == []
+
+
+def test_retry_failed_with_a_running_run_starts_nothing(tmp_path):
+    jobs: list[bool] = []
+    client, db = _client(tmp_path, api_key=KEY, jobs=jobs, running=True)
+    with client:
+        res = client.post("/api/run?retry_failed=true", headers={"X-API-Key": KEY})
+    db.close()
+    assert res.json() == {"status": "already-running"}
+    assert jobs == []
+
+
 # --- GET /status: the index block (#225) ---
 
 _STATUS_KEYS = {"last_run", "stats", "pipeline_running", "potential_domains", "schedule"}
@@ -84,7 +156,13 @@ def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
     db.close()
 
     assert set(empty) == _STATUS_KEYS | {"index"}
-    assert empty["index"] == {"roots": [], "run": None, "uploads_folder": None}
+    assert empty["index"] == {
+        "roots": [],
+        "run": None,
+        "files_to_retry": 0,
+        "files_unclassified": 0,
+        "uploads_folder": None,
+    }
 
     settings = Settings()
     settings.media = MediaConfig(dir=str(tmp_path / "media"))

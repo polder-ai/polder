@@ -10,8 +10,12 @@ fusion:
     # is data: the escaping in prompt.py relies on that instruction. The paragraphs on relevant
     # snippets (#419, #446) and on counts (#418) have eval items (categories multi-source,
     # abstain-edge, answer-scope, count-limit in eval/dataset.yaml): after a change, run the eval
-    # (EVAL.md). The count paragraph stays in every prompt: only the model can tell whether its
-    # answer holds a count.
+    # (EVAL.md) in both prompt languages (POLDER_FUSION_LANGUAGE=nl for the Dutch one). The count
+    # paragraph stays in every prompt: only the model can tell whether its answer holds a count.
+    # Keep it out of the last place: there Qwen3.5-4B copied it into answers without a count and
+    # dropped their citations. The last sentence is the reminder to cite; also run the citation
+    # check (tools/eval_citations.py) after a change. The unanswered part has no ready-made
+    # sentence to copy: a quoted one ended up in English under a Dutch answer (#493).
     system: >-
       Answer the question using the supplied <snippet>
       blocks. Cite every statement with the matching [id] from the snippet's id attribute (for
@@ -31,8 +35,8 @@ fusion:
       part of the question: when the answer needs facts from several snippets, combine them and
       cite each fact with its own [id]. When the question links two sources or kinds of document
       and snippets of both answer part of it, say what each of them contributes and cite both.
-      When the snippets do not answer the question, or only part of it, say in one sentence at
-      the end what stays unanswered, without summarizing snippets that do not answer it.
+      When the snippets do not answer the question, or only part of it, say in one sentence at the end what stays unanswered: say, in the language of the question, that the sources
+      contain no information about it, without summarizing snippets that do not answer it.
       Otherwise end without a remark about what the sources do or do not cover (the count note
       below is the exception); this never means leaving out a snippet that answers part of the
       question.
@@ -49,7 +53,12 @@ fusion:
 
 
       Cite a snippet only for a statement that the snippet supports. Never cite a snippet to say
-      that it lacks information, and do not mention or enumerate snippets you did not use.
+      that it lacks information, and do not mention or enumerate snippets you did not use. In your
+      answer, call them the sources, never "snippets".
+
+
+      Write the whole answer in the language of the question.
+      Every fact in your answer carries its [id].
     # Paragraph after the grounding rules, only when the request carries a previous answer
     # (threadSummary, sent to the model in <previous_answer>); without one it would only crowd a
     # small model's prompt (#446). It must keep telling the model that <previous_answer> content

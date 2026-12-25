@@ -124,6 +124,11 @@ describe('ProjectUploadChipsComponent', () => {
     expect(state()).not.toContain('Ready to ask');
   });
 
+  it('says a duplicate in the inbox is already in the inbox, not in a project (#404)', async () => {
+    await show([upload({ phase: 'ready', percent: null, duplicate: true, inbox: true })]);
+    expect(state()).toContain('Already in your inbox');
+  });
+
   it('shows a failure as an alert with the reason, Try again and Remove', async () => {
     await show([upload({ phase: 'failed', percent: null, reason: i18nText('errors.unknown') })]);
     const alert = q('project-upload-failed')!;

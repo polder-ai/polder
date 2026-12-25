@@ -135,9 +135,9 @@ llama_cpp:
   # (e7dca554bcb802f98408383a864404e3aa4eacca, from the GitHub contents API for LICENSE at the
   # tag) matched `git hash-object` of the download, whose SHA-256 is pinned here.
   license_file:
-    version: "b11803"
-    name: "llama.cpp-b11803-LICENSE"
-    url: "https://github.com/ggml-org/llama.cpp/raw/b11803/LICENSE"
+    version: "b13581"
+    name: "llama.cpp-b13581-LICENSE"
+    url: "https://github.com/ggml-org/llama.cpp/raw/b13581/LICENSE"
     size: 1078
     sha256: "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 

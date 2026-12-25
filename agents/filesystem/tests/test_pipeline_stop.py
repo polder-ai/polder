@@ -216,7 +216,12 @@ class _DoneThenStopped:
         self.scheduler = scheduler
         self.stop_in_thread = stop_in_thread
 
-    def run(self, rebuild_follows: bool = False, stop: threading.Event | None = None):
+    def run(
+        self,
+        rebuild_follows: bool = False,
+        retry_failed: bool = False,
+        stop: threading.Event | None = None,
+    ):
         run_id = self.db.start_run(1)
         result = PipelineRunResult(status="done", run_id=run_id)
         self.db.finish_run(run_id, result, rebuild_follows=rebuild_follows)
@@ -245,8 +250,8 @@ def test_a_run_done_as_the_agent_stops_does_not_start_its_rebuild(
         # The stop arrives after the run's thread decided, before the job goes on.
         real = scheduler._run_in_thread
 
-        def then_stop(rebuild_follows: bool):
-            outcome = real(rebuild_follows)
+        def then_stop(rebuild_follows: bool, retry_failed: bool = False):
+            outcome = real(rebuild_follows, retry_failed)
             scheduler.request_stop()
             return outcome
 
@@ -293,3 +298,28 @@ def test_the_pipeline_command_does_not_exit_0_for_an_interrupted_run(tmp_path, m
 
     assert exit_.value.code == 1
     assert rebuilds == []
+
+
+@pytest.mark.parametrize("retry_failed", [False, True])
+def test_the_scheduler_passes_retry_failed_to_the_run(tmp_path, monkeypatch, retry_failed):
+    """POST /api/run?retry_failed=true reaches the orchestrator (issue #402)."""
+    db = Database(tmp_path / "filesystem.db")
+    db.initialize()
+    scheduler = PipelineScheduler(Settings(), db)
+    seen: list[bool] = []
+
+    class Recorder:
+        def run(self, rebuild_follows=False, retry_failed=False, stop=None):
+            seen.append(retry_failed)
+            return PipelineRunResult(status="done")
+
+    monkeypatch.setattr(scheduler, "_orchestrator", Recorder())
+
+    async def no_rebuild(run_id: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(scheduler, "_rebuild_index_in_subprocess", no_rebuild)
+
+    asyncio.run(scheduler.run_pipeline_job(retry_failed=retry_failed))
+
+    assert seen == [retry_failed]

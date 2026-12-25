@@ -81,7 +81,7 @@ from polder_agent_filesystem.processor.ocr import (
 )
 from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.models import MediaCounters
-from polder_sdk import libreoffice
+from polder_sdk import docx_text, libreoffice
 from polder_sdk.imageguard import probe_pixels
 from polder_sdk.mediastore import MediaStore, mime_for_extension
 
@@ -218,6 +218,14 @@ class EmptyContentError(ParseError):
     Distinct from ParseError so callers can log this expected outcome at a
     lower level than a genuine parse failure (corrupt file, unsupported
     encoding, LibreOffice crash, ...).
+    """
+
+
+class ScannedContentError(EmptyContentError):
+    """Raised when a document gave no text because it looks like a scan and OCR is not available.
+
+    A subclass of EmptyContentError, so a caller that does not tell the two apart keeps working.
+    The release bundle has no OCR (#355): the message says so and never quotes the document.
     """
 
 
@@ -1279,6 +1287,25 @@ def _ocr_zip_images(
     return text if len(text) >= ocr_cfg.min_chars else ""
 
 
+def _pdf_page_has_image(page) -> bool:
+    """True when the page lists an image XObject in its resources (no decoding).
+
+    Cheap on purpose: dictionary lookups only. Images drawn inline in the content stream or
+    inside a form XObject are not seen, so a False answer means "not known to hold an image".
+    """
+    try:
+        resources = page.get("/Resources")
+        resources = resources.get_object() if resources is not None else None
+        xobjects = resources.get("/XObject") if resources is not None else None
+        xobjects = xobjects.get_object() if xobjects is not None else None
+        if not xobjects:
+            return False
+        return any(xobjects[name].get_object().get("/Subtype") == "/Image" for name in xobjects)
+    except Exception as e:  # a damaged resource tree must not fail the parse
+        logger.debug("PDF page resources unreadable: %s", e)
+        return False
+
+
 def parse_pdf(
     path: Path,
     cfg: ParserExtensionConfig,
@@ -1300,6 +1327,7 @@ def parse_pdf(
     reader = PdfReader(str(path))
     blocks: list[tuple[int, str]] = []
     unreadable_pages: list[int] = []
+    image_only_pages = 0  # pages with no text layer that list an image
     for i, page in enumerate(reader.pages):
         if i >= cfg.max_pages:
             logger.info("PDF page cap reached (%d): %s", cfg.max_pages, path)
@@ -1313,6 +1341,8 @@ def parse_pdf(
         text = text.strip()
         if text:
             blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
+        elif _pdf_page_has_image(page):
+            image_only_pages += 1
 
     if not blocks:
         fallback_blocks, looks_scanned = _parse_pdf_with_pymupdf(path, cfg)
@@ -1330,6 +1360,18 @@ def parse_pdf(
                 blocks = _ocr_pdf(path, cfg, ocr_cfg, page_ocr)
                 if blocks:
                     logger.info("Recovered text via OCR: %s", path)
+            if (
+                not blocks
+                and not markers_by_page
+                and (looks_scanned or image_only_pages)
+                and _ocr_engine_or_none(ocr_cfg) is None
+            ):
+                # Pages with pictures and no text, and nothing to read the pictures: a scan.
+                # Reported as such instead of as an empty file (#355).
+                raise ScannedContentError(
+                    "scanned document: the pages hold images but no text, and OCR is not "
+                    "available in this version of Polder"
+                )
     if unreadable_pages:
         # One summary line per file instead of one per bad page — malformed
         # filters (e.g. corrupt Ascii85 streams) can affect dozens of pages
@@ -1351,59 +1393,6 @@ def parse_pdf(
                 unreadable_pages,
             )
     return (_assemble_pdf_text(blocks, markers_by_page), [h.to_meta() for h in harvested])
-
-
-def _docx_table_rows(table) -> list[str]:
-    """One pipe-joined line per table row, resilient to malformed tables.
-
-    python-docx raises ValueError("no tr above topmost tr in w:tbl") when a
-    table's first row carries a vertical-merge *continuation* — structurally
-    invalid, yet Word renders it and LibreOffice emits it when converting
-    legacy .doc files. Losing the whole document over one such table costs
-    every paragraph too, so fall back to that table's raw text runs: the
-    cell grid is gone but the words survive for retrieval.
-    """
-    rows: list[str] = []
-    try:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells]
-            if any(cells):
-                rows.append(" | ".join(cells))
-        return rows
-    except ValueError as e:
-        logger.debug("Unreadable table structure (%s); using raw text runs", e)
-
-    ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    runs = [el.text for el in table._tbl.iter(f"{ns}t") if el.text and el.text.strip()]
-    return [" ".join(runs)] if runs else []
-
-
-def _docx_body_blocks(document: Any) -> list[str]:
-    """The body's paragraphs and tables as text blocks, in the order the document has them.
-
-    Each non-empty paragraph is one stripped block and each table one block of
-    :func:`_docx_table_rows` lines, as before; only the order changed. Writing all paragraphs
-    before all tables put every table far from its heading, which cost tables their caption in
-    project calculations and retrieval chunks their context. Only the direct ``w:p`` and
-    ``w:tbl`` children of ``w:body`` count, the same elements ``document.paragraphs`` and
-    ``document.tables`` cover, so no text is added or lost.
-    """
-    from docx.oxml.ns import qn
-    from docx.table import Table
-    from docx.text.paragraph import Paragraph
-
-    p_tag, tbl_tag = qn("w:p"), qn("w:tbl")
-    blocks: list[str] = []
-    for child in document.element.body.iterchildren():
-        if child.tag == p_tag:
-            text = Paragraph(child, document).text.strip()
-            if text:
-                blocks.append(text)
-        elif child.tag == tbl_tag:
-            rows = _docx_table_rows(Table(child, document))
-            if rows:
-                blocks.append("\n".join(rows))
-    return blocks
 
 
 def _append_media_markers(text: str, harvested: list[_HarvestedImage]) -> str:
@@ -1438,7 +1427,8 @@ def parse_docx(
         path, "word/media/", "docx", media_cfg, ocr_cfg, counters
     )
     document = docx.Document(str(path))
-    text = "\n\n".join(_docx_body_blocks(document))
+    # Headers, body, footers, notes, and comments, in reading order (#354, #463).
+    text = "\n\n".join(docx_text.document_blocks(document))
     if not text and ocr_cfg is not None:
         # Screenshot-only documents: all content lives in word/media images.
         text = _ocr_zip_images(
@@ -1796,6 +1786,23 @@ def _libreoffice_available(parsers: ParsersConfig, ext: str) -> bool:
             problem,
         )
     return False
+
+
+def legacy_route(parsers: ParsersConfig, ext: str) -> str:
+    """How a ``.doc``/``.xls`` file is read right now: ``"libreoffice"`` or ``"builtin"``.
+
+    ``"libreoffice"`` only when ``parsers.extensions.<ext>.method`` says so AND the program
+    passes the checks AND this computer can block its network access, the same conditions
+    :func:`_libreoffice_available` applies before a conversion, but silent and without starting
+    anything. The pipeline stores it to find out that the setting was switched (issue #356).
+    """
+    cfg = parsers.extensions.get(ext)
+    if cfg is None or cfg.method != "libreoffice":
+        return "builtin"
+    binary, _problem = _libreoffice_binary(parsers)
+    if binary is None or not libreoffice.confinement_status().enforced:
+        return "builtin"
+    return "libreoffice"
 
 
 def _legacy_failure(kind: str, error: Exception) -> ParseError:

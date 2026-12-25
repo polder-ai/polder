@@ -268,6 +268,7 @@ the web app's catalog test requires a text for every code in `API_ERROR_CODES`. 
 | `incognito_disabled` | 404 | Any incognito route while `incognito.enabled` is false |
 | `incognito_session_not_found` | 404 | Unknown or ended session, or a session of another user |
 | `incognito_session_limit_reached` | 503 | The gateway already holds `incognito.maxSessions` sessions |
+| `incognito_session_starting` | 409 | A session start of the same user is still on its way (#409) |
 | `incognito_storage_limit_reached` | 409 | The upload would take the session above `incognito.maxBytes` |
 
 The file checks reuse the `project_file_*`, `project_type_not_allowed`, and

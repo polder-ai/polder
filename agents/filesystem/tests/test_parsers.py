@@ -30,6 +30,7 @@ from polder_agent_filesystem.processor import parser_registry
 from polder_agent_filesystem.processor.parser_registry import (
     EmptyContentError,
     ParseError,
+    ScannedContentError,
     extract_document,
     extract_text,
 )
@@ -457,6 +458,82 @@ def test_pdf_genuinely_empty_raises_after_fallback(tmp_path, parsers, monkeypatc
     monkeypatch.setattr(pypdf, "PdfReader", _FakeEmptyPdfReader)
     with pytest.raises(EmptyContentError):
         extract_text(str(f), "pdf", parsers)
+
+
+def _make_image_only_pdf(path: Path) -> None:
+    """A one-page PDF with a picture and no text layer, like a page scan.
+
+    The picture is flat, so the media harvest (when PyMuPDF is installed) drops it as
+    decoration and the document still ends without any text.
+    """
+    from PIL import Image
+
+    Image.new("RGB", (64, 64), "white").save(str(path), format="PDF")
+
+
+def test_pdf_with_only_an_image_and_no_ocr_is_reported_as_scanned(tmp_path, parsers):
+    f = tmp_path / "scan.pdf"
+    _make_image_only_pdf(f)
+
+    with pytest.raises(ScannedContentError, match="scanned document") as caught:
+        extract_text(str(f), "pdf", parsers)
+    assert "OCR" in str(caught.value)
+    assert isinstance(caught.value, EmptyContentError)  # callers that do not care still work
+
+
+def test_pdf_with_only_an_image_and_ocr_enabled_but_missing_is_reported_as_scanned(
+    tmp_path, parsers, monkeypatch
+):
+    parsers.ocr = OcrConfig(enabled=True, min_chars=5)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr(is_available=False))
+    f = tmp_path / "scan.pdf"
+    _make_image_only_pdf(f)
+
+    with pytest.raises(ScannedContentError):
+        extract_text(str(f), "pdf", parsers)
+
+
+def test_pipeline_worker_names_a_scan_in_the_message_it_stores(tmp_path, parsers):
+    from polder_agent_filesystem.pipeline.parse_worker import parse_worker
+
+    f = tmp_path / "scan.pdf"
+    _make_image_only_pdf(f)
+
+    _hash, text, tag, message, _media, _counters = parse_worker((str(f), "pdf", ""), parsers)
+
+    assert (text, tag) == (None, "empty")
+    assert message.startswith("scanned document")
+
+
+def test_blank_pdf_without_images_is_empty_not_scanned(tmp_path, parsers):
+    f = tmp_path / "blank.pdf"
+    _make_blank_pdf(f)
+
+    with pytest.raises(EmptyContentError) as caught:
+        extract_text(str(f), "pdf", parsers)
+    assert not isinstance(caught.value, ScannedContentError)
+
+
+@pytest.mark.agpl
+@pytest.mark.usefixtures("require_fitz")
+def test_pdf_with_only_an_image_reads_as_scanned_with_pymupdf_too(tmp_path, parsers, media_cfg):
+    f = tmp_path / "scan.pdf"
+    _make_image_only_pdf(f)
+
+    with pytest.raises(ScannedContentError):
+        extract_document(str(f), "pdf", parsers, media_cfg)
+
+
+def test_scan_that_ocr_cannot_read_stays_empty(tmp_path, parsers, monkeypatch):
+    """OCR ran and found nothing: that is not "this version cannot read scans"."""
+    parsers.ocr = OcrConfig(enabled=True, min_chars=5)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr(text=""))
+    f = tmp_path / "scan.pdf"
+    _make_image_only_pdf(f)
+
+    with pytest.raises(EmptyContentError) as caught:
+        extract_text(str(f), "pdf", parsers)
+    assert not isinstance(caught.value, ScannedContentError)
 
 
 # --- PyMuPDF is optional: these run without it --------------------------------

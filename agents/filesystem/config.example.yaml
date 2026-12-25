@@ -355,6 +355,27 @@ search:
     enabled: true                         # recent documents score slightly higher
     weight: 0.1                           # max bonus for a brand-new document (multiplicative)
     half_life_days: 365                   # the bonus halves per year of document age
+  # Hybrid search (#296): a keyword (BM25) index next to every shard finds exact tokens such
+  # as invoice numbers, years and surnames that dense search misses; reciprocal rank fusion
+  # merges both lists. Off = dense only, as before. Switching needs no re-embedding.
+  hybrid:
+    enabled: true
+    dense_top_k: 20                       # dense candidates in the fusion (at least top_k)
+    bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
+    rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
+    max_query_terms: 32                   # at most this many terms of a question are matched
+  # Question filters (#437): a period or file type named in the question ("the PDFs from 2024",
+  # "facturen sinds maart", "Excel Q3 2025") narrows the search to those documents. Rules only,
+  # English and Dutch; a filter that leaves no hits is dropped. Off = search as before.
+  question_filters:
+    enabled: true
+  # Neighboring chunks (#435, small-to-big): the previous and next chunks of the same document
+  # are merged into a hit's text, so a list or table that runs across two chunks arrives whole.
+  # Never from another document, never one the filters reject, never a chunk already shown.
+  # Off until measured with the retrieval evaluation. Switching needs no re-indexing.
+  neighbors:
+    window: 0                             # chunks per side; 0 = off, 1 = previous and next
+    max_extra_chars: 2000                 # at most this many characters added to one hit
 
 # --- Source links in hits -----------------------------------------------------------
 links:

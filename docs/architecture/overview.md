@@ -59,7 +59,16 @@
 1. The web app posts to `/api/chat/stream`. The gateway checks the session and the caller's role.
 2. The gateway calls `POST /v1/search` on every enabled agent the role allows, in parallel, with a
    timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent).
-3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order.
+   Each agent searches its FAISS shards; the filesystem agent also searches a keyword (BM25,
+   SQLite FTS5) index next to each shard and merges both lists with reciprocal rank fusion
+   (hybrid search, `search.hybrid` in its configuration), and narrows both to a period or file
+   type named in the question (`search.question_filters`). With `threads.followupRewrite.enabled`
+   (off by default), a follow-up question is first rewritten
+   into a standalone search query by fusion `POST /rewrite`, within `timeoutMs`; the agents and
+   rerank get that query, fusion gets the question as typed.
+3. Hits go to `POST /rerank`; when rerank is down, the gateway keeps the original order. With
+   `rerank.maxScoreGap` or `rerank.minSnippetScore` set (off by default), the gateway then drops
+   the hits that score far below the best one.
 4. The top hits go to fusion `POST /synthesize/stream`. Fusion escapes every snippet, the
    question, and the previous answer before they reach the prompt, streams tokens from the
    inference server, and validates that every `[id]` citation refers to a retrieved hit.
@@ -75,7 +84,8 @@
 2. A separate `rebuild-index` process chunks the text (`polder_sdk.chunking`, with optional
    paragraph packing), embeds the chunks (shared embedding server or in-process), and writes one
    FAISS shard plus a metadata sidecar per source unit (domain, space, or project). Vectors of
-   unchanged chunks are reused.
+   unchanged chunks are reused. With hybrid search on, the filesystem agent writes a keyword
+   index next to each shard in the same step.
 
 ### Projects (today)
 

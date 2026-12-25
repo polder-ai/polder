@@ -29,6 +29,7 @@ from urllib.parse import quote
 from polder_agent_jira.config import ResearchConfig, Settings, message_catalog
 from polder_agent_jira.rag.media_filter import filter_boilerplate_images
 from polder_sdk.locale import Catalog
+from polder_sdk.prompt_text import escape_angle_brackets
 
 logger = logging.getLogger("jira.rag.synthesize")
 
@@ -91,7 +92,9 @@ def build_prompt(
 
     ``hits`` is the raw output of search.search(). The order is preserved so the [n]
     citation indices match the sources list returned to the caller. ``messages`` supplies the
-    prompt text (English when omitted).
+    prompt text (English when omitted). The issue text and fields that go into the prompt are
+    escaped with :func:`polder_sdk.prompt_text.escape_angle_brackets`; the sources list keeps
+    them as they are, and so does the question.
     """
     messages = messages if messages is not None else message_catalog()
     sources: list[dict] = []
@@ -101,12 +104,12 @@ def build_prompt(
         issue_key = h.get("issue_key", "?")
         status = h.get("status", "")
         updated = (h.get("updated") or "")[:10]
-        header = f"[{i}] {issue_key}"
+        header = f"[{i}] {escape_angle_brackets(str(issue_key))}"
         if status:
-            header += f" ({status})"
+            header += f" ({escape_angle_brackets(str(status))})"
         if updated:
-            header += f" — {updated}"
-        blocks.append(f"{header}\n{chunk}")
+            header += f" — {escape_angle_brackets(updated)}"
+        blocks.append(f"{header}\n{escape_angle_brackets(chunk)}")
         sources.append(
             {
                 "n": i,

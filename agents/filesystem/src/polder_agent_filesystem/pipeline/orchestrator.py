@@ -51,7 +51,7 @@ from functools import partial
 from pathlib import Path
 
 from polder_agent_filesystem.classifier.domain_classifier import DomainClassifier
-from polder_agent_filesystem.config import Settings
+from polder_agent_filesystem.config import LEGACY_OFFICE_EXTENSIONS, Settings
 from polder_agent_filesystem.fetcher.filesystem_fetcher import ScanStopped, scan_all_roots
 from polder_agent_filesystem.pipeline.parse_worker import (
     UNSUPPORTED_TAG,
@@ -72,6 +72,7 @@ from polder_agent_filesystem.processor.isolation import (
     ParseStopped,
     Stopped,
 )
+from polder_agent_filesystem.processor.parser_registry import legacy_route
 from polder_agent_filesystem.storage.database import (
     INTERRUPTED_REASON,
     Database,
@@ -179,6 +180,7 @@ class PipelineOrchestrator:
             raise RunStopped from None
 
         db_index = self.db.get_files_index()
+        self._reread_after_route_switch(db_index, dry_run)
         part = PartitionResult()
         # Every key in the configuration, scanned or not: a disabled root keeps its rows. As text,
         # the way SQLite stores it (YAML reads `key: 2024` as a number).
@@ -362,6 +364,36 @@ class PipelineOrchestrator:
             1 for w in part.work if w.reason in ("resume_parse", "resume_classify")
         )
         return part, result
+
+    def _reread_after_route_switch(self, db_index: dict[str, dict], dry_run: bool) -> None:
+        """Parse ``.doc``/``.xls`` files again when they are read another way than last time.
+
+        The administrator's LibreOffice switch changes what a legacy file's text looks like
+        (images, Word 6.0/95), but no parser version moves. The route each extension was read
+        with is remembered (``agent_state``); when it differs now, the stored parser version of
+        that extension is forgotten, so the normal ``needs_reparse`` path reads the files again,
+        also those that were unsupported or failed (issue #356). A database that remembers
+        nothing counts as read with the built-in readers, the default. A dry run changes the
+        partition's view only, not the database.
+        """
+        for ext in LEGACY_OFFICE_EXTENSIONS:
+            if ext not in self.settings.parsers.extensions:
+                continue
+            route = legacy_route(self.settings.parsers, ext)
+            key = f"legacy_route.{ext}"
+            if (self.db.get_state(key) or "builtin") != route:
+                logger.info(
+                    "%s files are read with %s now: reading them again",
+                    ext,
+                    "LibreOffice" if route == "libreoffice" else "the built-in reader",
+                )
+                for row in db_index.values():
+                    if row["extension"] == ext:
+                        row["parser_version"] = None
+                if not dry_run:
+                    self.db.forget_parser_versions(ext)
+            if not dry_run:
+                self.db.set_state(key, route)
 
     def _sweep_orphaned_roots(
         self,
