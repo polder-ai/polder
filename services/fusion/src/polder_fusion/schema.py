@@ -105,9 +105,13 @@ class FusionResponse(BaseModel):
     answer: str
     citations: list[Citation]
     invalidCitations: list[str] | None = None
-    # True when the answer is a model answer (not empty, not the abstain answer) that kept no
-    # valid citation after all repairs; the web app then warns that it is not linked to a source.
+    # True when the answer is a model answer (not empty, not a decline) that kept no valid citation
+    # after all repairs; the web app then warns that it is not linked to a source.
     uncited: bool = False
+    # True when the whole answer says only that the sources do not hold what was asked: the abstain
+    # answer, or a decline in the model's own words (see polder_fusion.decline). The gateway then
+    # adds no note about the documents the answer used.
+    declined: bool = False
     # Ids of the snippets left out of the prompt (#381): the lowest-ranked ones, when the context
     # budget could not give every snippet ``min_token_budget_per_source`` tokens. The model never
     # read them, so the answer cannot cite them; the gateway counts the documents the answer used
@@ -149,7 +153,8 @@ class FusionStreamChunk(BaseModel):
 
     ``invalid_citations`` is serialized as ``invalidCitations`` (camelCase) on the wire through
     the field alias. ``uncited`` is set on ``done`` only (see ``FusionResponse.uncited``); it is
-    None, and so left out of the frame, on the other event types. ``code`` is set on an ``error``
+    None, and so left out of the frame, on the other event types. ``declined`` is set on ``done``
+    only, and only when true (see ``FusionResponse.declined``). ``code`` is set on an ``error``
     event that the model caused (see ``FusionErrorCode``); ``message`` is then fixed text, never
     the inference server's reply. ``dropped_snippet_ids`` (``droppedSnippetIds`` on the wire) is
     set on ``done`` only, and only when snippets were left out (see
@@ -162,6 +167,7 @@ class FusionStreamChunk(BaseModel):
     citations: list[Citation] | None = None
     invalid_citations: list[str] | None = Field(default=None, alias="invalidCitations")
     uncited: bool | None = None
+    declined: bool | None = None
     dropped_snippet_ids: list[str] | None = Field(default=None, alias="droppedSnippetIds")
     finish_reason: FinishReason | None = Field(default=None, alias="finishReason")
     message: str | None = None

@@ -432,6 +432,44 @@ on the 4B model (finding 27). Paste the Overall table and the coherence line int
 pull request, and compare them with the previous release. The step is part of
 [Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
 
+## Compare two versions of the prompt
+
+The prompt text (`locales/*/fusion.yaml` in the fusion service) is part of the code, so there is no
+setting that switches it: compare two checkouts. `eval/citations/diagram-questions.yaml` asks for six
+diagrams and six things the sample corpus does not hold, in English and Dutch. Its report adds how
+often a diagram was drawn, how often with a source, and how often its only source stood inside the
+code block ([#519](https://github.com/polder-ai/polder/issues/519)).
+
+1. In a checkout with the current prompt, start Polder with the profile to test, a fixed seed, and
+   the sample corpus indexed, and run the check. On macOS or Linux:
+
+    ```bash
+    export POLDER_FUSION_SEED=42
+    uv run polder start
+    uv run python tools/eval_citations.py --questions eval/citations/diagram-questions.yaml \
+      --runs 10 --delay 2 --json "$HOME/prompt-current.json"
+    uv run polder stop
+    ```
+
+    On Windows PowerShell:
+
+    ```powershell
+    $env:POLDER_FUSION_SEED = "42"
+    uv run polder start
+    uv run python tools/eval_citations.py --questions eval/citations/diagram-questions.yaml `
+      --runs 10 --delay 2 --json "$HOME\prompt-current.json"
+    uv run polder stop
+    ```
+
+2. In a second checkout of the same commit, change only the two `fusion.yaml` files, one sentence at
+   a time. Repeat step 1 there with the same profile and seed, and write to another file.
+3. Compare the two reports: the diagram line, *Abstain when expected*, and *Correct*.
+4. Before you accept the new prompt, run the fusion evaluation in both prompt languages (once with
+   the service started with `POLDER_FUSION_LANGUAGE=nl`), and the citation check with the release set.
+
+Compare only runs of the same version of Polder. Versions up to 0.1.0 counted a citation inside a code
+block, and counted a decline in the model's own words as uncited.
+
 ## Score cut after rerank
 
 `rerank.maxScoreGap` and `rerank.minSnippetScore`
@@ -469,10 +507,11 @@ profile:
   and the relevant snippets the cut loses (#449), need a rerank step in the retrieval evaluation.
   Until it has one, `POST /api/ask` and the score log of step 2 above stand in for them.
 
-- **Decline detection (finding 13).** The citation check counts an answer as abstained only on
-  `answerCode: no_results` or the exact abstain answer, and the fusion evaluation adds plain-text
-  decline patterns. An answer that declines and then states a figure anyway ("the sources hold no
-  X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
+- **Decline detection (finding 13).** The citation check counts an answer as abstained on
+  `answerCode: no_results`, the exact abstain answer, or fusion's `declined`, which leaves out any
+  answer that adds something and also misses some plain declines. The fusion evaluation uses
+  plain-text decline patterns instead. An answer that declines and then states a figure anyway ("the
+  sources hold no X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
   split or a model as judge; neither is built, so read the abstain rates together with the
   answers (`--show-answers` on a synthetic set).
 - **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so the

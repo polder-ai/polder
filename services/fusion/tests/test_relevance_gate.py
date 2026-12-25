@@ -74,6 +74,7 @@ def test_synthesize_abstains_below_the_threshold_without_calling_the_model(
         "citations": [],
         "invalidCitations": None,
         "uncited": False,
+        "declined": True,
         "droppedSnippetIds": None,
         "finishReason": None,
     }
@@ -177,7 +178,7 @@ def test_stream_abstains_below_the_threshold_without_calling_the_model(
     # The same shape as a full answer: its text as token events, then a done event.
     assert _parse_sse(resp.text) == [
         {"type": "token", "text": abstain_phrase(language)},
-        {"type": "done", "citations": [], "uncited": False},
+        {"type": "done", "citations": [], "uncited": False, "declined": True},
     ]
     assert stub.calls == []
     gate = [r for r in caplog.records if r.getMessage() == "synthesize_relevance_gate"]

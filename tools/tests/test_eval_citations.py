@@ -207,6 +207,42 @@ def test_an_answer_that_only_mentions_the_phrase_is_not_an_abstention():
     assert ec.score_response(_q(), body, run=1, latency_ms=5).outcome == "uncited"
 
 
+def test_a_decline_in_other_words_counts_when_fusion_says_so():
+    """#519: only fusion judges the wording; without its flag the answer stays uncited."""
+    text = "The sources contain no information about the salary range."
+    declined = _answer(text, [_snippet("fs-1-0", "a.md")], [], declined=True)
+    assert ec.score_response(_q(), declined, run=1, latency_ms=5).outcome == "abstained"
+    older = _answer(text, [_snippet("fs-1-0", "a.md")], [])
+    assert ec.score_response(_q(), older, run=1, latency_ms=5).outcome == "uncited"
+
+
+DIAGRAM = "```mermaid\ngraph TD\nA[Photograph] --> B[Submit]\n```"
+
+
+@pytest.mark.parametrize(
+    ("answer", "cited", "diagram", "in_code"),
+    [
+        (f"The steps [fs-1-0]:\n\n{DIAGRAM}", ["fs-1-0"], True, False),
+        (f"The steps:\n\n{DIAGRAM}", [], True, False),
+        ("```mermaid\ngraph TD\nA[Submit] --> B[fs-1-0]\n```", [], True, True),
+        ("```mermaid\ngraph TD\nA(Cite: fs-1-0)\n```\n", [], True, True),
+        # A citation on the closing line leaves the block open, so there is no diagram to draw.
+        ("```mermaid\ngraph TD\nA --> B\n``` [fs-1-0]", [], False, True),
+        ("- ```mermaid\n  A --> B[fs-9-9]\n  ```", [], True, False),
+        ("```python\nx = [1]\n```", [], False, False),
+        ("1. Photograph the receipt.", [], False, False),
+    ],
+)
+def test_a_diagram_question_says_what_the_code_block_holds(answer, cited, diagram, in_code):
+    body = _answer(answer, [_snippet("fs-1-0", "a.md")], cited)
+    r = ec.score_response(_q(diagram=True), body, run=1, latency_ms=5)
+    assert (r.diagram, r.citation_in_code) == (diagram, in_code)
+    assert r.answer is None
+    # Other questions carry neither.
+    r = ec.score_response(_q(), body, run=1, latency_ms=5)
+    assert (r.diagram, r.citation_in_code) == (None, None)
+
+
 def test_an_extra_abstain_phrase_counts():
     body = _answer("Nothing relevant.", [], [])
     r = ec.score_response(_q(), body, run=1, latency_ms=5, abstain_phrases=["Nothing relevant"])
@@ -488,3 +524,65 @@ def test_the_report_gives_the_multi_source_coherence(serve, tmp_path, capsys):
 def test_an_unusable_match_is_refused(entry, message):
     with pytest.raises(ec.SetupError, match=message):
         ec.parse_questions({"questions": [entry]})
+
+
+# --- Diagram questions (#519) --------------------------------------------------------------------
+
+
+def test_the_diagram_set_loads_and_names_documents_of_the_corpus():
+    questions = ec.load_questions(REPO / "eval" / "citations" / "diagram-questions.yaml")
+    diagrams = [q for q in questions if q.diagram]
+    declines = [q for q in questions if q.expect_abstain]
+    assert (len(diagrams), len(declines)) == (6, 6)
+    assert len(diagrams) + len(declines) == len(questions)
+    for q in diagrams:
+        assert q.expected
+        for doc in q.expected:
+            assert (REPO / "examples" / "corpus" / doc).is_file()
+    for q in questions:  # each in both languages
+        assert {f"{q.id[:-2]}en", f"{q.id[:-2]}nl"} <= {other.id for other in questions}
+
+
+@pytest.mark.parametrize("form", ["table", True, ["diagram"]])
+def test_an_unknown_form_is_refused(form):
+    entry = {"id": "a", "question": "?", "form": form}
+    with pytest.raises(ec.SetupError, match="form must"):
+        ec.parse_questions({"questions": [entry]})
+
+
+def test_the_report_gives_the_diagram_rates_without_the_answers(serve, tmp_path, capsys):
+    secret = "```mermaid\ngraph TD\nA[Vault 7319] --> B"
+
+    def respond(body, n):
+        snippets = [_snippet("fs-1-0", "a.md")]
+        if n == 1:
+            return 201, _answer(f"[fs-1-0]\n{secret}\n```", snippets, ["fs-1-0"])
+        if n == 2:
+            return 201, _answer(f"{secret}[fs-1-0]\n```", snippets, [], uncited=True)
+        return 201, _answer("No diagram: vault 7319.", snippets, [], uncited=True)
+
+    base_url, _ = serve(respond)
+    path = tmp_path / "set.json"
+    out = tmp_path / "r.json"
+    args = ["--base-url", base_url, "--runs", "4", "--questions", str(path), "--json", str(out)]
+    entry = {"id": "d", "question": "Draw A.", "expected": "a.md"}
+
+    path.write_text(json.dumps({"questions": [{**entry, "form": "diagram"}]}), encoding="utf-8")
+    assert ec.main(args) == 0
+    raw = out.read_text(encoding="utf-8")
+    overall = json.loads(raw)["overall"]
+    assert overall["diagram_runs"] == 4
+    assert (overall["diagram_rate"], overall["diagram_cited_rate"]) == (0.5, 0.25)
+    assert overall["diagram_cited_in_code_rate"] == 0.25
+    printed = capsys.readouterr().out
+    assert (
+        "Diagrams: 50% of 4 runs drew one, 25% drew one with a source, and 25% had a source only "
+        "inside the code block." in printed
+    )
+    assert "7319" not in raw + printed
+
+    # A set without such questions reports nothing about diagrams.
+    path.write_text(json.dumps({"questions": [entry]}), encoding="utf-8")
+    assert ec.main(args) == 0
+    assert "diagram_rate" not in json.loads(out.read_text(encoding="utf-8"))["overall"]
+    assert "Diagrams:" not in capsys.readouterr().out

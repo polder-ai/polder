@@ -210,6 +210,8 @@ export class IncognitoChatService {
         let invalidCitations: string[] | undefined;
         let interrupted = false;
         let uncited = false;
+        // The answer only says the sources do not have it (#519).
+        let declined = false;
         // Snippets fusion left out of the prompt (#381): not in the source list.
         let droppedSnippetIds: string[] | undefined;
         // `length` when fusion's model stopped at its maxTokens (#447).
@@ -224,6 +226,7 @@ export class IncognitoChatService {
             finishReason === 'length' &&
             !interrupted &&
             !failed &&
+            !declined &&
             isAnswerText(answer.join(''), language)
           ) {
             const note = cutOffText(language);
@@ -271,6 +274,7 @@ export class IncognitoChatService {
                 citations = chunk.citations ?? [];
                 invalidCitations = chunk.invalidCitations;
                 uncited = chunk.uncited === true;
+                declined = chunk.declined === true;
                 droppedSnippetIds = chunk.droppedSnippetIds;
                 finishReason = chunk.finishReason;
               } else if (chunk.type === 'error') {

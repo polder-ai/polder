@@ -287,10 +287,16 @@ export interface AskResponse {
   /**
    * True when the answer is a model answer that ended up without a single
    * valid citation (fusion's `uncited`): the web app warns that it could not
-   * be linked to a source. Absent (or false) for cited answers, for the
-   * abstain answer and for fixed gateway answers (`answerCode`).
+   * be linked to a source. Absent (or false) for cited answers, for an answer
+   * that only says the sources do not hold what was asked, and for fixed
+   * gateway answers (`answerCode`).
    */
   uncited?: boolean;
+  /**
+   * True when the model answered only that the sources do not hold what was
+   * asked (see FusionResponse.declined). Absent otherwise.
+   */
+  declined?: boolean;
 }
 
 /** Capabilities surface — read by the web app on bootstrap. */
@@ -654,11 +660,19 @@ export interface FusionResponse {
   /** Snippet ids referenced by the model that did NOT match any provided snippet; the fusion service strips them from `answer`. */
   invalidCitations?: string[];
   /**
-   * True when `answer` is not empty, is not the abstain answer, and kept no
-   * valid citation after fusion's repairs. Optional: a fusion service that
-   * predates the flag omits it, which reads as false.
+   * True when `answer` is not empty, is not a decline (see `declined`), and
+   * kept no valid citation after fusion's repairs. Optional: a fusion service
+   * that predates the flag omits it, which reads as false.
    */
   uncited?: boolean;
+  /**
+   * True when the whole `answer` says only that the sources do not hold what
+   * was asked: the abstain answer, or a decline in the model's own words
+   * (#519). Fusion decides; the gateway then adds no note about the documents
+   * the answer used. Absent from a fusion service that predates the field,
+   * which reads as false.
+   */
+  declined?: boolean;
   /**
    * Ids of the snippets fusion left out of the prompt (#381): the last ones
    * of `snippets` (the lowest-ranked), when its context budget could not give
@@ -780,8 +794,9 @@ export interface DoneEvent {
   /**
    * True when the answer is a model answer that ended up without a single
    * valid citation (fusion's `uncited`): the web app warns that it could not
-   * be linked to a source. Absent (or false) for cited answers, for the
-   * abstain answer and for fixed gateway answers (`answerCode`).
+   * be linked to a source. Absent (or false) for cited answers, for an answer
+   * that only says the sources do not hold what was asked, and for fixed
+   * gateway answers (`answerCode`).
    */
   uncited?: boolean;
   /**
@@ -1064,6 +1079,8 @@ export interface FusionStreamChunk {
   invalidCitations?: string[];
   /** On `done`: see FusionResponse.uncited. */
   uncited?: boolean;
+  /** On `done`, only when true: see FusionResponse.declined. */
+  declined?: boolean;
   /** On `done`, only when snippets were left out: see FusionResponse.droppedSnippetIds. */
   droppedSnippetIds?: string[];
   /** On `done`, when the inference server reported one: see FusionResponse.finishReason. */

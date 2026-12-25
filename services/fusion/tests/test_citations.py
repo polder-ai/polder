@@ -844,3 +844,93 @@ def test_answer_filter_maps_one_part_names_like_repair_answer() -> None:
         stream = AnswerFilter(ONE_PART_SNIPPETS)
         out = stream.feed(text[:cut]) + stream.feed(text[cut:]) + stream.flush()
         assert (out, stream.stripped, stream.mapped) == tuple(expected), cut
+
+
+# --- Fenced code is left as written (issue #513) -------------------------------------------------
+
+CODE_SNIPPETS = [BACKUP, _snippet("conf-1", "Change flow"), "conf-2"]
+# Every line holds something the repairs or the parser would act on in prose.
+CODE_LINES = (
+    "A(conf-1) --> B[conf-2]\nC[acme-back-upschema] D[Cite: conf-1] [x-y-z] [conf-9] E[step-1]\n"
+)
+CODE_SAMPLES = [
+    f"Intro (conf-1).\n\n```mermaid\n{CODE_LINES}```\nAfter (conf-2) [acme-back-upschema].",
+    f"~~~\n{CODE_LINES}```\n{CODE_LINES}~~~~ \nEnd (conf-1)",
+    f"```mermaid\n{CODE_LINES}",
+    f"````\n```\n{CODE_LINES}```\n````\n(conf-1)",
+    f"1. Step\n   ```mermaid\n   {CODE_LINES}   ```\n   x (conf-1)\n",
+    f"- ```mermaid\n  {CODE_LINES}  ```\n(conf-1)",
+    f"     ```\n{CODE_LINES}     ```\n(conf-1)",
+    "```x\n    ```\n(conf-1)\n```\n(conf-2)",
+    "```\r\n(conf-1)\r\n```\r\n(conf-2)",
+    "Slug at the line end [x-y-z]  \n```\n(conf-1)\n```",
+    # No block: these are repaired as before.
+    "```a`(conf-1)\n(conf-2)",
+    "text ```\n(conf-1)\n",
+]
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_code_block_is_not_repaired_or_cited(fence: str) -> None:
+    block = f"{fence}mermaid\n{CODE_LINES}{fence}\n"
+    answer = f"The flow (conf-1):\n\n{block}\nThen [acme-back-upschema] [a-b-c]."
+
+    repaired = repair_answer(answer, CODE_SNIPPETS)
+
+    assert repaired.text == f"The flow [conf-1]:\n\n{block}\nThen [fs-0-0]."
+    assert repaired.stripped == ["a-b-c"]
+    assert repaired.mapped == 1
+    assert [(c.snippetId, c.positions) for c in parse_citations(repaired.text)] == [
+        ("conf-1", [repaired.text.index("[conf-1]")]),
+        ("fs-0-0", [repaired.text.index("[fs-0-0]")]),
+    ]
+
+
+def test_strip_invalid_leaves_node_labels_in_code() -> None:
+    answer = "Start [step-1].\n```mermaid\nA[step-1] --> B\n```\n"
+    assert strip_invalid(answer, ["step-1"]) == "Start .\n```mermaid\nA[step-1] --> B\n```\n"
+
+
+@pytest.mark.parametrize("text", ["```a`(conf-1)\nb", "text ```\n(conf-1)\n"])
+def test_backticks_that_open_no_block_do_not_stop_the_repair(text: str) -> None:
+    assert normalize_answer(text, CODE_SNIPPETS) == text.replace("(conf-1)", "[conf-1]")
+
+
+def test_next_character_belongs_to_the_last_prose_only() -> None:
+    text = "One [a-b-c]\n```\nx\n```\nTwo [a-b-c]"
+    repaired = repair_answer(text, CODE_SNIPPETS, next_char="(")
+    assert repaired.text == "One\n```\nx\n```\nTwo [a-b-c]"
+
+
+@pytest.mark.parametrize("text", CODE_SAMPLES)
+def test_answer_filter_leaves_code_like_repair_answer_for_every_split(text: str) -> None:
+    expected = repair_answer(text, CODE_SNIPPETS)
+
+    def run(pieces: list[str]) -> tuple[str, list[str], int]:
+        stream = AnswerFilter(CODE_SNIPPETS)
+        out = "".join(stream.feed(piece) for piece in pieces) + stream.flush()
+        return out, stream.stripped, stream.mapped
+
+    assert run(list(text)) == tuple(expected)
+    for cut in range(len(text) + 1):
+        assert run([text[:cut], text[cut:]]) == tuple(expected), cut
+
+
+def test_answer_filter_passes_code_on_at_once() -> None:
+    stream = AnswerFilter(CODE_SNIPPETS)
+    assert stream.feed("Flow [x-y-z]\n``") == "Flow\n"
+    assert stream.feed("`mermaid\nA[acme-") == "```mermaid\nA[acme-"
+    assert stream.feed("back] (conf-") == "back] (conf-"
+    assert stream.flush() == ""
+
+
+def test_code_blocks_are_repaired_in_linear_time() -> None:
+    n = 20_000
+    started = time.perf_counter()
+    for answer in ("```\n" * n, "```\n" + "A[x-y-z] (conf-1)\n" * n, "- [x-y-z]\n" * n):
+        parse_citations(repair_answer(answer, CODE_SNIPPETS).text)
+        stream = AnswerFilter(CODE_SNIPPETS)
+        for start in range(0, len(answer), 7):
+            stream.feed(answer[start : start + 7])
+        stream.flush()
+    assert time.perf_counter() - started < 5.0

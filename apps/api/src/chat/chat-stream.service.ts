@@ -472,6 +472,8 @@ export class ChatStreamService {
           let interrupted = false;
           // Fusion's `uncited` from its done chunk (strictly true).
           let uncited = false;
+          // Fusion's `declined`: the answer only says the sources do not have it (#519).
+          let declined = false;
           // Fusion's `droppedSnippetIds` from its done chunk: snippets the model never read (#381).
           let droppedSnippetIds: string[] | undefined;
           // Fusion's `finishReason` from its done chunk: `length` when the answer is cut off (#447).
@@ -497,11 +499,14 @@ export class ChatStreamService {
             // A project answer that used fewer documents than the project holds says so, after
             // the model's text so every citation position stays valid (#318). Under All
             // sources, the note says when rerank or fusion left out documents that were found
-            // (#418). Not on an interrupted, failed or empty answer.
+            // (#418). Not on an interrupted, failed or empty answer, nor on a decline.
             // An answer the model stopped at fusion's maxTokens says so first, next to its
             // broken last line (#447).
             const isAnswer =
-              !interrupted && !fusionFailed && isAnswerText(assistantBuf.join(''), language);
+              !interrupted &&
+              !fusionFailed &&
+              !declined &&
+              isAnswerText(assistantBuf.join(''), language);
             const notes: string[] = [];
             if (isAnswer && finishReason === 'length') notes.push(cutOffText(language));
             const coverageNote =
@@ -579,6 +584,7 @@ export class ChatStreamService {
                   citations = chunk.citations ?? [];
                   invalidCitations = chunk.invalidCitations;
                   uncited = chunk.uncited === true;
+                  declined = chunk.declined === true;
                   droppedSnippetIds = chunk.droppedSnippetIds;
                   finishReason = chunk.finishReason;
                 } else if (chunk.type === 'error') {

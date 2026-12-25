@@ -6,7 +6,8 @@ gateway, and reports per question and overall how often the answer was:
 
     cited      at least one valid citation (a ``snippetId`` of a snippet in the same response)
     uncited    a model answer without a valid citation (``uncited: true``, or no citations)
-    abstained  ``answerCode: no_results``, or exactly the abstain answer of fusion
+    abstained  ``answerCode: no_results``, exactly the abstain answer of fusion, or ``declined:
+               true`` (fusion recognized a decline in the model's own words)
     error      the request failed (HTTP status or connection error)
 
 plus, for questions that name their expected document, the expected-source hit rate (a cited
@@ -18,6 +19,10 @@ A question with ``match: all`` and two or more expected documents needs every on
 expected-source hit counts only when the answer cites each document, and its retrieval only
 when snippets of each were retrieved. Over those questions the report gives the multi-source
 coherence rate: the share of runs whose cited answer draws on every expected source.
+
+For questions with ``form: diagram`` the report also says how often the answer held a complete
+Mermaid diagram, how often that answer was cited, and how often its only citations stood inside a
+code block, where fusion counts none (#513, #519).
 
 The default set is the five demo questions of examples/README.md, for the sample corpus that the
 quickstart indexes. ``--questions PATH`` reads another set (YAML or JSON)::
@@ -34,6 +39,10 @@ quickstart indexes. ``--questions PATH`` reads another set (YAML or JSON)::
         question: What is the salary range for a senior engineer?
         expect: abstain                    # optional; default: answer
         sources: [filesystem]              # optional; default: every granted source
+      - id: claim-diagram
+        question: Draw a diagram of how I claim an expense.
+        expected: expense-policy.md
+        form: diagram                      # optional; the answer should hold a Mermaid diagram
 
 Every request creates a conversation thread for the user the tool runs as, as a question in the
 web app does.
@@ -57,6 +66,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -135,6 +145,7 @@ class Question:
     expect_abstain: bool = False
     sources: list[str] | None = None
     match_all: bool = False
+    diagram: bool = False
 
 
 def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
@@ -169,6 +180,9 @@ def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
             raise SetupError(f"{origin}: '{qid}': match must be 'any' or 'all'")
         if match == "all" and len(expected) < 2:
             raise SetupError(f"{origin}: '{qid}': match: all needs two or more expected documents")
+        form = raw.get("form")
+        if form not in (None, "diagram"):
+            raise SetupError(f"{origin}: '{qid}': form must be 'diagram' or left out")
         sources = raw.get("sources")
         if sources is not None and (
             not isinstance(sources, list) or not all(isinstance(s, str) for s in sources)
@@ -182,6 +196,7 @@ def parse_questions(data: Any, origin: str = "question set") -> list[Question]:
                 expect == "abstain",
                 sources,
                 match == "all",
+                form == "diagram",
             )
         )
     return questions
@@ -308,6 +323,33 @@ def snippet_matches(snippet: dict[str, Any], expected: str) -> bool:
     return False
 
 
+# A fenced code block, up to its closing fence or, without one, the end of the answer. Local and
+# simpler than fusion's scanner, so the tool keeps running with plain ``python3``.
+_CODE_BLOCK_RE = re.compile(
+    r"^[ \t]*(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?P<fence>`{3,}|~{3,})(?P<info>[^`\n]*)\n"
+    r"(?P<code>.*?)(?:^[ \t]*(?P=fence)[`~]*[ \t\r]*(?P<closed>$)|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def has_diagram(answer: str) -> bool:
+    """Whether ``answer`` holds a complete ``mermaid`` code block."""
+    return any(
+        block["closed"] is not None and block["info"].split()[:1] == ["mermaid"]
+        for block in _CODE_BLOCK_RE.finditer(answer)
+    )
+
+
+def cites_in_code(answer: str, snippet_ids: Sequence[str]) -> bool:
+    """Whether a code block of ``answer`` holds the id of a snippet in brackets or parentheses."""
+    code = "\n".join(block["code"] for block in _CODE_BLOCK_RE.finditer(answer))
+    return any(
+        re.search(rf"[\[(](?:[^\[\]()\n]*:[ \t]*)?{re.escape(sid)}[\])]", code)
+        for sid in snippet_ids
+        if sid
+    )
+
+
 @dataclass
 class RunResult:
     """One request for one question."""
@@ -324,6 +366,9 @@ class RunResult:
     expected_hit: bool | None = None
     expected_retrieved: bool | None = None
     answer_code: str | None = None
+    # For a ``form: diagram`` question: a complete diagram, and citations only inside code.
+    diagram: bool | None = None
+    citation_in_code: bool | None = None
     answer: str | None = None
 
 
@@ -355,7 +400,11 @@ def score_response(
     cited = [by_id[i] for i in valid_ids]
     answer_code = body.get("answerCode") if isinstance(body.get("answerCode"), str) else None
 
-    if answer_code == NO_RESULTS or any(_fold(answer) == _fold(p) for p in abstain_phrases):
+    if (
+        answer_code == NO_RESULTS
+        or body.get("declined") is True
+        or any(_fold(answer) == _fold(p) for p in abstain_phrases)
+    ):
         outcome = "abstained"
     elif body.get("uncited") is True or not cited:
         outcome = "uncited"
@@ -383,6 +432,9 @@ def score_response(
         result.expected_retrieved = need(
             any(snippet_matches(s, e) for s in snippets) for e in question.expected
         )
+    if question.diagram:
+        result.diagram = has_diagram(answer)
+        result.citation_in_code = outcome == "uncited" and cites_in_code(answer, list(by_id))
     return result
 
 
@@ -465,6 +517,17 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
     coherence = [r for r in answered if r.question_id in multi_source]
     correct = sum(_is_correct(r, expect_abstain) for r in answered)
     latencies = [r.latency_ms for r in answered]
+    diagrams = [r for r in answered if r.diagram is not None]
+    diagram_summary = {
+        "diagram_runs": len(diagrams),
+        "diagram_rate": _rate(sum(bool(r.diagram) for r in diagrams), len(diagrams)),
+        "diagram_cited_rate": _rate(
+            sum(bool(r.diagram) and r.outcome == "cited" for r in diagrams), len(diagrams)
+        ),
+        "diagram_cited_in_code_rate": _rate(
+            sum(bool(r.citation_in_code) for r in diagrams), len(diagrams)
+        ),
+    }
     return {
         "runs": n,
         **counts,
@@ -491,6 +554,7 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
         ),
         "latency_ms_p50": percentile(latencies, 50),
         "latency_ms_p95": percentile(latencies, 95),
+        **(diagram_summary if any(q.diagram for q in questions) else {}),
     }
 
 
@@ -555,6 +619,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             f"Multi-source coherence: {_pct(o['multi_source_coherence_rate'])} of "
             f"{o['multi_source_runs']} runs cite every expected source.",
+        ]
+    if o.get("diagram_runs"):
+        lines += [
+            "",
+            f"Diagrams: {_pct(o['diagram_rate'])} of {o['diagram_runs']} runs drew one, "
+            f"{_pct(o['diagram_cited_rate'])} drew one with a source, and "
+            f"{_pct(o['diagram_cited_in_code_rate'])} had a source only inside the code block.",
         ]
     lines += [
         "",

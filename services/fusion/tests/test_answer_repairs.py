@@ -266,3 +266,41 @@ def test_synthesize_maps_a_slug_ending_with_a_long_one_part_name(
     assert body["answer"] == "Leave requests go to HR [fs-1-0]."
     assert [c["snippetId"] for c in body["citations"]] == ["fs-1-0"]
     assert body["invalidCitations"] is None
+
+
+# Issue #513: a diagram comes out as the model wrote it, and holds no citations.
+DIAGRAM = "```mermaid\ngraph TD\nA(wiki-1) --> B[wiki-1]\nB --> C[step-1]\nC --> D[x-y-z]\n```"
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+@pytest.mark.parametrize(
+    ("before", "expected_before", "cited"),
+    [
+        ("The steps (wiki-1):\n\n", "The steps [wiki-1]:\n\n", ["wiki-1"]),
+        ("The steps:\n\n", "The steps:\n\n", []),
+    ],
+)
+def test_a_code_block_is_left_as_written_and_not_cited(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    endpoint: str,
+    before: str,
+    expected_before: str,
+    cited: list[str],
+) -> None:
+    raw = before + DIAGRAM
+    tokens = [raw[i : i + 5] for i in range(0, len(raw), 5)]
+    with make_client(stub_cls(text=raw, stream_tokens=tokens)) as client:
+        resp = client.post(endpoint, json=_payload(["wiki-1"]))
+
+    if endpoint == "/synthesize":
+        result = resp.json()
+        answer = result["answer"]
+    else:
+        events = _parse_sse(resp.text)
+        result = events[-1]
+        answer = "".join(e["text"] for e in events if e["type"] == "token")
+    assert answer == expected_before + DIAGRAM
+    assert [c["snippetId"] for c in result["citations"]] == cited
+    assert result["uncited"] is (not cited)
+    assert result.get("invalidCitations") is None

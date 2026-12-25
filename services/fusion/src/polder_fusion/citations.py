@@ -22,6 +22,10 @@ title slug in brackets (``[acme-backup-schedule]``) that is not a retrieved id b
 ``[id]`` of the one snippet it names, or is removed when it names no snippet or several, since it
 would otherwise show as raw text.
 
+Fenced code is left as the model wrote it (see :mod:`polder_fusion.code_blocks`): nothing in a
+block is repaired, removed, or read as a citation, since a node such as ``A[step-1]`` in a diagram
+only looks like one.
+
 A slug names a snippet when, after :func:`slugify`, it equals or ends with one of the snippet's
 names: its title, the heading lines of its text, the file name of its URL, and its ``relpath``
 and ``path`` metadata (each also without a file extension). Only names of at least
@@ -39,6 +43,7 @@ from collections.abc import Iterable, Iterator
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
+from .code_blocks import CodeSplitter, split_code
 from .schema import Citation, Snippet
 
 #: Lowercase agent id, as in :data:`polder_fusion.schema.AGENT_ID_PATTERN`.
@@ -59,18 +64,25 @@ def is_citation_id(token: str) -> bool:
     return len(token) <= MAX_CITATION_ID_LENGTH and _CITATION_ID_RE.fullmatch(token) is not None
 
 
-def _markers(answer: str) -> Iterator[re.Match[str]]:
-    """Every ``[snippet-id]`` marker in ``answer``, in order."""
-    for match in _MARKER_RE.finditer(answer):
-        if is_citation_id(match.group(1)):
-            yield match
+def _markers(answer: str) -> Iterator[tuple[str, int]]:
+    """The id and offset of every ``[snippet-id]`` marker outside fenced code, in order."""
+    start = 0
+    for text, is_code in split_code(answer):
+        if not is_code:
+            for match in _MARKER_RE.finditer(text):
+                if is_citation_id(match.group(1)):
+                    yield match.group(1), start + match.start()
+        start += len(text)
 
 
 def parse_citations(answer: str) -> list[Citation]:
-    """Return a ``Citation`` per distinct snippet id, with the offset of every marker."""
+    """Return a ``Citation`` per distinct snippet id, with the offset of every marker.
+
+    Fenced code holds no citations.
+    """
     positions_by_id: dict[str, list[int]] = defaultdict(list)
-    for match in _markers(answer):
-        positions_by_id[match.group(1)].append(match.start())
+    for snippet_id, position in _markers(answer):
+        positions_by_id[snippet_id].append(position)
     return [
         Citation(snippetId=snippet_id, positions=positions)
         for snippet_id, positions in positions_by_id.items()
@@ -94,7 +106,7 @@ def validate(
 
 
 def strip_invalid(answer: str, invalid_ids: Iterable[str]) -> str:
-    """Remove ``[id]`` occurrences whose ids are in ``invalid_ids``."""
+    """Remove ``[id]`` occurrences whose ids are in ``invalid_ids``, except in fenced code."""
     invalid_set = set(invalid_ids)
     if not invalid_set:
         return answer
@@ -103,7 +115,9 @@ def strip_invalid(answer: str, invalid_ids: Iterable[str]) -> str:
         token = match.group(1)
         return "" if token in invalid_set and is_citation_id(token) else match.group(0)
 
-    return _MARKER_RE.sub(_sub, answer)
+    return "".join(
+        text if is_code else _MARKER_RE.sub(_sub, text) for text, is_code in split_code(answer)
+    )
 
 
 # --- Repairs before parsing --------------------------------------------------------------------
@@ -461,14 +475,26 @@ def repair_answer(
       together with the spaces or tabs before it when it names no snippet or several. Bracketed
       prose (``[see appendix]``, ``[1]``, ``[wiki-setup]``) and markdown link labels are left
       alone.
+    - Fenced code is left as written.
 
     ``snippets`` are the retrieved snippets; a bare id string stands for a snippet without names.
     ``next_char`` is the character that follows ``answer`` when it is part of a longer text.
     """
     names = _SnippetNames(snippets)
     stripped: list[str] = []
-    text, mapped = _repair_slugs(_marker_repairs(answer, names.ids), names, next_char, stripped)
-    return Repaired(text, _distinct(stripped), mapped)
+    pieces: list[str] = []
+    mapped = 0
+    segments = split_code(answer)
+    for index, (text, is_code) in enumerate(segments):
+        if is_code:
+            pieces.append(text)
+            continue
+        # Prose before a block ends in a line break, so no link follows its last marker.
+        follower = next_char if index == len(segments) - 1 else None
+        repaired, count = _repair_slugs(_marker_repairs(text, names.ids), names, follower, stripped)
+        pieces.append(repaired)
+        mapped += count
+    return Repaired("".join(pieces), _distinct(stripped), mapped)
 
 
 def normalize_answer(
@@ -498,8 +524,9 @@ class AnswerFilter:
     A piece is passed on at once, except for a tail that may still change: an unclosed ``[``
     with text up to a line break after it, an unclosed ``(`` with marker characters after it
     (at most :data:`MAX_CITATION_ID_LENGTH` characters after either), a closed slug marker whose
-    next character is unknown, and the spaces or tabs before them (a removed slug takes them
-    along). Concatenating every :meth:`feed` result and :meth:`flush`
+    next character is unknown, the spaces or tabs before them (a removed slug takes them along),
+    and a line that may still open a code block (see :class:`CodeSplitter`). Code itself is passed
+    on at once, as written. Concatenating every :meth:`feed` result and :meth:`flush`
     gives ``repair_answer(whole_answer, snippets).text``, except that a removed slug takes at
     most ``_MAX_HELD_SPACE`` spaces before it along. :attr:`stripped` and :attr:`mapped` report
     the slug repairs so far.
@@ -507,6 +534,7 @@ class AnswerFilter:
 
     def __init__(self, snippets: Iterable[str | Snippet]) -> None:
         self._names = _SnippetNames(snippets)
+        self._splitter = CodeSplitter()
         self._pending = ""
         self._stripped: list[str] = []
         #: Number of slugs turned into a citation so far.
@@ -519,12 +547,24 @@ class AnswerFilter:
 
     def feed(self, piece: str) -> str:
         """Add ``piece`` and return the repaired text that is safe to pass on now."""
-        self._pending += piece
-        return self._emit(self._safe_cut())
+        out = self._add(self._splitter.feed(piece))
+        return out + self._emit(self._safe_cut())
 
     def flush(self) -> str:
         """Return the repaired remainder at the end of the stream."""
-        return self._emit(len(self._pending))
+        out = self._add(self._splitter.flush())
+        return out + self._emit(len(self._pending))
+
+    def _add(self, segments: Iterable[tuple[str, bool]]) -> str:
+        """Queue prose for repair; code goes out as written, after the prose before it."""
+        out: list[str] = []
+        for text, is_code in segments:
+            if is_code:
+                out.append(self._emit(len(self._pending)))
+                out.append(text)
+            else:
+                self._pending += text
+        return "".join(out)
 
     def _safe_cut(self) -> int:
         pending = self._pending

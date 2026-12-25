@@ -51,6 +51,8 @@ from polder_fusion.config import (
     get_settings,
     log_profile_overrides,
 )
+from polder_fusion.decline import is_pure_decline
+from polder_fusion.llm import FinishReason
 from polder_fusion.schema import (
     Citation,
     FusionErrorCode,
@@ -568,14 +570,32 @@ def _gated_answer(
 def _is_abstain(answer: str, language: str) -> bool:
     """Whether ``answer`` is the catalog's abstain answer (this request's language, or English).
 
-    The model is not asked for it, but may still write it; it has nothing to cite, so it is
-    never reported as uncited.
+    The model is not asked for it, but may still write it. It is a decline whatever the question.
     """
     folded = prompt_mod.fold_answer(answer)
     return any(
         folded == prompt_mod.fold_answer(prompt_mod.abstain_phrase(lang))
         for lang in (language, DEFAULT_LANGUAGE)
     )
+
+
+def _is_decline(
+    answer: str,
+    citations: list[Citation],
+    question: str,
+    language: str,
+    finish_reason: FinishReason | None,
+) -> bool:
+    """Whether ``answer`` says only that the sources do not hold what was asked.
+
+    That is the catalog's abstain answer, or a decline in the model's own words (see
+    :mod:`polder_fusion.decline`). An answer that was cut off might have gone on to state something.
+    """
+    if citations:
+        return False
+    if _is_abstain(answer, language):
+        return True
+    return finish_reason != "length" and is_pure_decline(answer, question)
 
 
 #: Longest answer (stripped) that can count as a short identity answer.
@@ -608,15 +628,15 @@ def _is_identity_answer(answer: str, assistant_name: str) -> bool:
     return _SENTENCE_END.search(body) is None
 
 
-def _is_uncited(answer: str, citations: list[Citation], language: str, assistant_name: str) -> bool:
+def _is_uncited(
+    answer: str, citations: list[Citation], declined: bool, assistant_name: str
+) -> bool:
     """Whether a model answer kept no valid citation after all repairs.
 
-    False for an empty answer, for the abstain answer, and for a short identity answer (see
-    :func:`_is_identity_answer`): none of them claims anything a source should back.
+    False for an empty answer, for a decline (see :func:`_is_decline`), and for a short identity
+    answer (see :func:`_is_identity_answer`): none of them claims anything a source should back.
     """
-    if citations or not answer.strip():
-        return False
-    if _is_abstain(answer, language):
+    if citations or declined or not answer.strip():
         return False
     return not _is_identity_answer(answer, assistant_name)
 
@@ -647,8 +667,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
 
     Returns 503 when the inference server is unreachable. Concurrent requests are serialized
     by an ``asyncio.Lock`` (see :mod:`polder_fusion.queue`). When the relevance gate fires (see
-    ``min_rerank_score``), returns the abstain answer without asking the model. ``uncited`` marks
-    a non-empty, non-abstain answer that kept no valid citation after all repairs.
+    ``min_rerank_score``), returns the abstain answer without asking the model. ``declined`` marks
+    an answer that only says that the sources do not hold what was asked; ``uncited`` any other
+    non-empty answer that kept no valid citation after all repairs.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -659,7 +680,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         settings, best_score, request_id, "synthesize", language, skip=request.inventory
     )
     if abstain is not None:
-        return FusionResponse(answer=abstain, citations=[], invalidCitations=None, uncited=False)
+        return FusionResponse(
+            answer=abstain, citations=[], invalidCitations=None, uncited=False, declined=True
+        )
 
     client = await _ensure_inference_available()
     if client is None:
@@ -738,7 +761,8 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         )
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
-    uncited = _is_uncited(cleaned, valid, language, _assistant_name(request))
+    declined = _is_decline(cleaned, valid, request.question, language, finish.reason)
+    uncited = _is_uncited(cleaned, valid, declined, _assistant_name(request))
 
     duration_ms = int((time.monotonic() - started) * 1000)
     logger.info(
@@ -751,6 +775,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "mapped_slugs": repaired.mapped,
             "stripped_slugs": len(repaired.stripped),
             "uncited": uncited,
+            "declined": declined,
             "snippets_dropped": len(rendered.dropped),
             "finish_reason": finish.reason,
         },
@@ -761,6 +786,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         citations=valid,
         invalidCitations=reported or None,
         uncited=uncited,
+        declined=declined,
         droppedSnippetIds=rendered.dropped or None,
         finishReason=finish.reason,
     )
@@ -868,8 +894,8 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     parenthesized id, and turns a title slug into the citation of the snippet it names or drops
     it, before it reaches the client. Dropped slugs are reported in ``invalidCitations``. When
     the relevance gate fires, the abstain answer is sent as one token event and a done event
-    without citations. ``uncited`` on the done event is computed on the streamed text, as on
-    ``/synthesize``.
+    without citations. ``uncited`` and ``declined`` on the done event are computed on the streamed
+    text, as on ``/synthesize``; ``declined`` is sent only when true.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -884,7 +910,9 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
         async def _abstain_stream() -> AsyncIterator[str]:
             yield _sse_pack(FusionStreamChunk(type="token", text=abstain_text))
-            yield _sse_pack(FusionStreamChunk(type="done", citations=[], uncited=False))
+            yield _sse_pack(
+                FusionStreamChunk(type="done", citations=[], uncited=False, declined=True)
+            )
 
         return StreamingResponse(_abstain_stream(), media_type="text/event-stream")
 
@@ -1005,7 +1033,10 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             valid, invalid_ids = citations_mod.validate(parsed, [s.id for s in current.kept])
             stripped = answer_filter.stripped
             reported = invalid_ids + stripped
-            uncited = _is_uncited(answer, valid, language, _assistant_name(request))
+            # The stream keeps an invented ``[wiki-9]`` in the text; ``/synthesize`` removes it.
+            cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
+            declined = _is_decline(cleaned, valid, request.question, language, finish.reason)
+            uncited = _is_uncited(answer, valid, declined, _assistant_name(request))
 
             duration_ms = int((time.monotonic() - started) * 1000)
             logger.info(
@@ -1018,6 +1049,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     "mapped_slugs": answer_filter.mapped,
                     "stripped_slugs": len(stripped),
                     "uncited": uncited,
+                    "declined": declined,
                     "snippets_dropped": len(current.dropped),
                     "finish_reason": finish.reason,
                 },
@@ -1028,6 +1060,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     citations=valid,
                     invalidCitations=reported or None,
                     uncited=uncited,
+                    declined=declined or None,
                     droppedSnippetIds=current.dropped or None,
                     finishReason=finish.reason,
                 )
