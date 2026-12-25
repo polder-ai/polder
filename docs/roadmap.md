@@ -535,7 +535,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
           ([#516](https://github.com/polder-ai/polder/issues/516))
     - [ ] Doctor accepts or repairs a data folder that a first start as administrator made
           ([#517](https://github.com/polder-ai/polder/issues/517))
-    - [ ] The doctor test no longer depends on the access lists of the test machine
+    - [x] The doctor test no longer depends on the access lists of the test machine
           ([#475](https://github.com/polder-ai/polder/issues/475))
 
 ## Backlog

@@ -390,11 +390,37 @@ administrator can still take ownership of the folder and then open it: the acces
 other accounts out, not the computer's administrators.
 
 When the message says `… is not owned by you`, another account owns the folder: Polder does not
-repair it. A folder created from a "Run as administrator" window belongs to the Administrators
-group, not to you. Ask that account, or an administrator, to give it back to you, or move your
-data to a folder you created. When it says `could not read the permissions of …` or `… has
-permissions Polder cannot check`, look at the folder with `icacls "<folder>"`: every line should
-name your account only.
+repair it. A folder made by a Polder started with "Run as administrator" belongs to the
+Administrators group. 0.1.0 and earlier report every such folder. Later versions accept it when
+you are a member of that group and its permissions let in only you.
+
+If the message stays, first make sure that you recognize the folder and what is in it: someone
+else may have put it there. If it is the folder your own start as administrator made, open
+PowerShell with "Run as administrator", with the same Windows account: `whoami /user` must show
+your own SID there. Then run these two commands for each folder the message names, with your SID:
+
+```powershell
+takeown /F "<folder>"
+icacls "<folder>" /grant:r "*S-1-5-21-…-1001:(OI)(CI)F" /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4
+```
+
+Do not add `/R` to `takeown`: it can follow a junction into a folder elsewhere. In every other
+case, move your data to a folder you created.
+
+When the message says `could not read the permissions of …` or `… has permissions Polder cannot
+check`, look at the folder with `icacls "<folder>"`: every line should name your account only.
+
+### apps in a Windows sandbox may change …
+
+Windows only, a warning of `polder doctor` about the install folder or a folder above it. Its
+permissions have an entry for an app sandbox (a SID that starts with `S-1-15-2-` or `S-1-15-3-`),
+not for an account. Some apps add such an entry, often to your whole user folder. It gives no
+other account access, but a sandboxed app that runs as you, and that the entry is for, could
+change the files Polder runs.
+
+If you know the app and trust it, you can leave the entry. If not, remove it from the folder the
+message names: open the folder's Properties, then Security, then Advanced. An inherited entry is
+removed at the folder it comes from, which the same window shows.
 
 ### Still running: …
 

@@ -270,9 +270,36 @@ def test_an_access_list_that_cannot_be_checked_is_a_problem(tmp_path):
 
 
 def test_a_folder_owned_by_another_account_is_a_problem(tmp_path):
-    problems = _problems(tmp_path, f"D:PAI(A;OICI;FA;;;{USER})", owned=lambda _p: False)
+    problems = _problems(
+        tmp_path,
+        f"D:PAI(A;OICI;FA;;;{USER})",
+        owned=lambda _p: False,
+        administrators=lambda _p: False,
+    )
 
     assert problems == [f"{tmp_path} is not owned by you"]
+
+
+def test_a_private_folder_an_elevated_run_made_has_no_problems(tmp_path):
+    problems = _problems(
+        tmp_path,
+        f"D:PAI(A;OICI;FA;;;{USER})",
+        owned=lambda _p: False,
+        administrators=lambda _p: True,
+    )
+
+    assert problems == []
+
+
+def test_the_access_list_of_an_administrators_folder_is_still_read(tmp_path):
+    [problem] = _problems(
+        tmp_path,
+        f"D:PAI(A;OICI;FA;;;{USER})(A;OICI;FR;;;BU)",
+        owned=lambda _p: False,
+        administrators=lambda _p: True,
+    )
+
+    assert "is also open to Users" in problem
 
 
 def test_a_folder_whose_owner_cannot_be_read_is_a_problem(tmp_path):
@@ -624,3 +651,26 @@ def test_a_run_file_of_another_owner_is_refused(elevated_run_file):
 
     with pytest.raises(runfile.RunFileUnsafe, match="not owned by you"):
         runfile.read_run_file(elevated_run_file)
+
+
+@windows_only
+def test_a_data_folder_an_elevated_run_made_is_yours_while_it_is_private(tmp_path, monkeypatch):
+    folder = tmp_path / "Polder"
+    paths.ensure_private_dir(folder)
+    if _icacls(folder, "/setowner", "*S-1-5-32-544") != 0:
+        pytest.skip("only an elevated administrator can give a folder to Administrators")
+    user_only = runfile._token_sids()[:1]  # without elevation the default owner is the user
+    monkeypatch.setattr(runfile, "_token_sids", lambda: user_only)
+    assert runfile._owned_by_you(folder) is False
+
+    assert paths.private_dir_problems(folder) == []
+
+    assert _icacls(folder, "/grant", "*S-1-5-32-545:R") == 0
+    owner, access = paths.private_dir_problems(folder)
+    assert owner == f"{folder} is not owned by you"
+    assert "Users" in access
+
+    assert _icacls(folder, "/remove:g", "*S-1-5-32-545") == 0
+    if _icacls(folder, "/setowner", "*S-1-5-18") != 0:
+        pytest.skip("this account cannot give a folder to SYSTEM")
+    assert paths.private_dir_problems(folder) == [f"{folder} is not owned by you"]
