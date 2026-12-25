@@ -573,6 +573,36 @@ def read(path: PureWindowsPath, api: Api, steps: Steps) -> dict[str, object]:
             steps.run("close", lambda: api.close(handle))
 
 
+def private_administrators_file(path: PureWindowsPath, api: Api | None = None) -> bool:
+    """True when ``path`` is a private file for this account that Administrators own.
+
+    Windows gives a file an elevated administrator creates to the Administrators group, so this
+    is normally a file an earlier elevated run of this account wrote. A later
+    run of the same account without elevation is still a member of that group (deny-only), but it
+    does not own the file. This is a Python API for :func:`polder_sdk.runfile.read_run_file`,
+    not a command. It is the gateway's owner rule for its token file (admin-token.ts), and stricter
+    in that a file others can read is refused. All of this must hold, read as ``read`` does
+    (through one handle, no reparse point followed):
+
+    - the owner is Administrators, which only an elevated administrator, SYSTEM, or a program
+      with the restore privilege can set. Each of them can read or replace this account's own
+      files anyway (see "What the Windows owner rule does not cover" in settings.md);
+    - this account is a member of Administrators;
+    - the access list lets in nobody but this account.
+
+    Anything that cannot be read is False. ``api`` is for tests.
+    """
+    try:
+        answer = read(path, api if api is not None else WindowsApi(), Steps())
+    except (OSError, StepFailed):
+        return False
+    return (
+        answer["owner"] == ADMINISTRATORS_SID
+        and answer["admin"] is True
+        and answer["grants_others"] is False
+    )
+
+
 def folder(path: PureWindowsPath, api: Api, steps: Steps, *, limit: bool) -> dict[str, object]:
     """The JSON answer of ``folder`` (``limit`` False) or ``limit`` for ``path``.
 

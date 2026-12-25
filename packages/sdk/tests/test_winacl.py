@@ -694,6 +694,50 @@ def test_grants_others_with_more_accounts_allowed():
     assert winacl.grants_others(None, USER, winacl.FOLDER_ALSO_ALLOWED) is True
 
 
+# --- private_administrators_file ------------------------------------------------------------
+
+
+def _elevated(*aces: tuple[int, str | None], owner: str = ADMINISTRATORS) -> Security:
+    return Security(owner, aces, f"O:{owner}D:P")
+
+
+def test_a_private_file_an_elevated_run_wrote_is_this_accounts():
+    api = FakeApi(path_security=_elevated((0, USER)), admin=True)
+
+    assert winacl.private_administrators_file(PureWindowsPath(TARGET), api) is True
+    assert api.calls[-1] == ("close", READ_HANDLE)
+
+
+@pytest.mark.parametrize(
+    ("security", "admin"),
+    [
+        (_elevated((0, USER)), False),  # not a member of Administrators
+        (_elevated((0, USER), owner=OTHER), True),
+        (_elevated((0, USER), owner=SYSTEM), True),
+        (_elevated((0, USER), (0, OTHER)), True),
+        (_elevated((0, USER), (0, ADMINISTRATORS)), True),
+        (_elevated((0, USER), (5, None)), True),  # an entry that cannot be checked
+        (Security(ADMINISTRATORS, None, "O:BAD:NO_ACCESS_CONTROL"), True),  # everyone
+    ],
+)
+def test_any_other_owner_member_or_access_list_is_not(security, admin):
+    api = FakeApi(path_security=security, admin=admin)
+
+    assert winacl.private_administrators_file(PureWindowsPath(TARGET), api) is False
+
+
+def test_a_link_or_an_unreadable_administrators_file_is_not():
+    link = FileIdentity(volume=1, file_id=2, attributes=winacl.FILE_ATTRIBUTE_REPARSE_POINT)
+    good = _elevated((0, USER))
+
+    for api in (
+        FakeApi(path_security=good, admin=True, identity=link),
+        FakeApi(path_security=good, admin=True, fail={"open_existing": OSError("denied")}),
+        FakeApi(path_security=good, admin=True, fail={"administrators_member": OSError("no")}),
+    ):
+        assert winacl.private_administrators_file(PureWindowsPath(TARGET), api) is False
+
+
 # --- folder_writers / folder_write_access ----------------------------------------------------
 
 READ_EXECUTE = 0x1200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE: what Users get by default

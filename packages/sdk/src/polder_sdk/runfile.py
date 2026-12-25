@@ -13,9 +13,12 @@ longer runs is *stale*: :func:`supervisor_reachable` tells the two apart, and a 
 stale file before it starts a new supervisor.
 
 A run file is trusted only when it is a regular file owned by the current user that nobody else
-can read or change (POSIX), or whose owner is the current user (Windows). Anything else is
-refused as *unsafe* (:class:`RunFileUnsafe`) and never removed automatically: someone may have
-planted it. Its ``gateway_url`` must be an http(s) address on loopback with a port and no path.
+can read or change (POSIX), or whose owner is the current user (Windows). On Windows a file of
+the Administrators group is trusted too, when the user is a member and the access list lets in
+nobody else: normally an elevated run of the same user wrote it
+(:func:`polder_sdk.winacl.private_administrators_file`). Anything else is refused as *unsafe*
+(:class:`RunFileUnsafe`) and never removed automatically: someone may have planted it. Its
+``gateway_url`` must be an http(s) address on loopback with a port and no path.
 
 ``launch_id`` is the random id ``polder start`` passed to the run-all it started
 (``--launch-id``): the launcher knows its supervisor by that id, not by the pid, because on
@@ -48,7 +51,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -916,6 +919,11 @@ if sys.platform == "win32":
     def _windows_owner_problem(path: Path) -> str:
         try:
             if _owned_by_you(path):
+                return ""
+            # Imported here, not at the top: winacl imports this module.
+            from polder_sdk import winacl
+
+            if winacl.private_administrators_file(PureWindowsPath(path)):
                 return ""
         except OSError as exc:
             return f"{path}: {exc}; refusing it"

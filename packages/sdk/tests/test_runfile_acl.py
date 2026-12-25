@@ -574,3 +574,53 @@ def test_a_config_subfolder_with_another_account_is_not_touched(tmp_path):
     paths.ensure_data_dir({paths.ENV_DATA_DIR: str(data)})
 
     assert runfile._dacl_sddl(filesystem) == before
+
+
+# ---------------------------------------------------------------------------
+# A run file an elevated run left behind, read without elevation
+# ---------------------------------------------------------------------------
+
+
+def _icacls(path: Path, *args: str) -> int:
+    return subprocess.run(
+        [runfile.system_icacls(), str(path), *args], capture_output=True, check=False
+    ).returncode
+
+
+@pytest.fixture
+def elevated_run_file(tmp_path, monkeypatch):
+    """A run file owned by Administrators, read by a process whose default owner is the user."""
+    path = tmp_path / "Polder" / "run.json"
+    runfile.write_run_file(path, runfile.RunInfo(pid=os.getpid(), port=1, token="t" * 43))
+    if _icacls(path, "/setowner", "*S-1-5-32-544") != 0:
+        pytest.skip("only an elevated administrator can give a file to Administrators")
+    user_only = runfile._token_sids()[:1]  # without elevation the default owner is the user
+    monkeypatch.setattr(runfile, "_token_sids", lambda: user_only)
+    assert runfile._owned_by_you(path) is False
+    return path
+
+
+@windows_only
+def test_a_run_file_an_elevated_run_wrote_is_read_and_removed(elevated_run_file):
+    found = runfile.read_run_file(elevated_run_file)
+
+    assert found is not None
+    assert runfile.private_file_problems(elevated_run_file) == []
+    assert runfile.remove_run_file(elevated_run_file, found.pid, found.token) is True
+
+
+@windows_only
+def test_a_run_file_of_administrators_others_can_read_is_refused(elevated_run_file):
+    assert _icacls(elevated_run_file, "/grant", "*S-1-5-32-545:R") == 0
+
+    with pytest.raises(runfile.RunFileUnsafe, match="not owned by you"):
+        runfile.read_run_file(elevated_run_file)
+
+
+@windows_only
+def test_a_run_file_of_another_owner_is_refused(elevated_run_file):
+    if _icacls(elevated_run_file, "/setowner", "*S-1-5-18") != 0:
+        pytest.skip("this account cannot give a file to SYSTEM")
+
+    with pytest.raises(runfile.RunFileUnsafe, match="not owned by you"):
+        runfile.read_run_file(elevated_run_file)

@@ -741,6 +741,10 @@ What `polder` trusts:
 
 - **Only a run file you wrote.** `polder` uses `run.json` only when it is a regular file (not a
   link) that you own and that nobody else can read or change (mode 600; on Windows, owned by you).
+  On Windows a file of the Administrators group is accepted too, when you are a member of that group
+  and the file's permissions let in nobody but you: normally an earlier "Run as administrator"
+  start of yours wrote it. Another administrator could write such a file too, but gains nothing
+  new by it (see [What the Windows owner rule does not cover](settings.md)).
   Its `gateway_url` must be `http://` or `https://` on `127.0.0.1`, `localhost`, or `::1`, with a
   port and no path. Anything else is refused as unsafe, is never used to open a browser, and is
   never removed for you: look at it, and delete it if you did not expect it.
