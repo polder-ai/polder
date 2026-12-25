@@ -721,6 +721,12 @@ class IndexManager:
         self._ensure_loaded()
         return self._metadata[row].get(key)
 
+    def doc_key_of(self, row: int) -> str | None:
+        """The key of the document the chunk at ``row`` belongs to, or None when it has none."""
+        self._ensure_loaded()
+        position = _chunk_position(self._metadata[row])
+        return None if position is None else position[0]
+
     def _chunk_row_map(self) -> dict[tuple[str, int], int]:
         """``(document key, chunk_index) -> row`` for the records loaded now.
 
@@ -872,19 +878,24 @@ class IndexManager:
         never takes the place of one it keeps. Only rows with both a record and a vector
         count. Empty while the keyword index is not ready (see :meth:`_ready_keyword_index`).
         """
+        index, usable = self._keyword_view(accept)
+        return [] if index is None else index.search(query, k, usable, max_terms=max_terms)
+
+    def phrase_rows(
+        self, phrase: str, k: int, accept: Callable[[int], bool] | None = None
+    ) -> list[tuple[int, float]]:
+        """As :meth:`keyword_rows`, for the chunks that hold exactly ``phrase`` (#513)."""
+        index, usable = self._keyword_view(accept)
+        return [] if index is None else index.search_phrase(phrase, k, usable)
+
+    def _keyword_view(
+        self, accept: Callable[[int], bool] | None
+    ) -> tuple[KeywordIndex | None, Callable[[int], bool]]:
+        """The keyword index when it is ready, and ``accept`` narrowed to usable rows."""
         self._ensure_loaded()
         rows = min(len(self._metadata), self._index.ntotal)
-        if rows == 0:
-            return []
-        index = self._ready_keyword_index()
-        if index is None:
-            return []
-        return index.search(
-            query,
-            k,
-            lambda row: 0 <= row < rows and (accept is None or accept(row)),
-            max_terms=max_terms,
-        )
+        index = self._ready_keyword_index() if rows else None
+        return index, lambda row: 0 <= row < rows and (accept is None or accept(row))
 
     def ensure_keyword_index(self) -> tuple[bool, str]:
         """Write the keyword index of the shard on disk when it is missing or stale.

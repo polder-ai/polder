@@ -520,6 +520,15 @@ class HybridSearchConfig:
     rrf_k: int = 60
     # At most this many terms of a question go into the keyword query.
     max_query_terms: int = 32
+    # Chunks with an exact code from the question (an invoice number) come first: at most this
+    # many places, one per document (#513). 0 = off.
+    exact_code_places: int = 3
+    # A word with letters is a code when it has this many digits in a row, a year not counted.
+    exact_code_min_digits: int = 3
+    # The same for a word of digits only, so an ordinary number is not taken for a code.
+    exact_number_min_digits: int = 6
+    # The best dense hit always keeps a place, also when the fusion ranks it past top_k (#513).
+    keep_first_dense: bool = True
 
 
 @dataclass
@@ -1113,16 +1122,25 @@ def _build_neighbors(data: Any) -> NeighborsConfig:
 
 
 def _build_hybrid(data: Any) -> HybridSearchConfig:
-    """Validate ``search.hybrid``: the candidate counts and query terms at least 1, rrf_k 0+."""
+    """Validate ``search.hybrid``: counts at least 1, rrf_k and exact_code_places 0+."""
     hybrid = _build_dataclass(HybridSearchConfig, data)
-    if not isinstance(hybrid.enabled, bool):
-        raise ValueError("search.hybrid.enabled must be true or false")
-    for name in ("dense_top_k", "bm25_top_k", "max_query_terms"):
+    for name in ("enabled", "keep_first_dense"):
+        if not isinstance(getattr(hybrid, name), bool):
+            raise ValueError(f"search.hybrid.{name} must be true or false")
+    for name in (
+        "dense_top_k",
+        "bm25_top_k",
+        "max_query_terms",
+        "exact_code_min_digits",
+        "exact_number_min_digits",
+    ):
         value = getattr(hybrid, name)
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(f"search.hybrid.{name} must be a whole number of at least 1")
-    if isinstance(hybrid.rrf_k, bool) or not isinstance(hybrid.rrf_k, int) or hybrid.rrf_k < 0:
-        raise ValueError("search.hybrid.rrf_k must be a whole number of 0 or more")
+    for name in ("rrf_k", "exact_code_places"):
+        value = getattr(hybrid, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"search.hybrid.{name} must be a whole number of 0 or more")
     return hybrid
 
 

@@ -527,6 +527,229 @@ def test_a_failed_background_build_leaves_the_shard_dense_only(settings, embedde
     assert calls == [12]  # not retried on every search
 
 
+# --- exact codes and the best dense hit keep a place (#513) ------------------------------------
+
+SEMANTIC = "Settlement is expected inside thirty days"
+CODE = "Reference INV-2024-0042 archived"
+COMMON_WORDS = "which payment terms apply to this invoice"
+CODE_QUESTION = f"{COMMON_WORDS} INV-2024-0042"
+
+
+class ChosenEmbedder:
+    """Every text has the similarity to the question that the test gave it."""
+
+    dimension = 2
+
+    def __init__(self) -> None:
+        self.similarity: dict[str, float] = {}
+
+    def embed(self, texts, show_progress_bar=None):
+        # A chunk is its document's text under a title; anything else is the question.
+        found = [
+            next((s for known, s in self.similarity.items() if text.endswith(known)), 1.0)
+            for text in texts
+        ]
+        return np.array([[s, (1 - s * s) ** 0.5] for s in found], dtype="float32")
+
+
+@pytest.fixture
+def chosen(monkeypatch):
+    fake = ChosenEmbedder()
+    monkeypatch.setattr(search_mod, "get_query_embedder", lambda config: fake)
+    search_mod.invalidate_shard_cache()
+    yield fake
+    search_mod.invalidate_shard_cache()
+
+
+def _doc(chosen: ChosenEmbedder, name: str, text: str, similarity: float) -> dict:
+    chosen.similarity[text] = similarity
+    return {
+        "title": f"{name}.txt",
+        "text": text,
+        "metadata": {"relpath": f"{name}.txt", "abspath": f"/srv/share/{name}.txt", "mtime": 0},
+    }
+
+
+def _common(chosen: ChosenEmbedder, words: str = COMMON_WORDS) -> list[dict]:
+    """25 chunks in both lists: with fewer than 20, dense search alone would reach the code."""
+    return [_doc(chosen, f"common{i:02d}", f"{words} part{i}", 0.9 - i / 1000) for i in range(25)]
+
+
+def _semantic(chosen: ChosenEmbedder) -> dict:
+    return _doc(chosen, "semantic", SEMANTIC, 0.99)
+
+
+def _names(hits: list[dict]) -> list[str]:
+    return [h["relpath"].removesuffix(".txt") for h in hits]
+
+
+def _old_ranking(settings: Settings) -> None:
+    settings.search.hybrid.exact_code_places = 0
+    settings.search.hybrid.keep_first_dense = False
+
+
+def _phrase_calls(monkeypatch) -> list[str]:
+    calls: list[str] = []
+    real = IndexManager.phrase_rows
+
+    def spy(self, phrase, *args, **kwargs):
+        calls.append(phrase)
+        return real(self, phrase, *args, **kwargs)
+
+    monkeypatch.setattr(IndexManager, "phrase_rows", spy)
+    return calls
+
+
+def test_the_code_and_the_best_dense_hit_both_reach_the_answer(settings, chosen):
+    docs = [_semantic(chosen), *_common(chosen), _doc(chosen, "code", CODE, 0.2)]
+    _build(settings, chosen, "finance", docs)
+
+    hits = search_mod.search(CODE_QUESTION, settings, k=10, domains=[])
+    assert len(hits) == 10
+    assert _names(hits)[0] == "code"
+    assert "semantic" in _names(hits)
+    assert {h["relpath"]: h["pinned"] for h in hits if "pinned" in h} == {
+        "code.txt": "exact_code",
+        "semantic.txt": "first_dense",
+    }
+    assert hits[0]["score"] == pytest.approx(0.2, abs=1e-5)  # still the dense similarity
+
+    _old_ranking(settings)
+    old = search_mod.search(CODE_QUESTION, settings, k=10, domains=[])
+    assert not {"code", "semantic"} & set(_names(old))
+    assert all("pinned" not in h for h in old)
+
+
+def test_a_code_at_the_end_of_a_long_question_is_searched(settings, chosen):
+    words = " ".join(f"word{i:02d}" for i in range(40))
+    docs = [*_common(chosen, words), _doc(chosen, "code", CODE, 0.2)]
+    _build(settings, chosen, "finance", docs)
+    hits = search_mod.search(f"{words} INV-2024-0042", settings, k=10, domains=[])
+    assert _names(hits)[0] == "code"
+    assert hits[0]["rrf_score"] == 0.0  # in neither list
+
+
+def test_a_code_in_a_small_domain_is_found_next_to_a_large_one(settings, chosen):
+    _build(settings, chosen, "finance", _common(chosen))
+    small = [_doc(chosen, "code", CODE, 0.2), _doc(chosen, "other", "Canteen menu", 0.1)]
+    _build(settings, chosen, "hr", small)
+    hits = search_mod.search(CODE_QUESTION, settings, k=10, domains=[])
+    assert _names(hits)[0] == "code"
+    # A domain that is not searched lends no code.
+    assert "code" not in _names(
+        search_mod.search(CODE_QUESTION, settings, k=10, domains=["finance"])
+    )
+
+
+def test_two_codes_in_one_question_both_get_a_place(settings, chosen):
+    docs = [
+        _semantic(chosen),
+        *_common(chosen),
+        _doc(chosen, "code", CODE, 0.2),
+        _doc(chosen, "ticket", "Ticket T-10431 closed", 0.1),
+    ]
+    _build(settings, chosen, "finance", docs)
+    hits = search_mod.search(f"{CODE_QUESTION} T-10431", settings, k=10, domains=[])
+    assert set(_names(hits)[:2]) == {"code", "ticket"}
+    assert "semantic" in _names(hits)
+
+
+def test_codes_take_turns_and_a_document_takes_one_place(settings, chosen):
+    """One document with ten chunks and four with one all hold the first code."""
+    many = _doc(chosen, "many", "unused", 0.3)
+    many["text"] = "\n\n".join(f"INV-2024-0042 section {i} " + "filler " * 40 for i in range(10))
+    docs = [
+        *_common(chosen),
+        many,
+        *(_doc(chosen, f"copy{i}", f"Copy {i} of INV-2024-0042", 0.3) for i in range(4)),
+        _doc(chosen, "ticket", "Ticket T-10431 closed", 0.1),
+    ]
+    mgr = _build(settings, chosen, "finance", docs)
+    assert len(mgr.phrase_rows("inv 2024 0042", 50)) == 14
+    hits = search_mod.search(f"{CODE_QUESTION} T-10431", settings, k=10, domains=[])
+    exact = [h for h in hits if h.get("pinned") == "exact_code"]
+    assert hits[:3] == exact
+    assert len(set(_names(exact))) == 3
+    assert "ticket" in _names(exact)
+
+    settings.search.hybrid.exact_code_places = 1
+    hits = search_mod.search(CODE_QUESTION, settings, k=10, domains=[])
+    assert [h.get("pinned") for h in hits].count("exact_code") == 1
+
+
+def test_an_ordinary_question_keeps_its_ranking(settings, chosen, monkeypatch):
+    calls = _phrase_calls(monkeypatch)
+    _build(settings, chosen, "finance", _common(chosen))
+    new = search_mod.search(COMMON_WORDS, settings, k=10, domains=[])
+    _old_ranking(settings)
+    old = search_mod.search(COMMON_WORDS, settings, k=10, domains=[])
+    assert [{k: v for k, v in h.items() if k != "pinned"} for h in new] == old
+    assert calls == []
+
+
+def test_a_dropped_best_dense_hit_takes_the_last_place_only(settings, chosen):
+    _build(settings, chosen, "finance", [_semantic(chosen), *_common(chosen)])
+    new = _names(search_mod.search(COMMON_WORDS, settings, k=10, domains=[]))
+    _old_ranking(settings)
+    old = _names(search_mod.search(COMMON_WORDS, settings, k=10, domains=[]))
+    assert "semantic" not in old
+    assert new == [*old[:-1], "semantic"]
+
+
+def test_one_or_two_places(settings, chosen):
+    docs = [_semantic(chosen), *_common(chosen), _doc(chosen, "code", CODE, 0.2)]
+    _build(settings, chosen, "finance", docs)
+
+    def names(question: str, k: int) -> list[str]:
+        return _names(search_mod.search(question, settings, k=k, domains=[]))
+
+    assert names(CODE_QUESTION, 1) == ["code"]
+    assert names(CODE_QUESTION, 2) == ["code", "semantic"]
+    assert names(COMMON_WORDS, 1)[0].startswith("common")
+
+
+def test_a_best_dense_hit_with_the_code_leaves_the_places_to_other_codes(settings, chosen):
+    docs = [
+        *_common(chosen),
+        _doc(chosen, "code", CODE, 0.99),
+        _doc(chosen, "ticket", "Ticket T-10431 closed", 0.1),
+    ]
+    _build(settings, chosen, "finance", docs)
+    hits = search_mod.search(f"{CODE_QUESTION} T-10431", settings, k=2, domains=[])
+    assert set(_names(hits)) == {"code", "ticket"}
+
+
+def test_a_filtered_chunk_with_the_code_is_not_returned(settings, chosen):
+    docs = [*_common(chosen), _doc(chosen, "code", CODE, 0.2)]
+    mgr = _build(settings, chosen, "finance", docs)
+    hits = search_mod.hybrid_hits(
+        [mgr],
+        CODE_QUESTION,
+        chosen.embed([CODE_QUESTION]),
+        10,
+        settings.search.hybrid,
+        accept=lambda shard, row: shard.record_value(row, "relpath") != "code.txt",
+    )
+    assert len(hits) == 10
+    assert "code" not in _names(hits)
+
+
+def test_a_failing_code_search_keeps_the_other_hits(settings, chosen, monkeypatch, caplog):
+    docs = [_semantic(chosen), *_common(chosen), _doc(chosen, "code", CODE, 0.2)]
+    _build(settings, chosen, "finance", docs)
+
+    def broken(self, *args, **kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed near 0042")
+
+    monkeypatch.setattr(IndexManager, "phrase_rows", broken)
+    with caplog.at_level(logging.DEBUG):
+        hits = search_mod.search(CODE_QUESTION, settings, k=10, domains=[])
+    assert len(hits) == 10
+    assert "semantic" in _names(hits)
+    assert "exact code search failed" in caplog.text
+    assert "0042" not in caplog.text
+
+
 # --- configuration ---------------------------------------------------------------------------
 
 
@@ -535,6 +758,9 @@ def test_hybrid_defaults():
     assert hybrid.enabled is True
     assert (hybrid.dense_top_k, hybrid.bm25_top_k, hybrid.rrf_k) == (20, 20, 60)
     assert hybrid.max_query_terms == 32
+    assert hybrid.exact_code_places == 3
+    assert (hybrid.exact_code_min_digits, hybrid.exact_number_min_digits) == (3, 6)
+    assert hybrid.keep_first_dense is True
 
 
 def test_hybrid_section_is_read(tmp_path):
@@ -557,6 +783,11 @@ def test_hybrid_section_is_read(tmp_path):
         "max_query_terms: 0",
         "bm25_top_k: 'many'",
         "enabled: 'yes'",
+        "exact_code_places: -1",
+        "exact_code_places: true",
+        "exact_code_min_digits: 0",
+        "exact_number_min_digits: 0",
+        "keep_first_dense: 1",
     ],
 )
 def test_hybrid_section_is_validated(tmp_path, body):
@@ -564,6 +795,16 @@ def test_hybrid_section_is_validated(tmp_path, body):
     config.write_text(f"search:\n  hybrid:\n    {body}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"search\.hybrid"):
         load_config(config)
+
+
+def test_the_guaranteed_places_can_be_switched_off(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        "search:\n  hybrid:\n    exact_code_places: 0\n    keep_first_dense: false\n",
+        encoding="utf-8",
+    )
+    hybrid = load_config(config).search.hybrid
+    assert (hybrid.exact_code_places, hybrid.keep_first_dense) == (0, False)
 
 
 def test_the_example_configuration_sets_the_defaults():

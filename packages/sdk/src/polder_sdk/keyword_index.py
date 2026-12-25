@@ -12,6 +12,8 @@ This module holds the pieces every agent with a dense shard can share:
   data, never query syntax: it is split into word tokens, every token is quoted, and the
   quoted terms are joined with ``OR``. FTS5 operators in the question (``NEAR``, ``AND``,
   ``*``, ``-``, ``:``, ``^``, parentheses, quotes) end up as plain text or are dropped.
+- :func:`exact_codes`: the codes in a question, such as an invoice number, for
+  :meth:`KeywordIndex.search_phrase`, which finds that exact sequence only (#513).
 - :func:`rrf_fuse`: reciprocal rank fusion of several ranked lists.
 
 The on-disk file is a cache derived from the shard's records: it carries a format version and
@@ -52,6 +54,13 @@ DEFAULT_MAX_TERMS = 32
 # Letters and digits only: the same characters unicode61 keeps. Underscores and every
 # punctuation mark, FTS5 operators included, separate tokens and never reach the query.
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
+
+# What tells a code from an ordinary number, see exact_codes().
+_DIGITS_RE = re.compile(r"[0-9]+")
+_YEAR_RE = re.compile(r"(?:19|20)[0-9]{2}")
+# A number with a unit or a word: "250GB", "1.500kg", "12.500m2", "365-dagen", "100th".
+_QUANTITY_RE = re.compile(r"[0-9][0-9.,]*(?:-?[a-z]+|[A-Za-z]{1,3})[0-9²³]?")
+_NUMBER_SEPARATORS = frozenset("-/_")
 
 _TABLE = "chunks"
 _INFO = "keyword_index_info"
@@ -119,6 +128,45 @@ def build_match_query(text: str, max_terms: int = DEFAULT_MAX_TERMS) -> str | No
     if not terms:
         return None
     return " OR ".join(_quote(t) for t in terms)
+
+
+def _is_exact_code(core: str, first_token: str, min_digits: int, min_number_digits: int) -> bool:
+    """Whether ``core``, a word without the punctuation around it, is a code."""
+    runs = [run for run in _DIGITS_RE.findall(core) if _YEAR_RE.fullmatch(run) is None]
+    longest = max((len(run) for run in runs), default=0)
+    if any(ch.isalpha() for ch in core):
+        return longest >= min_digits and _QUANTITY_RE.fullmatch(core) is None
+    if any(not ch.isalnum() and ch not in _NUMBER_SEPARATORS for ch in core):
+        return False  # an amount, a time, a decimal number
+    return longest >= min_number_digits or (
+        _YEAR_RE.fullmatch(first_token) is not None and longest >= min_digits
+    )
+
+
+def exact_codes(text: str, *, min_digits: int, min_number_digits: int, max_codes: int) -> list[str]:
+    """The codes in ``text``, such as an invoice number: at most ``max_codes``, in text order.
+
+    Each is the word's tokens in lowercase, joined by spaces, for
+    :meth:`KeywordIndex.search_phrase`. A word with letters ("INV-2024-0042") is a code when
+    one of its digit runs has at least ``min_digits`` digits, unless it is a quantity
+    ("250GB"). A word of digits only is one when it has a run of at least
+    ``min_number_digits`` digits, or starts with a year and has another run of ``min_digits``
+    ("2023-117"). A year on its own never counts, nor do amounts, dates, and times.
+    """
+    codes: list[str] = []
+    for word in text.split():
+        if len(codes) >= max_codes:
+            break
+        tokens = list(_TOKEN_RE.finditer(word))
+        if not tokens:
+            continue
+        core = word[tokens[0].start() : tokens[-1].end()]
+        if not _is_exact_code(core, tokens[0].group(), min_digits, min_number_digits):
+            continue
+        code = " ".join(token.group().lower() for token in tokens)
+        if code not in codes:
+            codes.append(code)
+    return codes
 
 
 class KeywordIndex:
@@ -225,8 +273,23 @@ class KeywordIndex:
         if limit <= 0:
             return []
         match = build_match_query(query, max_terms)
-        if match is None:
+        return [] if match is None else self._search(match, limit, accept)
+
+    def search_phrase(
+        self, phrase: str, limit: int, accept: Callable[[int], bool] | None = None
+    ) -> list[tuple[int, float]]:
+        """As :meth:`search`, but only texts that hold the words of ``phrase`` in sequence.
+
+        ``phrase`` is quoted as one FTS5 string, so it is data here too, never query syntax.
+        """
+        if limit <= 0 or _TOKEN_RE.search(phrase) is None:
             return []
+        return self._search(_quote(phrase), limit, accept)
+
+    def _search(
+        self, match: str, limit: int, accept: Callable[[int], bool] | None
+    ) -> list[tuple[int, float]]:
+        """The rows for an FTS5 ``MATCH`` expression, see :meth:`search`."""
         sql = (
             f"SELECT rowid, bm25({_TABLE}) FROM {_TABLE} "
             f"WHERE {_TABLE} MATCH ? ORDER BY bm25({_TABLE})"

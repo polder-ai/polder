@@ -19,6 +19,12 @@ downstream means what it did; the fused ``rrf_score`` decides the order. A shard
 whose keyword index is still being built, or whose keyword search fails, contributes
 its dense candidates only.
 
+Two kinds of hits keep a place whatever the fusion says (#513), because it ranks a chunk
+halfway down both lists above the first of one list: the chunks with an exact code from the
+question (:func:`polder_sdk.keyword_index.exact_codes`), which come first, and the best dense
+hit. They carry ``pinned``. A code is looked up on its own, in the same shards and through the
+same filters.
+
 Question filters (``search.question_filters``, #437): a period or file type named in the
 question (:mod:`polder_agent_filesystem.rag.question_filter`) filters both sides through the same
 ``accept`` hook, before candidates are counted. When the filter leaves no hit at all, the search
@@ -61,7 +67,7 @@ from polder_agent_filesystem.rag.index_manager import (
     doc_key_for_record,
 )
 from polder_agent_filesystem.rag.question_filter import QuestionFilter, recognize
-from polder_sdk.keyword_index import rrf_fuse
+from polder_sdk.keyword_index import exact_codes, rrf_fuse
 from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("filesystem.rag.search")
@@ -311,6 +317,76 @@ def _accepted_dense_rows(
         ask = min(total, ask * 2)
 
 
+def _exact_code_keys(
+    shards: list[IndexManager],
+    query: str,
+    places: int,
+    limit: int,
+    cfg: HybridSearchConfig,
+    accept: Callable[[IndexManager, int], bool] | None,
+    order: Callable[[HitKey], tuple[float, float]],
+) -> list[HitKey]:
+    """Up to ``places`` chunks that hold an exact code of ``query``, one per document.
+
+    Each code is searched on its own, so the other words of the question cannot push it out.
+    ``order`` ranks its finds, highest first; the codes take turns.
+    """
+    codes = exact_codes(
+        query,
+        min_digits=cfg.exact_code_min_digits,
+        min_number_digits=cfg.exact_number_min_digits,
+        max_codes=places,
+    )
+    finds: list[list[HitKey]] = []
+    for code in codes:
+        found: list[HitKey] = []
+        for s, mgr in enumerate(shards):
+            shard_accept = None if accept is None else (lambda row, m=mgr: accept(m, row))
+            try:
+                found += [(s, row) for row, _ in mgr.phrase_rows(code, limit, shard_accept)]
+            except (sqlite3.Error, MemoryError) as exc:
+                # No question text in the log, and a code is question text.
+                logger.warning(
+                    "[%s] exact code search failed (%s): skipped for this shard",
+                    mgr.domain,
+                    type(exc).__name__,
+                )
+        finds.append(sorted(found, key=order, reverse=True))
+
+    chosen: list[HitKey] = []
+    documents: set[str | HitKey] = set()
+    queues = [iter(found) for found in finds]
+    while queues and len(chosen) < places:
+        queue = queues.pop(0)
+        for key in queue:
+            # A record without a document key counts as a document of its own.
+            document = shards[key[0]].doc_key_of(key[1]) or key
+            if document not in documents:
+                documents.add(document)
+                chosen.append(key)
+                queues.append(queue)
+                break
+    return chosen
+
+
+def _select(
+    fused: list[HitKey], exact: list[HitKey], dense_first: HitKey | None, k: int
+) -> list[HitKey]:
+    """``k`` of the hits: the exact chunks, then the fused order, with ``dense_first`` in it.
+
+    With one place there is no room for both: the exact chunk has it, else the best fused hit.
+    """
+    exact = exact[:k]
+    keep_dense = dense_first is not None and k > 1 and dense_first not in exact
+    if keep_dense:
+        exact = exact[: k - 1]
+    taken = set(exact)
+    chosen = exact + [key for key in fused if key not in taken][: k - len(exact)]
+    if keep_dense and dense_first is not None and dense_first not in chosen:
+        chosen[-1] = dense_first  # never an exact chunk: those have at most k - 1 places
+    return chosen
+
+
 def hybrid_hits(
     shards: list[IndexManager],
     query: str,
@@ -326,8 +402,11 @@ def hybrid_hits(
     ``accept(shard, row)`` filters both sides alike, before their candidates are counted;
     the caller filters nothing afterwards. ``boost`` adjusts dense scores in place (the
     recency boost) before the dense ranking is made, and is applied to keyword-only hits
-    too, so every ``score`` means the same. Hits come out in fused order and carry
-    ``rrf_score``, and ``bm25_score`` when the keyword side found them.
+    too, so every ``score`` means the same. Hits come out best first: the chunks with an exact
+    code from the question, then the fused order, in which the best dense hit always keeps a
+    place (the last one when the fusion ranked it lower). They carry ``rrf_score`` (0.0 for a
+    chunk only the code found), ``bm25_score`` when the keyword side found them, and
+    ``pinned`` (``"exact_code"`` or ``"first_dense"``) when their place is guaranteed.
     """
     n_dense = max(k, cfg.dense_top_k)
     n_keyword = max(k, cfg.bm25_top_k)
@@ -358,24 +437,42 @@ def hybrid_hits(
             keyword[(s, row)] = bm25
     keyword_ranking = sorted(keyword, key=lambda key: keyword[key], reverse=True)[:n_keyword]
 
-    fused = rrf_fuse([dense_ranking, keyword_ranking], k=cfg.rrf_k)[:k]
+    fused = rrf_fuse([dense_ranking, keyword_ranking], k=cfg.rrf_k)
+    rrf_scores = dict(fused)
+
+    def order(key: HitKey) -> tuple[float, float]:
+        # The dense score breaks ties: unlike BM25 it compares across shards.
+        hit = dense.get(key)
+        similarity = shards[key[0]].similarity(q_emb, key[1]) if hit is None else hit["score"]
+        return rrf_scores.get(key, 0.0), similarity
+
+    places = min(cfg.exact_code_places, k)
+    exact = _exact_code_keys(shards, query, places, n_keyword, cfg, accept, order) if places else []
+    dense_first = dense_ranking[0] if cfg.keep_first_dense and dense_ranking else None
+    pinned = {} if dense_first is None else {dense_first: "first_dense"}
+    pinned |= dict.fromkeys(exact, "exact_code")
+
     hits: list[dict] = []
     keyword_only: list[dict] = []
-    for key, rrf in fused:
+    for key in _select([key for key, _ in fused], exact, dense_first, k):
         hit = dense.get(key)
         if hit is None:
             mgr = shards[key[0]]
             hit = {**mgr.record(key[1]), "score": mgr.similarity(q_emb, key[1])}
             keyword_only.append(hit)
-        hit["rrf_score"] = rrf
+        hit["rrf_score"] = rrf_scores.get(key, 0.0)
         if key in keyword:
             hit["bm25_score"] = keyword[key]
+        if key in pinned:
+            hit["pinned"] = pinned[key]
         hits.append(hit)
     boost(keyword_only)
     logger.debug(
-        "hybrid search: %d dense + %d keyword candidates -> %d hits (%d keyword-only)",
+        "hybrid search: %d dense + %d keyword candidates, %d with an exact code -> %d hits "
+        "(%d not from the dense side)",
         len(dense_ranking),
         len(keyword_ranking),
+        len(exact),
         len(hits),
         len(keyword_only),
     )

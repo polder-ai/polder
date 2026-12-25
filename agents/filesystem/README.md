@@ -105,7 +105,7 @@ Key settings:
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
-| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched; `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched. Chunks with an exact code from the question get at most `exact_code_places` (default 3, 0 is off) places at the top; `exact_code_min_digits` (default 3) and `exact_number_min_digits` (default 6) say what a code is; `keep_first_dense` (default `true`) keeps the best dense hit in the result. `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
 | `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
@@ -387,6 +387,19 @@ the same chunks, ranked with BM25 (#296).
   from its stored vector for a chunk only the keyword side found), so a gateway `scoreFloor`
   means what it did; the order follows the fusion. A chunk found only by keywords can be below a
   strict `scoreFloor`.
+- **Exact codes and the best semantic hit.** The fusion ranks a chunk halfway down both lists
+  above the first of one list, so two kinds of hits keep a place whatever it says (#513). Chunks
+  that hold a code from the question, such as `INV-2024-0042`, come first: one per document, at
+  most `search.hybrid.exact_code_places`. The best dense hit is always among the `top_k`, when
+  `top_k` is 2 or more. A code is a word with letters and at least
+  `search.hybrid.exact_code_min_digits` digits in a row (`INV-10431`), a number of at least
+  `search.hybrid.exact_number_min_digits` digits (`4711001`), or a year with a number
+  (`2023-117`). Years, dates, amounts and quantities (`250GB`) are no codes. Not recognized, and
+  ranked as any other word: a code with one or two digits (`PROJ-42`), a separate number of four
+  or five digits, a code with spaces in it, and one the document writes differently
+  (`INV20240042`). A code is looked up in the searched domains only and through the same filters.
+  A strict `scoreFloor` can still drop its chunk. `exact_code_places: 0` and
+  `keep_first_dense: false` give the plain fused order.
 - **Question.** The question is data, never query syntax: it is split into words, every word is
   quoted, and the terms are joined with `OR`. A code such as `INV-2024-0042` also counts as one
   phrase. Case and diacritics are ignored (`unicode61 remove_diacritics 2`). At most
