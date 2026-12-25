@@ -25,9 +25,12 @@
 # the 4B model of cpu-16gb, with better answers. Whether that speed is acceptable is what the
 # first measurement decides.
 #
-# Memory: Polder stays under about 12 GiB by the models.yaml allowances (model files,
-# context, server overhead, and the rest of the stack); the rest is for the operating system and
-# your apps. An estimate, not a measurement. Visible memory is what the OS shows after the
+# Memory: Polder takes up to about 16 GiB by the figures in models.yaml (model files, context,
+# server overhead, what the CPU build takes on top, and the rest of the stack); the rest is for the
+# operating system and your apps. The inference server held 9.1 GB on Windows: 4.6 GB private memory,
+# mostly weights the CPU build repacks, and pages of the mapped model file, which the system can
+# drop and read again. The memory check counts the whole file plus the private memory, to err
+# on the safe side (#496). Visible memory is what the OS shows after the
 # firmware's iGPU carve-out, which can be several GB: that is why the minimum is checked against
 # the visible figure with 2 GB of slack (profiles/README.md, Automatic selection).
 #

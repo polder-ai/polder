@@ -102,11 +102,16 @@ Setup prints this before it downloads the models:
 profile with a smaller model, or one meant for this computer."
 
 Polder added up what the profile's language models need (the model files, the memory for their
-context, and an allowance for the rest of Polder and the operating system) and found that this
-computer has less. The pool is the system memory, or the graphics memory when the profile runs
-the models on the graphics processor. A warning does not stop anything: setup goes on with the
-download, and Polder still starts. But models that do not fit make the computer move memory to
-disk, or make llama.cpp keep part of the model on the processor, so answers come slowly.
+context, on the processor a second copy of part of the model that llama.cpp makes at load, and an
+allowance for the rest of Polder and the operating system) and found that this computer has less.
+The pool is the system memory, or the graphics memory when the profile runs the models on the
+graphics processor. A warning does not stop anything: setup goes on with the download, and Polder
+still starts. But models that do not fit make the computer move memory to disk, or make llama.cpp
+keep part of the model on the processor, so answers come slowly.
+
+`cpu-48gb` needs about 43 GB and `cpu-32gb` about 18 GB. If you chose one by hand on a smaller
+computer, this warning can appear after an update, because older versions did not count that second
+copy. Use the next smaller one there: `cpu-32gb`, or `cpu-16gb`.
 
 Choose a profile with a smaller model, or one meant for this computer. First see which one Polder
 recommends:

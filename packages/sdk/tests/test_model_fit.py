@@ -49,13 +49,18 @@ ALLOWANCES = FitAllowances(
 
 
 def gguf(
-    name: str, size_gb: float, per_token: int = 0, profiles: tuple[str, ...] = ()
+    name: str,
+    size_gb: float,
+    per_token: int = 0,
+    profiles: tuple[str, ...] = (),
+    cpu_extra_gb: float = 0.0,
 ) -> GgufModel:
     return GgufModel(
         name=name,
         size_bytes=int(size_gb * GIB),
         context_bytes_per_token=per_token,
         profiles=profiles,
+        cpu_extra_gb=cpu_extra_gb,
     )
 
 
@@ -243,6 +248,28 @@ def test_context_scales_with_inference_ctx_size():
     assert needed(None) == pytest.approx(base + 8192 * 147456 / GIB)  # default_ctx_size
     assert needed(16384) == pytest.approx(base + 16384 * 147456 / GIB)
     assert needed(16384) - needed(8192) == pytest.approx(8192 * 147456 / GIB)
+
+
+# TWO_MODELS, with 2 GB the CPU build takes on top for the chat model.
+REPACKED = inventory(gguf("embed", 1.0), gguf("chat", 3.0, cpu_extra_gb=2.0))
+
+
+def test_cpu_extra_memory_counts_on_the_processor():
+    """Catches the weights that llama.cpp's CPU build repacks being left out (#496)."""
+    fits = check_fit(profile(), REPACKED, MachineMemory(14.0, None, False))
+    short = check_fit(profile(), REPACKED, MachineMemory(13.0, None, False))
+
+    assert fits.pools[0].needed_gb == pytest.approx(12.0 + 2.0)
+    assert fits.status == FITS
+    assert short.status == DOES_NOT_FIT
+
+
+@pytest.mark.parametrize("machine", [MachineMemory(16.0, 16.0, True), MachineMemory(8, 6, False)])
+def test_cpu_extra_memory_does_not_count_on_a_gpu(machine):
+    """Guard: a GPU backend does not repack, on unified and on discrete graphics memory."""
+    assert check_fit(profile("vulkan"), REPACKED, machine) == check_fit(
+        profile("vulkan"), TWO_MODELS, machine
+    )
 
 
 def test_models_follow_the_download_rule(tmp_path):
@@ -458,6 +485,34 @@ def test_whole_number_figures_have_an_upper_bound(tmp_path, where, bad):
 
     with pytest.raises(FitConfigError, match=where):
         load_inventory(path)
+
+
+def test_cpu_extra_gb_is_read_from_the_inventory(tmp_path):
+    entry = {"kind": "gguf", "size": GIB}
+    path = _inventory_file(
+        tmp_path,
+        models=[
+            {**entry, "name": "measured", "cpu_extra_gb": 3.6},
+            {**entry, "name": "missing"},
+            {**entry, "name": "empty", "cpu_extra_gb": None},
+        ],
+    )
+
+    models = load_inventory(path).models
+
+    assert {model.name: model.cpu_extra_gb for model in models} == {
+        "measured": 3.6,
+        "missing": 0.0,
+        "empty": 0.0,
+    }
+
+
+@pytest.mark.parametrize("bad", [-1, float("nan"), float("inf"), True, "x", 1e7], ids=str)
+def test_cpu_extra_gb_must_be_finite_and_sane(tmp_path, bad):
+    entry = {"name": "m", "kind": "gguf", "size": GIB, "cpu_extra_gb": bad}
+
+    with pytest.raises(FitConfigError, match="cpu_extra_gb"):
+        load_inventory(_inventory_file(tmp_path, models=[entry]))
 
 
 def test_an_entry_without_kind_is_a_gguf_entry_as_for_the_download(tmp_path):

@@ -518,7 +518,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
 - [ ] Profiles:
     - [ ] CPU-only profiles: the Dutch evaluation of `cpu-32gb`, and a computer with 32 or 48 GB
           ([#429](https://github.com/polder-ai/polder/issues/429))
-    - [ ] `cpu-48gb` uses no more memory than the profile and the fit check count
+    - [x] The memory figures of `cpu-48gb` and `cpu-32gb` and the fit check cover what was measured
           ([#496](https://github.com/polder-ai/polder/issues/496))
 - [ ] Windows:
     - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway

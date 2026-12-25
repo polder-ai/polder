@@ -16,7 +16,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   measured on one 64 GB Mac only. Speed on a Mac with 16, 32, or 48 GB is unverified.
   `amd-unified-64gb`, `cpu-32gb` and `cpu-48gb` are measured on one Windows 11 laptop (Ryzen AI
   Max+ PRO 395, 128 GB), not on Linux. That processor has more memory bandwidth than most
-  computers with 32 or 48 GB, so expect the CPU profiles to be slower on yours.
+  computers with 32 or 48 GB, so expect the CPU profiles to be slower on yours. `cpu-48gb` has not
+  been run on a computer with 48 GB: Polder can take about 40 GB there, so close other large apps.
   A Mac with 8 GB has no serving profile: it falls back to
   `cpu-16gb` with a warning, so use Polder in the browser against a serving machine. See
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).

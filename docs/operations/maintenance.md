@@ -238,6 +238,15 @@ values to `extra_args` and use one `--label` per setting; llama-server logs the 
 rate per answer. The synthetic text repeats itself, so confirm a gain with the fusion evaluation
 (see [Evaluation](evaluation.md)) before a profile enables speculation.
 
+**Less memory on the processor (experiment).** The CPU build of llama.cpp repacks weights at load and
+keeps them next to the model file. To try without, add `"--no-repack"` to `extra_args` of
+`inference` in the same per-profile copy and restart Polder. In one run on one computer with AVX-512
+(prompt of 1000 tokens, `cpu-48gb`) this saved about 12.5 GB at about the same speed
+([#496](https://github.com/polder-ai/polder/issues/496)). On another processor it can be slower, so
+measure both with `--label`. The memory check does not see the flag and keeps counting the repacked
+weights, so it can warn although the models fit. The copy does not follow updates: after an update,
+copy `tools/run-all.yaml` again and add the flag again, or delete the copy to go back to the default.
+
 ## Database checkpointing
 
 The agents keep SQLite in WAL mode, so recent writes sit in a `<db>-wal` file. Copying only the

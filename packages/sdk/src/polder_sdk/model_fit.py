@@ -13,6 +13,10 @@ What is counted, and what is not:
   at ``context_bytes_per_token``, and a fixed allowance per llama-server for compute
   buffers. Everything else Polder runs is one fixed allowance, and so is the operating
   system (``memory_fit`` in ``tools/models.yaml``).
+* On the processor also ``cpu_extra_gb`` per model: private memory of llama.cpp's CPU build,
+  mostly weights it repacks at load, next to the memory-mapped model file. The system can drop
+  the pages of the file and read them again, but not private memory. How much of the file stays
+  in use is not known, so both are counted in full: an upper bound.
 * A profile whose ``llama.backend`` is not ``cpu`` runs its models in graphics memory: the
   models must fit there. When that memory is the computer's own (unified memory), they
   also count against the computer's memory. Otherwise the computer's memory holds only the
@@ -103,6 +107,8 @@ class GgufModel:
     size_bytes: int
     context_bytes_per_token: int
     profiles: tuple[str, ...]
+    #: Private memory of llama.cpp's CPU build on top of the context and the server allowance.
+    cpu_extra_gb: float = 0.0
 
     def wanted_by(self, profile_id: str) -> bool:
         """The rule ``tools/download-models.py`` applies: a tagged entry where listed, else all."""
@@ -274,6 +280,7 @@ def _parse_model(raw: dict[str, Any], origin: str) -> GgufModel:
             _number(per_token, f"{where}: context_bytes_per_token", whole=True, maximum=MAX_BYTES)
         )
     )
+    extra = raw.get("cpu_extra_gb")
     profiles = raw.get("profiles") or []
     if not isinstance(profiles, list):
         raise FitConfigError(f"{where}: profiles must be a list")
@@ -282,6 +289,7 @@ def _parse_model(raw: dict[str, Any], origin: str) -> GgufModel:
         size_bytes=size,
         context_bytes_per_token=tokens,
         profiles=tuple(str(profile) for profile in profiles),
+        cpu_extra_gb=0.0 if extra is None else _number(extra, f"{where}: cpu_extra_gb"),
     )
 
 
@@ -395,8 +403,9 @@ def check_fit(profile: Profile, inventory: ModelInventory, machine: MachineMemor
     one server allowance per model. A profile that offloads (:func:`uses_gpu`) and has a model
     needs ``llama`` from graphics memory, and from the computer's memory only the fixed
     allowances (plus ``llama`` when the graphics memory is the computer's own). Any other
-    profile needs everything from the computer's memory. A profile with no counted model is
-    ``skipped`` (:data:`NO_MODELS_REASON`): nothing it runs was measured.
+    profile needs everything from the computer's memory, and each model's ``cpu_extra_gb`` on
+    top. A profile with no counted model is ``skipped`` (:data:`NO_MODELS_REASON`): nothing it
+    runs was measured.
 
     Raises:
         FitConfigError: the profile's ``inference.ctx_size`` is beyond :data:`MAX_CTX_SIZE`.
@@ -417,7 +426,8 @@ def check_fit(profile: Profile, inventory: ModelInventory, machine: MachineMemor
             PoolFit(POOL_MEMORY, base + (llama if machine.gpu_unified else 0.0), machine.memory_gb),
         )
     else:
-        pools = (PoolFit(POOL_MEMORY, base + llama, machine.memory_gb),)
+        extra = sum(model.cpu_extra_gb for model in counted)
+        pools = (PoolFit(POOL_MEMORY, base + llama + extra, machine.memory_gb),)
 
     unknown = [pool.pool for pool in pools if pool.available_gb is None]
     if not counted:
