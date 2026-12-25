@@ -654,6 +654,21 @@ def test_two_codes_in_one_question_both_get_a_place(settings, chosen):
     assert "semantic" in _names(hits)
 
 
+def test_two_codes_in_one_document_both_get_a_place(settings, chosen):
+    """A register that holds each code in another chunk: one place per document and code."""
+    register = _doc(chosen, "register", "unused", 0.2)
+    rows = [f"{code} " + "filler " * 40 + "end" for code in ("INV-2024-0042", "T-10431")]
+    chosen.similarity |= dict.fromkeys(rows, 0.2)
+    register["text"] = "\n\n".join(rows)
+    _build(settings, chosen, "finance", [_semantic(chosen), *_common(chosen), register])
+    hits = search_mod.search(f"{CODE_QUESTION} T-10431", settings, k=10, domains=[])
+    exact = [h["chunk"] for h in hits if h.get("pinned") == "exact_code"]
+    assert len(exact) == 2
+    assert "INV-2024-0042" in "".join(exact)
+    assert "T-10431" in "".join(exact)
+    assert "semantic" in _names(hits)
+
+
 def test_codes_take_turns_and_a_document_takes_one_place(settings, chosen):
     """One document with ten chunks and four with one all hold the first code."""
     many = _doc(chosen, "many", "unused", 0.3)

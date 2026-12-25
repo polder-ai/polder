@@ -521,7 +521,7 @@ class HybridSearchConfig:
     # At most this many terms of a question go into the keyword query.
     max_query_terms: int = 32
     # Chunks with an exact code from the question (an invoice number) come first: at most this
-    # many places, one per document (#513). 0 = off.
+    # many places, one per document and code (#513). 0 = off.
     exact_code_places: int = 3
     # A word with letters is a code when it has this many digits in a row, a year not counted.
     exact_code_min_digits: int = 3

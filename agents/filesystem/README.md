@@ -389,8 +389,8 @@ the same chunks, ranked with BM25 (#296).
   strict `scoreFloor`.
 - **Exact codes and the best semantic hit.** The fusion ranks a chunk halfway down both lists
   above the first of one list, so two kinds of hits keep a place whatever it says (#513). Chunks
-  that hold a code from the question, such as `INV-2024-0042`, come first: one per document, at
-  most `search.hybrid.exact_code_places`. The best dense hit is always among the `top_k`, when
+  that hold a code from the question, such as `INV-2024-0042`, come first: one per document and
+  code, at most `search.hybrid.exact_code_places`. The best dense hit is always among the `top_k`, when
   `top_k` is 2 or more. A code is a word with letters and at least
   `search.hybrid.exact_code_min_digits` digits in a row (`INV-10431`), a number of at least
   `search.hybrid.exact_number_min_digits` digits (`4711001`), or a year with a number

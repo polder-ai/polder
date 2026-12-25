@@ -44,7 +44,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -326,7 +326,7 @@ def _exact_code_keys(
     accept: Callable[[IndexManager, int], bool] | None,
     order: Callable[[HitKey], tuple[float, float]],
 ) -> list[HitKey]:
-    """Up to ``places`` chunks that hold an exact code of ``query``, one per document.
+    """Up to ``places`` chunks that hold an exact code of ``query``, one per document and code.
 
     Each code is searched on its own, so the other words of the question cannot push it out.
     ``order`` ranks its finds, highest first; the codes take turns.
@@ -354,17 +354,19 @@ def _exact_code_keys(
         finds.append(sorted(found, key=order, reverse=True))
 
     chosen: list[HitKey] = []
-    documents: set[str | HitKey] = set()
-    queues = [iter(found) for found in finds]
+    # Documents are counted per code: a register can hold each code in another chunk.
+    queues: list[tuple[Iterator[HitKey], set[str | HitKey]]] = [(iter(f), set()) for f in finds]
     while queues and len(chosen) < places:
-        queue = queues.pop(0)
+        queue, documents = queues.pop(0)
         for key in queue:
             # A record without a document key counts as a document of its own.
             document = shards[key[0]].doc_key_of(key[1]) or key
-            if document not in documents:
-                documents.add(document)
+            if document in documents:
+                continue
+            documents.add(document)
+            if key not in chosen:  # else it has its place for another code already
                 chosen.append(key)
-                queues.append(queue)
+                queues.append((queue, documents))
                 break
     return chosen
 
