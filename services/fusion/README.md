@@ -198,9 +198,9 @@ it `declined` instead of `uncited`. Two kinds of answer count, both without a va
 
 - The abstain answer: `fusion.answers.abstain` of the request's language (else the configured one)
   or of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
-- A decline in the model's own words, in English or Dutch (`decline.py`), unless the answer was cut
-  off. At most 400 characters and three sentences, and every sentence must be such a decline from
-  its first word to its last.
+- A decline in the model's own words, in one of the common English or Dutch wordings
+  (`decline.py`), unless the answer was cut off. At most 400 characters and three sentences, and
+  every sentence must be such a decline from its first word to its last.
 
 The check is strict on purpose: a missed decline costs a needless note, a wrong one hides a fact
 without a source. In doubt an answer stays `uncited`.

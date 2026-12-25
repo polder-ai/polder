@@ -90,13 +90,24 @@ def test_a_stream_splits_like_the_whole_text() -> None:
         assert flags == [is_code for part, is_code in whole for _ in part], repr(text)
 
 
+def _scan_time(n: int) -> float:
+    """CPU time of scanning five texts, whole and in pieces: the fastest of three runs."""
+    times: list[float] = []
+    for _ in range(3):
+        started = time.process_time()
+        for text in ("```\n" * n, "```\n" + "x" * 4 * n, "- " * n, "`" * 4 * n, " " * 4 * n):
+            split_code(text)
+            splitter = CodeSplitter()
+            for start in range(0, len(text), 7):
+                splitter.feed(text[start : start + 7])
+            splitter.flush()
+        times.append(time.process_time() - started)
+    return min(times)
+
+
 def test_scanning_takes_linear_time() -> None:
-    n = 50_000
-    started = time.perf_counter()
-    for text in ("```\n" * n, "```\n" + "x" * 4 * n, "- " * n, "`" * 4 * n, " " * 4 * n):
-        split_code(text)
-        splitter = CodeSplitter()
-        for start in range(0, len(text), 7):
-            splitter.feed(text[start : start + 7])
-        splitter.flush()
-    assert time.perf_counter() - started < 5.0
+    # Growth, not time, since CI runners can be many times slower: linear work grows 4x here and
+    # quadratic work 16x. The floor is above the resolution of the clock on Windows.
+    small = _scan_time(12_500)
+    large = _scan_time(50_000)
+    assert large < max(small, 0.02) * 8

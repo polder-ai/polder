@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -735,7 +736,9 @@ def _labeled_marker_workload(n: int) -> float:
     return time.process_time() - started
 
 
-def _best_of(n: int, runs: int = 3) -> float:
+def _best_of(
+    n: int, runs: int = 3, workload: Callable[[int], float] = _labeled_marker_workload
+) -> float:
     """The fastest of ``runs`` workloads, with the garbage collector paused while it runs.
 
     The fastest run is the one least disturbed by the machine: a pause or a busy neighbor on a
@@ -744,7 +747,7 @@ def _best_of(n: int, runs: int = 3) -> float:
     gc.collect()
     gc.disable()
     try:
-        return min(_labeled_marker_workload(n) for _ in range(runs))
+        return min(workload(n) for _ in range(runs))
     finally:
         gc.enable()
 
@@ -924,13 +927,19 @@ def test_answer_filter_passes_code_on_at_once() -> None:
     assert stream.flush() == ""
 
 
-def test_code_blocks_are_repaired_in_linear_time() -> None:
-    n = 20_000
-    started = time.perf_counter()
+def _code_block_workload(n: int) -> float:
+    started = time.process_time()
     for answer in ("```\n" * n, "```\n" + "A[x-y-z] (conf-1)\n" * n, "- [x-y-z]\n" * n):
         parse_citations(repair_answer(answer, CODE_SNIPPETS).text)
         stream = AnswerFilter(CODE_SNIPPETS)
         for start in range(0, len(answer), 7):
             stream.feed(answer[start : start + 7])
         stream.flush()
-    assert time.perf_counter() - started < 5.0
+    return time.process_time() - started
+
+
+def test_code_blocks_are_repaired_in_linear_time() -> None:
+    # Growth, not time: see test_labeled_markers_are_repaired_in_linear_time.
+    small = _best_of(5_000, workload=_code_block_workload)
+    large = _best_of(20_000, workload=_code_block_workload)
+    assert large < max(small, 0.02) * 8

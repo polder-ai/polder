@@ -304,3 +304,25 @@ def test_a_code_block_is_left_as_written_and_not_cited(
     assert [c["snippetId"] for c in result["citations"]] == cited
     assert result["uncited"] is (not cited)
     assert result.get("invalidCitations") is None
+
+
+@pytest.mark.parametrize("endpoint", ["/synthesize", "/synthesize/stream"])
+def test_an_answer_that_starts_with_an_indented_block_keeps_its_later_citation(
+    make_client: Callable[..., TestClient], stub_cls: type[Any], endpoint: str
+) -> None:
+    block = "     ```mermaid\n     A[step-1] --> B\n     ```\n"
+    raw = f"\n \n{block}The steps (wiki-1)."
+    tokens = [raw[i : i + 3] for i in range(0, len(raw), 3)]
+    with make_client(stub_cls(text=raw, stream_tokens=tokens)) as client:
+        resp = client.post(endpoint, json=_payload(["wiki-1"]))
+
+    if endpoint == "/synthesize":
+        result = resp.json()
+        answer = result["answer"]
+    else:
+        events = _parse_sse(resp.text)
+        result = events[-1]
+        answer = "".join(e["text"] for e in events if e["type"] == "token")
+    assert answer == f"{block}The steps [wiki-1]."
+    assert [c["snippetId"] for c in result["citations"]] == ["wiki-1"]
+    assert result["uncited"] is False

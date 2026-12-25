@@ -598,6 +598,19 @@ def _is_decline(
     return finish_reason != "length" and is_pure_decline(answer, question)
 
 
+def _trim_start(text: str) -> str:
+    """``text`` without the whitespace before it, except the indentation of a code fence.
+
+    Without it, the closing fence would stand too far to the right to close the block, and the rest
+    of the answer would count as code. The fence arrives in one piece: see
+    :class:`polder_fusion.code_blocks.CodeSplitter`.
+    """
+    trimmed = text.lstrip()
+    if not trimmed.startswith(("```", "~~~")):
+        return trimmed
+    return text[text.rfind("\n", 0, len(text) - len(trimmed)) + 1 :]
+
+
 #: Longest answer (stripped) that can count as a short identity answer.
 _IDENTITY_ANSWER_MAX_CHARS = 200
 #: Sentence terminators for the one-sentence check of an identity answer.
@@ -749,7 +762,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     answer = repaired.text
     parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
-    cleaned = citations_mod.strip_invalid(answer, invalid_ids).strip()
+    cleaned = _trim_start(citations_mod.strip_invalid(answer, invalid_ids)).rstrip()
     if not cleaned:
         # The model replied, but with nothing to show: as much a failure as an error (#318).
         logger.error(
@@ -983,7 +996,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                             if not accumulated:
                                 # Nothing before the first visible character: a reply of only
                                 # whitespace must not reach the gateway as a started answer.
-                                text = text.lstrip()
+                                text = _trim_start(text)
                             if text:
                                 accumulated.append(text)
                                 yield _sse_pack(FusionStreamChunk(type="token", text=text))
@@ -1011,7 +1024,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
             tail = answer_filter.flush()
             if not accumulated:
-                tail = tail.lstrip()
+                tail = _trim_start(tail)
             if not tail and not accumulated:
                 # The model replied, but with nothing to show: an error, not an empty answer.
                 logger.error(
