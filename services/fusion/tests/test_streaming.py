@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import Any
 
+import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 from starlette.requests import Request as StarletteRequest
 
@@ -210,6 +214,51 @@ def test_stream_disconnect_closes_upstream_before_releasing_the_lock(
     resp = stream_client.post("/synthesize/stream", json=_payload(["wiki-1"]))
     assert resp.status_code == 200
     assert lock_held_at_close == [True]
+
+
+def _wait_until(condition: Callable[[], bool], what: str, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+def test_client_that_leaves_before_the_first_token_frees_the_model(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    """Our own disconnect poll runs per token, so before the first one only the server ends the
+    request. That rests on uvicorn and Starlette together, hence a real server on loopback."""
+    lock_held_at_close: list[bool] = []
+    stub = stub_cls(
+        stream_tokens=["never sent"],
+        per_token_delay_s=3600,
+        on_stream_close=lambda: lock_held_at_close.append(queue_mod.get_synthesis_lock().locked()),
+    )
+    make_client(stub)  # Only for the stub: uvicorn serves the app here, not the TestClient.
+    server = uvicorn.Server(
+        uvicorn.Config(fusion_app.app, log_config=None, timeout_graceful_shutdown=1)
+    )
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}/synthesize/stream"
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            _wait_until(lambda: server.started, "the server")
+            with (
+                httpx.Client(trust_env=False, timeout=10) as client,
+                client.stream("POST", url, json=_payload(["wiki-1"])) as resp,
+            ):
+                assert resp.status_code == 200
+                _wait_until(lambda: bool(stub.calls), "the model call")
+                assert lock_held_at_close == []
+
+            _wait_until(lambda: bool(lock_held_at_close), "the model call to end")
+            assert lock_held_at_close == [True]
+            _wait_until(lambda: not queue_mod.get_synthesis_lock().locked(), "a free lock")
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+    assert not thread.is_alive()
 
 
 def test_streaming_lock_serializes_concurrent_streams(stream_client: TestClient) -> None:
