@@ -67,7 +67,7 @@ body:
       description: >-
         The `polder.version` value of the diagnostics report, and `polder.release` (a download)
         or `polder.git_commit` (a checkout).
-      placeholder: "e.g. 0.1.0rc1, release 0.1.0-rc.1 or commit 04cd1238a3ca"
+      placeholder: "e.g. 0.1.0 or commit 04cd1238a3ca"
     validations:
       required: true
   - type: textarea

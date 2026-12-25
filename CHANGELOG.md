@@ -7,6 +7,147 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
+The first final release. The entries below are the changes since 0.1.0-rc.1.
+
+### Added
+
+- Hybrid search in the filesystem agent (#296): a keyword (BM25) index next to every shard, merged
+  with dense search by reciprocal rank fusion, so exact invoice numbers, years, and names are found.
+  On the large retrieval set, Recall@10 rises from 0.69 to 0.80 on `amd-unified-64gb`, and for
+  exact terms from 0.54 to 1.00. Upgrading: existing shards get their keyword index at the next
+  index rebuild, without re-embedding. `search.hybrid.enabled: false` searches dense only.
+- Question filters in the filesystem agent (#437): a period or file type named in the question, in
+  English or Dutch, narrows the search ("the PDFs from 2024", "facturen sinds maart", "the JSON
+  price list"). A filter that would leave no hits is dropped, and the search response reports the
+  filter it used. A document's day is recorded on the local clock; existing shards get it at their
+  next rebuild. `search.question_filters.enabled: false` turns the filters off.
+- Calculations over some of the periods (#353): "the average price of item X in March", "in Q3",
+  "except the first", "from March to June", in English and Dutch. Polder reads the periods from the
+  question and each document's period from its name, says which documents it used, and names those
+  whose period it cannot tell.
+- Two system profiles for computers without an Apple Silicon or Ryzen AI Max GPU path (#429):
+  `cpu-32gb` (32 to 45 GB, Qwen3.5-9B) and `cpu-48gb` (48 GB or more, Qwen3.6-35B-A3B), both with a
+  16384-token context. Setup picks them automatically instead of `cpu-16gb`. They run on the CPU and
+  are measured on one fast machine only, where a long prompt took more than a minute to the first
+  word. The setup speed test still offers the smaller profile when answers are too slow.
+- Failed files can be retried from the web app: **Administration > Indexing** shows **Retry failed
+  files** with the number of files, and `polder index --retry-failed` does the same from a terminal
+  (#402). The page also shows how many files are not yet sorted into a domain, which `GET /status`
+  reports as `files_unclassified` (#401).
+- The start screen of a new chat greets you by the time of day, with your first name when the
+  identity provider sends one (`given_name`). A Holstein cow, the one from the logo, stands on the
+  question field until your first question: click her, pick her up, or drop her. Hide her in your
+  own browser on the start screen, or for everyone with `branding.mascot: false`.
+- Agents can say what their index is about: `GET /v1/topics`, capability `topics`. The filesystem
+  agent's taxonomy takes an optional `names` per language for it. The Confluence and Jira agents
+  list only the spaces and projects you name in `topics.spaces` and `topics.projects`, because
+  everyone who may search the source sees those names.
+- Three search options that are off by default: a follow-up question rewritten into a standalone
+  search query (`threads.followupRewrite.enabled`, #433), the neighboring chunks of a hit added to
+  its text (`search.neighbors.window`, #435), and snippets far below the best rerank score left out
+  before they reach the model (`rerank.maxScoreGap` and `rerank.minSnippetScore`, #449).
+- A profile can set the number of slots of the inference server with `llama.parallel` (#464).
+  run-all logs the slots and the context of one slot at every start, shows them in `--list`, and
+  warns when one slot cannot hold fusion's prompt budget plus the answer.
+- Measuring tools. `tools/eval_retrieval.py --set large` asks 148 questions about 316 generated
+  look-alike documents in Dutch and English, with baselines for `apple-silicon-64gb` and
+  `amd-unified-64gb` (#470). `tools/bench-inference.py` measures concurrent answers (`--parallel`),
+  reuse of the system prompt (`--prefix-reuse`), and names the server variant (`--label`) (#464,
+  #434, #468).
+- CI starts every change that touches the data folder on a data folder the previous release wrote:
+  the profile, configuration, index, and chat threads must stay (#471). The install guide lists
+  what an update keeps and what it builds again.
+
+### Changed
+
+- The profile for AMD Ryzen AI Max computers (`amd-unified-64gb`) runs Qwen3.6-35B-A3B, the
+  language model of the larger Macs, instead of Qwen3.5-4B, with two slots of 8192 tokens (#288,
+  #464). On an HP ZBook Ultra G1a it writes almost as fast and starts a little later on a long
+  prompt (8.8 against 7.4 seconds). Upgrading: the model is a download of 22 GB, which Polder
+  offers after the update.
+- The `apple-silicon-64gb` profile runs the inference server with two slots of 16384 tokens, so two
+  long answers at the same time both finish (#464). Before, both failed when their shared context
+  ran full. It costs about 320 MiB more memory.
+- The example questions on the start screen come from the topics your sources really contain,
+  worked out on your own computer without a language model, in the language of the web app. When
+  Polder does not know what a source is about, it proposes nothing.
+- llama.cpp is pinned to b13581 (was b11803). When the KV cache of the inference server runs full,
+  llama-server now pauses the newest request and recomputes it later, instead of failing every
+  running answer (#468).
+- The documentation and the indexing page say plainly that the release bundle does not read scans
+  (OCR in the bundle is planned in #472). A PDF whose pages are pictures is reported as "scanned
+  document", not as an empty file, in the shared index and in a project (reason code `scanned`)
+  (#355).
+- The new page [Security and privacy](docs/security.md) says what the gateway logs, including the
+  signed-in user name, where the logs are, and how long they are kept (#465).
+- The install guide and the no-terminal guide show their Windows and macOS steps as normal text on
+  GitHub and on the documentation site. The no-terminal guide says what you need before you begin,
+  how to ask a first question, and how to remove Polder step by step (#283).
+
+### Removed
+
+- `tools/setup-llama.py` no longer downloads a prebuilt llama.cpp for Intel Macs, because llama.cpp
+  stopped publishing one (ggml-org/llama.cpp PR #34402). An Intel Mac can still run Polder with a
+  self-built `llama-server` (build it from tag b13581), set with `llama.dir` in a profile or found
+  on `PATH`. Polder does not verify such a binary.
+
+### Fixed
+
+- On Windows, Polder starts again after an earlier "Run as administrator" start that did not end
+  cleanly. It refused the `run.json` that start left behind ("is not owned by you") on every later
+  start, because Windows gives such a file to the Administrators group. Polder now accepts it when
+  you are a member of that group and the file's permissions let in nobody but you (#515).
+- Word documents are indexed with all the text Word shows: headers, footers, footnotes, endnotes,
+  comments, text boxes, content controls, custom XML, and tracked insertions, in reading order;
+  tracked deletions stay out (#354, #463). Confluence `.docx` attachments are read the same way and
+  keep tables in place. Upgrading: the next indexing run reads every `.docx` file again, and `.doc`
+  files with it, and the Confluence agent extracts every page again.
+- When the documents do not answer a question, the assistant says that "the sources contain no
+  information" about it, in the language of the question, and is told not to use the internal word
+  "snippets" (#493).
+- A calculation question that may be about only some of the periods is no longer calculated over
+  every document when the language model missed the limit: the answer asks to ask again (#460).
+- `POST /api/ask` records a failed answer in the thread, as the chat stream does, and asking the
+  same question again after a failure replaces the failed turn (#458).
+- Projects: replacing a document no longer loses both versions when deleting the old one takes
+  longer than the gateway waits (#456).
+- Chat uploads to your inbox: a refused file no longer creates an empty inbox, a chosen project
+  that has not loaded yet no longer sends the file to the inbox, and screen reader labels name the
+  real target (#404).
+- After you switch the installed LibreOffice on or off, the next indexing run reads the stored
+  `.doc` and `.xls` files again, also those that could not be read before. A refusal in
+  Administration is fully in the page language, and the error of an earlier step disappears once
+  the search it belonged to succeeds (#356).
+- The API gateway refuses to start when `fusion.language` (or `POLDER_FUSION_LANGUAGE`) names
+  another language than the top-level `language`; before, one answer could mix two languages.
+  Upgrading: remove `fusion.language`, or set both to the same value (#461).
+- The free-space check before a model download counts every byte the download will write, and a
+  download that does not fit stops before it starts (#405).
+- A changed file whose indexing run ended between reading and sorting it is sorted again on the
+  next run (#400).
+- An answer that only says nothing was found no longer gets a coverage or cut-off note (#406).
+  Starting an incognito chat while another start is still on its way says so (409
+  `incognito_session_starting`) (#409).
+- The setup wizard's last step no longer says "Indexing has started" above a finished index status
+  (#283).
+
+### Security
+
+- A client can no longer take more than its half of the upload memory budget by dropping or
+  changing the anonymous `polder_uid` cookie. Without sign-in the share belongs to the client
+  address (all uploads from the computer itself count as one), and with sign-in to the account
+  (#457).
+- On Linux and macOS, the filesystem agent deletes incognito session files through a handle on the
+  directory it checked, so swapping that directory for a link can no longer make a delete reach the
+  link's target. Windows keeps the narrower checks (#410).
+- The filesystem, Jira, and Confluence agents escape `<` and `>` in document text in their answer
+  prompts, as fusion already does, so text that looks like chat-template markup stays plain text.
+- The llama-server processes that Polder starts no longer pick up `LLAMA_ARG_*` variables from the
+  shell. Set options with `extra_args` or `env:` in `tools/run-all.yaml`.
+- Dependencies: `transformers` 5.25.0 (CVE-2026-145808) and `pypdf` 7.2.0.
+
 ## [0.1.0-rc.1] - 2026-12-21
 
 ### Added
@@ -1008,7 +1149,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0-rc.1...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0...main
+[0.1.0]: https://github.com/polder-ai/polder/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.4...v0.1.0-rc.1
 [0.1.0-beta.4]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...v0.1.0-beta.4
 [0.1.0-beta.3]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.2...v0.1.0-beta.3

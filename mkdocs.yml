@@ -29,7 +29,7 @@ theme:
 nav:
   - Home: index.md
   - Get started:
-      - Install (beta): install.md
+      - Install: install.md
       - Polder without a terminal: no-terminal.md
       - First answer (tutorial): first-answer.md
       - Projects (your own documents): projects.md

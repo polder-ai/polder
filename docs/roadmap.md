@@ -7,7 +7,7 @@ is right and this page gets fixed. Plans are checked again at the start of each 
 can still move or be dropped. Discuss changes in
 [GitHub Discussions](https://github.com/polder-ai/polder/discussions). A ticked item exists in the
 repository today; it does not mean the item is verified on every platform. The ticks were last
-checked against the code on 2026-12-21.
+checked against the code on 2026-12-25.
 
 ## v0.1.0: first usable release
 
@@ -38,8 +38,8 @@ In the repository today:
 - [x] Process supervisor for native installs
 - [x] English UI with an i18n layer (Dutch included)
 
-What is still open for 0.1.0 is listed under [0.1.0-rc.1](#010-rc1-release-candidate) and
-[0.1.0](#010-final-release) below.
+What shipped in 0.1.0 is listed under [0.1.0-rc.1](#010-rc1-release-candidate) and
+[0.1.0](#010-final-release) below, and what comes next under [0.1.1](#011-fixes).
 
 ## Beta: Polder for people who are not developers
 
@@ -408,22 +408,16 @@ In detail:
 
 ## 0.1.0: final release
 
-[Milestone](https://github.com/polder-ai/polder/milestone/6).
+Released on 2026-12-25. [Milestone](https://github.com/polder-ai/polder/milestone/6).
 
 0.1.0 is the first release meant for everyday use: a person can install it, index documents, and
-get cited answers, and the contracts are frozen. The plan was cut back on 2026-12-21 to what a new
-user notices in the first hour: Polder is trusted on Windows, answers come fast and complete, and a
-question finds the right invoice or contract. Signing through SignPath Foundation can slip without
-blocking the release; a profile nobody could measure ships marked as not measured.
+get cited answers. The plan was cut back on 2026-12-21 to what a new user notices in the first hour:
+Polder is trusted on Windows, answers come fast and complete, and a question finds the right invoice
+or contract. What did not block the release moved to
+[0.1.1](#011-fixes): signing through SignPath Foundation, the antivirus check on Windows, the last
+checks of the CPU profiles, and listening to the upload labels with a Windows screen reader.
 
-- [ ] Trust:
-    - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
-          are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
-          no hidden PowerShell, `whoami`, or `icacls` runs
-          ([#453](https://github.com/polder-ai/polder/issues/453))
-    - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
-          ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
-          launch ([#287](https://github.com/polder-ai/polder/issues/287))
+- [x] Trust:
     - [x] Documentation for non-developers that assumes no terminal. The guide
           [Polder without a terminal](no-terminal.md) and the status icon's "Collect diagnostics"
           item shipped in rc.1, and a non-developer has followed the guide to a first answer
@@ -433,35 +427,35 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [x] An automated update test: a new build starts on the data folder of the previous release
           and keeps its threads, settings, and index, or rebuilds the index with a clear message
           ([#471](https://github.com/polder-ai/polder/issues/471))
-- [ ] Speed, measured in one round per machine:
-    - [ ] System profiles verified and measured on real hardware. The thresholds of the setup speed
-          test ([#313](https://github.com/polder-ai/polder/issues/313)) are calibrated against these
-          runs. Qwen4-35B-A3B is measured as a candidate model for the 48 and 64 GB Mac profiles and
-          replaces the current model only if the fusion evaluation does not regress
+- [x] Speed, measured in one round per machine:
+    - [x] System profiles measured on a 64 GB Mac and an AMD Ryzen AI Max laptop, or marked as not
+          measured. `amd-unified-64gb` now runs Qwen3.6-35B-A3B. Qwen4-35B-A3B was a candidate and
+          was not adopted
           ([#288](https://github.com/polder-ai/polder/issues/288))
-    - [ ] System profile for CPU-only machines with 32 GB or more, so they no longer fall back to the
-          4B model of `cpu-16gb`: `cpu-32gb` and `cpu-48gb` are in and measured on one fast
-          machine; a computer that really has 32 or 48 GB is open ([#429](https://github.com/polder-ai/polder/issues/429))
-    - [ ] llama-server shares one 16k KV cache across 4 slots: measure two long answers at once,
-          then set the slots or queue requests ([#464](https://github.com/polder-ai/polder/issues/464))
-    - [ ] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
+    - [x] System profiles for CPU-only machines with 32 GB or more, `cpu-32gb` and `cpu-48gb`,
+          measured on one fast machine ([#429](https://github.com/polder-ai/polder/issues/429), whose
+          last checks are in 0.1.1)
+    - [x] Two long answers at once both finish: the 64 GB profiles run llama-server with two slots,
+          each with its own share of the context ([#464](https://github.com/polder-ai/polder/issues/464))
+    - [x] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
           ([#434](https://github.com/polder-ai/polder/issues/434))
-    - [ ] Measure n-gram speculative decoding in llama-server per profile; a profile enables it only
-          when generation is 20% or more faster and the evaluation does not regress
+    - [x] Measure n-gram speculative decoding in llama-server: no gain on real answers, so no
+          profile enables it
           ([#468](https://github.com/polder-ai/polder/issues/468))
-- [ ] Finding the right document:
-    - [ ] A larger, harder retrieval evaluation (similar invoices, contracts, and tickets across
+- [x] Finding the right document:
+    - [x] A larger, harder retrieval evaluation (similar invoices, contracts, and tickets across
           years, at least 20 questions per kind), so a retrieval change can show its effect
           ([#470](https://github.com/polder-ai/polder/issues/470))
-    - [ ] Hybrid retrieval: BM25 (SQLite FTS5) plus dense with reciprocal rank fusion, so names,
+    - [x] Hybrid retrieval: BM25 (SQLite FTS5) plus dense with reciprocal rank fusion, so names,
           numbers, and years are matched exactly ([#296](https://github.com/polder-ai/polder/issues/296))
-    - [ ] A follow-up question in a chat is rewritten into a standalone search query before
-          retrieval, so "and what does that cost?" finds the subject of the conversation
+    - [x] A follow-up question in a chat is rewritten into a standalone search query before
+          retrieval. It ships off by default (`threads.followupRewrite`); the default waits for a
+          measurement on a 16 GB machine, in the backlog
           ([#433](https://github.com/polder-ai/polder/issues/433))
     - [x] A calculation asks back when the question narrows the documents but the model extracted
           no filter, instead of computing over every document
           ([#460](https://github.com/polder-ai/polder/issues/460))
-- [ ] Text that is indexed today without a warning missing:
+- [x] Text that is indexed today without a warning missing:
     - [x] Word text in content controls, tracked insertions, and `customXml` is indexed
           ([#463](https://github.com/polder-ai/polder/issues/463))
     - [x] Word headers, footers, footnotes, comments, and text boxes are indexed, in the same parser
@@ -470,11 +464,79 @@ blocking the release; a profile nobody could measure ships marked as not measure
     - [x] The documentation and the indexing page say plainly that the release bundle does not read
           scans; bundling OCR is in the backlog
           ([#355](https://github.com/polder-ai/polder/issues/355))
+- [x] From the backlog, also in this release:
+    - [x] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
+    - [x] One setting decides the answer language for fusion and the gateway
+          ([#461](https://github.com/polder-ai/polder/issues/461))
+    - [x] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
+    - [x] Retry failed files from the web app, not only with `--retry-failed`
+          ([#402](https://github.com/polder-ai/polder/issues/402))
+    - [x] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
+          ([#356](https://github.com/polder-ai/polder/issues/356))
+    - [x] The free-space check of a model download counts Hugging Face files and re-downloads
+          ([#405](https://github.com/polder-ai/polder/issues/405))
+    - [x] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
+          ([#404](https://github.com/polder-ai/polder/issues/404))
+    - [x] Replacing a document never loses both versions when the agent's delete outlives the
+          gateway's timeout ([#456](https://github.com/polder-ai/polder/issues/456))
+    - [x] A crash between parse and classify no longer leaves a changed file with its old domain
+          ([#400](https://github.com/polder-ai/polder/issues/400))
+    - [x] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
+    - [x] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
+          ([#457](https://github.com/polder-ai/polder/issues/457))
+    - [x] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
+          ([#399](https://github.com/polder-ai/polder/issues/399))
+    - [x] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
+    - [x] On Windows, a start after an unclean "Run as administrator" start no longer refuses its
+          own run file ([#515](https://github.com/polder-ai/polder/pull/515))
 
-If there is room once these are done, the next candidates come from the top of the backlog: period
-and file-type filters with calculations over a selection of periods (#437, #353), retrying failed
-files from the web app (#402), the rest of the LibreOffice opt-in (#356), and the snippet cut after
-reranking (#449).
+## 0.1.1: fixes
+
+Bugs found while finishing 0.1.0, and the checks that did not block it.
+[Milestone](https://github.com/polder-ai/polder/milestone/9).
+
+- [ ] Indexing and search:
+    - [ ] Vectors of another embedding model are never reused
+          ([#506](https://github.com/polder-ai/polder/issues/506))
+    - [ ] Confluence and Jira: a question during a rebuild gets matching vectors and texts
+          ([#507](https://github.com/polder-ai/polder/issues/507))
+    - [ ] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
+          ([#508](https://github.com/polder-ai/polder/issues/508))
+    - [ ] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
+          ([#509](https://github.com/polder-ai/polder/issues/509), [#510](https://github.com/polder-ai/polder/issues/510))
+    - [ ] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
+          ([#511](https://github.com/polder-ai/polder/issues/511))
+    - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
+          ([#403](https://github.com/polder-ai/polder/issues/403))
+- [ ] Chat and answers:
+    - [ ] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
+          ([#513](https://github.com/polder-ai/polder/issues/513))
+    - [ ] The assistant declines in the catalog's words and says "bronnen" in Dutch answers
+          ([#493](https://github.com/polder-ai/polder/issues/493))
+    - [ ] A diagram keeps its source on the small model, and a decline gets no warning about a
+          missing source ([#519](https://github.com/polder-ai/polder/issues/519))
+- [ ] Profiles:
+    - [ ] CPU-only profiles: the Dutch evaluation of `cpu-32gb`, and a computer with 32 or 48 GB
+          ([#429](https://github.com/polder-ai/polder/issues/429))
+    - [ ] `cpu-48gb` uses no more memory than the profile and the fit check count
+          ([#496](https://github.com/polder-ai/polder/issues/496))
+- [ ] Windows:
+    - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
+          are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
+          no hidden PowerShell, `whoami`, or `icacls` runs
+          ([#453](https://github.com/polder-ai/polder/issues/453))
+    - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
+          ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
+          launch ([#287](https://github.com/polder-ai/polder/issues/287))
+    - [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
+          active antivirus; it waits for such a test computer
+          ([#278](https://github.com/polder-ai/polder/issues/278))
+    - [ ] Chat upload labels checked with NVDA or Narrator
+          ([#516](https://github.com/polder-ai/polder/issues/516))
+    - [ ] Doctor accepts or repairs a data folder that a first start as administrator made
+          ([#517](https://github.com/polder-ai/polder/issues/517))
+    - [ ] The doctor test no longer depends on the access lists of the test machine
+          ([#475](https://github.com/polder-ai/polder/issues/475))
 
 ## Backlog
 
@@ -487,8 +549,8 @@ current milestone first when there is room. Every open issue carries an effort e
 `sp/1` to `sp/13` label (story points: 1 is a small, well-scoped change; 13 has to be split first).
 
 - [ ] Answers and retrieval:
+    - [ ] Follow-up rewriting on by default, after a measurement on `cpu-16gb` ([#433](https://github.com/polder-ai/polder/issues/433))
     - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
-    - [x] Calculations over a selection of periods ([#353](https://github.com/polder-ai/polder/issues/353))
     - [ ] Snippets that score far below the best one after reranking are left out before they reach
           the model, off until measured ([#449](https://github.com/polder-ai/polder/issues/449))
     - [ ] Structure-aware parsing: tables and heading paths preserved in chunks ([#297](https://github.com/polder-ai/polder/issues/297))
@@ -498,13 +560,10 @@ current milestone first when there is room. Every open issue carries an effort e
           two chunks is complete ([#435](https://github.com/polder-ai/polder/issues/435))
     - [ ] A stronger multilingual reranker evaluated on the retrieval sets, and adopted only if it
           wins ([#450](https://github.com/polder-ai/polder/issues/450))
-    - [x] One setting decides the answer language for fusion and the gateway
-          ([#461](https://github.com/polder-ai/polder/issues/461))
     - [ ] Calculations work out ambiguous numbers across languages instead of leaving the document out
           ([#357](https://github.com/polder-ai/polder/issues/357))
     - [ ] Diagram questions are answered with a rendered diagram for every agent, and the Jira and
           Confluence chunkers keep a diagram whole ([#462](https://github.com/polder-ai/polder/issues/462))
-    - [x] The gateway matches the "nothing found" answer the way fusion does ([#406](https://github.com/polder-ai/polder/issues/406))
     - [ ] ADR: the model plans once, the code executes, and the model is asked again only for a new
           decision ([#436](https://github.com/polder-ai/polder/issues/436))
     - [ ] Query routing across agents, and model routing per system profile (small model for routing and
@@ -514,23 +573,9 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Switch large shards to an HNSW index, only when exact search gets measurably slow
           ([#440](https://github.com/polder-ai/polder/issues/440))
 - [ ] Indexing, projects, and uploads:
-    - [x] Retry failed files from the web app, not only with `--retry-failed`
-          ([#402](https://github.com/polder-ai/polder/issues/402))
-    - [x] LibreOffice opt-in: the setup wizard line, a re-parse after switching, and two message bugs
-          ([#356](https://github.com/polder-ai/polder/issues/356))
-    - [x] The free-space check of a model download counts Hugging Face files and re-downloads
-          ([#405](https://github.com/polder-ai/polder/issues/405))
-    - [x] Chat upload edge cases: an empty inbox, a silent fallback, and screen reader labels
-          ([#404](https://github.com/polder-ai/polder/issues/404))
     - [ ] Read scanned documents with OCR from the release bundle ([#472](https://github.com/polder-ai/polder/issues/472))
-    - [x] Replacing a document never loses both versions when the agent's delete outlives the
-          gateway's timeout ([#456](https://github.com/polder-ai/polder/issues/456))
     - [ ] The indexing page shows how many files wait for the classifier
           ([#401](https://github.com/polder-ai/polder/issues/401))
-    - [x] A crash between parse and classify no longer leaves a changed file with its old domain
-          ([#400](https://github.com/polder-ai/polder/issues/400))
-    - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
-          ([#403](https://github.com/polder-ai/polder/issues/403))
     - [ ] `POST /api/ask` stores a failed answer, and a retry replaces it
           ([#458](https://github.com/polder-ai/polder/issues/458))
     - [ ] LibreOffice started in its own session is also stopped after run-all is killed, or a
@@ -562,20 +607,11 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Notifications from the status icon: Polder stopped unexpectedly, indexing finished with errors
           ([#412](https://github.com/polder-ai/polder/issues/412))
     - [ ] The logo icon follows a moved database or a data folder on a UNC path ([#411](https://github.com/polder-ai/polder/issues/411))
-    - [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
-          active antivirus; it waits for such a test computer
-          ([#278](https://github.com/polder-ai/polder/issues/278))
 - [ ] Security and repository hygiene:
     - [ ] A better OpenSSF Scorecard result. The OpenSSF Best Practices badge is passing since
           2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
           badge ([#217](https://github.com/polder-ai/polder/issues/217))
     - [ ] Incognito chat: close the swap race on the temporary folder ([#410](https://github.com/polder-ai/polder/issues/410))
-    - [x] Incognito chat: its own error code when two sessions start at the same moment ([#409](https://github.com/polder-ai/polder/issues/409))
-    - [x] The per-user share of parallel uploads cannot be reset by dropping the `polder_uid` cookie
-          ([#457](https://github.com/polder-ai/polder/issues/457))
-    - [x] Bring `tools/run-all.py` and `tools/log_sink.py` under mypy
-          ([#399](https://github.com/polder-ai/polder/issues/399))
-    - [x] Run `prettier --check` in CI for the web app ([#407](https://github.com/polder-ai/polder/issues/407))
 
 ## Considered and not planned
 

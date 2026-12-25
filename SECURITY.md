@@ -5,12 +5,12 @@ reports seriously.
 
 ## Supported versions
 
-Polder is in beta. Until v1.0.0, only the latest release and the `main` branch receive
+Until v1.0.0, only the latest release and the `main` branch receive
 security fixes.
 
 | Version | Supported |
 |---|---|
-| latest `0.x` release (0.1.0-rc.1) | ✅ |
+| latest `0.x` release (0.1.0) | ✅ |
 | `main` | ✅ |
 | older releases | ❌ |
 
