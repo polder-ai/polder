@@ -9,7 +9,7 @@
         Polder-Inference-Strict    127.0.0.1:8005   offline consumers (agents' /ask, fusion)
         Polder-Inference-General   127.0.0.1:8006   consumers that also reach the network
 
-    Each task first runs `tools/download-models.py verify --only <model>` and starts
+    Each task first has `tools/download-models.py verify --only <model>` run and starts
     llama-server only when the model file matches its SHA256 pin in tools/models.yaml.
 
     Both tiers need an API key. The script creates it once in runtime\llama-api-key (a later
@@ -23,9 +23,13 @@
     binary (loopback traffic is not filtered, so local consumers still connect).
 
     Prerequisites, from the repository root:
-        uv sync --all-packages
+        $env:UV_PYTHON_INSTALL_DIR = "$PWD\runtime\python"
+        $env:UV_LINK_MODE = 'copy'
+        uv sync --all-packages --managed-python
         uv run python tools/setup-llama.py
         uv run python tools/download-models.py download --only qwen3.5-4b-q4_k_m
+    The two variables and --managed-python put Python and copies of the packages in the
+    checkout, because -User cannot read what uv keeps in your own profile.
 
     Review the parameters, then run in an elevated PowerShell:
         powershell -ExecutionPolicy Bypass -File deploy\windows\install-as-task.ps1
@@ -108,22 +112,24 @@ function Resolve-LlamaServer {
     return (Resolve-Path $exe).Path
 }
 
+$customServer = [bool]$LlamaServerExe
 if (-not $LlamaServerExe) { $LlamaServerExe = Resolve-LlamaServer -Root $RepoRoot }
 if (-not $Python) { $Python = Join-Path $RepoRoot '.venv\Scripts\python.exe' }
 if (-not (Test-Path $Python)) {
     throw "Python not found at $Python. Run 'uv sync --all-packages' first."
 }
+$Python = (Resolve-Path $Python).Path
 $ModelPath = Join-Path $RepoRoot $ModelRel
 if (-not (Test-Path $ModelPath)) {
     throw "Model not found: $ModelPath. Run 'uv run python tools/download-models.py download --only $ModelName' first."
 }
-$DownloadModels = Join-Path $RepoRoot 'tools\download-models.py'
 $KeyTool = Join-Path $RepoRoot 'tools\llama-key.py'
 
 function Register-InferenceTier {
     param([string]$Name, [int]$Port, [string]$Description)
 
-    # cmd.exe runs the verification first; llama-server starts only if it passes.
+    # llama-key.py has the model verified first; llama-server starts only if it passes.
+    # Python itself is the task's action, because ending it ends llama-server.
     # Loopback only: the host is fixed here, not a parameter. --log-disable keeps
     # prompts and answers out of any log. --reasoning off keeps thinking-mode chat
     # templates from emitting <think> blocks; --no-chat-input-special keeps chat-template
@@ -149,12 +155,9 @@ function Register-InferenceTier {
         '--no-ui',
         '--no-cors-credentials'
     ) -join ' '
-    $verify = "`"$Python`" `"$DownloadModels`" verify --only $ModelName"
-    $start = "`"$Python`" `"$KeyTool`" run -- $server"
-    $arguments = "/d /s /c `"$verify && $start`""
+    $arguments = "`"$KeyTool`" run --verify `"$ModelName`" -- $server"
 
-    $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" `
-        -Argument $arguments -WorkingDirectory $RepoRoot
+    $action = New-ScheduledTaskAction -Execute $Python -Argument $arguments -WorkingDirectory $RepoRoot
 
     if ($AtLogOn) {
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
@@ -191,15 +194,91 @@ function Resolve-AccountSid {
     }
 }
 
+# Whether the access list of a file lets the account read it, or also run it with -Execute.
+function Test-AccountCanRead {
+    param([string]$Path, [string]$Sid, [switch]$Execute)
+    $acl = Get-Acl -LiteralPath $Path
+    $sidType = [Security.Principal.SecurityIdentifier]
+    # The account and the groups it is in: Everyone, Authenticated Users and Users.
+    $sids = @($Sid, 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545')
+    # OWNER RIGHTS stands for the owner of the file.
+    if ($acl.GetOwner($sidType).Value -eq $Sid) { $sids += 'S-1-3-4' }
+    $needed = [int][Security.AccessControl.FileSystemRights]'Read'
+    $denying = [int][Security.AccessControl.FileSystemRights]'ReadData'
+    if ($Execute) {
+        $needed = [int][Security.AccessControl.FileSystemRights]'ReadAndExecute'
+        $denying = [int][Security.AccessControl.FileSystemRights]'ReadData, ExecuteFile'
+    }
+    $allowed = 0
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sidType)) {
+        if ($sids -notcontains $rule.IdentityReference.Value) { continue }
+        # An inherit-only rule is for the children of a folder, not for this item.
+        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        if ($rule.AccessControlType -eq 'Allow') {
+            $allowed = $allowed -bor [int]$rule.FileSystemRights
+        } elseif ([int]$rule.FileSystemRights -band $denying) {
+            return $false
+        }
+    }
+    return ($allowed -band $needed) -eq $needed
+}
+
 # The key first: a task registered without one would not start. An unknown account stops the
 # script here, before anything has changed.
 $consumerSid = $identity.User.Value
 if ($ConsumerUser) { $consumerSid = Resolve-AccountSid -Account $ConsumerUser -Parameter '-ConsumerUser' }
 $taskSid = Resolve-AccountSid -Account $User -Parameter '-User'
+
+# Checked before anything changes: a task cannot start when its account cannot read these.
+# By default uv puts Python in the installing account's profile and links the packages to its
+# cache there, and those files keep the access list of that profile.
+$pythonFiles = @($Python)
+$venv = Split-Path -Parent (Split-Path -Parent $Python)
+$venvConfig = Join-Path $venv 'pyvenv.cfg'
+if (Test-Path -LiteralPath $venvConfig) {
+    $homeLine = @(Get-Content -LiteralPath $venvConfig -Encoding UTF8) -match '^home\s*=' |
+        Select-Object -First 1
+    if ($homeLine) {
+        $pythonFiles += Join-Path ($homeLine -replace '^home\s*=\s*', '').TrimEnd() 'python.exe'
+    }
+    $sitePackages = Join-Path $venv 'Lib\site-packages'
+    $pythonFiles += @(Get-ChildItem -LiteralPath $sitePackages -Filter '*.pth' -File |
+        ForEach-Object { $_.FullName })
+    $yaml = Join-Path $sitePackages 'yaml\__init__.py'
+    if (Test-Path -LiteralPath $yaml) { $pythonFiles += $yaml }
+}
+foreach ($file in $pythonFiles) {
+    if (-not (Test-AccountCanRead -Path $file -Sid $taskSid -Execute:($file -like '*.exe'))) {
+        throw ("'$User' has no access to $file. Keep the checkout outside your user profile, " +
+            'delete .venv, set UV_PYTHON_INSTALL_DIR and UV_LINK_MODE, and run ' +
+            "'uv sync --all-packages --managed-python' (docs/deployment.md, section 7). If only a " +
+            'group that the account is in has access, give the account itself read access. ' +
+            'Nothing was changed.')
+    }
+}
+$otherFiles = @($KeyTool, $ModelPath)
+# The script changes no access list of a llama-server that was passed with -LlamaServerExe.
+if ($customServer) { $otherFiles += $LlamaServerExe }
+foreach ($file in $otherFiles) {
+    if (-not (Test-AccountCanRead -Path $file -Sid $taskSid -Execute:($file -like '*.exe'))) {
+        throw ("'$User' has no access to $file. Give that account read access to it (read and " +
+            'execute for a program). Nothing was changed.')
+    }
+}
+
 $keyArgs = @($KeyTool, 'create') + @('--reader', $taskSid, '--reader', $consumerSid)
 if ($RotateKey) { $keyArgs += '--rotate' }
 & $Python @keyArgs
 if ($LASTEXITCODE -ne 0) { throw 'The API key of the inference tiers could not be created.' }
+
+# setup-llama.py builds llama.cpp in a temporary folder and moves it into place, so the build
+# keeps an access list that leaves other accounts out.
+if (-not (Test-AccountCanRead -Path $LlamaServerExe -Sid $taskSid -Execute)) {
+    $serverFolder = Split-Path -Parent $LlamaServerExe
+    & "$env:SystemRoot\System32\icacls.exe" $serverFolder /grant "*${taskSid}:(OI)(CI)RX" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "'$User' could not be given access to $serverFolder." }
+    Write-Host "[install] $User may now read and run llama-server in $serverFolder" -ForegroundColor Green
+}
 
 if ($Tier -in @('strict', 'both')) {
     Register-InferenceTier -Name 'Polder-Inference-Strict' -Port $StrictPort `
