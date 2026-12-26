@@ -326,7 +326,7 @@ has a placeholder. These are to measure first:
 | `cpu-16gb` | to measure |
 | `cpu-32gb` | to measure |
 | `cpu-48gb` | to measure |
-| `apple-silicon-64gb` | measured 2026-12-22 (M5 Pro, hybrid search on, the default) |
+| `apple-silicon-64gb` | measured 2026-12-26 (M5 Pro, hybrid search on, the default) |
 | `amd-unified-64gb` | measured 2026-12-22 (Ryzen AI Max+ PRO 395, Windows 11, hybrid search on, the default) |
 
 When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
@@ -364,7 +364,7 @@ relevant document. With the four multi-document questions added (148 questions),
 at 0.923 with hybrid search: the two questions about the JSON service reports scored 0, because
 the question filter of #437 did not know JSON as a file type.
 
-The recorded baseline is from 2026-12-22, after that filter learned JSON and XML (#485), on a new
+The baseline of 2026-12-22 was made after that filter learned JSON and XML (#485), on a new
 index and with llama.cpp b13581 (148 questions, Recall@10, dense only → hybrid):
 
 | Kind | Dense | Hybrid | Change |
@@ -381,6 +381,20 @@ Both JSON questions now score 1, also on the index of the day before. Three othe
 (two `general`, one `exact-term`) improved only on the new index, so differences of this size
 between two baselines can come from indexing again. `exact-term` is at 1.0 and can no longer show
 a gain on this profile. With `--follow-up-mode standalone` the follow-ups score 0.979, as before.
+
+The recorded baseline of `apple-silicon-64gb` is from 2026-12-26, on a new index. Hybrid search now
+keeps a place for chunks with an exact code from the question and for the best dense hit
+([#513](https://github.com/polder-ai/polder/issues/513)). Measured on one index, without those two
+rules (`exact_code_places: 0`, `keep_first_dense: false`) → as shipped:
+
+| Kind | Recall@5 | Recall@10 | MRR |
+|---|---|---|---|
+| all | 0.690 → 0.693 | 0.793 → 0.793 | 0.587 → 0.619 |
+| exact-term | 0.946 → 0.964 | 1.000 → 1.000 | 0.742 → 0.908 |
+
+The other kinds did not change on any measure, so the document with the code moves up and nothing
+drops out. Against the baseline of 2026-12-22, `general` is 1 point lower on Recall@10 with and
+without the two rules, so they do not cause it; the index is new and other code changed too.
 
 Second result, `amd-unified-64gb` on 2026-12-22 (Windows 11, llama.cpp b13581, 148 questions), with
 Qwen3.6-35B-A3B, the model that profile now shares with the Mac: Recall@10 is the same as in the
