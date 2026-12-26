@@ -76,7 +76,8 @@ class EmbeddingClient:
     to a proxy. A remote server is reached through the environment's proxy.
 
     For a loopback base URL every request carries the local llama-server's API
-    key from POLDER_LLAMA_API_KEY, or else from run-all's owner-only run file
+    key from POLDER_LLAMA_API_KEY, or else from the installed inference tiers'
+    key file or run-all's owner-only run file
     (polder_sdk.net.llama_auth_headers, read once here), as an unredirected
     header: a redirect does not carry it on. A remote server never gets it.
     """

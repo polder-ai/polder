@@ -21,11 +21,11 @@
 #                 filter runs a root script. Binary: pnpm on PATH, then corepack.
 #   llama-server  llama.cpp's server: `--model <model> --host 127.0.0.1 --port <port>
 #                 --no-slots --no-ui --no-cors-credentials` plus `extra_args`, and this
-#                 run's random API key in LLAMA_API_KEY (environment, never argv; the `uv`
-#                 services get it as POLDER_LLAMA_API_KEY; run.json holds it like the control
-#                 token). `model` is relative to the repository root; a
-#                 leading models/ follows <data>/models (POLDER_DATA_DIR) or
-#                 paths.modelsDir in polder.yaml.
+#                 run's API key (random, or the installed inference tiers' key) in
+#                 LLAMA_API_KEY (environment, never argv; the `uv` services get it as
+#                 POLDER_LLAMA_API_KEY; run.json holds it like the control token). `model` is
+#                 relative to the repository root; a leading models/ follows <data>/models
+#                 (POLDER_DATA_DIR) or paths.modelsDir in polder.yaml.
 #                 Binary: the active profile's llama.dir, else the build for the profile's
 #                 llama.backend in runtime/llama.cpp/<version>-<os>-<arch>-<backend>/ (with
 #                 the marker setup-llama.py writes), else the install that

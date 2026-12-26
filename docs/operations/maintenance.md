@@ -142,9 +142,10 @@ a stopwatch around the request.
 
 ### Access and limits
 
-- **The key.** llama-server answers 401 without its API key. The tool reads the key from the
-  run file that [run-all](run-all.md#the-llama-server-api-key) writes, so run it with the same
-  `POLDER_DATA_DIR` as run-all, or set `POLDER_LLAMA_API_KEY`.
+- **The key.** llama-server answers 401 without its API key. The tool reads the key from the key
+  file of the [installed inference tiers](../deployment.md#5-inference-tiers) when there is one, else
+  from the run file that [run-all](run-all.md#the-llama-server-api-key) writes, so run it with the
+  same `POLDER_DATA_DIR` as run-all, or set `POLDER_LLAMA_API_KEY`.
 - **Remote servers.** The tool refuses a URL that is not loopback unless you add
   `--allow-remote`. It never sends the key to such a server, so that server must answer without
   one, and it connects directly, never through a proxy. Prefer running the benchmark on the

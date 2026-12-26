@@ -79,6 +79,7 @@ files = [
   "tools/eval_build_exports.py",
   "tools/eval_metrics.py",
   "tools/eval_retrieval.py",
+  "tools/llama-key.py",
   "tools/llama_install.py",
   "tools/log_sink.py",
   "tools/model_pin.py",

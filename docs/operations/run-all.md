@@ -240,7 +240,9 @@ credentials and does not check the `Host` header. run-all therefore starts every
 service with an API key:
 
 - One random key per run, the same after a service restarts or a reload. The next run makes a
-  new one.
+  new one. On a computer with [installed inference tiers](../deployment.md#5-inference-tiers),
+  run-all uses their key instead, so its services can use those tiers as well as its own servers.
+  When it cannot use that key file, it warns and makes a random key.
 - llama-server gets the key in `LLAMA_API_KEY`, and the `uv` services (the agents, the Python
   services, and the pipeline runs of `polder index`) get it in `POLDER_LLAMA_API_KEY`. It is
   passed in the environment only, never on the command line, and it is never logged. The `pnpm`
@@ -250,8 +252,10 @@ service with an API key:
 - The run file holds the key as `llama_api_key`, next to the control token and protected the
   same way (see [Control channel](#control-channel)). A program you start outside run-all, such
   as `uv run polder-<agent>-pipeline` in a second terminal, `tools/run-pipelines.py`,
-  `tools/bench-inference.py`, or a classifier eval, reads it from there when
-  `POLDER_LLAMA_API_KEY` is not set. It looks for the run file where run-all writes it, so set
+  `tools/bench-inference.py`, or a classifier eval, looks for the key in `POLDER_LLAMA_API_KEY`,
+  then in the key file of the installed tiers (`/etc/polder/llama-api-key`,
+  `runtime\llama-api-key` on Windows, or the file `POLDER_LLAMA_API_KEY_FILE` names), then in the
+  run file. It looks for the run file where run-all writes it, so set
   the same `POLDER_DATA_DIR`, or none, in that terminal.
   A run file that is not yours alone, or that cannot be read, gives no key, and the server then
   answers 401. With `--no-control` there is no run file, so only run-all's own services have
@@ -271,7 +275,7 @@ service with an API key:
   the key on the command line, where every process list shows it (run-all hides the value in its
   own log line), so prefer the file.
 - A llama-server you start by hand without a key works as before: with `POLDER_LLAMA_API_KEY`
-  unset and no running Polder, the clients send no key.
+  unset, no installed inference tiers, and no running Polder, the clients send no key.
 
 ### The document-tools token
 

@@ -3,6 +3,8 @@
 Windows PowerShell 5.1 can leave ``$PSScriptRoot`` empty while it evaluates the defaults of a
 script's ``param()`` block, so ``powershell -File deploy\\windows\\install-as-task.ps1`` died in
 ``Join-Path`` before it did anything. The scripts resolve such paths after the block instead.
+Windows PowerShell 5.1 also reads a script without a byte order mark as ANSI, so such a script
+holds ASCII only.
 
 Offline: reads the files in the repository, starts nothing.
 
@@ -11,6 +13,7 @@ Offline: reads the files in the repository, starts nothing.
 
 from __future__ import annotations
 
+import codecs
 import re
 from pathlib import Path
 
@@ -41,3 +44,10 @@ def test_param_defaults_do_not_use_the_script_location(path: Path):
 
     for variable in SELF_LOCATION:
         assert variable.lower() not in block, f"{path.name} uses {variable} inside param()"
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=lambda p: p.name)
+def test_a_script_is_pure_ascii_or_has_a_byte_order_mark(path: Path):
+    content = path.read_bytes()
+
+    assert content.isascii() or content.startswith(codecs.BOM_UTF8)

@@ -14,13 +14,15 @@
 - :func:`llama_auth_headers` is the ``Authorization`` header for a local llama-server. run-all
   starts its llama-servers with a random API key per run and hands the key to the services it
   starts in :data:`ENV_LLAMA_API_KEY`. A program run-all did not start (a pipeline in a second
-  terminal) reads the key from run-all's owner-only run file instead. The header goes to
-  loopback URLs only: the key never leaves the machine, not even to a remote server the user
-  opted in to.
+  terminal) reads the key from the key file of the installed inference tiers
+  (:mod:`polder_sdk.llama_key`), which is then run-all's key too, or else from run-all's
+  owner-only run file. The header goes to loopback URLs only: the key never leaves the machine,
+  not even to a remote server the user opted in to.
 
 Only the standard library is imported at import time: stdlib-only clients such as
 :mod:`polder_sdk.embedding_client` use this module. Starlette is imported when an app is
-wrapped, and :mod:`polder_sdk.runfile` when the key is looked up in the run file.
+wrapped, and :mod:`polder_sdk.llama_key` and :mod:`polder_sdk.runfile` when the key is looked up
+in a file.
 """
 
 from __future__ import annotations
@@ -37,9 +39,10 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp
 
 #: The API key of the local llama-servers, in the environment of every service run-all starts
-#: (random per run; never logged; on disk only in run-all's owner-only run file). Unset when no
-#: run-all started the process: the key of a running run-all then comes from its run file, and
-#: without one clients send no key, as a llama-server started by hand without one expects.
+#: (the installed inference tiers' key, else random per run; never logged; on disk only in the
+#: tiers' key file and run-all's owner-only run file). Unset when no run-all started the process:
+#: the key then comes from one of those files, and without them clients send no key, as a
+#: llama-server started by hand without one expects.
 ENV_LLAMA_API_KEY = "POLDER_LLAMA_API_KEY"
 
 #: llama-server reads each of its options also from a variable with this prefix (for example
@@ -151,15 +154,17 @@ def llama_auth_headers(url: str | None, environ: Mapping[str, str] | None = None
 
     Empty when ``url`` is not a loopback URL: the local key is never sent to another machine.
     The key is :data:`ENV_LLAMA_API_KEY` from ``environ`` (default: ``os.environ``); when that
-    is unset or blank, the ``llama_api_key`` of run-all's run file (see :func:`run_file_key`).
-    Empty without either, and for a key :func:`valid_llama_key` refuses. Clients call this
+    is unset or blank, the key of the installed inference tiers (see :func:`installed_key`), then
+    the ``llama_api_key`` of run-all's run file (see :func:`run_file_key`): a run file a crash
+    left behind holds a dead key, and a current one holds the installed key anyway.
+    Empty without any, and for a key :func:`valid_llama_key` refuses. Clients call this
     once, when they are built. A urllib client adds the
     header with ``Request.add_unredirected_header``, so a redirect does not carry it elsewhere.
     """
     if not is_loopback_url(url):
         return {}
     env = os.environ if environ is None else environ
-    key = (env.get(ENV_LLAMA_API_KEY) or "").strip() or run_file_key(env)
+    key = (env.get(ENV_LLAMA_API_KEY) or "").strip() or installed_key(env) or run_file_key(env)
     if not valid_llama_key(key):
         return {}
     return {"Authorization": f"Bearer {key}"}
@@ -172,6 +177,19 @@ def valid_llama_key(key: str) -> bool:
     sends none rather than fail on a header httpx or urllib cannot encode.
     """
     return _LLAMA_KEY.fullmatch(key) is not None
+
+
+def installed_key(environ: Mapping[str, str] | None = None) -> str:
+    """The key of the installed inference tiers (:mod:`polder_sdk.llama_key`), else ``""``.
+
+    Never raises: a missing, unsafe, or unreadable key file gives ``""``.
+    """
+    try:
+        from polder_sdk.llama_key import key_file, read_key
+
+        return read_key(key_file(os.environ if environ is None else environ))
+    except Exception:  # a client must never fail on the fallback
+        return ""
 
 
 def run_file_key(environ: Mapping[str, str] | None = None) -> str:

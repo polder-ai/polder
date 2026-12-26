@@ -61,9 +61,10 @@ API key
     the services it starts that key in ``POLDER_LLAMA_API_KEY``. For a
     loopback base URL every request carries ``Authorization: Bearer <key>``,
     on an injected ``client`` too. With the variable unset (a program run-all
-    did not start) the key comes from run-all's owner-only run file, read once
-    when the client is built; without either (a server started by hand without
-    a key) no header is sent. The key never goes to a remote server. See
+    did not start) the key comes from the key file of the installed inference
+    tiers, else from run-all's owner-only run file, read once when the client
+    is built; without any (a server started by hand without a key) no header
+    is sent. The key never goes to a remote server. See
     ``polder_sdk.net.llama_auth_headers``.
 """
 
@@ -100,9 +101,14 @@ class InferenceError(RuntimeError):
     prompt, so it stays out of ``str()`` and ``repr()`` and therefore out of
     log lines and tracebacks; read the attribute where the reply matters,
     such as to detect a context overflow, and never log it.
+
+    A 401 says in ``str()`` what to do: a client reads the key once, so after
+    the key changed Polder has to restart.
     """
 
     def __init__(self, message: str, *, status: int | None = None, body: str = "") -> None:
+        if status == 401:
+            message += " (the server refused the API key; restart Polder if the key changed)"
         super().__init__(message)
         self.status = status
         self.body = body

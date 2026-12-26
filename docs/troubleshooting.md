@@ -682,6 +682,19 @@ fusion restarts. Wait a moment and ask again.
 A question sent straight to `POST /api/ask` in that window gets HTTP 503 `fusion_unavailable`
 ("Polder is still starting, or the answer model is not running. Try again in a moment.").
 
+### inference 401 (the server refused the API key; restart Polder if the key changed)
+
+A log line of an agent or of fusion. The inference server on this computer needs an API key, and the
+service sent none or an old one. This concerns [installed inference
+tiers](deployment.md#5-inference-tiers):
+
+- The tiers were installed again or got a new key while Polder was running. A service reads the key
+  when it starts: restart Polder.
+- The account that runs Polder may not read the key file. run-all then also warns `the installed
+  inference tiers have an API key Polder cannot use` and says why. On Linux, add the account to the
+  group of the file and sign in again; on Windows, run `deploy\windows\install-as-task.ps1` again
+  with `-ConsumerUser <account>`. Then restart Polder.
+
 ### All sources were skipped or returned an error. Try again shortly.
 
 Shown under the title "No answer available". Every agent failed or timed out. Look at the
