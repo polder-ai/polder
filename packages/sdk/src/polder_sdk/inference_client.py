@@ -103,12 +103,16 @@ class InferenceError(RuntimeError):
     such as to detect a context overflow, and never log it.
 
     A 401 says in ``str()`` what to do: a client reads the key once, so after
-    the key changed Polder has to restart.
+    the key changed Polder has to restart, and an account that may not read
+    the installed tiers' key file sends none.
     """
 
     def __init__(self, message: str, *, status: int | None = None, body: str = "") -> None:
         if status == 401:
-            message += " (the server refused the API key; restart Polder if the key changed)"
+            message += (
+                " (the server refused the API key; restart Polder if the key changed, and "
+                "check that this account may read the key file)"
+            )
         super().__init__(message)
         self.status = status
         self.body = body

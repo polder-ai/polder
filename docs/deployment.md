@@ -192,10 +192,12 @@ Windows. `tools/llama-key.py` creates it and starts llama-server with it, and st
 the file is missing, holds no key, or is open to other accounts. The agents and fusion read the
 same file, and run-all uses its key for the servers it starts itself. The key keeps out web pages in
 a browser and other accounts on the computer. It is no boundary between programs of an account
-that may read the file. See [ADR 0026](adr/0026-api-key-of-the-installed-inference-tiers.md).
+that may read the file. Clients send the key to whatever answers on the port, so an account that
+takes the port of a stopped tier can collect it: when you suspect that, make a
+[new key](#6-linux-systemd). See [ADR 0026](adr/0026-api-key-of-the-installed-inference-tiers.md).
 
 The shared embedding server (`:8010`) needs the same treatment: loopback only, a verified model,
-and no egress.
+no egress, and the same API key, by starting it through `tools/llama-key.py run --`.
 
 ### Checklist
 
@@ -320,14 +322,18 @@ sudo systemctl enable --now polder-inference@strict polder-inference@general
   sudo systemctl restart polder-inference@strict polder-inference@general
   ```
 
-  Then restart Polder. Until you do, its services send the old key and the tiers answer 401.
+  Then restart Polder. Until you do, its services send the old key and the tiers answer 401. Check
+  that a request without the key gets 401 ([checklist](#checklist)); `/health` looks the same with
+  and without a key.
 - **A new key.** `create` keeps the key that is there and sets the permissions again. To replace the
   key, add `--rotate`, then restart the tiers and Polder.
 - **A key per tier.** Only useful when the consumers of the general tier run under an account of
   their own, outside run-all (which gives all its services one key). Create a second key file with
   `sudo POLDER_LLAMA_API_KEY_FILE=/etc/polder/llama-api-key-general uv run --no-sync python
   tools/llama-key.py create --group <group>`, for a group that holds that account and `polder`. Set
-  the same variable in `/etc/polder/inference-general.env` and in the units of those consumers.
+  the same variable in `/etc/polder/inference-general.env` and in the units of those consumers. They
+  send that key to every local llama-server they use, so an embedding server they call must be
+  started with the same key file.
 
 `deploy/systemd/README.md` has the details.
 
@@ -358,6 +364,9 @@ Start-ScheduledTask -TaskName Polder-Inference-Strict
   again with the same parameters. Then restart the tasks (`Stop-ScheduledTask`, then
   `Start-ScheduledTask`), and then Polder. Until Polder restarts, its services send the old key and
   the tiers answer 401. A task you do not install again keeps running as it was, without a key.
+- **Check the restart:** `curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:8005/v1/models` must
+  print 401. If it prints 200, a `llama-server.exe` from before still has the port: end that process
+  and start the task again. `/health` looks the same with and without a key.
 - The script keeps the key that is there; `-RotateKey` makes a new one, with the same restarts.
 - The key is in the checkout. After you move the checkout, clone it again, or remove `runtime\`, run
   the script again; without the key the tasks do not start llama-server.

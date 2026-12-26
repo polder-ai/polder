@@ -60,6 +60,8 @@ sudo systemctl restart polder-inference@strict polder-inference@general
 ```
 
 Then restart Polder. Until you do, its services send the old key and the tiers answer 401.
+`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8005/v1/models` must then print 401: `/health`
+looks the same with and without a key.
 `create` keeps a key that is there; `create --group polder --rotate` makes a new one, with the
 same restarts.
 

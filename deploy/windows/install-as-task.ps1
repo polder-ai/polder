@@ -67,7 +67,7 @@ param(
     [string]$LlamaServerExe = '',
     [string]$Python = '',
     [string]$User = $env:USERNAME,
-    [string]$ConsumerUser = "$env:USERDOMAIN\$env:USERNAME",
+    [string]$ConsumerUser = '',
     [switch]$RotateKey,
     [int]$StrictPort = 8005,
     [int]$GeneralPort = 8006,
@@ -87,6 +87,11 @@ if (-not $RepoRoot) {
 }
 
 $ErrorActionPreference = 'Stop'
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin = ([Security.Principal.WindowsPrincipal]$identity
+           ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) { throw 'Run this script from a PowerShell started as administrator.' }
 
 function Resolve-LlamaServer {
     param([string]$Root)
@@ -175,15 +180,23 @@ function Register-InferenceTier {
     Write-Host "[install] registered $Name (127.0.0.1:$Port, runs as $User)" -ForegroundColor Green
 }
 
-# The key first: a task registered without one would not start. An unknown account throws in
-# Translate, before anything has changed.
-$keyArgs = @($KeyTool, 'create')
-foreach ($account in @($User, $ConsumerUser)) {
-    $accountName = $account -replace '^\.\\', "$env:COMPUTERNAME\"
+function Resolve-AccountSid {
+    param([string]$Account, [string]$Parameter)
+    $accountName = $Account -replace '^\.\\', "$env:COMPUTERNAME\"
     $ntAccount = New-Object System.Security.Principal.NTAccount($accountName)
-    $sid = $ntAccount.Translate([System.Security.Principal.SecurityIdentifier]).Value
-    $keyArgs += @('--reader', $sid)
+    try {
+        return $ntAccount.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        throw "Windows does not know the account '$Account'. Pass an existing one with $Parameter."
+    }
 }
+
+# The key first: a task registered without one would not start. An unknown account stops the
+# script here, before anything has changed.
+$consumerSid = $identity.User.Value
+if ($ConsumerUser) { $consumerSid = Resolve-AccountSid -Account $ConsumerUser -Parameter '-ConsumerUser' }
+$taskSid = Resolve-AccountSid -Account $User -Parameter '-User'
+$keyArgs = @($KeyTool, 'create') + @('--reader', $taskSid, '--reader', $consumerSid)
 if ($RotateKey) { $keyArgs += '--rotate' }
 & $Python @keyArgs
 if ($LASTEXITCODE -ne 0) { throw 'The API key of the inference tiers could not be created.' }
@@ -215,5 +228,9 @@ Write-Host "[install] start now:  Start-ScheduledTask -TaskName $hintTask"
 Write-Host "[install] health:     Invoke-RestMethod http://127.0.0.1:$hintPort/health  (needs no key)"
 Write-Host '[install] already running: restart the tasks (Stop-ScheduledTask, then Start-ScheduledTask),'
 Write-Host '[install]             then restart Polder. Until then it sends the old key and gets 401.'
+Write-Host "[install] key check:  curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:$hintPort/v1/models  (must print 401)"
+Write-Host '[install]             200 means that a llama-server from before still has the port: end that llama-server.exe'
+Write-Host '[install]             and start the task again.'
 Write-Host '[install] after a llama.cpp upgrade, re-run this script: the binary path changes.'
 Write-Host '[install] remove:     Get-ScheduledTask Polder-Inference-* | Unregister-ScheduledTask -Confirm:$false'
+Write-Host '[install]             and delete runtime\llama-api-key, or run-all keeps using that key.'

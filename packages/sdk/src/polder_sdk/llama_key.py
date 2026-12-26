@@ -57,6 +57,8 @@ OPEN_ACCOUNTS = frozenset(
 _ADMINISTRATORS = "S-1-5-32-544"
 _SYSTEM = "S-1-5-18"
 _SID = re.compile(r"S-1-[0-9-]+")
+#: Local account (with and without administrator rights), Domain Users, Domain Guests.
+_GROUP_SID = re.compile(r"S-1-5-11[34]|S-1-5-21-[0-9-]+-51[34]")
 
 
 class KeyFileError(ValueError):
@@ -122,6 +124,7 @@ def read_key(path: Path) -> str:
             it, or it does not hold exactly one valid key.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)  # opening a named pipe must not wait for a writer
     try:
         fd = os.open(path, flags)
         try:
@@ -158,8 +161,10 @@ def icacls_readers(path: Path, sids: Iterable[str], *, program: str | None = Non
         if _SID.fullmatch(sid) is None:
             raise KeyFileError(f"{sid!r} is not a SID (S-1-...)")
         name = runfile.ACCOUNT_NAMES.get(sid, "")
-        if name in OPEN_ACCOUNTS:
-            raise KeyFileError(f"{sid} ({name}) stands for too many accounts to read the key")
+        if name in OPEN_ACCOUNTS or _GROUP_SID.fullmatch(sid):
+            raise KeyFileError(
+                f"{sid} ({name or 'a group'}) stands for too many accounts to read the key"
+            )
         if sid not in (_ADMINISTRATORS, _SYSTEM) and f"*{sid}:R" not in grants:
             grants.append(f"*{sid}:R")
     return [program or system_icacls(), str(path), "/inheritance:r", "/grant:r", *grants]

@@ -38,6 +38,8 @@ key and the tiers' key cannot differ.
 - On a computer with installed tiers the key no longer changes with every run.
 - An account that may read the file can use the models. The key is no boundary between programs of
   one account.
+- Clients send the key to whatever listens on the port. Another local account that takes the port of
+  a stopped tier can collect it, and it stays valid until someone rotates it.
 - `/health` still answers without a key.
 
 ## Alternatives considered

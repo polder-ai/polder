@@ -37,7 +37,7 @@ import httpx
 import pytest
 
 from polder_sdk import llama_key, net, runfile
-from polder_sdk.embedding_client import EmbeddingClient
+from polder_sdk.embedding_client import EmbeddingClient, EmbeddingServiceError
 from polder_sdk.inference_client import AsyncInferenceClient, InferenceClient, InferenceError
 
 KEY = "test-key-not-a-secret"
@@ -71,7 +71,7 @@ class _Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, redirect_to: str = "") -> None:
+    def __init__(self, redirect_to: str = "", redirect_status: int = 307) -> None:
         self.seen: list[tuple[str, str, str | None]] = []
         recorder = self
 
@@ -81,7 +81,7 @@ class _Recorder(ThreadingHTTPServer):
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 if redirect_to:
-                    self.send_response(307)
+                    self.send_response(redirect_status)
                     self.send_header("Location", f"{redirect_to}{self.path}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -109,8 +109,8 @@ def start_server() -> Iterator[Any]:
     """Start recording servers on 127.0.0.1; all are shut down after the test."""
     started: list[_Recorder] = []
 
-    def start(redirect_to: str = "") -> _Recorder:
-        server = _Recorder(redirect_to)
+    def start(redirect_to: str = "", redirect_status: int = 307) -> _Recorder:
+        server = _Recorder(redirect_to, redirect_status)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         started.append(server)
         return server
@@ -291,7 +291,7 @@ def test_the_embedding_client_sends_the_key(with_key: None, start_server: Any) -
 
     assert client.is_healthy() is True
     assert client.encode(["synthetic text"]) == [[1.0, 0.0]]
-    assert server.seen == [("GET", "/health", BEARER), ("POST", "/v1/embeddings", BEARER)]
+    assert server.seen == [("GET", "/health", None), ("POST", "/v1/embeddings", BEARER)]
 
 
 def test_the_embedding_client_sends_no_key_without_the_variable(
@@ -318,12 +318,14 @@ def test_a_remote_embedding_server_never_gets_the_key(with_key: None, proxy: _Re
 
 def test_a_redirect_does_not_carry_the_embedding_key_on(with_key: None, start_server: Any) -> None:
     target = start_server()
-    first = start_server(redirect_to=target.url)
+    # urllib follows a 302 after a POST, as a GET.
+    first = start_server(redirect_to=target.url, redirect_status=302)
 
-    # urllib follows a 307 for GET only; the health probe is a GET.
-    assert EmbeddingClient(first.url).is_healthy() is True
-    assert first.seen == [("GET", "/health", BEARER)]
-    assert target.seen == [("GET", "/health", None)]
+    with pytest.raises(EmbeddingServiceError):
+        EmbeddingClient(first.url).encode(["synthetic text"])
+
+    assert first.seen == [("POST", "/v1/embeddings", BEARER)]
+    assert target.seen == [("GET", "/v1/embeddings", None)]
 
 
 # --- The run file as the fallback ------------------------------------------------------------
@@ -373,7 +375,7 @@ def test_the_run_file_is_read_once_per_client(
     with InferenceClient(server.url) as client:
         _use_sync(client)
     embedding = EmbeddingClient(server.url)
-    embedding.is_healthy()
+    embedding.encode(["synthetic text"])
     embedding.encode(["synthetic text"])
 
     assert reads == [run_file_key, run_file_key], "once per client, not per request"
@@ -475,6 +477,38 @@ def test_an_unusable_key_file_falls_through_to_the_run_file(
 
     assert net.installed_key() == ""
     assert net.llama_auth_headers("http://127.0.0.1:8005") == {"Authorization": BEARER}
+
+
+def test_an_unusable_key_file_is_logged_once_without_its_content(
+    installed_key: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(net, "_logged_key_problems", set())
+    with installed_key.open("w", encoding="utf-8") as out:
+        out.write("secret words\n")
+
+    for _ in range(2):
+        assert net.installed_key() == ""
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert str(installed_key) in record.getMessage()
+    assert "secret words" not in caplog.text
+
+
+def test_a_missing_key_file_is_not_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(llama_key.ENV_KEY_FILE, str(tmp_path / "none"))
+
+    assert net.installed_key() == ""
+    assert not caplog.records
+
+
+def test_the_health_check_sends_no_key(installed_key: Path, start_server: Any) -> None:
+    server = start_server()
+
+    assert EmbeddingClient(server.url).is_healthy()
+    assert server.seen == [("GET", "/health", None)]
 
 
 def test_a_relative_key_file_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:

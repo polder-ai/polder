@@ -278,10 +278,31 @@ def test_the_icacls_command(tmp_path: Path) -> None:
     ]
 
 
-@pytest.mark.parametrize("sid", ["polder", "", "S-1-5-18:F", "/reset", "S-1-1-0", "S-1-5-32-545"])
+@pytest.mark.parametrize(
+    "sid",
+    [
+        "polder",
+        "",
+        "S-1-5-18:F",
+        "/reset",
+        "S-1-1-0",
+        "S-1-5-32-545",
+        "S-1-5-113",
+        "S-1-5-21-1-2-3-513",
+    ],
+)
 def test_a_reader_that_is_no_single_account_is_refused(sid: str) -> None:
     with pytest.raises(KeyFileError):
         llama_key.icacls_readers(Path("llama-api-key"), [sid], program="icacls")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="named pipes in the file system are POSIX")
+def test_a_named_pipe_is_refused_without_waiting(tmp_path: Path) -> None:
+    path = tmp_path / "llama-api-key"
+    os.mkfifo(path)
+
+    with pytest.raises(KeyFileError, match="not a regular file"):
+        read_key(path)
 
 
 @windows_only

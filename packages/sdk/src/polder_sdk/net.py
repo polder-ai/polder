@@ -28,6 +28,7 @@ in a file.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import re
 import urllib.parse
@@ -37,6 +38,11 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp
+
+logger = logging.getLogger(__name__)
+
+#: Problems with the installed key file that this process has logged, so each is logged once.
+_logged_key_problems: set[str] = set()
 
 #: The API key of the local llama-servers, in the environment of every service run-all starts
 #: (the installed inference tiers' key, else random per run; never logged; on disk only in the
@@ -182,12 +188,20 @@ def valid_llama_key(key: str) -> bool:
 def installed_key(environ: Mapping[str, str] | None = None) -> str:
     """The key of the installed inference tiers (:mod:`polder_sdk.llama_key`), else ``""``.
 
-    Never raises: a missing, unsafe, or unreadable key file gives ``""``.
+    Never raises: a missing, unsafe, or unreadable key file gives ``""``. A file that is there but
+    gives no key is logged once per process, because the tiers then answer 401.
     """
     try:
-        from polder_sdk.llama_key import key_file, read_key
+        from polder_sdk.llama_key import KeyFileError, key_file, read_key
 
-        return read_key(key_file(os.environ if environ is None else environ))
+        try:
+            return read_key(key_file(os.environ if environ is None else environ))
+        except KeyFileError as exc:  # its text never quotes the file's content
+            problem = str(exc)
+            if problem not in _logged_key_problems:
+                _logged_key_problems.add(problem)
+                logger.warning("The inference tiers' API key is not used: %s", problem)
+            return ""
     except Exception:  # a client must never fail on the fallback
         return ""
 

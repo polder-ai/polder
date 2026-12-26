@@ -75,9 +75,9 @@ class EmbeddingClient:
     proxy settings (polder_sdk.net.direct_opener): the texts to embed never go
     to a proxy. A remote server is reached through the environment's proxy.
 
-    For a loopback base URL every request carries the local llama-server's API
-    key from POLDER_LLAMA_API_KEY, or else from the installed inference tiers'
-    key file or run-all's owner-only run file
+    For a loopback base URL every request but /health (which needs none)
+    carries the local llama-server's API key from POLDER_LLAMA_API_KEY, or else
+    from the installed inference tiers' key file or run-all's owner-only run file
     (polder_sdk.net.llama_auth_headers, read once here), as an unredirected
     header: a redirect does not carry it on. A remote server never gets it.
     """
@@ -112,7 +112,7 @@ class EmbeddingClient:
         """True when GET /health returns 200. Never raises — used by
         consumers that decide once, at first use, whether to route query
         encoding over HTTP or fall back to the local model."""
-        req = self._authorized(urllib.request.Request(f"{self._base_url}/health", method="GET"))
+        req = urllib.request.Request(f"{self._base_url}/health", method="GET")
         try:
             with self._opener(req, timeout=DEFAULT_HEALTH_TIMEOUT_S) as resp:
                 return int(getattr(resp, "status", 0)) == 200
