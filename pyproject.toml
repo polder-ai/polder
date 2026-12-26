@@ -48,7 +48,12 @@ target-version = "py312"
 extend-exclude = ["node_modules", "site"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "PT", "TID251"]
+
+# Integer division on pixels of an untrusted image can crash the process; no Pillow release fixes it
+# yet (GHSA-rr9w-vmjp-9cg9). Polder does not use the module; this keeps it so.
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"PIL.ImageMath".msg = "Not safe on untrusted images (GHSA-rr9w-vmjp-9cg9)."
 
 
 [tool.mypy]
