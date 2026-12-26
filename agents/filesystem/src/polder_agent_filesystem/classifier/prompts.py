@@ -7,6 +7,7 @@ of truth for domains. Changing the meaning of a prompt requires a CLASSIFICATION
 
 from polder_agent_filesystem.config import DomainsConfig
 from polder_sdk.locale import Catalog
+from polder_sdk.prompt_text import escape_angle_brackets
 
 PROMPT_VERSION = "v1"
 
@@ -31,5 +32,15 @@ def build_system_prompt(domains: DomainsConfig, catalog: Catalog) -> str:
 
 
 def build_user_message(path: str, filename: str, excerpt: str, catalog: Catalog) -> str:
-    """User message carrying one document's path, file name, and text excerpt."""
-    return catalog.get("classifier.user_message", path=path, filename=filename, excerpt=excerpt)
+    """User message carrying one document's path, file name, and text excerpt.
+
+    All three come from the document, so they are escaped with
+    :func:`polder_sdk.prompt_text.escape_angle_brackets`. Without ``<`` or ``>`` the message is
+    unchanged, and so is its cache key.
+    """
+    return catalog.get(
+        "classifier.user_message",
+        path=escape_angle_brackets(path),
+        filename=escape_angle_brackets(filename),
+        excerpt=escape_angle_brackets(excerpt),
+    )

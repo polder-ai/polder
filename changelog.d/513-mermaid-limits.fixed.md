@@ -6,3 +6,4 @@
 - When the drawing library does not load, a line below the code block says that reloading the page
   helps (#513).
 - Animated arrows in a diagram stand still when the system asks for reduced motion (#513).
+- The check on what a diagram may load reads the source as Mermaid does (#513).

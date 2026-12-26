@@ -82,6 +82,60 @@ describe('drawableText refuses what would load something', () => {
   ])('%s', (_name, source) => {
     expect(drawableText(source)).toBeNull();
   });
+
+  // The same for another host and for the app's own address.
+  describe.each(['https://example.com/a.png', '/api/items?n=1'])('from %s', (url) => {
+    it.each([
+      ['an image beside a formula in a class', `classDiagram\n  class A["$$x$$ <img src=${url}>"]`],
+      [
+        'an image beside a formula in a message',
+        `sequenceDiagram\n  A->>B: $$x$$ <img src=${url}>`,
+      ],
+      ['an image as an icon', `architecture-beta\n  service db "<img src='${url}'>"[DB]`],
+      [
+        'a classDef after a ;',
+        `stateDiagram-v2\n  [*] --> s1\n  s1 --> s2; classDef k mask:url(${url})\n  class s1 k`,
+      ],
+      [
+        'a classDef after the type',
+        `stateDiagram-v2 classDef k mask:url(${url})\n  [*] --> s1\n  class s1 k`,
+      ],
+      [
+        'a classDef over lines in a block diagram',
+        `block-beta\n  a["x"]\n  classDef k\n  mask:url(${url})\n  class a k`,
+      ],
+      ['properties after the type', `sequenceDiagram properties A: {"icon": "${url}"}\n  A->>A: x`],
+      [
+        'a classDef between bare carriage returns',
+        `stateDiagram-v2\r [*] --> s1\r classDef k mask:url(${url})\r class s1 k`,
+      ],
+    ])('%s', (_name, source) => {
+      expect(drawableText(source)).toBeNull();
+    });
+
+    // Refused, or left with a line end that the diagram parser or the YAML of the shape data refuses.
+    it.each([
+      [
+        'properties around a directive',
+        `sequenceDiagram\n  participant A\n  prop%%{a}%%erties A: {"icon": "${url}"}\n  A->>A: x`,
+        'prop\nerties',
+      ],
+      [
+        'an img key around a directive',
+        `flowchart LR\n  A@{ i%%{a}%%mg: "${url}", h: 60, w: 60 }`,
+        'i\nmg',
+      ],
+    ])('%s', async (_name, source, split) => {
+      const text = drawableText(source);
+      if (text === null) return;
+      expect(text).toContain(split);
+      expect(text).not.toContain('%%');
+      mermaid.initialize(MERMAID_CONFIG);
+      await expect(mermaid.mermaidAPI.getDiagramFromText(text)).rejects.toThrow(
+        /parse error|end of the stream/i,
+      );
+    });
+  });
 });
 
 describe('drawableText refuses what would hold the page', () => {
