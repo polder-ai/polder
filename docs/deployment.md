@@ -360,6 +360,14 @@ Start-ScheduledTask -TaskName Polder-Inference-Strict
 ```
 
 - Prefer a dedicated local account without administrator rights for `-User`.
+- When `-User` names an account other than the one that runs the script, the script asks for its
+  password each time you run it; Windows does not store it, so keep it. An everyday account counts
+  as another one when you elevate as a different administrator. The script also gives the account
+  the right **Log on as a batch job**, without which the tasks do not run; a domain group policy
+  that sets this right can override that, and **Deny log on as a batch job** wins over it. When you
+  remove the tasks, take the right away in `secpol.msc` (Windows Home does not have it) under
+  **Local Policies** > **User Rights Assignment**. With `-AtLogOn` the script needs no password and
+  grants no right.
 - By default uv puts Python in your profile and links the packages to its cache there, which
   another account cannot read. The first three lines above avoid both. With an existing `.venv`,
   stop Polder and the tasks, delete `.venv`, then run them. Keep the checkout outside your user

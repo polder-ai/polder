@@ -18,9 +18,13 @@
     key. After running this script, restart the tasks and then Polder.
 
     By default the tasks start at boot under the given account with the S4U logon type:
-    no stored password, no network credentials, and no interactive session. The script
-    also adds a Windows Firewall rule that blocks outbound traffic for the llama-server
-    binary (loopback traffic is not filtered, so local consumers still connect).
+    no stored password, no network credentials, and no interactive session. When -User is an
+    account other than the one that runs the script, Windows registers such a task only with
+    the password of that account, and runs it only when the account has the right "Log on as a
+    batch job": the script asks for the password on each run (Windows does not store it, so
+    keep it) and gives the account that right. The script also adds a Windows Firewall rule
+    that blocks outbound traffic for the llama-server binary (loopback traffic is not
+    filtered, so local consumers still connect).
 
     Prerequisites, from the repository root:
         $env:UV_PYTHON_INSTALL_DIR = "$PWD\runtime\python"
@@ -40,6 +44,11 @@
 .PARAMETER User
     Account the tasks run as. Prefer a dedicated local account without
     administrator rights. Default: the current user.
+
+.PARAMETER UserPassword
+    Password of -User as a SecureString, for a script that calls this one. Without it the
+    script asks when it needs the password: on each run without -AtLogOn for an account other
+    than the one that runs the script. It is used to register the tasks and is not stored.
 
 .PARAMETER ConsumerUser
     Account that runs Polder and so may read the API key. Default: the current user. Set it
@@ -81,7 +90,8 @@ param(
     [ValidateRange(0, 65536)]
     [int]$CacheRam = 1024,
     [switch]$AtLogOn,
-    [switch]$SkipFirewallRule
+    [switch]$SkipFirewallRule,
+    [securestring]$UserPassword
 )
 
 # Not a param() default: Windows PowerShell 5.1 can leave $PSScriptRoot empty there.
@@ -125,6 +135,78 @@ if (-not (Test-Path $ModelPath)) {
 }
 $KeyTool = Join-Path $RepoRoot 'tools\llama-key.py'
 
+# A task as Task Scheduler's COM interface describes it; nothing is registered here.
+function New-InferenceTaskDefinition {
+    param($Service, $Action, [string]$Account, [string]$Description, [switch]$AtLogOn)
+
+    $task = $Service.NewTask(0)
+    $task.RegistrationInfo.Description = $Description
+
+    # Logon type 3 is the interactive token, 2 is S4U. Run level 0 is limited.
+    $task.Principal.UserId = $Account
+    $task.Principal.LogonType = if ($AtLogOn) { 3 } else { 2 }
+    $task.Principal.RunLevel = 0
+
+    # Trigger type 9 is log-on, 8 is boot.
+    if ($AtLogOn) {
+        $task.Triggers.Create(9).UserId = $Account
+    } else {
+        [void]$task.Triggers.Create(8)
+    }
+
+    $exec = $task.Actions.Create(0)
+    $exec.Path = $Action.Execute
+    $exec.Arguments = $Action.Arguments
+    $exec.WorkingDirectory = $Action.WorkingDirectory
+
+    $settings = $task.Settings
+    # Windows 7 compatibility and its scheduling engine, as the ScheduledTasks cmdlets set them.
+    $settings.Compatibility = 3
+    $settings.UseUnifiedSchedulingEngine = $true
+    # Restart after a crash: up to 5 times, one minute apart (the minimum interval).
+    $settings.RestartCount = 5
+    $settings.RestartInterval = 'PT1M'
+    $settings.StartWhenAvailable = $true
+    $settings.IdleSettings.StopOnIdleEnd = $false
+    $settings.DisallowStartIfOnBatteries = $false
+    $settings.StopIfGoingOnBatteries = $false
+    # 2: ignore a new start while the task runs.
+    $settings.MultipleInstances = 2
+    $settings.ExecutionTimeLimit = 'PT0S'
+
+    return $task
+}
+
+# Creates the task or replaces the one with that name (flag 6). The COM interface takes the
+# password of another account and still registers an S4U task.
+function Register-TaskDefinition {
+    param($Folder, [string]$Name, $Definition, [string]$Account, [securestring]$Password)
+
+    # The password is plain text only for this call. It goes into no message.
+    $bstr = [IntPtr]::Zero
+    $plain = $null
+    try {
+        if ($Password) {
+            $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Password)
+            $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        }
+        [void]$Folder.RegisterTaskDefinition(
+            $Name, $Definition, 6, $Account, $plain, $Definition.Principal.LogonType)
+    } catch {
+        # ERROR_LOGON_FAILURE
+        if ($Password -and $_.Exception.GetBaseException().HResult -eq 0x8007052E) {
+            throw ("The password of '$Account' is wrong, so $Name was not registered. " +
+                'Run this script again; that is safe.')
+        }
+        throw
+    } finally {
+        $plain = $null
+        if ($bstr -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+        }
+    }
+}
+
 function Register-InferenceTier {
     param([string]$Name, [int]$Port, [string]$Description)
 
@@ -159,29 +241,96 @@ function Register-InferenceTier {
 
     $action = New-ScheduledTaskAction -Execute $Python -Argument $arguments -WorkingDirectory $RepoRoot
 
-    if ($AtLogOn) {
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
-        $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType Interactive
-    } else {
-        $trigger = New-ScheduledTaskTrigger -AtStartup
-        $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType S4U -RunLevel Limited
+    $definition = New-InferenceTaskDefinition -Service $service -Action $action `
+        -Account $taskAccount -Description $Description -AtLogOn:$AtLogOn
+    Register-TaskDefinition -Folder $service.GetFolder('\') -Name $Name -Definition $definition `
+        -Account $taskAccount -Password $taskPassword
+    Write-Host "[install] registered $Name (127.0.0.1:$Port, runs as $taskAccount)" `
+        -ForegroundColor Green
+}
+
+# Task Scheduler registers an S4U task of another account only with its password. SYSTEM, LOCAL
+# SERVICE and NETWORK SERVICE have none, and a task that starts at log-on needs none.
+function Test-PasswordNeeded {
+    param([string]$Sid, [string]$OwnSid, [switch]$AtLogOn)
+    return -not $AtLogOn -and $Sid -ne $OwnSid -and
+        @('S-1-5-18', 'S-1-5-19', 'S-1-5-20') -notcontains $Sid
+}
+
+# Adds the right "Log on as a batch job" to an account and leaves all other rights as they are.
+# Registering a task does not grant it, and without it an S4U task of the account never runs.
+$batchRightSource = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+
+public static class PolderBatchRight
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct ObjectAttributes
+    {
+        public int Length;
+        public IntPtr RootDirectory, ObjectName;
+        public int Attributes;
+        public IntPtr SecurityDescriptor, SecurityQualityOfService;
     }
 
-    # Restart after a crash: up to 5 times, one minute apart (the minimum interval).
-    $settings = New-ScheduledTaskSettingsSet `
-        -RestartCount 5 `
-        -RestartInterval (New-TimeSpan -Minutes 1) `
-        -StartWhenAvailable `
-        -DontStopOnIdleEnd `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit ([TimeSpan]::Zero)
+    [StructLayout(LayoutKind.Sequential)]
+    struct UnicodeString
+    {
+        public ushort Length, MaximumLength;
+        public IntPtr Buffer;
+    }
 
-    Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger `
-        -Settings $settings -Principal $principal -Description $Description -Force | Out-Null
-    Write-Host "[install] registered $Name (127.0.0.1:$Port, runs as $User)" -ForegroundColor Green
+    [DllImport("advapi32.dll")]
+    static extern int LsaOpenPolicy(
+        IntPtr system, ref ObjectAttributes attributes, int access, out IntPtr policy);
+
+    [DllImport("advapi32.dll")]
+    static extern int LsaAddAccountRights(
+        IntPtr policy, byte[] sid, UnicodeString[] rights, int count);
+
+    [DllImport("advapi32.dll")]
+    static extern int LsaClose(IntPtr policy);
+
+    [DllImport("advapi32.dll")]
+    static extern int LsaNtStatusToWinError(int status);
+
+    public static void Add(string sid)
+    {
+        var account = new SecurityIdentifier(sid);
+        var bytes = new byte[account.BinaryLength];
+        account.GetBinaryForm(bytes, 0);
+
+        var attributes = new ObjectAttributes();
+        attributes.Length = Marshal.SizeOf(typeof(ObjectAttributes));
+        IntPtr policy;
+        // POLICY_CREATE_ACCOUNT and POLICY_LOOKUP_NAMES
+        Check(LsaOpenPolicy(IntPtr.Zero, ref attributes, 0x10 | 0x800, out policy));
+
+        const string name = "SeBatchLogonRight";
+        var right = new UnicodeString();
+        right.Buffer = Marshal.StringToHGlobalUni(name);
+        right.Length = (ushort)(name.Length * 2);
+        right.MaximumLength = (ushort)(right.Length + 2);
+        try
+        {
+            Check(LsaAddAccountRights(policy, bytes, new[] { right }, 1));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(right.Buffer);
+            LsaClose(policy);
+        }
+    }
+
+    static void Check(int status)
+    {
+        if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status));
+    }
 }
+'@
 
 function Resolve-AccountSid {
     param([string]$Account, [string]$Parameter)
@@ -227,7 +376,15 @@ function Test-AccountCanRead {
 # script here, before anything has changed.
 $consumerSid = $identity.User.Value
 if ($ConsumerUser) { $consumerSid = Resolve-AccountSid -Account $ConsumerUser -Parameter '-ConsumerUser' }
-$taskSid = Resolve-AccountSid -Account $User -Parameter '-User'
+# Without -User it is the caller's own SID: Windows can resolve a bare user name to a local
+# account that has the name of a domain account.
+$taskSid = $identity.User.Value
+if ($PSBoundParameters.ContainsKey('User')) {
+    $taskSid = Resolve-AccountSid -Account $User -Parameter '-User'
+}
+# DOMAIN\name, also when -User was given as '.\name' or a bare name.
+$taskAccount = (New-Object System.Security.Principal.SecurityIdentifier($taskSid)).Translate(
+    [System.Security.Principal.NTAccount]).Value
 
 # Checked before anything changes: a task cannot start when its account cannot read these.
 # By default uv puts Python in the installing account's profile and links the packages to its
@@ -266,6 +423,26 @@ foreach ($file in $otherFiles) {
     }
 }
 
+# Asked after the checks, so that a refusal costs no typing, and before anything changes.
+$needsPassword = Test-PasswordNeeded -Sid $taskSid -OwnSid $identity.User.Value -AtLogOn:$AtLogOn
+$taskPassword = $null
+if ($needsPassword) {
+    # Compiled now, so that a blocked compiler stops the script before anything changes.
+    Add-Type -TypeDefinition $batchRightSource
+    if (-not $UserPassword) {
+        try {
+            $UserPassword = Read-Host -AsSecureString "Password of '$taskAccount' (not stored)"
+        } catch {
+            throw ("This PowerShell cannot ask for the password of '$taskAccount'. Pass it with " +
+                '-UserPassword. Nothing was changed.')
+        }
+    }
+    if ($UserPassword.Length -eq 0) {
+        throw "No password for '$taskAccount'. Nothing was changed."
+    }
+    $taskPassword = $UserPassword
+}
+
 $keyArgs = @($KeyTool, 'create') + @('--reader', $taskSid, '--reader', $consumerSid)
 if ($RotateKey) { $keyArgs += '--rotate' }
 & $Python @keyArgs
@@ -279,6 +456,9 @@ if (-not (Test-AccountCanRead -Path $LlamaServerExe -Sid $taskSid -Execute)) {
     if ($LASTEXITCODE -ne 0) { throw "'$User' could not be given access to $serverFolder." }
     Write-Host "[install] $User may now read and run llama-server in $serverFolder" -ForegroundColor Green
 }
+
+$service = New-Object -ComObject Schedule.Service
+$service.Connect()
 
 if ($Tier -in @('strict', 'both')) {
     Register-InferenceTier -Name 'Polder-Inference-Strict' -Port $StrictPort `
@@ -297,6 +477,19 @@ if (-not $SkipFirewallRule) {
     Write-Host "[install] firewall: outbound traffic blocked for $LlamaServerExe" -ForegroundColor Green
 }
 
+# Last: registering does not need the right, Windows has checked the password by now, and a
+# registration that fails leaves no right behind.
+if ($needsPassword) {
+    try {
+        [PolderBatchRight]::Add($taskSid)
+    } catch {
+        throw ("The tasks are registered, but will not run without the right 'Log on as a batch " +
+            "job', and '$taskAccount' could not be given it: " +
+            "$($_.Exception.GetBaseException().Message) Running this script again is safe.")
+    }
+    Write-Host "[install] $taskAccount has the right to run as a batch job" -ForegroundColor Green
+}
+
 $hintTask = 'Polder-Inference-Strict'
 $hintPort = $StrictPort
 if ($Tier -eq 'general') {
@@ -313,3 +506,7 @@ Write-Host '[install]             and start the task again.'
 Write-Host '[install] after a llama.cpp upgrade, re-run this script: the binary path changes.'
 Write-Host '[install] remove:     Get-ScheduledTask Polder-Inference-* | Unregister-ScheduledTask -Confirm:$false'
 Write-Host '[install]             and delete runtime\llama-api-key, or run-all keeps using that key.'
+if ($needsPassword) {
+    Write-Host ("[install]             and take the right 'Log on as a batch job' away from " +
+        "$taskAccount in secpol.msc.")
+}
