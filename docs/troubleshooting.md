@@ -200,6 +200,17 @@ run-all lists what it cannot find, such as `node_modules missing`, a missing lla
 python3 tools/setup.py --profile cpu-16gb
 ```
 
+### error while loading shared libraries: libgomp.so.1 (Linux)
+
+llama-server needs the OpenMP library of your distribution, and a minimal installation does not
+have it. The systemd unit shows this message in `journalctl -u polder-inference@strict`. Install
+the library, then start Polder or the unit again:
+
+```bash
+sudo apt install libgomp1    # Debian, Ubuntu
+sudo dnf install libgomp     # Fedora, RHEL
+```
+
 ### web app: the build failed (rc=1); nothing is started
 
 run-all builds the web app before it starts the services, and that build stopped with an error.
