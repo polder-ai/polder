@@ -25,6 +25,7 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
 import sys
 import threading
 import urllib.request
@@ -469,11 +470,21 @@ def test_the_installed_key_comes_after_the_variable_and_before_the_run_file(
     assert net.llama_auth_headers(url) == {"Authorization": "Bearer key-from-the-environment"}
 
 
+def _overwrite(path: Path, content: bytes) -> None:
+    """Replace what is in the key file and keep who may read it. On Windows its readers may not
+    write to it, so the account that owns it takes that right first."""
+    if sys.platform == "win32":
+        grant = f"*{runfile.current_user_sid()}:F"
+        command = [runfile.system_icacls(), str(path), "/grant", grant]
+        subprocess.run(command, capture_output=True, timeout=60, check=True)
+    with path.open("wb") as out:
+        out.write(content)
+
+
 def test_an_unusable_key_file_falls_through_to_the_run_file(
     installed_key: Path, run_file_key: Path
 ) -> None:
-    with installed_key.open("w", encoding="utf-8") as out:
-        out.write("# no key here\n")
+    _overwrite(installed_key, b"# no key here\n")
 
     assert net.installed_key() == ""
     assert net.llama_auth_headers("http://127.0.0.1:8005") == {"Authorization": BEARER}
@@ -483,8 +494,7 @@ def test_an_unusable_key_file_is_logged_once_without_its_content(
     installed_key: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(net, "_logged_key_problems", set())
-    with installed_key.open("w", encoding="utf-8") as out:
-        out.write("secret words\n")
+    _overwrite(installed_key, b"secret words\n")
 
     for _ in range(2):
         assert net.installed_key() == ""

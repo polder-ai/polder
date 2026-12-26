@@ -33,6 +33,17 @@ def path(tmp_path: Path) -> Path:
     return file
 
 
+def _overwrite(path: Path, content: bytes) -> None:
+    """Replace what is in the key file and keep who may read it. On Windows its readers may not
+    write to it, so the account that owns it takes that right first."""
+    if sys.platform == "win32":
+        grant = f"*{runfile.current_user_sid()}:F"
+        command = [runfile.system_icacls(), str(path), "/grant", grant]
+        subprocess.run(command, capture_output=True, timeout=60, check=True)
+    with path.open("wb") as out:
+        out.write(content)
+
+
 def _me() -> list[str]:
     return [runfile.current_user_sid()] if sys.platform == "win32" else []
 
@@ -87,8 +98,7 @@ def test_a_written_key_is_read_back(path: Path) -> None:
     ],
 )
 def test_a_file_without_exactly_one_key_is_refused(path: Path, content: bytes) -> None:
-    with path.open("wb") as out:
-        out.write(content)
+    _overwrite(path, content)
 
     with pytest.raises(KeyFileError) as raised:
         read_key(path)

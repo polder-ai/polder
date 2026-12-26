@@ -155,8 +155,10 @@ def test_the_windows_tasks_start_through_the_key_tool_and_the_key_is_made_first(
     script = WINDOWS_TASK.read_text(encoding="utf-8")
 
     assert r"$KeyTool = Join-Path $RepoRoot 'tools\llama-key.py'" in script
-    assert '$start = "`"$Python`" `"$KeyTool`" run -- $server"' in script
-    assert '$arguments = "/d /s /c `"$verify && $start`""' in script
+    assert '$arguments = "`"$KeyTool`" run --verify `"$ModelName`" -- $server"' in script
+    assert "New-ScheduledTaskAction -Execute $Python -Argument $arguments" in script
+    # Stopping a task ends its action only, so no shell stands between the task and the tool.
+    assert "cmd.exe" not in script
     assert script.index("@($KeyTool, 'create')") < script.index("& $Python @keyArgs")
     assert script.index("& $Python @keyArgs") < script.index("Register-InferenceTier -Name")
 

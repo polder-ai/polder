@@ -403,6 +403,17 @@ def test_the_env_file_cannot_set_the_key_or_the_control_channel(
 INSTALLED = "installed-key-not-a-secret"
 
 
+def _overwrite(path: Path, content: bytes) -> None:
+    """Replace what is in the key file and keep who may read it. On Windows its readers may not
+    write to it, so the account that owns it takes that right first."""
+    if sys.platform == "win32":
+        grant = f"*{runfile.current_user_sid()}:F"
+        command = [runfile.system_icacls(), str(path), "/grant", grant]
+        subprocess.run(command, capture_output=True, timeout=60, check=True)
+    with path.open("wb") as out:
+        out.write(content)
+
+
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "tiers" / "llama-api-key"
@@ -422,8 +433,7 @@ def test_the_installed_key_is_the_key_of_the_run(binaries, started, installed) -
 
 
 def test_an_unusable_installed_key_gives_a_random_one_and_one_warning(installed, capsys) -> None:
-    with installed.open("w", encoding="utf-8") as out:
-        out.write("CONTENT-that-is no key\n")
+    _overwrite(installed, b"CONTENT-that-is no key\n")
 
     key = run_all.llama_api_key()
 
