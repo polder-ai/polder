@@ -508,13 +508,11 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
           ([#511](https://github.com/polder-ai/polder/issues/511))
     - [x] Project files are held to the upload limit that applied to them, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
-- [ ] Chat and answers:
+- [x] Chat and answers:
     - [x] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
           ([#513](https://github.com/polder-ai/polder/issues/513))
-    - [ ] The assistant declines in the catalog's words and says "bronnen" in Dutch answers
-          ([#493](https://github.com/polder-ai/polder/issues/493))
-    - [ ] A diagram keeps its source on the small model, and a decline gets no warning about a
-          missing source ([#519](https://github.com/polder-ai/polder/issues/519))
+    - [x] A decline in the model's own words gets no warning about a missing source
+          ([#519](https://github.com/polder-ai/polder/issues/519); the prompt part is in the backlog)
 - [ ] Profiles:
     - [ ] CPU-only profiles: the Dutch evaluation of `cpu-32gb`, and a computer with 32 or 48 GB
           ([#429](https://github.com/polder-ai/polder/issues/429))
@@ -549,6 +547,10 @@ current milestone first when there is room. Every open issue carries an effort e
 `sp/1` to `sp/13` label (story points: 1 is a small, well-scoped change; 13 has to be split first).
 
 - [ ] Answers and retrieval:
+    - [ ] A prompt with which the small model draws a diagram and names its source; three candidates
+          were measured for 0.1.1 and none passed ([#519](https://github.com/polder-ai/polder/issues/519))
+    - [ ] The 9B model declines when it should under the Dutch prompt, and no model says "snippets"
+          in an answer ([#493](https://github.com/polder-ai/polder/issues/493))
     - [ ] Follow-up rewriting on by default, after a measurement on `cpu-16gb` ([#433](https://github.com/polder-ai/polder/issues/433))
     - [ ] Retrieval filtered by a period or file type named in the question ([#437](https://github.com/polder-ai/polder/issues/437))
     - [ ] Snippets that score far below the best one after reranking are left out before they reach
