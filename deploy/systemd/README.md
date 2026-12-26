@@ -15,7 +15,9 @@ Why two tiers, the full checklist, and the Windows and macOS equivalents are in
 
 ## Install
 
-Assumes a checkout in `/opt/polder` owned by root, and a `polder` system account:
+Assumes a checkout in `/opt/polder` owned by root, and a `polder` system account. A minimal
+installation also needs the system package `libgomp1` (Debian, Ubuntu) or `libgomp` (Fedora, RHEL);
+llama-server does not start without it.
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin polder
