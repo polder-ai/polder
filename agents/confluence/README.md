@@ -22,9 +22,10 @@ over HTTP on loopback (`127.0.0.1:8888` by default).
 - **Optional REST sync:** incremental sync through the Confluence REST API, off by default.
 
 Each page goes through: export parsing → text and image extraction → SQLite (with a text hash
-per page) → per-space shard rebuild in a subprocess. Shard rebuilds reuse the stored vectors of
-unchanged documents and only embed what changed. `EXTRACTION_VERSION` and `EMBEDDING_VERSION`
-in `storage/versioning.py` decide what is reprocessed after an upgrade.
+per page) → per-space shard rebuild in a subprocess. Ordinary rebuilds reuse the stored vectors of
+unchanged documents and only embed what changed; `--force` and `--force-full` embed every chunk
+again. `EXTRACTION_VERSION` and `EMBEDDING_VERSION` in `storage/versioning.py` decide what an
+ordinary run reprocesses after an upgrade. After you change `embeddings.model`, run `--force-full`.
 
 ## Install
 
@@ -100,7 +101,7 @@ uv run polder-confluence-pipeline --dry-run       # read-only look at config and
 uv run polder-confluence-pipeline --sync-api      # also sync through the REST API (api.enabled)
 uv run polder-confluence-server                   # HTTP server on server.host:server.port
 uv run polder-confluence-rebuild-index            # rebuild dirty shards (normally run for you)
-uv run polder-confluence-rebuild-index --force-full   # after an EMBEDDING_VERSION bump
+uv run polder-confluence-rebuild-index --force-full   # embed everything again, after changing embeddings.model
 ```
 
 The pipeline runs the rebuild as a subprocess (`python -m
@@ -112,8 +113,16 @@ Exit codes of `polder-confluence-pipeline`:
 | Code | Meaning |
 |---|---|
 | 0 | The run succeeded |
-| 1 | The run failed (pipeline or rebuild error) |
+| 1 | The run failed, in whole or in part (pipeline or rebuild error) |
 | 2 | Warning: no exports were found while the database already holds pages. Almost certainly an environment problem (exports not fetched onto this machine), not a legitimately empty run |
+
+A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP
+or an incomplete `entities.xml`) is logged and skipped: nothing is stored from it, and the other
+exports are ingested and indexed. That includes an older export of the same space, so keep one
+export per space. Every run reads every export again, so the exit
+code stays `1` until you replace or remove that file. A shard that fails to build does not stop
+the other shards; the log names it at the end. The next run tries it again, but after a failed
+`--force-full` repeat that option.
 
 Every run ends with one media summary line, so you can see whether a harvest filter is too
 strict:

@@ -507,6 +507,37 @@ describe('POST /api/chat/stream — project questions', () => {
     expect(text).not.toContain('documents in this project');
   });
 
+  it.each([
+    ['declined', true, ''],
+    ['no flag (older fusion)', false, '\n\nThis answer uses 1 of the 2 documents in this project.'],
+  ])(
+    'adds a coverage note to a decline in other words only without the flag: %s (#519)',
+    async (_label, declined, note) => {
+      const answer = 'The sources contain no information about the budget.';
+      const stream = (): Observable<FusionStreamChunk> =>
+        of<FusionStreamChunk[]>(
+          { type: 'token', text: answer },
+          { type: 'done', citations: [], uncited: false, ...(declined ? { declined } : {}) },
+        );
+      await boot(true, stream);
+      const { projectId, documentId } = await seedProject(projects, USER_A);
+      await projects.upload(USER_A, projectId, {
+        originalName: 'Synthetic second.txt',
+        buffer: syntheticFile('txt', 'second'),
+      });
+      agent.search.mockResolvedValue([
+        { documentId, chunkId: 3, text: SYNTHETIC_TEXT, score: 0.8 },
+      ]);
+
+      const res = await post({ question: 'What is the budget?', projectId });
+
+      const events = parseSse(res.text);
+      const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+      expect(text).toBe(`${answer}${note}`);
+      expect(done(events).uncited).toBeUndefined();
+    },
+  );
+
   it('a document deleted while the answer is made leaves no snippet in the thread', async () => {
     const seeded: { projectId?: string; documentId?: string } = {};
     await boot(

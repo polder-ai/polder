@@ -4,7 +4,8 @@
 ``deploy/windows/install-as-task.ps1`` (Windows) each spell the command out themselves. A flag
 changed in one and not the others would silently turn thinking back on (Qwen3.x templates think
 unless told otherwise), let the prompt cache grow past its cap, or drop a hardening flag on one
-platform only. The quickstart's hardening flags live in ``tools/run-all.py``.
+platform only. The quickstart's hardening flags live in ``tools/run-all.py``. The installed
+tiers also start through ``tools/llama-key.py``, which gives llama-server its API key.
 
 Offline: reads the files in the repository, starts nothing.
 
@@ -34,6 +35,7 @@ SHARED_FLAGS = (
     "--log-disable",
     "--jinja",
     "--reasoning",
+    "--no-chat-input-special",
     "--no-slots",
     "--no-ui",
     "--no-cors-credentials",
@@ -74,11 +76,15 @@ def _env_file(path: Path) -> dict[str, str]:
     return env
 
 
-def _systemd_flags(tier: str) -> dict[str, str]:
-    unit = (SYSTEMD_DIR / "polder-inference@.service").read_text(encoding="utf-8")
+def _systemd_command(unit: str) -> str:
     block = re.search(r"^ExecStart=(.*?)(?:\n(?!\s)|\Z)", unit, re.M | re.S)
     assert block, "no ExecStart= in the systemd unit"
-    command = block.group(1).replace("\\\n", " ")
+    return block.group(1).replace("\\\n", " ")
+
+
+def _systemd_flags(tier: str) -> dict[str, str]:
+    unit = (SYSTEMD_DIR / "polder-inference@.service").read_text(encoding="utf-8")
+    command = _systemd_command(unit)
     # Environment= lines are defaults; values from the EnvironmentFile win (systemd's rule).
     env = dict(re.findall(r"^Environment=(\w+)=(\S*)$", unit, re.M))
     env.update(_env_file(SYSTEMD_DIR / f"inference-{tier}.env"))
@@ -131,6 +137,33 @@ def test_the_installed_servers_bind_to_loopback_only():
     # run-all sets the host outside extra_args, so only the install paths are checked here.
     for name in ("systemd strict", "systemd general", "windows"):
         assert _all_paths()[name].get("--host") == "127.0.0.1", name
+
+
+def test_the_systemd_tiers_start_through_the_key_tool():
+    unit = (SYSTEMD_DIR / "polder-inference@.service").read_text(encoding="utf-8")
+
+    assert _systemd_command(unit).split()[:5] == [
+        "/opt/polder/.venv/bin/python",
+        "/opt/polder/tools/llama-key.py",
+        "run",
+        "--",
+        "/opt/polder/runtime/llama.cpp/current/llama-server",
+    ]
+
+
+def test_the_windows_tasks_start_through_the_key_tool_and_the_key_is_made_first():
+    script = WINDOWS_TASK.read_text(encoding="utf-8")
+
+    assert r"$KeyTool = Join-Path $RepoRoot 'tools\llama-key.py'" in script
+    assert '$start = "`"$Python`" `"$KeyTool`" run -- $server"' in script
+    assert '$arguments = "/d /s /c `"$verify && $start`""' in script
+    assert script.index("@($KeyTool, 'create')") < script.index("& $Python @keyArgs")
+    assert script.index("& $Python @keyArgs") < script.index("Register-InferenceTier -Name")
+
+
+def test_no_path_passes_a_key_on_the_command_line():
+    for name, flags in _all_paths().items():
+        assert not [flag for flag in flags if flag.startswith("--api-key")], name
 
 
 def test_no_path_uses_the_deprecated_chat_template_kwargs_flag():

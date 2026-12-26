@@ -496,20 +496,20 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
 [Milestone](https://github.com/polder-ai/polder/milestone/9).
 
 - [ ] Indexing and search:
-    - [ ] Vectors of another embedding model are never reused
+    - [x] Vectors of another embedding model are never reused
           ([#506](https://github.com/polder-ai/polder/issues/506))
-    - [ ] Confluence and Jira: a question during a rebuild gets matching vectors and texts
+    - [x] Confluence and Jira: a question during a rebuild gets matching vectors and texts
           ([#507](https://github.com/polder-ai/polder/issues/507))
-    - [ ] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
+    - [x] Confluence and Jira: a higher embedding version no longer indexes every chunk twice
           ([#508](https://github.com/polder-ai/polder/issues/508))
-    - [ ] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
+    - [x] Confluence and Jira: an unreadable export or a failed shard ends the run with an error
           ([#509](https://github.com/polder-ai/polder/issues/509), [#510](https://github.com/polder-ai/polder/issues/510))
-    - [ ] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
+    - [x] A scan in a Word file with a letterhead is read with OCR again (source checkouts with OCR on)
           ([#511](https://github.com/polder-ai/polder/issues/511))
-    - [ ] Project parse limits use the current upload limit, not the 100 MB ceiling
+    - [x] Project files are held to the upload limit that applied to them, not the 100 MB ceiling
           ([#403](https://github.com/polder-ai/polder/issues/403))
 - [ ] Chat and answers:
-    - [ ] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
+    - [x] Stop really stops the model, hybrid search keeps good hits, and small Mermaid problems
           ([#513](https://github.com/polder-ai/polder/issues/513))
     - [ ] The assistant declines in the catalog's words and says "bronnen" in Dutch answers
           ([#493](https://github.com/polder-ai/polder/issues/493))
@@ -518,7 +518,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
 - [ ] Profiles:
     - [ ] CPU-only profiles: the Dutch evaluation of `cpu-32gb`, and a computer with 32 or 48 GB
           ([#429](https://github.com/polder-ai/polder/issues/429))
-    - [ ] `cpu-48gb` uses no more memory than the profile and the fit check count
+    - [x] The memory figures of `cpu-48gb` and `cpu-32gb` and the fit check cover what was measured
           ([#496](https://github.com/polder-ai/polder/issues/496))
 - [ ] Windows:
     - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
@@ -535,7 +535,7 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
           ([#516](https://github.com/polder-ai/polder/issues/516))
     - [ ] Doctor accepts or repairs a data folder that a first start as administrator made
           ([#517](https://github.com/polder-ai/polder/issues/517))
-    - [ ] The doctor test no longer depends on the access lists of the test machine
+    - [x] The doctor test no longer depends on the access lists of the test machine
           ([#475](https://github.com/polder-ai/polder/issues/475))
 
 ## Backlog

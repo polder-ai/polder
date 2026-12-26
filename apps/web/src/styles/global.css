@@ -131,6 +131,12 @@ markdown .pl-mermaid-canvas {
   padding: 12px;
   overflow-x: auto;
 }
+/* Below a diagram that stayed code because the drawing library did not load. */
+markdown .pl-mermaid-note {
+  margin: 0 0 16px;
+  font-size: 0.85rem;
+  color: var(--pl-fg-muted);
+}
 markdown .pl-mermaid-code summary {
   cursor: pointer;
   margin-top: 6px;

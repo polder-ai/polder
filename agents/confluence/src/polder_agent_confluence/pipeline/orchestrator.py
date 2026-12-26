@@ -58,6 +58,7 @@ class Orchestrator:
         # settings built in code.
         self.project_root = Path(project_root) if project_root else None
         self._sources_missing = False
+        self._failed_sources: list[str] = []
 
     def _resolve_path(self, value: str | Path) -> Path:
         """Resolve a config path against the project root when it is relative."""
@@ -102,6 +103,7 @@ class Orchestrator:
         # One counter object for the whole run, shared with the fetcher.
         media_counters = MediaCounters()
         self._sources_missing = False
+        self._failed_sources = []
 
         try:
             # --- Step 0: which export snapshot does this run process? ---
@@ -157,6 +159,10 @@ class Orchestrator:
                     sum(api_totals.values()),
                     len(api_totals),
                 )
+
+            if self._failed_sources:
+                status = "partial"
+                error_message = f"Sources not ingested: {', '.join(self._failed_sources)}"
 
         except Exception as e:
             logger.error("Pipeline run %d failed: %s", run_id, e, exc_info=True)
@@ -255,11 +261,13 @@ class Orchestrator:
             return fetcher.fetch()
         except Exception as e:
             logger.error("ZipFetcher failed: %s", e, exc_info=True)
+            self._failed_sources.append("ZIP exports")
             return {}
         finally:
             # Passed on even after an exception, so a run without exports is
             # never closed as a plain success.
             self._sources_missing = fetcher.sources_missing
+            self._failed_sources.extend(fetcher.failed_sources)
 
     def _run_pdf_space_fetcher(self, snapshot: "Snapshot | None") -> dict[str, int]:
         """Process the spaces the exporter wrote out as loose PDFs."""
@@ -276,7 +284,10 @@ class Orchestrator:
             return fetcher.fetch()
         except Exception as e:
             logger.error("PdfSpaceFetcher failed: %s", e, exc_info=True)
+            self._failed_sources.append("PDF spaces")
             return {}
+        finally:
+            self._failed_sources.extend(fetcher.failed_sources)
 
     def _run_loose_file_fetcher(self, exports_dir: str | Path | None) -> dict[str, int]:
         """Process loose document files (PDF/DOCX/...) directly in the exports directory.
@@ -294,6 +305,7 @@ class Orchestrator:
             return fetcher.fetch()
         except Exception as e:
             logger.error("LooseFileFetcher failed: %s", e, exc_info=True)
+            self._failed_sources.append("loose files")
             return {}
 
     def _run_api_fetcher(self, space_key: str | None) -> dict[str, int]:
@@ -312,6 +324,7 @@ class Orchestrator:
             return fetcher.fetch()
         except Exception as e:
             logger.error("ApiFetcher failed: %s", e, exc_info=True)
+            self._failed_sources.append("REST API")
             return {}
         finally:
             fetcher.close()

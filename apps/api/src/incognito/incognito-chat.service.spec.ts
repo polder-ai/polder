@@ -231,4 +231,21 @@ describe('IncognitoChatService', () => {
       }
     },
   );
+
+  it('adds nothing to an answer that only declines (#519)', async () => {
+    const answer = 'The sources contain no information about the budget.';
+    fusionChunks = [
+      { type: 'token', text: answer },
+      // Fusion never sends both; the gateway follows `declined` all the same.
+      { type: 'done', citations: [], declined: true, finishReason: 'length' },
+    ];
+    const events = await collect(
+      make('en').stream({ question: 'What is the budget?' }, 'req-5', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+    expect(text).toBe(answer);
+  });
 });

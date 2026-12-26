@@ -182,7 +182,8 @@ export function foldAnswer(text: string): string {
  * found" sentence, which is also what fusion answers when it finds nothing relevant. Matched the
  * way fusion's `_is_abstain` matches it (#406): folded (see foldAnswer), in `language` or in
  * English, so a model that wrote the sentence in bold, in quotes or in another case gets no
- * coverage or cut-off note either.
+ * coverage or cut-off note either. A decline in other words is not matched here: fusion recognizes
+ * it and sends `declined` (#519).
  */
 export function isAnswerText(text: string, language: Language): boolean {
   const folded = foldAnswer(text);

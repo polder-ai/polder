@@ -1429,9 +1429,10 @@ def parse_docx(
     document = docx.Document(str(path))
     # Headers, body, footers, notes, and comments, in reading order (#354, #463).
     text = "\n\n".join(docx_text.document_blocks(document))
-    if not text and ocr_cfg is not None:
-        # Screenshot-only documents: all content lives in word/media images.
-        text = _ocr_zip_images(
+    if ocr_cfg is not None and (not text or not docx_text.has_body_text(document)):
+        # Nothing of its own in the body: a scan or screenshots, perhaps under a letterhead
+        # (#511). All other content lives in word/media images.
+        ocr_text = _ocr_zip_images(
             path,
             "word/media/",
             ocr_cfg,
@@ -1439,7 +1440,8 @@ def parse_docx(
             max_pixels=media_cfg.max_pixels if media_cfg else None,
             max_bytes=media_cfg.max_bytes if media_cfg else None,
         )
-        if text:
+        if ocr_text:
+            text = f"{text}\n\n{ocr_text}" if text else ocr_text
             logger.info("Recovered text via OCR of embedded images: %s", path)
     return _append_media_markers(text, harvested), [h.to_meta() for h in harvested]
 

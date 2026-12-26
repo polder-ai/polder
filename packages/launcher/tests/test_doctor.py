@@ -26,6 +26,8 @@ from polder_sdk.profile import GIB, record_profile_state
 from polder_sdk.runfile import RunInfo, write_run_file
 
 REPO = Path(__file__).resolve().parents[3]
+#: The real check, which the ``installation`` fixture replaces.
+REAL_INSTALL_ACCESS = doctor._install_access
 
 
 def _make_installation(tmp_path: Path) -> Installation:
@@ -44,11 +46,15 @@ def installation(tmp_path, monkeypatch) -> Installation:
     # the owner-only folder is made by `icacls` (a subprocess with a 15 s timeout) and read back
     # from the real access list; on a loaded runner that failed now and then, and the doctor
     # then reported a data directory problem in a test about something else. These tests stub
-    # both steps; the one test of the real access list builds its own installation. The home
+    # both steps; the one test of the real access list builds its own installation. The check of
+    # the install folder reads the access lists of every folder above tmp_path, so it is stubbed
+    # too: it has its own tests in test_doctor_install_access.py, and
+    # test_run_checks_includes_the_finding there covers its place in run_checks. The home
     # folder is a temporary one so that a `uv` in the developer's `~/.local/bin` is not found.
     monkeypatch.setattr(paths, "_UNRESTRICTED", {})
     monkeypatch.setattr(paths, "_restrict_to_owner", lambda folder: "")
     monkeypatch.setattr(paths, "_folder_access_problems", lambda folder: [])
+    monkeypatch.setattr(doctor, "_install_access", lambda *_args, **_kwargs: [])
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -124,6 +130,22 @@ def test_a_healthy_installation_has_no_problems(installation, monkeypatch):
     assert "1 service(s) checked: prerequisites present, ports free" in texts
     assert "Polder is not running." in texts
     assert "an index run started at 2026-11-25T10:00:00+01:00" in texts
+
+
+def test_the_healthy_report_ignores_the_access_lists_of_this_machine(installation, monkeypatch):
+    """A Windows computer whose user folder lets a sandboxed app write (#475)."""
+    monkeypatch.setitem(
+        REAL_INSTALL_ACCESS.__kwdefaults__, "writers", lambda path, kind: ["S-1-15-3-1024-1"]
+    )
+    _record_profile(installation)
+    _record_index(installation)
+    tools = {"uv": "/opt/uv", "pnpm": "/opt/pnpm", "node": "/bin/node"}
+
+    checks = doctor.run_checks(
+        installation, [], run=_preflight(_svc("api")), which=_which(tools), platform="win32"
+    )
+
+    assert doctor.render(checks)[0][-1] == "No problems found."
 
 
 @pytest.fixture

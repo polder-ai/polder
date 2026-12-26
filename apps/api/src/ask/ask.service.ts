@@ -22,7 +22,8 @@
  *   5. otherwise call the fusion service to synthesize a cited answer,
  *      passing threadSummary built from prior turns when applicable
  *   5a. append the cut-off note when fusion reports the answer as cut off
- *      (`finishReason: 'length'`, #447), then the coverage note, to the text
+ *      (`finishReason: 'length'`, #447), then the coverage note, to the text; not to an
+ *      answer that only declines (fusion's `declined`, #519)
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
@@ -32,7 +33,8 @@
  *      in that thread replaces the failed turn (ThreadsService.dropFailedTurn) instead of
  *      storing the question twice
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
- *      plus `uncited: true` when fusion could not link the answer to a source
+ *      plus `uncited: true` when fusion could not link the answer to a source and
+ *      `declined: true` when the answer only says the sources do not have it
  *
  * A `no_results` or `identity` answer is the gateway's own and is never uncited.
  */
@@ -244,6 +246,7 @@ export class AskService {
 
     // Strictly `true`: a fusion service that predates the flag omits it.
     const uncited = fusionRes.uncited === true;
+    const declined = fusionRes.declined === true;
     // What the model read: fusion leaves the lowest-ranked snippets out when its context budget
     // cannot give each a useful excerpt (#381). The note, the sources and the thread use those.
     const read = snippetsRead(fusionInputSnippets, fusionRes.droppedSnippetIds);
@@ -252,7 +255,7 @@ export class AskService {
     // An answer the model stopped at fusion's maxTokens says so first, next to its broken last
     // line (#447).
     const language = readSetting(this.language);
-    if (isAnswerText(fusionRes.answer, language)) {
+    if (!declined && isAnswerText(fusionRes.answer, language)) {
       const note =
         (await projectCoverageNote(this.projects, req.projectId, read, language)) ??
         sourcesCoverageNote(req.projectId, fan.snippets, read, language);
@@ -286,7 +289,7 @@ export class AskService {
       requestId,
       Date.now() - start,
     );
-    return uncited ? { ...res, uncited: true } : res;
+    return { ...res, ...(uncited && { uncited: true }), ...(declined && { declined: true }) };
   }
 
   /** Records in the thread that the answer failed (#389, #458): a role `error` row; never throws. */

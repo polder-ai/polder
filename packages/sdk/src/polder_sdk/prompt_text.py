@@ -4,8 +4,8 @@ A model's chat template uses markup such as ``<|im_end|>`` or ``<think>`` as con
 an inference server reads that markup in the prompt text it receives as those tokens. A document
 that contains such text would then change the shape of the conversation.
 :func:`escape_angle_brackets` replaces ``<`` and ``>`` in the text of a document, so the markup
-stays plain text. Fusion does the same for its snippets; the agents use this helper for the text
-and the fields of their sources in an answer prompt.
+stays plain text. Fusion does the same for its snippets; the agents use this helper for document
+text, source fields and chat history in their prompts.
 
 Only the angle brackets change. ``&`` stays as it is, so plain-text prompts keep ``R&D``
 readable.

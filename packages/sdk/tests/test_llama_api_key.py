@@ -11,7 +11,9 @@ run-all starts its llama-servers with a random key and gives the services it sta
 - never on a redirect (the embedding client's header is unredirected);
 - from run-all's owner-only run file when the variable is unset (a pipeline in a second
   terminal), through the run file's owner check: an unsafe or unreadable file gives no key;
-- not at all without either, as with a llama-server started by hand without a key.
+- before that, from the key file of the installed inference tiers (test_llama_key.py covers the
+  file itself);
+- not at all without any of these, as with a llama-server started by hand without a key.
 
 Every test points ``POLDER_DATA_DIR`` at its own temporary folder, so the run file of a Polder
 running on this machine is never read. Everything listens on 127.0.0.1.
@@ -34,9 +36,9 @@ from typing import Any
 import httpx
 import pytest
 
-from polder_sdk import net, runfile
-from polder_sdk.embedding_client import EmbeddingClient
-from polder_sdk.inference_client import AsyncInferenceClient, InferenceClient
+from polder_sdk import llama_key, net, runfile
+from polder_sdk.embedding_client import EmbeddingClient, EmbeddingServiceError
+from polder_sdk.inference_client import AsyncInferenceClient, InferenceClient, InferenceError
 
 KEY = "test-key-not-a-secret"
 BEARER = f"Bearer {KEY}"
@@ -69,7 +71,7 @@ class _Recorder(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, redirect_to: str = "") -> None:
+    def __init__(self, redirect_to: str = "", redirect_status: int = 307) -> None:
         self.seen: list[tuple[str, str, str | None]] = []
         recorder = self
 
@@ -79,7 +81,7 @@ class _Recorder(ThreadingHTTPServer):
                 length = int(self.headers.get("Content-Length") or 0)
                 raw = self.rfile.read(length) if length else b""
                 if redirect_to:
-                    self.send_response(307)
+                    self.send_response(redirect_status)
                     self.send_header("Location", f"{redirect_to}{self.path}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
@@ -107,8 +109,8 @@ def start_server() -> Iterator[Any]:
     """Start recording servers on 127.0.0.1; all are shut down after the test."""
     started: list[_Recorder] = []
 
-    def start(redirect_to: str = "") -> _Recorder:
-        server = _Recorder(redirect_to)
+    def start(redirect_to: str = "", redirect_status: int = 307) -> _Recorder:
+        server = _Recorder(redirect_to, redirect_status)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         started.append(server)
         return server
@@ -206,7 +208,11 @@ def test_the_header_is_made_for_a_loopback_url(url: str) -> None:
 def test_no_header_for_a_remote_url_or_without_a_key(
     url: str, environ: dict[str, str], data_dir: Path
 ) -> None:
-    assert net.llama_auth_headers(url, {**environ, "POLDER_DATA_DIR": str(data_dir)}) == {}
+    nowhere = {
+        "POLDER_DATA_DIR": str(data_dir),
+        "POLDER_LLAMA_API_KEY_FILE": str(data_dir / "no-llama-key"),
+    }
+    assert net.llama_auth_headers(url, {**environ, **nowhere}) == {}
 
 
 def test_the_header_reads_the_process_environment_by_default(with_key: None) -> None:
@@ -285,7 +291,7 @@ def test_the_embedding_client_sends_the_key(with_key: None, start_server: Any) -
 
     assert client.is_healthy() is True
     assert client.encode(["synthetic text"]) == [[1.0, 0.0]]
-    assert server.seen == [("GET", "/health", BEARER), ("POST", "/v1/embeddings", BEARER)]
+    assert server.seen == [("GET", "/health", None), ("POST", "/v1/embeddings", BEARER)]
 
 
 def test_the_embedding_client_sends_no_key_without_the_variable(
@@ -312,12 +318,14 @@ def test_a_remote_embedding_server_never_gets_the_key(with_key: None, proxy: _Re
 
 def test_a_redirect_does_not_carry_the_embedding_key_on(with_key: None, start_server: Any) -> None:
     target = start_server()
-    first = start_server(redirect_to=target.url)
+    # urllib follows a 302 after a POST, as a GET.
+    first = start_server(redirect_to=target.url, redirect_status=302)
 
-    # urllib follows a 307 for GET only; the health probe is a GET.
-    assert EmbeddingClient(first.url).is_healthy() is True
-    assert first.seen == [("GET", "/health", BEARER)]
-    assert target.seen == [("GET", "/health", None)]
+    with pytest.raises(EmbeddingServiceError):
+        EmbeddingClient(first.url).encode(["synthetic text"])
+
+    assert first.seen == [("POST", "/v1/embeddings", BEARER)]
+    assert target.seen == [("GET", "/v1/embeddings", None)]
 
 
 # --- The run file as the fallback ------------------------------------------------------------
@@ -367,7 +375,7 @@ def test_the_run_file_is_read_once_per_client(
     with InferenceClient(server.url) as client:
         _use_sync(client)
     embedding = EmbeddingClient(server.url)
-    embedding.is_healthy()
+    embedding.encode(["synthetic text"])
     embedding.encode(["synthetic text"])
 
     assert reads == [run_file_key, run_file_key], "once per client, not per request"
@@ -415,6 +423,128 @@ def test_a_run_file_others_can_read_gives_no_key(run_file_key: Path) -> None:
     run_file_key.chmod(0o644)
 
     assert net.llama_auth_headers("http://127.0.0.1:8005") == {}
+
+
+# --- The key file of the installed inference tiers ---------------------------------------------
+
+INSTALLED = "installed-key-not-a-secret"
+INSTALLED_BEARER = f"Bearer {INSTALLED}"
+
+
+@pytest.fixture
+def installed_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The key file of installed tiers, private to this account."""
+    path = tmp_path / "tiers" / "llama-api-key"
+    readers = [runfile.current_user_sid()] if sys.platform == "win32" else []
+    llama_key.write_key(path, INSTALLED, readers=readers)
+    monkeypatch.setenv(llama_key.ENV_KEY_FILE, str(path))
+    return path
+
+
+def test_without_the_variable_every_client_sends_the_installed_key(
+    installed_key: Path, start_server: Any
+) -> None:
+    server = start_server()
+    with InferenceClient(server.url) as client:
+        assert client.chat_completion(MESSAGES) == "ok"
+
+    async def use() -> None:
+        async with AsyncInferenceClient(server.url) as client:
+            assert await client.completion("synthetic prompt") == "ok"
+
+    asyncio.run(use())
+    assert EmbeddingClient(server.url).encode(["synthetic text"]) == [[1.0, 0.0]]
+
+    assert [auth for _m, _p, auth in server.seen] == [INSTALLED_BEARER] * 3
+
+
+def test_the_installed_key_comes_after_the_variable_and_before_the_run_file(
+    installed_key: Path, run_file_key: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "http://127.0.0.1:8005"
+    assert net.llama_auth_headers(url) == {"Authorization": INSTALLED_BEARER}
+
+    monkeypatch.setenv(net.ENV_LLAMA_API_KEY, "key-from-the-environment")
+
+    assert net.llama_auth_headers(url) == {"Authorization": "Bearer key-from-the-environment"}
+
+
+def test_an_unusable_key_file_falls_through_to_the_run_file(
+    installed_key: Path, run_file_key: Path
+) -> None:
+    with installed_key.open("w", encoding="utf-8") as out:
+        out.write("# no key here\n")
+
+    assert net.installed_key() == ""
+    assert net.llama_auth_headers("http://127.0.0.1:8005") == {"Authorization": BEARER}
+
+
+def test_an_unusable_key_file_is_logged_once_without_its_content(
+    installed_key: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(net, "_logged_key_problems", set())
+    with installed_key.open("w", encoding="utf-8") as out:
+        out.write("secret words\n")
+
+    for _ in range(2):
+        assert net.installed_key() == ""
+
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert str(installed_key) in record.getMessage()
+    assert "secret words" not in caplog.text
+
+
+def test_a_missing_key_file_is_not_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(llama_key.ENV_KEY_FILE, str(tmp_path / "none"))
+
+    assert net.installed_key() == ""
+    assert not caplog.records
+
+
+def test_the_health_check_sends_no_key(installed_key: Path, start_server: Any) -> None:
+    server = start_server()
+
+    assert EmbeddingClient(server.url).is_healthy()
+    assert server.seen == [("GET", "/health", None)]
+
+
+def test_a_relative_key_file_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(llama_key.ENV_KEY_FILE, "relative/llama-api-key")
+
+    assert net.llama_auth_headers("http://127.0.0.1:8005") == {}
+
+
+def test_a_remote_url_never_reads_the_key_file(
+    installed_key: Path, monkeypatch: pytest.MonkeyPatch, proxy: _Recorder
+) -> None:
+    reads: list[Path] = []
+    monkeypatch.setattr(llama_key, "read_key", lambda path: reads.append(path) or INSTALLED)
+
+    assert net.llama_auth_headers(REMOTE) == {}
+    with InferenceClient(REMOTE) as client:
+        _use_sync(client)
+    EmbeddingClient(REMOTE).encode(["synthetic text"])
+
+    assert reads == []
+    assert [auth for _m, _p, auth in proxy.seen] == [None] * (len(ROUTES) + 1)
+
+
+@pytest.mark.parametrize(("status", "named"), [(401, True), (403, False), (500, False)])
+def test_only_a_refused_key_is_named_in_the_error(status: int, named: bool) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, text="refused")
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as http:
+        client = InferenceClient("http://127.0.0.1:8005", client=http)
+        with pytest.raises(InferenceError) as raised:
+            client.chat_completion(MESSAGES)
+
+    assert raised.value.status == status
+    assert str(raised.value).startswith(f"inference {status}")
+    assert ("restart Polder if the key changed" in str(raised.value)) is named
 
 
 def _document(**fields: Any) -> str:

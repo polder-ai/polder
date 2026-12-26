@@ -13,16 +13,19 @@ from pathlib import Path
 import pytest
 import yaml
 
+from polder_sdk.hardware import CpuInfo, HardwareReport, MemoryInfo
 from polder_sdk.model_fit import (
+    DOES_NOT_FIT,
     FITS,
     NO_MODELS_REASON,
     SKIPPED,
     MachineMemory,
     check_fit,
     load_inventory,
+    machine_memory,
     smallest_machine,
 )
-from polder_sdk.profile import load_profile
+from polder_sdk.profile import GIB, load_all_profiles, load_profile, select_profile
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MODELS_YAML = REPO_ROOT / "tools" / "models.yaml"
@@ -120,8 +123,10 @@ def test_an_apple_serving_profile_stays_within_its_memory_budget(profile_id, bud
 
 # The CPU-only serving classes (#429) share one pool of system memory, so the whole of what Polder
 # needs plus the system reserve has to fit the smallest computer each class selects. The budget is
-# what Polder may take (model files, context, server overhead, and the stack), in GiB.
-CPU_BUDGETS_GIB = {"cpu-16gb": 9, "cpu-32gb": 12, "cpu-48gb": 28}
+# what Polder may take (model files, context, server overhead, what the CPU build takes on top, and
+# the stack), in GiB. The figures of cpu-32gb and cpu-48gb follow the measurement of #496; the CPU
+# build's extra memory for cpu-16gb is not measured yet.
+CPU_BUDGETS_GIB = {"cpu-16gb": 9, "cpu-32gb": 16, "cpu-48gb": 40}
 
 
 @pytest.mark.parametrize(("profile_id", "budget"), sorted(CPU_BUDGETS_GIB.items()))
@@ -144,3 +149,56 @@ def test_a_cpu_serving_profile_fits_at_its_floor_and_stays_within_its_budget(pro
         f"{profile_id}: {at_budget.message}. Its models need more than the {budget} GiB budget "
         "plus the system reserve."
     )
+
+
+# The working set of the inference server after the benchmark, in GB, from `measured.memory` of each
+# profile (Windows, one machine, #496).
+MEASURED_INFERENCE_SERVER_GB = {"cpu-32gb": 9.1, "cpu-48gb": 32.7}
+
+
+@pytest.mark.parametrize(("profile_id", "measured"), sorted(MEASURED_INFERENCE_SERVER_GB.items()))
+def test_the_check_counts_what_the_cpu_build_was_measured_to_use(profile_id, measured):
+    inventory = load_inventory(MODELS_YAML)
+    inference = load_profile(profile_id, directory=REPO_ROOT / "profiles").runtime["inference"]
+    model = next(entry for entry in inventory.models if entry.name == inference["model"])
+
+    counted = (
+        (model.size_bytes + inference["ctx_size"] * model.context_bytes_per_token) / GIB
+        + inventory.allowances.server_overhead_gb
+        + model.cpu_extra_gb
+    )
+
+    # Not less than measured, and not so much more that the check warns for no reason.
+    assert measured <= counted <= measured + 2
+
+
+@pytest.mark.parametrize(("memory_gb", "status"), [(40.0, DOES_NOT_FIT), (46.0, FITS)])
+def test_cpu_48gb_does_not_fit_a_40_gb_computer(memory_gb, status):
+    result = check_fit(
+        load_profile("cpu-48gb", directory=REPO_ROOT / "profiles"),
+        load_inventory(MODELS_YAML),
+        MachineMemory(memory_gb=memory_gb, gpu_memory_gb=None, gpu_unified=False),
+    )
+
+    assert result.status == status, result.message
+
+
+def test_no_cpu_only_computer_is_given_a_profile_that_does_not_fit(monkeypatch):
+    """Guard: automatic selection looks at the match rules, not at the memory check, so a larger
+    figure in tools/models.yaml could make it recommend a profile that then warns."""
+    monkeypatch.setenv("POLDER_PROFILES_DIR", str(REPO_ROOT / "profiles"))
+    profiles = {profile.id: profile for profile in load_all_profiles()}
+    inventory = load_inventory(MODELS_YAML)
+
+    for half_gb in range(2 * 14, 2 * 64 + 1):
+        report = HardwareReport(
+            os="linux",
+            platform="Linux",
+            arch="x86_64",
+            cpu=CpuInfo(name="Example CPU"),
+            memory=MemoryInfo(visible_bytes=half_gb * GIB // 2),
+        )
+        profile = profiles[select_profile(report, list(profiles.values())).profile_to_use]
+        result = check_fit(profile, inventory, machine_memory(report, profile))
+
+        assert result.status == FITS, f"{half_gb / 2} GB: {result.message}"

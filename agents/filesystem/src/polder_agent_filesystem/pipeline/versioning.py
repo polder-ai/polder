@@ -160,12 +160,24 @@ _DOCX_ALL_STORIES_BUMP = (
     ".doc reader's output is unchanged."
 )
 
+# Shared history text: .doc reaches parse_docx on the same two routes as in
+# _DOCX_BODY_ORDER_BUMP, so its full_text moves with the .docx reader's again.
+_DOCX_LETTERHEAD_OCR_BUMP = (
+    "2026-12-25 — OCR under a letterhead (issue #511): since version 8 a word in a header, "
+    "footer, note, comment, or text box stopped the OCR of the images in a document whose body "
+    "has no text, so of a scan under a letterhead at most the image marker's excerpt was "
+    "indexed. Only text in the body itself, outside text boxes, stops OCR now; the full OCR "
+    "text follows the letterhead's text. Every .docx is read again, because the stored row does "
+    "not tell which files are affected, and a .doc when it is really a .docx or "
+    "parsers.doc.method is 'libreoffice'; the built-in .doc reader's output is unchanged."
+)
+
 # Version per file extension: bump the single extension whose parser changed.
 PARSER_VERSIONS: dict[str, int] = {
     "pdf": 6,
-    "docx": 8,
+    "docx": 9,
     "xlsx": 6,
-    "doc": 8,
+    "doc": 9,
     "xls": 6,
     "json": 3,
     "xml": 3,
@@ -195,6 +207,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         6: _NEUTRAL_MARKERS_BUMP,
         7: _DOCX_BODY_ORDER_BUMP,
         8: _DOCX_ALL_STORIES_BUMP,
+        9: _DOCX_LETTERHEAD_OCR_BUMP,
     },
     "xlsx": {
         1: "2026-07-08 — initial openpyxl extractor (read-only, per-sheet rows)",
@@ -213,6 +226,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         6: _NATIVE_LEGACY_BUMP,
         7: _DOCX_BODY_ORDER_BUMP,
         8: _DOCX_ALL_STORIES_BUMP,
+        9: _DOCX_LETTERHEAD_OCR_BUMP,
     },
     "xls": {
         1: "2026-07-08 — initial LibreOffice headless pre-conversion (optional)",

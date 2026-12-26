@@ -940,8 +940,8 @@ def _build_followup_prompt(
     """Build the prompt of a follow-up question with the sources + conversation history.
 
     Token budget through a sliding window:
-    - sources always in full (their text and fields escaped with escape_angle_brackets, the
-      question and the history as they are)
+    - sources always in full (their text and fields, and the history, escaped with
+      escape_angle_brackets; the question as it is)
     - the original question + answer (history[0:2]) always included
     - recent follow-up turns: as many as fit, the oldest drop out first
     """
@@ -968,10 +968,10 @@ def _build_followup_prompt(
     used_chars = 0
 
     def _user(text: str) -> str:
-        return _text(language, "user_turn", text=text)
+        return _text(language, "user_turn", text=escape_angle_brackets(text))
 
     def _assistant(text: str) -> str:
-        return _text(language, "assistant_turn", text=text)
+        return _text(language, "assistant_turn", text=escape_angle_brackets(text))
 
     if len(history) >= 2:
         orig_q = _user(history[0].get("content", ""))

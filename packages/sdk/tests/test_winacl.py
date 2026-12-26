@@ -708,7 +708,8 @@ def test_a_private_file_an_elevated_run_wrote_is_this_accounts():
     assert api.calls[-1] == ("close", READ_HANDLE)
 
 
-@pytest.mark.parametrize(
+#: Owner, access list, and membership that are not a private one of an elevated run.
+not_private_administrators = pytest.mark.parametrize(
     ("security", "admin"),
     [
         (_elevated((0, USER)), False),  # not a member of Administrators
@@ -720,6 +721,9 @@ def test_a_private_file_an_elevated_run_wrote_is_this_accounts():
         (Security(ADMINISTRATORS, None, "O:BAD:NO_ACCESS_CONTROL"), True),  # everyone
     ],
 )
+
+
+@not_private_administrators
 def test_any_other_owner_member_or_access_list_is_not(security, admin):
     api = FakeApi(path_security=security, admin=admin)
 
@@ -736,6 +740,59 @@ def test_a_link_or_an_unreadable_administrators_file_is_not():
         FakeApi(path_security=good, admin=True, fail={"administrators_member": OSError("no")}),
     ):
         assert winacl.private_administrators_file(PureWindowsPath(TARGET), api) is False
+
+
+# --- private_administrators_folder ----------------------------------------------------------
+
+
+def test_a_private_folder_an_elevated_run_made_is_this_accounts():
+    api = FakeApi(unfollowed_security=_elevated((0, USER)), admin=True)
+
+    assert winacl.private_administrators_folder(PureWindowsPath(TARGET), api) is True
+    # One handle, no link followed, nothing changed.
+    assert api.calls == [
+        ("current_sid",),
+        ("administrators_member",),
+        ("open_folder", PureWindowsPath(TARGET), False, False),
+        ("identity_of_handle", UNFOLLOWED_HANDLE),
+        ("security_of_handle", UNFOLLOWED_HANDLE),
+        ("close", UNFOLLOWED_HANDLE),
+    ]
+
+
+@not_private_administrators
+def test_a_folder_of_any_other_owner_member_or_access_list_is_not(security, admin):
+    api = FakeApi(unfollowed_security=security, admin=admin)
+
+    assert winacl.private_administrators_folder(PureWindowsPath(TARGET), api) is False
+
+
+@pytest.mark.parametrize("identity", [LINK, PLAIN])
+def test_a_link_or_a_file_is_not_a_private_folder(identity):
+    api = FakeApi(
+        unfollowed_security=_elevated((0, USER)), unfollowed_identity=identity, admin=True
+    )
+
+    assert winacl.private_administrators_folder(PureWindowsPath(TARGET), api) is False
+    assert api.calls[-1] == ("close", UNFOLLOWED_HANDLE)
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [
+        "current_sid",
+        "administrators_member",
+        "open_folder",
+        "identity_of_handle",
+        "security_of_handle",
+    ],
+)
+def test_a_folder_that_cannot_be_read_is_not_private(failing):
+    api = FakeApi(
+        unfollowed_security=_elevated((0, USER)), admin=True, fail={failing: OSError("denied")}
+    )
+
+    assert winacl.private_administrators_folder(PureWindowsPath(TARGET), api) is False
 
 
 # --- folder_writers / folder_write_access ----------------------------------------------------
@@ -1013,6 +1070,22 @@ def test_account_name_names_well_known_groups_only():
     )
     assert winacl.account_name("s-1-1-0") == "Everyone (s-1-1-0)"
     assert winacl.account_name(OTHER) == OTHER
+
+
+@pytest.mark.parametrize(
+    ("sid", "app"),
+    [
+        ("S-1-15-2-1", True),
+        ("S-1-15-3-1", True),
+        ("s-1-15-3-1024-1", True),
+        ("S-1-15-20-1", False),
+        ("S-1-1-0", False),
+        (USER, False),
+        (ADMINISTRATORS, False),
+    ],
+)
+def test_app_sids_are_packages_and_capabilities_only(sid, app):
+    assert winacl.is_app_sid(sid) is app
 
 
 def test_folder_write_access_reads_one_handle_and_changes_nothing():

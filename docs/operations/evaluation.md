@@ -326,7 +326,7 @@ has a placeholder. These are to measure first:
 | `cpu-16gb` | to measure |
 | `cpu-32gb` | to measure |
 | `cpu-48gb` | to measure |
-| `apple-silicon-64gb` | measured 2026-12-22 (M5 Pro, hybrid search on, the default) |
+| `apple-silicon-64gb` | measured 2026-12-26 (M5 Pro, hybrid search on, the default) |
 | `amd-unified-64gb` | measured 2026-12-22 (Ryzen AI Max+ PRO 395, Windows 11, hybrid search on, the default) |
 
 When a baseline is recorded, check that no question kind sits at 1.0 on Recall@10: a kind that
@@ -364,7 +364,7 @@ relevant document. With the four multi-document questions added (148 questions),
 at 0.923 with hybrid search: the two questions about the JSON service reports scored 0, because
 the question filter of #437 did not know JSON as a file type.
 
-The recorded baseline is from 2026-12-22, after that filter learned JSON and XML (#485), on a new
+The baseline of 2026-12-22 was made after that filter learned JSON and XML (#485), on a new
 index and with llama.cpp b13581 (148 questions, Recall@10, dense only → hybrid):
 
 | Kind | Dense | Hybrid | Change |
@@ -381,6 +381,20 @@ Both JSON questions now score 1, also on the index of the day before. Three othe
 (two `general`, one `exact-term`) improved only on the new index, so differences of this size
 between two baselines can come from indexing again. `exact-term` is at 1.0 and can no longer show
 a gain on this profile. With `--follow-up-mode standalone` the follow-ups score 0.979, as before.
+
+The recorded baseline of `apple-silicon-64gb` is from 2026-12-26, on a new index. Hybrid search now
+keeps a place for chunks with an exact code from the question and for the best dense hit
+([#513](https://github.com/polder-ai/polder/issues/513)). Measured on one index, without those two
+rules (`exact_code_places: 0`, `keep_first_dense: false`) → as shipped:
+
+| Kind | Recall@5 | Recall@10 | MRR |
+|---|---|---|---|
+| all | 0.690 → 0.693 | 0.793 → 0.793 | 0.587 → 0.619 |
+| exact-term | 0.946 → 0.964 | 1.000 → 1.000 | 0.742 → 0.908 |
+
+The other kinds did not change on any measure, so the document with the code moves up and nothing
+drops out. Against the baseline of 2026-12-22, `general` is 1 point lower on Recall@10 with and
+without the two rules, so they do not cause it; the index is new and other code changed too.
 
 Second result, `amd-unified-64gb` on 2026-12-22 (Windows 11, llama.cpp b13581, 148 questions), with
 Qwen3.6-35B-A3B, the model that profile now shares with the Mac: Recall@10 is the same as in the
@@ -432,6 +446,44 @@ on the 4B model (finding 27). Paste the Overall table and the coherence line int
 pull request, and compare them with the previous release. The step is part of
 [Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
 
+## Compare two versions of the prompt
+
+The prompt text (`locales/*/fusion.yaml` in the fusion service) is part of the code, so there is no
+setting that switches it: compare two checkouts. `eval/citations/diagram-questions.yaml` asks for six
+diagrams and six things the sample corpus does not hold, in English and Dutch. Its report adds how
+often a diagram was drawn, how often with a source, and how often its only source stood inside the
+code block ([#519](https://github.com/polder-ai/polder/issues/519)).
+
+1. In a checkout with the current prompt, start Polder with the profile to test, a fixed seed, and
+   the sample corpus indexed, and run the check. On macOS or Linux:
+
+    ```bash
+    export POLDER_FUSION_SEED=42
+    uv run polder start
+    uv run python tools/eval_citations.py --questions eval/citations/diagram-questions.yaml \
+      --runs 10 --delay 2 --json "$HOME/prompt-current.json"
+    uv run polder stop
+    ```
+
+    On Windows PowerShell:
+
+    ```powershell
+    $env:POLDER_FUSION_SEED = "42"
+    uv run polder start
+    uv run python tools/eval_citations.py --questions eval/citations/diagram-questions.yaml `
+      --runs 10 --delay 2 --json "$HOME\prompt-current.json"
+    uv run polder stop
+    ```
+
+2. In a second checkout of the same commit, change only the two `fusion.yaml` files, one sentence at
+   a time. Repeat step 1 there with the same profile and seed, and write to another file.
+3. Compare the two reports: the diagram line, *Abstain when expected*, and *Correct*.
+4. Before you accept the new prompt, run the fusion evaluation in both prompt languages (once with
+   the service started with `POLDER_FUSION_LANGUAGE=nl`), and the citation check with the release set.
+
+Compare only runs of the same version of Polder. Versions up to 0.1.0 counted a citation inside a code
+block, and counted a decline in the model's own words as uncited.
+
 ## Score cut after rerank
 
 `rerank.maxScoreGap` and `rerank.minSnippetScore`
@@ -469,10 +521,11 @@ profile:
   and the relevant snippets the cut loses (#449), need a rerank step in the retrieval evaluation.
   Until it has one, `POST /api/ask` and the score log of step 2 above stand in for them.
 
-- **Decline detection (finding 13).** The citation check counts an answer as abstained only on
-  `answerCode: no_results` or the exact abstain answer, and the fusion evaluation adds plain-text
-  decline patterns. An answer that declines and then states a figure anyway ("the sources hold no
-  X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
+- **Decline detection (finding 13).** The citation check counts an answer as abstained on
+  `answerCode: no_results`, the exact abstain answer, or fusion's `declined`, which leaves out any
+  answer that adds something and also misses some plain declines. The fusion evaluation uses
+  plain-text decline patterns instead. An answer that declines and then states a figure anyway ("the
+  sources hold no X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
   split or a model as judge; neither is built, so read the abstain rates together with the
   answers (`--show-answers` on a synthetic set).
 - **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so the

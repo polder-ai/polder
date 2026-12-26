@@ -11,6 +11,7 @@
 #   sudo install -d -m 0755 /etc/polder
 #   sudo install -m 0644 deploy/systemd/inference-strict.env  /etc/polder/
 #   sudo install -m 0644 deploy/systemd/inference-general.env /etc/polder/
+#   sudo uv run --no-sync python tools/llama-key.py create --group polder
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now polder-inference@strict polder-inference@general
 #
@@ -46,11 +47,16 @@ ExecStartPre=/opt/polder/.venv/bin/python /opt/polder/tools/download-models.py v
 # Loopback only: the host is fixed here on purpose, not configurable.
 # --ctx-size and --n-predict cap the work one request can cause;
 # --log-disable keeps prompts and answers out of the journal; --reasoning off keeps
-# thinking-mode templates (Qwen3.x) from emitting <think> blocks; --cache-ram caps the
+# thinking-mode templates (Qwen3.x) from emitting <think> blocks; --no-chat-input-special
+# keeps chat-template markup in a message plain text; --cache-ram caps the
 # host-memory prompt cache (llama.cpp's default is 8 GiB). --no-slots hides prompts in
 # progress, --no-ui serves no web UI, and --no-cors-credentials stops reflecting a web
 # page's Origin with credentials.
-ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
+# llama-key.py reads the API key, puts it in the environment and becomes llama-server (exec).
+# Without a usable key it starts nothing. Keep it in a drop-in that replaces ExecStart=:
+# llama-server on its own starts without a key.
+ExecStart=/opt/polder/.venv/bin/python /opt/polder/tools/llama-key.py run -- \
+  /opt/polder/runtime/llama.cpp/current/llama-server \
   --model ${POLDER_INFERENCE_MODEL} \
   --host 127.0.0.1 \
   --port ${POLDER_INFERENCE_PORT} \
@@ -61,6 +67,7 @@ ExecStart=/opt/polder/runtime/llama.cpp/current/llama-server \
   --log-disable \
   --jinja \
   --reasoning off \
+  --no-chat-input-special \
   --no-slots \
   --no-ui \
   --no-cors-credentials

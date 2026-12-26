@@ -39,16 +39,18 @@ def _no_machine_profile(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_local_llama_key(monkeypatch):
+def _no_local_llama_key(monkeypatch, tmp_path):
     """No llama-server key from this machine (#53).
 
     The SDK's inference and embedding clients take the key from ``POLDER_LLAMA_API_KEY``, else
-    from the run file of a Polder that runs on this machine. Every test starts without the
-    variable, and the run-file lookup finds nothing, so no test reads a real ``data/run.json``.
+    from the key file of the installed inference tiers, else from the run file of a Polder that
+    runs on this machine. Every test starts without the variable, with a key file that does not
+    exist, and the run-file lookup finds nothing, so no test reads a real file.
     ``POLDER_DATA_DIR`` stays cleared (see ``_no_machine_profile``): a data directory would move
     every state path. A test that sets ``POLDER_LLAMA_API_KEY`` itself wins.
     """
     monkeypatch.delenv("POLDER_LLAMA_API_KEY", raising=False)
+    monkeypatch.setenv("POLDER_LLAMA_API_KEY_FILE", str(tmp_path / "no-llama-key"))
     monkeypatch.setattr(polder_net, "run_file_key", lambda environ=None: "")
 
 

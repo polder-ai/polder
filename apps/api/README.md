@@ -240,6 +240,12 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `*`                              | `/api/auth/*`                 | OIDC sign-in, BFF pattern (when enabled)                 |
 | `GET`                            | `/healthz`                    | Liveness and version                                     |
 
+An answer on `/api/chat/stream` ends when its connection closes: with Stop, by closing or reloading
+the tab, or by switching to another chat. The gateway then ends the searches, the model call, or the
+calculation. The part of an answer that was already written is stored in the thread, marked as
+interrupted; a stopped calculation stores no answer. Incognito questions end the same way, and store
+nothing.
+
 ## Migrations
 
 On first run (or after a pull):

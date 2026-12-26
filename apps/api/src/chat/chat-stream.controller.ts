@@ -8,8 +8,9 @@
  *   - set the SSE headers (`text/event-stream`, no-cache, keep-alive)
  *   - subscribe to ChatStreamService.stream() and write `event: <name>\n` +
  *     `data: <json>\n\n` frames per StreamEvent
- *   - on the request `close` event (client disconnect), unsubscribe — which
- *     triggers the teardown that aborts in-flight agent and fusion calls
+ *   - on the response `close` event (client disconnect), unsubscribe — which
+ *     triggers the teardown that aborts in-flight agent and fusion calls. Not
+ *     the request's `close`: that fires as soon as the body has been read
  *
  * Roles and permissions: the user
  * needs `localChat`, and the question fans out only to granted sources —
@@ -111,7 +112,7 @@ export class ChatStreamController {
       // Triggered on client disconnect — unsubscribe propagates AbortController.abort().
       sub?.unsubscribe();
     };
-    req.on('close', onClose);
+    res.on('close', onClose);
 
     const events: Observable<StreamEvent> =
       calculation ??
@@ -135,16 +136,17 @@ export class ChatStreamController {
         };
         res.write(`event: error\n`);
         res.write(`data: ${JSON.stringify(fatal)}\n\n`);
-        req.off('close', onClose);
+        res.off('close', onClose);
         res.end();
       },
       complete: () => {
-        req.off('close', onClose);
+        res.off('close', onClose);
         res.end();
       },
     });
-    // A client that left while the calculation started fired `close` before the listener.
-    if (calculation && req.socket?.destroyed) sub.unsubscribe();
+    // A client that left during the checks above fired `close` before the listener. Subscribed
+    // first all the same: only the teardown aborts a calculation that already started.
+    if (res.destroyed) sub.unsubscribe();
   }
 }
 

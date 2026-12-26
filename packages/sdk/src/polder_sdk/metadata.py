@@ -18,6 +18,11 @@ Sidecar formats:
   sidecar exactly like format 2, and ``build_reuse_pool`` only rejects sidecars
   *newer* than this build knows, so existing format-2 shards keep reusing their
   vectors.
+  The envelope may also hold two optional keys, before ``records``:
+  ``embedding_model``, the configured model that made the vectors, and
+  ``vectors_sha256``, the digest of the vectors these records describe
+  (``polder_sdk.shard_files``). Additive as well: older builds ignore them, and
+  a sidecar without them is still read.
 
 All formats are read; ``save_shard_metadata`` always writes the current
 version. ``load_metadata``/``save_metadata`` keep their original signature (a
@@ -51,6 +56,9 @@ class ShardMetadata:
 
     records: list[dict[str, Any]]
     format_version: int
+    # None in a sidecar written before these keys existed.
+    embedding_model: str | None = None
+    vectors_sha256: str | None = None
 
 
 class _NumpyEncoder(json.JSONEncoder):
@@ -66,6 +74,10 @@ class _NumpyEncoder(json.JSONEncoder):
         return super().default(obj)
 
 
+def _text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def _unwrap(payload: Any) -> ShardMetadata:
     """Normalize a decoded sidecar payload into a ShardMetadata.
 
@@ -79,7 +91,12 @@ def _unwrap(payload: Any) -> ShardMetadata:
         records = payload.get("records")
         version = payload.get("format_version")
         if isinstance(records, list) and isinstance(version, int):
-            return ShardMetadata(records, version)
+            return ShardMetadata(
+                records,
+                version,
+                embedding_model=_text(payload.get("embedding_model")),
+                vectors_sha256=_text(payload.get("vectors_sha256")),
+            )
     raise ValueError(f"unrecognized metadata sidecar format: {type(payload).__name__}")
 
 
@@ -152,6 +169,9 @@ def save_shard_metadata(
     records: list[dict[str, Any]],
     path: str | Path,
     format_version: int = SHARD_METADATA_FORMAT_VERSION,
+    *,
+    embedding_model: str | None = None,
+    vectors_sha256: str | None = None,
 ) -> None:
     """Save a metadata sidecar in the envelope format.
 
@@ -160,10 +180,18 @@ def save_shard_metadata(
             matching FAISS shard.
         path: Target path for the JSON file.
         format_version: Format version to stamp; defaults to the current one.
+        embedding_model: Configured model that made the vectors; left out when None.
+        vectors_sha256: ``shard_files.vectors_digest`` of the matching vectors;
+            left out when None.
     """
     json_p = Path(path)
     json_p.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"format_version": format_version, "records": records}
+    payload: dict[str, Any] = {"format_version": format_version}
+    if embedding_model is not None:
+        payload["embedding_model"] = embedding_model
+    if vectors_sha256 is not None:
+        payload["vectors_sha256"] = vectors_sha256
+    payload["records"] = records
     with open(json_p, "w", encoding="utf-8") as f:
         json.dump(payload, f, cls=_NumpyEncoder, ensure_ascii=False)
     logger.debug(

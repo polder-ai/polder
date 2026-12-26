@@ -3,7 +3,8 @@
 llama-server reflects any Origin with credentials and does not check the Host header, so
 without a key every web page in the browser can use the local models. run-all:
 
-- creates one random key per run and keeps it for restarts and reloads;
+- creates one random key per run, or takes the key of the installed inference tiers when there is
+  one (ADR 0026), and keeps it for restarts and reloads;
 - passes it to every llama-server as LLAMA_API_KEY, through the environment and never argv;
 - passes it to the `uv` services (agents, Python services, index runs) as POLDER_LLAMA_API_KEY,
   and to no other child;
@@ -27,6 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from polder_sdk import runfile
+from polder_sdk.llama_key import ENV_KEY_FILE, write_key
 
 TOOLS_DIR = Path(__file__).resolve().parent.parent
 
@@ -341,20 +345,24 @@ def test_an_api_key_file_is_not_hidden() -> None:
     assert line == "llama-server --api-key-file keys.txt"
 
 
-def test_main_drops_an_inherited_key_and_makes_its_own(tmp_path, monkeypatch) -> None:
+def _preflight(tmp_path, monkeypatch, *args: str) -> int:
+    """``main()`` up to where services would start, with an inventory of one command."""
     config = tmp_path / "inventory.yaml"
     config.write_text(
         "services:\n  inference:\n    type: command\n    argv: [x]\n    port: 3998\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv(CLIENT_VAR, "inherited-from-somewhere")
     monkeypatch.setattr(run_all, "run", lambda *a, **k: pytest.fail("must not start"))
     monkeypatch.setattr(run_all, "is_listening", lambda address, timeout_s=1.0: False)
-    monkeypatch.setattr(
-        sys, "argv", ["run-all.py", "--config", str(config), "--no-env-file", "--preflight"]
-    )
+    monkeypatch.setattr(sys, "argv", ["run-all.py", "--config", str(config), "--preflight", *args])
+    code: int = run_all.main()
+    return code
 
-    assert run_all.main() == 0
+
+def test_main_drops_an_inherited_key_and_makes_its_own(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv(CLIENT_VAR, "inherited-from-somewhere")
+
+    assert _preflight(tmp_path, monkeypatch, "--no-env-file") == 0
 
     assert CLIENT_VAR not in os.environ
     assert run_all._llama_key
@@ -388,3 +396,61 @@ def test_the_env_file_cannot_set_the_key_or_the_control_channel(
     assert CLIENT_VAR in output.err + output.out, "the operator is told the file entry is ignored"
     assert "stale-key-from-the-file" not in output.err + output.out
     assert "stale-token-from-the-file" not in output.err + output.out
+
+
+# --- the key of the installed inference tiers -------------------------------------------------
+
+INSTALLED = "installed-key-not-a-secret"
+
+
+@pytest.fixture
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "tiers" / "llama-api-key"
+    readers = [runfile.current_user_sid()] if sys.platform == "win32" else []
+    write_key(path, INSTALLED, readers=readers)
+    monkeypatch.setenv(ENV_KEY_FILE, str(path))
+    return path
+
+
+def test_the_installed_key_is_the_key_of_the_run(binaries, started, installed) -> None:
+    server = _start("inference", _llama(), started)
+    service = _start("fusion", SPECS["fusion"], started)
+
+    assert server[SERVER_VAR] == INSTALLED
+    assert service[CLIENT_VAR] == INSTALLED
+    assert run_all.mask_run_secrets(f"x {INSTALLED}") == "x <redacted>"
+
+
+def test_an_unusable_installed_key_gives_a_random_one_and_one_warning(installed, capsys) -> None:
+    with installed.open("w", encoding="utf-8") as out:
+        out.write("CONTENT-that-is no key\n")
+
+    key = run_all.llama_api_key()
+
+    assert len(key) == 43
+    assert run_all.llama_api_key() == key
+    output = "".join(capsys.readouterr())
+    assert output.count("API key Polder cannot use") == 1
+    assert str(installed) in output
+    assert "CONTENT" not in output
+
+
+def test_without_an_installed_key_the_key_is_random_and_nothing_is_said(capsys) -> None:
+    assert len(run_all.llama_api_key()) == 43
+    assert "".join(capsys.readouterr()) == ""
+
+
+def test_the_env_file_may_name_the_key_file(tmp_path, monkeypatch, installed) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"{ENV_KEY_FILE}={installed}\n", encoding="utf-8")
+    monkeypatch.delenv(ENV_KEY_FILE)
+
+    assert _preflight(tmp_path, monkeypatch, "--env-file", str(env_file)) == 0
+
+    assert run_all._llama_key == INSTALLED
+
+
+def test_an_agent_that_is_not_built_in_gets_neither_the_key_nor_its_file() -> None:
+    for agent in ("team-wiki", "llama", "llama-api"):
+        assert not run_all.agent_env_allowed(CLIENT_VAR, agent)
+        assert not run_all.agent_env_allowed(ENV_KEY_FILE, agent)

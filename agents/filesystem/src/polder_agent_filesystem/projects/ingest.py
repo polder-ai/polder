@@ -23,8 +23,9 @@ One job:
    ``queued``: it is not their fault, so no attempt is counted.
 2. the new documents are embedded into the project's one shard: appended
    (``add_documents_incremental``) when nothing else changed, or the shard is rebuilt
-   (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop or
-   a crash left some of these documents in the shard already. Then they are ``ready``.
+   (``rebuild_from``, which reuses every stored vector) when a deletion left vectors to drop,
+   a crash left some of these documents in the shard already, or the shard cannot be appended to
+   (another embedding model, or files that do not belong together). Then they are ``ready``.
 
 Logs carry ids, counts, sizes and error codes; never text, and the agent never knows a display
 name.
@@ -73,6 +74,7 @@ from polder_agent_filesystem.projects.store import (
     ProjectPaths,
     ProjectStore,
     embeddings_config,
+    exceeds_upload_cap,
     open_project_db,
     remove_file,
     remove_media_files,
@@ -108,9 +110,11 @@ def project_parsers(settings: Settings) -> ParsersConfig:
     Per-type limits (``max_pages``, ``max_rows_per_sheet``, ...) come from
     ``parsers.extensions`` when the type is configured there; ``include_globs`` (a scan filter)
     never applies, and the native parsers always run (project types never need LibreOffice).
-    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING: the
-    upload was already held to the size setting that applied, so a parser never refuses for
-    size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB upload limit did, #307).
+    The size cap is not the type's ``max_bytes_mb`` but PROJECT_MAX_FILE_SIZE_MB_CEILING, so a
+    parser never refuses for size a file the upload let in (a 20 MB ``.doc`` cap under a 25 MB
+    upload limit did, #307). The stored file is held to its own upload's cap before the parse
+    (:func:`_parse`, #403); the ceiling here only scales the guard on the unpacked size of
+    ``.docx`` and ``.xlsx``, which a lower cap would make refuse accepted, repetitive workbooks.
     The per-parse time and memory limits (:func:`parse_limits`) still guard the parse.
     """
     extensions: dict[str, ParserExtensionConfig] = {}
@@ -149,6 +153,11 @@ def _parse(
     except InvalidIdError:
         return ERROR_UNSUPPORTED_TYPE, "", []
     if not path.is_file():
+        return ERROR_FILE_MISSING, "", []
+    try:
+        if exceeds_upload_cap(path, doc):
+            return ERROR_TOO_LARGE, "", []
+    except OSError:  # deleted meanwhile
         return ERROR_FILE_MISSING, "", []
     if not sniff_matches_extension(path, extension):
         return ERROR_UNSUPPORTED_TYPE, "", []
@@ -219,6 +228,8 @@ def _index(
     new_ids = {row["id"] for row in indexing}
     rebuild = generation > 0 or bool(new_ids & _shard_document_ids(mgr))
     try:
+        # A shard of another embedding model, or one that cannot be read, is never appended to.
+        rebuild = rebuild or mgr.append_refusal() is not None
         if rebuild:
             keep = db.documents_with_status(STATUS_READY) + indexing
             if keep:

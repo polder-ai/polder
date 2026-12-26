@@ -1,8 +1,8 @@
 """Multi-shard semantic search with keyword-based DOMAIN routing.
 
-Per-domain FAISS shards are loaded on demand with mtime invalidation, so a
-rebuild by the subprocess is picked up without a server restart. The query
-vector is computed once and fanned out to the selected shards.
+Per-domain FAISS shards are loaded on demand, and again when one of their files
+changes, so a rebuild by the subprocess is picked up without a server restart. The
+query vector is computed once and fanned out to the selected shards.
 
 Domain selection reuses the SAME keywords as classification (config
 domains.known[*].keywords) — one taxonomy drives both learning and querying.
@@ -18,6 +18,12 @@ shard-local IDF in other sharded engines). Every hit keeps a dense ``score``
 downstream means what it did; the fused ``rrf_score`` decides the order. A shard
 whose keyword index is still being built, or whose keyword search fails, contributes
 its dense candidates only.
+
+Two kinds of hits keep a place whatever the fusion says (#513), because it ranks a chunk
+halfway down both lists above the first of one list: the chunks with an exact code from the
+question (:func:`polder_sdk.keyword_index.exact_codes`), which come first, and the best dense
+hit. They carry ``pinned``. A code is looked up on its own, in the same shards and through the
+same filters.
 
 Question filters (``search.question_filters``, #437): a period or file type named in the
 question (:mod:`polder_agent_filesystem.rag.question_filter`) filters both sides through the same
@@ -38,7 +44,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -61,7 +67,8 @@ from polder_agent_filesystem.rag.index_manager import (
     doc_key_for_record,
 )
 from polder_agent_filesystem.rag.question_filter import QuestionFilter, recognize
-from polder_sdk.keyword_index import rrf_fuse
+from polder_sdk.keyword_index import exact_codes, rrf_fuse
+from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("filesystem.rag.search")
 
@@ -89,7 +96,8 @@ def apply_recency_boost(
         h["score"] = h["raw_score"] * multiplier
 
 
-# shard file path -> (IndexManager, mtime_of_index_file_when_loaded). Keyed by the
+# shard file path -> (IndexManager, stamp of the two shard files when loaded). None: the
+# files do not belong together, and there is no earlier version. Keyed by the
 # path of the .faiss file, not by the domain: a project shard must never be served
 # for a domain shard that happens to share its name, or the other way round.
 # _shard_cache holds the domain shards: a fixed handful, kept until invalidated.
@@ -99,8 +107,8 @@ def apply_recency_boost(
 # disk outside _cache_lock, so one slow load never holds up the searches of other
 # projects; _cache_generation, bumped by every invalidation and eviction, tells such
 # a load that its shard was dropped meanwhile and must not be cached.
-_shard_cache: dict[str, tuple[IndexManager, float]] = {}
-_bounded_cache: OrderedDict[str, tuple[IndexManager, float]] = OrderedDict()
+_shard_cache: dict[str, tuple[IndexManager | None, ShardStamp]] = {}
+_bounded_cache: OrderedDict[str, tuple[IndexManager | None, ShardStamp]] = OrderedDict()
 _cache_lock = threading.Lock()
 _cache_generation = 0
 
@@ -148,37 +156,68 @@ def route_query_to_domains(query: str, settings: Settings) -> list[str] | None:
 def _get_shard(
     config: EmbeddingsConfig, domain: str, *, max_cached: int | None = None
 ) -> IndexManager | None:
-    """Fetch a cached IndexManager; mtime change invalidates the entry.
+    """Fetch a cached IndexManager; a change of either shard file invalidates the entry.
 
     With ``max_cached`` the shard lives in the bounded LRU cache, which keeps at most that
     many shards; without it, in the unbounded cache of the domain shards.
     """
-    index_path, _ = _shard_paths(config, domain)
-    try:
-        current_mtime = index_path.stat().st_mtime
-    except FileNotFoundError:
+    index_path, meta_path = _shard_paths(config, domain)
+    stamp = shard_stamp(index_path, meta_path)
+    if stamp is None:
         return None
     key = _cache_key(index_path)
     if max_cached is not None:
-        return _get_bounded_shard(config, domain, key, current_mtime, max(1, max_cached))
+        return _get_bounded_shard(config, domain, key, stamp, max(1, max_cached))
 
     cached = _shard_cache.get(key)
-    if cached is not None and cached[1] == current_mtime:
+    if cached is not None and cached[1] == stamp:
         return cached[0]
 
     with _cache_lock:
         cached = _shard_cache.get(key)
-        if cached is not None and cached[1] == current_mtime:
+        if cached is not None and cached[1] == stamp:
             return cached[0]
-        mgr = IndexManager(config, domain=domain)
-        _ = mgr.total_vectors  # force load so stored mtime matches memory
-        _shard_cache[key] = (mgr, current_mtime)
+        previous = cached[0] if cached is not None else None
+        mgr = _load_shard(
+            config,
+            domain,
+            previous,
+            f"polder-filesystem-rebuild-index --domain {domain} --force",
+        )
+        _shard_cache[key] = (mgr, stamp)
         return mgr
 
 
+def _load_shard(
+    config: EmbeddingsConfig,
+    domain: str,
+    previous: IndexManager | None,
+    repair_command: str | None,
+) -> IndexManager | None:
+    """Read one shard from disk; ``previous`` when its files do not belong together.
+
+    That is the case while a rebuild swaps them, or after one crashed in between. The caller
+    caches the outcome under the files' stamp either way, so a refused shard is not read again
+    for every question. Without ``repair_command`` (a project shard) the next upload repairs it.
+    """
+    mgr = IndexManager(config, domain=domain)
+    try:
+        _ = mgr.total_vectors  # force load so the stamp matches memory
+    except (ValueError, RuntimeError) as exc:
+        logger.warning(
+            "[%s] Shard not loaded (%s): %s.%s",
+            domain,
+            exc,
+            "the previous version stays in use" if previous else "it is skipped",
+            f" If this stays, rebuild it with {repair_command}" if repair_command else "",
+        )
+        return previous
+    return mgr
+
+
 def _get_bounded_shard(
-    config: EmbeddingsConfig, domain: str, key: str, current_mtime: float, max_cached: int
-) -> IndexManager:
+    config: EmbeddingsConfig, domain: str, key: str, stamp: ShardStamp, max_cached: int
+) -> IndexManager | None:
     """The LRU side of :func:`_get_shard`.
 
     Every cache access reorders, so it is locked; the load from disk is not. Two searches
@@ -187,21 +226,27 @@ def _get_bounded_shard(
     serves its own search but is not cached; the next search loads it again.
     """
     with _cache_lock:
-        cached = _bounded_cache.get(key)
-        if cached is not None and cached[1] == current_mtime:
+        seen = _bounded_cache.get(key)
+        if seen is not None and seen[1] == stamp:
             _bounded_cache.move_to_end(key)
-            return cached[0]
+            return seen[0]
         generation = _cache_generation
-    mgr = IndexManager(config, domain=domain)
-    _ = mgr.total_vectors  # force load so stored mtime matches memory
+    previous = seen[0] if seen is not None else None
+    mgr = _load_shard(config, domain, previous, None)
     with _cache_lock:
         cached = _bounded_cache.get(key)
-        if cached is not None and cached[1] >= current_mtime:
+        # Another search replaced the entry meanwhile. Keep its copy of the same version, or when
+        # this load was refused; its refusal or its older version must not hide what loaded here.
+        if (
+            cached is not None
+            and cached is not seen
+            and (mgr is previous or (cached[0] is not None and cached[1] == stamp))
+        ):
             _bounded_cache.move_to_end(key)
             return cached[0]
         if generation != _cache_generation:
             return mgr
-        _bounded_cache[key] = (mgr, current_mtime)
+        _bounded_cache[key] = (mgr, stamp)
         _bounded_cache.move_to_end(key)
         while len(_bounded_cache) > max_cached:
             _bounded_cache.popitem(last=False)
@@ -225,7 +270,9 @@ def invalidate_shard_cache(
             elif config is not None:
                 cache.pop(_cache_key(_shard_paths(config, domain)[0]), None)
             else:
-                for key in [k for k, (mgr, _) in cache.items() if mgr.domain == domain]:
+                for key in [
+                    k for k, (mgr, _) in cache.items() if mgr is None or mgr.domain == domain
+                ]:
                     del cache[key]
 
 
@@ -270,6 +317,78 @@ def _accepted_dense_rows(
         ask = min(total, ask * 2)
 
 
+def _exact_code_keys(
+    shards: list[IndexManager],
+    query: str,
+    places: int,
+    limit: int,
+    cfg: HybridSearchConfig,
+    accept: Callable[[IndexManager, int], bool] | None,
+    order: Callable[[HitKey], tuple[float, float]],
+) -> list[HitKey]:
+    """Up to ``places`` chunks that hold an exact code of ``query``, one per document and code.
+
+    Each code is searched on its own, so the other words of the question cannot push it out.
+    ``order`` ranks its finds, highest first; the codes take turns.
+    """
+    codes = exact_codes(
+        query,
+        min_digits=cfg.exact_code_min_digits,
+        min_number_digits=cfg.exact_number_min_digits,
+        max_codes=places,
+    )
+    finds: list[list[HitKey]] = []
+    for code in codes:
+        found: list[HitKey] = []
+        for s, mgr in enumerate(shards):
+            shard_accept = None if accept is None else (lambda row, m=mgr: accept(m, row))
+            try:
+                found += [(s, row) for row, _ in mgr.phrase_rows(code, limit, shard_accept)]
+            except (sqlite3.Error, MemoryError) as exc:
+                # No question text in the log, and a code is question text.
+                logger.warning(
+                    "[%s] exact code search failed (%s): skipped for this shard",
+                    mgr.domain,
+                    type(exc).__name__,
+                )
+        finds.append(sorted(found, key=order, reverse=True))
+
+    chosen: list[HitKey] = []
+    # Documents are counted per code: a register can hold each code in another chunk.
+    queues: list[tuple[Iterator[HitKey], set[str | HitKey]]] = [(iter(f), set()) for f in finds]
+    while queues and len(chosen) < places:
+        queue, documents = queues.pop(0)
+        for key in queue:
+            # A record without a document key counts as a document of its own.
+            document = shards[key[0]].doc_key_of(key[1]) or key
+            if document in documents:
+                continue
+            documents.add(document)
+            if key not in chosen:  # else it has its place for another code already
+                chosen.append(key)
+                queues.append((queue, documents))
+                break
+    return chosen
+
+
+def _select(
+    fused: list[HitKey], exact: list[HitKey], dense_first: HitKey | None, k: int
+) -> list[HitKey]:
+    """``k`` of the hits: the exact chunks, then the fused order, with ``dense_first`` in it.
+
+    With one place there is no room for both: the exact chunk has it, else the best fused hit.
+    """
+    exact = exact[:k]
+    keep_dense = dense_first is not None and k > 1 and dense_first not in exact
+    if keep_dense:
+        exact = exact[: k - 1]
+    taken = set(exact)
+    chosen = exact + [key for key in fused if key not in taken][: k - len(exact)]
+    if keep_dense and dense_first is not None and dense_first not in chosen:
+        chosen[-1] = dense_first  # never an exact chunk: those have at most k - 1 places
+    return chosen
+
+
 def hybrid_hits(
     shards: list[IndexManager],
     query: str,
@@ -285,8 +404,11 @@ def hybrid_hits(
     ``accept(shard, row)`` filters both sides alike, before their candidates are counted;
     the caller filters nothing afterwards. ``boost`` adjusts dense scores in place (the
     recency boost) before the dense ranking is made, and is applied to keyword-only hits
-    too, so every ``score`` means the same. Hits come out in fused order and carry
-    ``rrf_score``, and ``bm25_score`` when the keyword side found them.
+    too, so every ``score`` means the same. Hits come out best first: the chunks with an exact
+    code from the question, then the fused order, in which the best dense hit always keeps a
+    place (the last one when the fusion ranked it lower). They carry ``rrf_score`` (0.0 for a
+    chunk only the code found), ``bm25_score`` when the keyword side found them, and
+    ``pinned`` (``"exact_code"`` or ``"first_dense"``) when their place is guaranteed.
     """
     n_dense = max(k, cfg.dense_top_k)
     n_keyword = max(k, cfg.bm25_top_k)
@@ -317,24 +439,42 @@ def hybrid_hits(
             keyword[(s, row)] = bm25
     keyword_ranking = sorted(keyword, key=lambda key: keyword[key], reverse=True)[:n_keyword]
 
-    fused = rrf_fuse([dense_ranking, keyword_ranking], k=cfg.rrf_k)[:k]
+    fused = rrf_fuse([dense_ranking, keyword_ranking], k=cfg.rrf_k)
+    rrf_scores = dict(fused)
+
+    def order(key: HitKey) -> tuple[float, float]:
+        # The dense score breaks ties: unlike BM25 it compares across shards.
+        hit = dense.get(key)
+        similarity = shards[key[0]].similarity(q_emb, key[1]) if hit is None else hit["score"]
+        return rrf_scores.get(key, 0.0), similarity
+
+    places = min(cfg.exact_code_places, k)
+    exact = _exact_code_keys(shards, query, places, n_keyword, cfg, accept, order) if places else []
+    dense_first = dense_ranking[0] if cfg.keep_first_dense and dense_ranking else None
+    pinned = {} if dense_first is None else {dense_first: "first_dense"}
+    pinned |= dict.fromkeys(exact, "exact_code")
+
     hits: list[dict] = []
     keyword_only: list[dict] = []
-    for key, rrf in fused:
+    for key in _select([key for key, _ in fused], exact, dense_first, k):
         hit = dense.get(key)
         if hit is None:
             mgr = shards[key[0]]
             hit = {**mgr.record(key[1]), "score": mgr.similarity(q_emb, key[1])}
             keyword_only.append(hit)
-        hit["rrf_score"] = rrf
+        hit["rrf_score"] = rrf_scores.get(key, 0.0)
         if key in keyword:
             hit["bm25_score"] = keyword[key]
+        if key in pinned:
+            hit["pinned"] = pinned[key]
         hits.append(hit)
     boost(keyword_only)
     logger.debug(
-        "hybrid search: %d dense + %d keyword candidates -> %d hits (%d keyword-only)",
+        "hybrid search: %d dense + %d keyword candidates, %d with an exact code -> %d hits "
+        "(%d not from the dense side)",
         len(dense_ranking),
         len(keyword_ranking),
+        len(exact),
         len(hits),
         len(keyword_only),
     )

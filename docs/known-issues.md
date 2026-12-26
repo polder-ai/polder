@@ -16,7 +16,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   measured on one 64 GB Mac only. Speed on a Mac with 16, 32, or 48 GB is unverified.
   `amd-unified-64gb`, `cpu-32gb` and `cpu-48gb` are measured on one Windows 11 laptop (Ryzen AI
   Max+ PRO 395, 128 GB), not on Linux. That processor has more memory bandwidth than most
-  computers with 32 or 48 GB, so expect the CPU profiles to be slower on yours.
+  computers with 32 or 48 GB, so expect the CPU profiles to be slower on yours. `cpu-48gb` has not
+  been run on a computer with 48 GB: Polder can take about 40 GB there, so close other large apps.
   A Mac with 8 GB has no serving profile: it falls back to
   `cpu-16gb` with a warning, so use Polder in the browser against a serving machine. See
   [System profiles](https://github.com/polder-ai/polder/blob/main/profiles/README.md).
@@ -87,7 +88,14 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
   `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
   section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
-  `POLDER_PROFILE` set. Chunks with unchanged text keep their vectors.
+  `POLDER_PROFILE` set. That embeds every chunk of every shard again, which can take long on a CPU.
+- **A changed embedding model does not start a rebuild on its own.** After you change
+  `embeddings.model`, run the `rebuild-index` command of each agent with `--force-full`, for example
+  `uv run polder-filesystem-rebuild-index --force-full`. Until then the agent logs a warning when it
+  loads a shard of the previous model, and its search results are unreliable. A shard last written
+  by 0.1.0 or older does not name its model, so there is no warning for it. The index of a project
+  is rebuilt at its next upload, but not when 0.1.0 or older wrote it last: make such a project
+  again.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
   `.xls` extract no images, and for a `.doc` only the main body. Password-protected files, Word
   6.0/95 and older, and Excel 4.0 and older get the status `unsupported`. The old LibreOffice

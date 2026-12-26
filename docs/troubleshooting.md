@@ -102,11 +102,16 @@ Setup prints this before it downloads the models:
 profile with a smaller model, or one meant for this computer."
 
 Polder added up what the profile's language models need (the model files, the memory for their
-context, and an allowance for the rest of Polder and the operating system) and found that this
-computer has less. The pool is the system memory, or the graphics memory when the profile runs
-the models on the graphics processor. A warning does not stop anything: setup goes on with the
-download, and Polder still starts. But models that do not fit make the computer move memory to
-disk, or make llama.cpp keep part of the model on the processor, so answers come slowly.
+context, on the processor a second copy of part of the model that llama.cpp makes at load, and an
+allowance for the rest of Polder and the operating system) and found that this computer has less.
+The pool is the system memory, or the graphics memory when the profile runs the models on the
+graphics processor. A warning does not stop anything: setup goes on with the download, and Polder
+still starts. But models that do not fit make the computer move memory to disk, or make llama.cpp
+keep part of the model on the processor, so answers come slowly.
+
+`cpu-48gb` needs about 43 GB and `cpu-32gb` about 18 GB. If you chose one by hand on a smaller
+computer, this warning can appear after an update, because older versions did not count that second
+copy. Use the next smaller one there: `cpu-32gb`, or `cpu-16gb`.
 
 Choose a profile with a smaller model, or one meant for this computer. First see which one Polder
 recommends:
@@ -390,11 +395,37 @@ administrator can still take ownership of the folder and then open it: the acces
 other accounts out, not the computer's administrators.
 
 When the message says `… is not owned by you`, another account owns the folder: Polder does not
-repair it. A folder created from a "Run as administrator" window belongs to the Administrators
-group, not to you. Ask that account, or an administrator, to give it back to you, or move your
-data to a folder you created. When it says `could not read the permissions of …` or `… has
-permissions Polder cannot check`, look at the folder with `icacls "<folder>"`: every line should
-name your account only.
+repair it. A folder made by a Polder started with "Run as administrator" belongs to the
+Administrators group. 0.1.0 and earlier report every such folder. Later versions accept it when
+you are a member of that group and its permissions let in only you.
+
+If the message stays, first make sure that you recognize the folder and what is in it: someone
+else may have put it there. If it is the folder your own start as administrator made, open
+PowerShell with "Run as administrator", with the same Windows account: `whoami /user` must show
+your own SID there. Then run these two commands for each folder the message names, with your SID:
+
+```powershell
+takeown /F "<folder>"
+icacls "<folder>" /grant:r "*S-1-5-21-…-1001:(OI)(CI)F" /remove:g *S-1-5-18 *S-1-5-32-544 *S-1-3-4
+```
+
+Do not add `/R` to `takeown`: it can follow a junction into a folder elsewhere. In every other
+case, move your data to a folder you created.
+
+When the message says `could not read the permissions of …` or `… has permissions Polder cannot
+check`, look at the folder with `icacls "<folder>"`: every line should name your account only.
+
+### apps in a Windows sandbox may change …
+
+Windows only, a warning of `polder doctor` about the install folder or a folder above it. Its
+permissions have an entry for an app sandbox (a SID that starts with `S-1-15-2-` or `S-1-15-3-`),
+not for an account. Some apps add such an entry, often to your whole user folder. It gives no
+other account access, but a sandboxed app that runs as you, and that the entry is for, could
+change the files Polder runs.
+
+If you know the app and trust it, you can leave the entry. If not, remove it from the folder the
+message names: open the folder's Properties, then Security, then Advanced. An inherited entry is
+removed at the folder it comes from, which the same window shows.
 
 ### Still running: …
 
@@ -650,6 +681,19 @@ fusion restarts. Wait a moment and ask again.
 
 A question sent straight to `POST /api/ask` in that window gets HTTP 503 `fusion_unavailable`
 ("Polder is still starting, or the answer model is not running. Try again in a moment.").
+
+### inference 401 (the server refused the API key; restart Polder if the key changed)
+
+A log line of an agent or of fusion. The inference server on this computer needs an API key, and the
+service sent none or an old one. This concerns [installed inference
+tiers](deployment.md#5-inference-tiers):
+
+- The tiers were installed again or got a new key while Polder was running. A service reads the key
+  when it starts: restart Polder.
+- The account that runs Polder may not read the key file. run-all then also warns `the installed
+  inference tiers have an API key Polder cannot use` and says why. On Linux, add the account to the
+  group of the file and sign in again; on Windows, run `deploy\windows\install-as-task.ps1` again
+  with `-ConsumerUser <account>`. Then restart Polder.
 
 ### All sources were skipped or returned an error. Try again shortly.
 

@@ -139,10 +139,11 @@ def add_document(
     ext: str = "txt",
     status: str = "ready",
     file: bytes | None = None,
+    max_bytes: int | None = None,
 ) -> None:
     paths = ProjectStore(settings.projects).paths(PID)
     with open_project_db(paths.db_path, create=True) as db:
-        db.add_document(document_id, ext, len(text or ""), "0" * 64)
+        db.add_document(document_id, ext, len(text or ""), "0" * 64, max_bytes)
         if status == "queued":
             return
         if status == "failed":
@@ -322,6 +323,16 @@ def test_a_missing_or_broken_workbook_is_unreadable(settings, client, model):
     add_document(settings, doc_id(3), "x", ext="xlsx", file=b"PK\x03\x04 not a zip")
     result = _result(_events(_post(client, ids=IDS[:3])))
     assert [r["status"] for r in result["rows"]] == ["used", "unreadable", "unreadable"]
+
+
+def test_a_workbook_that_grew_past_its_upload_cap_is_unreadable(settings, client, model):
+    """#403: the cap of the upload holds here too, not the 100 MB ceiling."""
+    book = price_workbook(1, "0.2", "plain")
+    # Python still opens a zip with bytes after its end, so only the cap refuses the second.
+    for n, stored in ((1, book), (2, book + bytes(100))):
+        add_document(settings, doc_id(n), "x", ext="xlsx", file=stored, max_bytes=len(book))
+    result = _result(_events(_post(client, ids=IDS[:2])))
+    assert [r["status"] for r in result["rows"]] == ["used", "unreadable"]
 
 
 def test_dutch_text_documents_use_a_decimal_comma(settings, client, model):
@@ -978,6 +989,7 @@ def test_too_many_documents_are_refused_at_once(settings, client, httpx_mock):
         ("en", "The average was 0.2065 in {secret_document}."),  # an unknown placeholder
         ("en", "The average was 0.2065, see [the list](http://example.com)."),  # a link
         ("en", "**0.2065** on average"),  # markdown
+        ("en", "The average of &lt;b&gt; was 0.2065."),  # markup, as the message escapes it
         ("en", "The average was 0.2065 in 2024."),  # a year is a number too
         ("nl", "Het gemiddelde was 2.065."),  # read in Dutch: 2065
         ("en", "0.2065 " + "and so on " * 80),  # too long
@@ -1015,6 +1027,20 @@ def test_an_explanation_with_checked_numbers_and_placeholders_is_kept(
     figures_call = model.bodies[1]["messages"][1]["content"]
     assert "{lowest_document}" in figures_call
     assert doc_id(1) not in figures_call
+
+
+def test_chat_template_markup_in_an_item_stays_plain_text_in_the_figures(settings, client, model):
+    item = "Example <think> grain"
+    add_document(
+        settings, doc_id(1), text_list("0,205").replace("Example grain A", item), ext="pdf"
+    )
+    model.request = {**REQUEST, "item": item, "operations": ["average"]}
+    question = QUESTION.replace("Example grain A", item)
+    result = _result(_events(_post(client, ids=IDS[:1], question=question)))
+    assert result["refusal"] is None
+    figures_call = model.bodies[1]["messages"][1]["content"]
+    assert "Example &lt;think&gt; grain" in figures_call
+    assert "<" not in figures_call
 
 
 def test_with_explain_off_the_model_is_asked_once(settings, client, model):

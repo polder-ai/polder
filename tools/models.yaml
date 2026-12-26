@@ -55,6 +55,11 @@
 #                   server keeps per token of `ctx_size`. Set it for the language
 #                   model, not for an embedding model. The memory check multiplies it
 #                   by the profile's inference.ctx_size.
+#   cpu_extra_gb    gguf only, optional (default 0): GB of private memory that
+#                   llama-server's CPU build takes for this model on top of its context
+#                   and server_overhead_gb, mostly weights it repacks at load. Measured,
+#                   never guessed. The memory check adds it only for a profile whose
+#                   models run on the processor (llama.backend cpu).
 #   license         SPDX identifier of the model license, or "other"
 #   license_warning set for non-commercial or otherwise restricted licenses.
 #                   download-models.py and setup-ollama.py refuse such a model
@@ -252,6 +257,7 @@ models:
     # 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes). The other layers keep a fixed per-sequence
     # state (201 MiB for 4 slots), which server_overhead_gb covers.
     context_bytes_per_token: 32768
+    # No cpu_extra_gb: what the CPU build takes on top for this model is not measured (#429).
     license: Apache-2.0
     profiles: [cpu-16gb, strix-halo-serving, apple-silicon-16gb]
 
@@ -272,6 +278,9 @@ models:
     # so 32768 bytes per token, as config.json predicts (full attention on 8 of 32 layers, 4 KV
     # heads, head_dim 256 -> 8 x 4 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 32768
+    # Measured with the CPU build of llama.cpp b13581 on Windows 11 (2026-12, one machine, #496):
+    # 4.6 GB private memory after the benchmark, less 0.5 of context and 0.5 of server_overhead_gb.
+    cpu_extra_gb: 3.6
     license: Apache-2.0
     profiles: [apple-silicon-32gb, cpu-32gb]
 
@@ -297,6 +306,9 @@ models:
     # so 20480 bytes per token, as config.json predicts (full attention on 10 of 40 layers, 2 KV
     # heads, head_dim 256 -> 10 x 2 x 256 x 2 (K and V) x 2 bytes).
     context_bytes_per_token: 20480
+    # Measured with the CPU build of llama.cpp b13581 on Windows 11 (2026-12, one machine, #496):
+    # 13.5 GB private memory after the benchmark, less 0.3 of context and 0.5 of server_overhead_gb.
+    cpu_extra_gb: 12.7
     license: Apache-2.0
     profiles: [apple-silicon-48gb, apple-silicon-64gb, cpu-48gb, amd-unified-64gb]
 

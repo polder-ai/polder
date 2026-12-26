@@ -142,9 +142,10 @@ a stopwatch around the request.
 
 ### Access and limits
 
-- **The key.** llama-server answers 401 without its API key. The tool reads the key from the
-  run file that [run-all](run-all.md#the-llama-server-api-key) writes, so run it with the same
-  `POLDER_DATA_DIR` as run-all, or set `POLDER_LLAMA_API_KEY`.
+- **The key.** llama-server answers 401 without its API key. The tool reads the key from the key
+  file of the [installed inference tiers](../deployment.md#5-inference-tiers) when there is one, else
+  from the run file that [run-all](run-all.md#the-llama-server-api-key) writes, so run it with the
+  same `POLDER_DATA_DIR` as run-all, or set `POLDER_LLAMA_API_KEY`.
 - **Remote servers.** The tool refuses a URL that is not loopback unless you add
   `--allow-remote`. It never sends the key to such a server, so that server must answer without
   one, and it connects directly, never through a proxy. Prefer running the benchmark on the
@@ -237,6 +238,15 @@ slots of 16384; check that the memory fits first with `python -m polder_sdk.prof
 values to `extra_args` and use one `--label` per setting; llama-server logs the draft acceptance
 rate per answer. The synthetic text repeats itself, so confirm a gain with the fusion evaluation
 (see [Evaluation](evaluation.md)) before a profile enables speculation.
+
+**Less memory on the processor (experiment).** The CPU build of llama.cpp repacks weights at load and
+keeps them next to the model file. To try without, add `"--no-repack"` to `extra_args` of
+`inference` in the same per-profile copy and restart Polder. In one run on one computer with AVX-512
+(prompt of 1000 tokens, `cpu-48gb`) this saved about 12.5 GB at about the same speed
+([#496](https://github.com/polder-ai/polder/issues/496)). On another processor it can be slower, so
+measure both with `--label`. The memory check does not see the flag and keeps counting the repacked
+weights, so it can warn although the models fit. The copy does not follow updates: after an update,
+copy `tools/run-all.yaml` again and add the flag again, or delete the copy to go back to the default.
 
 ## Database checkpointing
 
