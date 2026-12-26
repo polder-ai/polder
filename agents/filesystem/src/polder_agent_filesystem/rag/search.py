@@ -159,7 +159,8 @@ def _get_shard(
     """Fetch a cached IndexManager; a change of either shard file invalidates the entry.
 
     With ``max_cached`` the shard lives in the bounded LRU cache, which keeps at most that
-    many shards; without it, in the unbounded cache of the domain shards.
+    many shards; without it, in the unbounded cache of the domain shards. Files that cannot
+    be opened leave the version loaded before in use, and raise without one.
     """
     index_path, meta_path = _shard_paths(config, domain)
     stamp = shard_stamp(index_path, meta_path)
@@ -178,12 +179,15 @@ def _get_shard(
         if cached is not None and cached[1] == stamp:
             return cached[0]
         previous = cached[0] if cached is not None else None
-        mgr = _load_shard(
-            config,
-            domain,
-            previous,
-            f"polder-filesystem-rebuild-index --domain {domain} --force",
-        )
+        try:
+            mgr = _load_shard(
+                config,
+                domain,
+                previous,
+                f"polder-filesystem-rebuild-index --domain {domain} --force",
+            )
+        except OSError as exc:
+            return _previous_or_raise(domain, previous, exc)
         _shard_cache[key] = (mgr, stamp)
         return mgr
 
@@ -199,6 +203,7 @@ def _load_shard(
     That is the case while a rebuild swaps them, or after one crashed in between. The caller
     caches the outcome under the files' stamp either way, so a refused shard is not read again
     for every question. Without ``repair_command`` (a project shard) the next upload repairs it.
+    An ``OSError`` (a file that cannot be opened) passes through: it must not be cached.
     """
     mgr = IndexManager(config, domain=domain)
     try:
@@ -213,6 +218,20 @@ def _load_shard(
         )
         return previous
     return mgr
+
+
+def _previous_or_raise(domain: str, previous: IndexManager | None, exc: OSError) -> IndexManager:
+    """``previous`` for a shard that cannot be read now; raises ``exc`` without one.
+
+    Skipping a shard that was never loaded would hide its documents from the answer. The caller
+    does not cache this outcome, so the next question reads the files again.
+    """
+    if previous is None:
+        raise exc
+    logger.warning(
+        "[%s] Shard files cannot be read now (%s): the previous version stays in use", domain, exc
+    )
+    return previous
 
 
 def _get_bounded_shard(
@@ -232,7 +251,17 @@ def _get_bounded_shard(
             return seen[0]
         generation = _cache_generation
     previous = seen[0] if seen is not None else None
-    mgr = _load_shard(config, domain, previous, None)
+    try:
+        mgr = _load_shard(config, domain, previous, None)
+    except OSError as exc:
+        with _cache_lock:
+            cached = _bounded_cache.get(key)
+            dropped = cached is None and generation != _cache_generation
+        if cached is not None and cached[0] is not None:
+            previous = cached[0]  # what another search cached meanwhile
+        elif dropped:
+            previous = None  # its project may be gone: do not answer from memory
+        return _previous_or_raise(domain, previous, exc)
     with _cache_lock:
         cached = _bounded_cache.get(key)
         # Another search replaced the entry meanwhile. Keep its copy of the same version, or when
