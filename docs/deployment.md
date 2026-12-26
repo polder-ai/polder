@@ -359,7 +359,8 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install-as-task.ps1 -Use
 Start-ScheduledTask -TaskName Polder-Inference-Strict
 ```
 
-- Prefer a dedicated local account without administrator rights for `-User`.
+- Prefer a dedicated local account without administrator rights for `-User`. Windows starts a task
+  of a domain account at boot only while it can reach a domain controller.
 - When `-User` names an account other than the one that runs the script, the script asks for its
   password each time you run it; Windows does not store it, so keep it. An everyday account counts
   as another one when you elevate as a different administrator. The script also gives the account
