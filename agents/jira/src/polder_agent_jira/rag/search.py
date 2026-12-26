@@ -76,6 +76,7 @@ def _get_shard(config: EmbeddingsConfig, project_key: str) -> IndexManager | Non
 
     A shard whose files do not belong together (a rebuild is swapping them, or crashed in
     between) is not loaded: the version loaded before stays in use, or None without one.
+    Files that cannot be opened leave that version in use too, but raise without one.
     """
     stamp = shard_stamp(*_shard_paths(config, project_key))
     if stamp is None:
@@ -107,6 +108,17 @@ def _get_shard(config: EmbeddingsConfig, project_key: str) -> IndexManager | Non
                 project_key,
             )
             mgr = previous
+        except OSError as exc:
+            # Skipping a shard that was never loaded would hide its documents from the answer.
+            if previous is None:
+                raise
+            logger.warning(
+                "[%s] Shard files cannot be read now (%s): the previous version stays in use",
+                project_key,
+                exc,
+            )
+            # Not cached: the next question tries again.
+            return previous
         # Also after a refusal: the next question must not read the same files again.
         _shard_cache[project_key] = (mgr, stamp)
         return mgr

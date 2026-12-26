@@ -162,3 +162,44 @@ def test_without_a_previous_version_the_other_shards_still_answer(
     assert search_mod._get_shard(config, "ONE") is None
     assert len(loads) == 2  # each shard once
     assert "polder-confluence-rebuild-index --space ONE --force" in caplog.text
+
+
+def _lock(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every index read fails the way Windows does during a swap; returns the attempts."""
+    attempts: list[Path] = []
+
+    def _read(path: Path) -> object:
+        attempts.append(Path(path))
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(shard_files, "_READ_DELAYS_S", ())
+    monkeypatch.setattr(faiss_io, "read_index", _read)
+    return attempts
+
+
+def test_a_locked_shard_keeps_the_previous_version_and_is_tried_again(config, monkeypatch, caplog):
+    _save(config, OLD)
+    _age(config)
+    assert _texts(search_mod._get_shard(config, "ONE")) == OLD
+    _save(config, NEW)
+
+    with monkeypatch.context() as locked:
+        attempts = _lock(locked)
+        for _question in range(2):
+            assert _texts(search_mod._get_shard(config, "ONE")) == OLD
+        assert len(attempts) == 2
+
+    assert "the previous version stays in use" in caplog.text
+    assert _texts(search_mod._get_shard(config, "ONE")) == NEW
+
+
+def test_a_locked_shard_without_a_previous_version_is_an_error(config, monkeypatch):
+    _save(config, OLD)
+
+    with monkeypatch.context() as locked:
+        _lock(locked)
+        with pytest.raises(PermissionError):
+            search_mod._get_shard(config, "ONE")
+
+    assert not search_mod._shard_cache
+    assert _texts(search_mod._get_shard(config, "ONE")) == OLD

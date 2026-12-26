@@ -6,13 +6,14 @@ Tests with a real index are skipped when faiss is not installed: the SDK does no
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
-from polder_sdk import shard_files
+from polder_sdk import faiss_io, shard_files
 from polder_sdk.faiss_io import read_index, write_index
 from polder_sdk.metadata import save_shard_metadata
 from polder_sdk.shard_files import (
@@ -142,6 +143,108 @@ def test_refuses_a_missing_sidecar_even_for_an_empty_index(paths: tuple[Path, Pa
     write_index(faiss.IndexFlatIP(DIM), paths[0])
     with pytest.raises(ShardPairError, match="no metadata file"):
         read_shard(*paths)
+
+
+# --- read_shard while a file is locked ---
+
+_READERS = [
+    pytest.param(faiss_io, "read_index", id="index"),
+    pytest.param(shard_files, "load_shard_metadata", id="sidecar"),
+]
+
+
+def _lock_reads(
+    monkeypatch: pytest.MonkeyPatch, owner: object, name: str, attempts: int
+) -> list[float]:
+    """Fail the first ``attempts`` reads the way Windows does; returns the waits, not slept."""
+    waits: list[float] = []
+    real = getattr(owner, name)
+    failures = iter(range(attempts))
+
+    def _read(path: Path) -> Any:
+        if next(failures, None) is not None:
+            raise PermissionError("the file is in use")
+        return real(path)
+
+    monkeypatch.setattr(owner, name, _read)
+    monkeypatch.setattr(shard_files.time, "sleep", waits.append)
+    return waits
+
+
+def _save_pair(paths: tuple[Path, Path]) -> None:
+    index = _index()
+    write_index(index, paths[0])
+    save_shard_metadata(_records(), paths[1], vectors_sha256=vectors_digest(index))
+
+
+@pytest.mark.parametrize(("owner", "name"), _READERS)
+def test_reads_again_while_a_file_is_being_swapped(
+    paths: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, owner: object, name: str
+) -> None:
+    _save_pair(paths)
+    waits = _lock_reads(monkeypatch, owner, name, 2)
+
+    loaded, shard = read_shard(*paths)
+
+    assert loaded.ntotal == 4
+    assert shard.records == _records()
+    assert waits == [0.02, 0.05]
+
+
+@pytest.mark.parametrize(("owner", "name"), _READERS)
+def test_gives_up_reading_a_file_that_stays_locked(
+    paths: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, owner: object, name: str
+) -> None:
+    _save_pair(paths)
+    waits = _lock_reads(monkeypatch, owner, name, 5)
+
+    with pytest.raises(PermissionError):
+        read_shard(*paths)
+
+    assert sum(waits) == pytest.approx(0.37)
+
+
+def test_a_pair_that_does_not_match_is_not_read_again(
+    paths: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_index(_index(), paths[0])
+    save_shard_metadata(_records(3), paths[1])
+    waits = _lock_reads(monkeypatch, faiss_io, "read_index", 0)
+
+    with pytest.raises(ShardPairError):
+        read_shard(*paths)
+
+    assert waits == []
+
+
+def test_reads_a_file_that_windows_holds_locked_for_a_moment(
+    paths: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("share modes are Windows-only")
+    import _winapi
+
+    _save_pair(paths)
+    # Share mode 0: nobody else can open the file until the handle is closed.
+    held = [
+        _winapi.CreateFile(str(paths[0]), _winapi.GENERIC_READ, 0, 0, _winapi.OPEN_EXISTING, 0, 0)
+    ]
+    waits: list[float] = []
+
+    def _release(delay: float) -> None:
+        waits.append(delay)
+        while held:
+            _winapi.CloseHandle(held.pop())
+
+    monkeypatch.setattr(shard_files.time, "sleep", _release)
+    try:
+        loaded, _ = read_shard(*paths)
+    finally:
+        while held:
+            _winapi.CloseHandle(held.pop())
+
+    assert loaded.ntotal == 4
+    assert waits == [0.02]
 
 
 # --- replace_files ---
