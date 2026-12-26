@@ -349,7 +349,9 @@ start llama-server through `tools/llama-key.py` with the [API key](#5-inference-
 script creates.
 
 ```powershell
-uv sync --all-packages
+$env:UV_PYTHON_INSTALL_DIR = "$PWD\runtime\python"
+$env:UV_LINK_MODE = "copy"
+uv sync --all-packages --managed-python
 uv run python tools/setup-llama.py
 uv run python tools/download-models.py download --only qwen3.5-4b-q4_k_m
 # elevated PowerShell:
@@ -358,18 +360,29 @@ Start-ScheduledTask -TaskName Polder-Inference-Strict
 ```
 
 - Prefer a dedicated local account without administrator rights for `-User`.
+- By default uv puts Python in your profile and links the packages to its cache there, which
+  another account cannot read. The first three lines above avoid both. With an existing `.venv`,
+  stop Polder and the tasks, delete `.venv`, then run them. Keep the checkout outside your user
+  profile. The script stops before it changes anything when `-User` cannot read Python, the
+  packages or the model, and gives that account read access to the llama.cpp build. Set both
+  variables before every later `uv sync` too, or the packages it installs are linked again.
 - `-ConsumerUser <account>` names the account that runs Polder, so it may read the key. The default
   is the account that runs the script: set it when you elevate as another administrator.
-- **Update of an existing installation:** run `uv run python tools/setup-llama.py`, then the script
-  again with the same parameters. Then restart the tasks (`Stop-ScheduledTask`, then
-  `Start-ScheduledTask`), and then Polder. Until Polder restarts, its services send the old key and
-  the tiers answer 401. A task you do not install again keeps running as it was, without a key.
+- **Update of an existing installation:** set the two variables above, run
+  `uv run python tools/setup-llama.py`, then the script again with the same parameters. Then
+  restart the tasks (`Stop-ScheduledTask`, then `Start-ScheduledTask`), and then Polder. Until
+  Polder restarts, its services send the old key and the tiers answer 401. A task you do not
+  install again keeps running as it was, without a key.
+- **Once, for a task installed by 0.1.0 or earlier:** `Stop-ScheduledTask` leaves its llama-server
+  running. After you run the script, stop the task, end the `llama-server.exe` that still listens
+  on port 8005 or 8006, start the task, and then restart Polder.
+  `Get-NetTCPConnection -State Listen -LocalPort 8005,8006` shows its process ID as `OwningProcess`.
 - **Check the restart:** `curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:8005/v1/models` must
-  print 401. If it prints 200, a `llama-server.exe` from before still has the port: end that process
-  and start the task again. `/health` looks the same with and without a key.
+  print 401. If it prints 200, a `llama-server.exe` from before still has the port: end it and start
+  the task again. `/health` looks the same with and without a key.
 - The script keeps the key that is there; `-RotateKey` makes a new one, with the same restarts.
-- The key is in the checkout. After you move the checkout, clone it again, or remove `runtime\`, run
-  the script again; without the key the tasks do not start llama-server.
+- The key is in the checkout. After you move the checkout, clone it again, or remove `runtime\`,
+  repeat the steps above; without the key the tasks do not start llama-server.
 - With the tasks installed, start run-all with `--skip inference`: the strict tier has the port
   already.
 - Re-run the script after a llama.cpp upgrade: the binary path, and with it the firewall rule,

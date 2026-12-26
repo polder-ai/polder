@@ -21,7 +21,8 @@ key and the tiers' key cannot differ.
 - **`tools/llama-key.py` creates it and starts the server.** `create` keeps an existing key and
   sets the permissions; `create --rotate` makes a new one. `run -- llama-server ...` checks the
   file, drops `LLAMA_ARG_*` variables, and passes the key in the environment, never on the command
-  line. Without a usable key it starts nothing.
+  line. Without a usable key it starts nothing. `run --verify <model>` checks the model first, and
+  the Windows task runs the tool directly so that stopping the task ends llama-server.
 - **Clients** look in `POLDER_LLAMA_API_KEY`, then the installed key file, then run-all's run file,
   and only for a loopback URL.
 - **run-all uses the installed key** as the key of its run when the file exists. Otherwise its key
