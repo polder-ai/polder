@@ -276,3 +276,33 @@ def test_streaming_lock_serializes_concurrent_streams(stream_client: TestClient)
         t.join(timeout=10)
 
     assert results == [200, 200]
+
+
+@pytest.mark.parametrize("mode", ["chat", "completion"])
+def test_stream_decodes_the_code_of_the_answer(
+    make_client: Callable[..., TestClient], stub_cls: type[Any], mode: str
+) -> None:
+    """Entities cut across tokens come out whole; prose and entities the prompt lacks stay."""
+    tokens = [
+        "```mermaid\ne1@--&g",
+        "t; B\nclick A &qu",
+        "ot;https://example.com&quot;\n``",
+        "`\nSet `a &l",
+        "t; b` (wiki-1), R&amp;D, `&amp;`.",
+    ]
+    payload = _payload(["wiki-1"])
+    payload["snippets"][0]["text"] = 'A --> B, click A "x", a < b'
+    stub = stub_cls(stream_tokens=tokens)
+    with make_client(stub, inference_mode=mode) as client:
+        resp = client.post("/synthesize/stream", json=payload)
+
+    events = _parse_sse(resp.text)
+    answer = "".join(e["text"] for e in events if e["type"] == "token")
+    assert answer == (
+        '```mermaid\ne1@--> B\nclick A "https://example.com"\n```\n'
+        "Set `a < b` [wiki-1], R&amp;D, `&amp;`."
+    )
+    assert events[-1]["type"] == "done"
+    assert events[-1]["citations"] == [
+        {"snippetId": "wiki-1", "positions": [answer.index("[wiki-1]")]}
+    ]

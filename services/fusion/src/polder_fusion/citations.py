@@ -22,9 +22,12 @@ title slug in brackets (``[acme-backup-schedule]``) that is not a retrieved id b
 ``[id]`` of the one snippet it names, or is removed when it names no snippet or several, since it
 would otherwise show as raw text.
 
-Fenced code is left as the model wrote it (see :mod:`polder_fusion.code_blocks`): nothing in a
-block is repaired, removed, or read as a citation, since a node such as ``A[step-1]`` in a diagram
-only looks like one.
+Fenced code (see :mod:`polder_fusion.code_blocks`) is not repaired: nothing in a block is
+repaired, removed, or read as a citation, since a node such as ``A[step-1]`` in a diagram only
+looks like one.
+
+After the repairs, and before parsing, both paths undo the prompt's XML escape in fenced and
+inline code (see :mod:`polder_fusion.entities`), so citation positions count the decoded text.
 
 A slug names a snippet when, after :func:`slugify`, it equals or ends with one of the snippet's
 names: its title, the heading lines of its text, the file name of its URL, and its ``relpath``
@@ -44,6 +47,7 @@ from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
 
 from .code_blocks import CodeSplitter, split_code
+from .entities import EntityDecoder
 from .schema import Citation, Snippet
 
 #: Lowercase agent id, as in :data:`polder_fusion.schema.AGENT_ID_PATTERN`.
@@ -462,7 +466,11 @@ class Repaired(NamedTuple):
 
 
 def repair_answer(
-    answer: str, snippets: Iterable[str | Snippet], *, next_char: str | None = None
+    answer: str,
+    snippets: Iterable[str | Snippet],
+    *,
+    next_char: str | None = None,
+    entities: frozenset[str] = frozenset(),
 ) -> Repaired:
     """Repair citation slips in ``answer`` before :func:`parse_citations` reads it.
 
@@ -475,25 +483,30 @@ def repair_answer(
       together with the spaces or tabs before it when it names no snippet or several. Bracketed
       prose (``[see appendix]``, ``[1]``, ``[wiki-setup]``) and markdown link labels are left
       alone.
-    - Fenced code is left as written.
+    - Fenced code is not repaired.
+    - Then ``entities`` are decoded in fenced and inline code (see
+      :class:`polder_fusion.entities.EntityDecoder`).
 
     ``snippets`` are the retrieved snippets; a bare id string stands for a snippet without names.
     ``next_char`` is the character that follows ``answer`` when it is part of a longer text.
+    ``entities`` are the ones the prompt held (:func:`polder_fusion.entities.escaped_entities`).
     """
     names = _SnippetNames(snippets)
     stripped: list[str] = []
     pieces: list[str] = []
     mapped = 0
+    decoder = EntityDecoder(entities)
     segments = split_code(answer)
     for index, (text, is_code) in enumerate(segments):
         if is_code:
-            pieces.append(text)
+            pieces.append(decoder.feed(text, is_code=True))
             continue
         # Prose before a block ends in a line break, so no link follows its last marker.
         follower = next_char if index == len(segments) - 1 else None
         repaired, count = _repair_slugs(_marker_repairs(text, names.ids), names, follower, stripped)
-        pieces.append(repaired)
+        pieces.append(decoder.feed(repaired, is_code=False))
         mapped += count
+    pieces.append(decoder.flush())
     return Repaired("".join(pieces), _distinct(stripped), mapped)
 
 
@@ -526,14 +539,19 @@ class AnswerFilter:
     (at most :data:`MAX_CITATION_ID_LENGTH` characters after either), a closed slug marker whose
     next character is unknown, the spaces or tabs before them (a removed slug takes them along),
     and a line that may still open a code block (see :class:`CodeSplitter`). Code itself is passed
-    on at once, as written. Concatenating every :meth:`feed` result and :meth:`flush`
-    gives ``repair_answer(whole_answer, snippets).text``, except that a removed slug takes at
-    most ``_MAX_HELD_SPACE`` spaces before it along. :attr:`stripped` and :attr:`mapped` report
-    the slug repairs so far.
+    on at once, not repaired. ``entities`` are decoded in fenced and inline code (see
+    :class:`polder_fusion.entities.EntityDecoder`), which also holds back a tail of code that may
+    still grow into one. Concatenating every :meth:`feed` result and :meth:`flush` gives
+    ``repair_answer(whole_answer, snippets, entities=entities).text``, except that a removed slug
+    takes at most ``_MAX_HELD_SPACE`` spaces before it along. :attr:`stripped` and :attr:`mapped`
+    report the slug repairs so far.
     """
 
-    def __init__(self, snippets: Iterable[str | Snippet]) -> None:
+    def __init__(
+        self, snippets: Iterable[str | Snippet], entities: frozenset[str] = frozenset()
+    ) -> None:
         self._names = _SnippetNames(snippets)
+        self._decoder = EntityDecoder(entities)
         self._splitter = CodeSplitter()
         self._pending = ""
         self._stripped: list[str] = []
@@ -553,15 +571,15 @@ class AnswerFilter:
     def flush(self) -> str:
         """Return the repaired remainder at the end of the stream."""
         out = self._add(self._splitter.flush())
-        return out + self._emit(len(self._pending))
+        return out + self._emit(len(self._pending)) + self._decoder.flush()
 
     def _add(self, segments: Iterable[tuple[str, bool]]) -> str:
-        """Queue prose for repair; code goes out as written, after the prose before it."""
+        """Queue prose for repair; code is not repaired and goes out after the prose before it."""
         out: list[str] = []
         for text, is_code in segments:
             if is_code:
                 out.append(self._emit(len(self._pending)))
-                out.append(text)
+                out.append(self._decoder.feed(text, is_code=True))
             else:
                 self._pending += text
         return "".join(out)
@@ -601,4 +619,4 @@ class AnswerFilter:
             _marker_repairs(head, names.ids), names, next_char, self._stripped
         )
         self.mapped += mapped
-        return text
+        return self._decoder.feed(text, is_code=False)

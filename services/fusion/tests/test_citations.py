@@ -21,6 +21,7 @@ from polder_fusion.citations import (
     strip_invalid,
     validate,
 )
+from polder_fusion.entities import ENTITIES
 from polder_fusion.schema import Snippet
 
 
@@ -943,3 +944,67 @@ def test_code_blocks_are_repaired_in_linear_time() -> None:
     small = _best_of(5_000, workload=_code_block_workload)
     large = _best_of(20_000, workload=_code_block_workload)
     assert large < max(small, 0.02) * 8
+
+
+# --- The prompt's XML escape in code ------------------------------------------------------------
+
+ALL_ENTITIES = frozenset(ENTITIES)
+
+
+def test_code_gets_its_characters_back_and_citations_point_into_the_result() -> None:
+    answer = (
+        "See (conf-1).\n\n```mermaid\nA(conf-1) --&gt; B\n```\n\n"
+        "Then `a &lt; b`, not a &lt; b or R&amp;D [conf-1]."
+    )
+
+    repaired = repair_answer(answer, CODE_SNIPPETS, entities=ALL_ENTITIES)
+
+    assert repaired.text == (
+        "See [conf-1].\n\n```mermaid\nA(conf-1) --> B\n```\n\n"
+        "Then `a < b`, not a &lt; b or R&amp;D [conf-1]."
+    )
+    assert [(c.snippetId, c.positions) for c in parse_citations(repaired.text)] == [
+        ("conf-1", [repaired.text.index("[conf-1]"), repaired.text.rindex("[conf-1]")])
+    ]
+
+
+ENTITY_SAMPLES = [
+    "Flow (conf-1):\n```mermaid\ne1@--&gt; B\nclick A &quot;https://example.com&quot;\n```\nR&amp;D",
+    "Inline `a &lt; b` [x-y-z] and ``c ` &gt; d`` but a &lt; b (conf-1)",
+    "Unclosed\n```\nA(conf-1) --&gt; B &amp;amp;",
+    "`&gt;` and cut off `&g",
+    "~~~\n&lt;\n~~~\n`&lt;` [acme-back-upschema] `&gt;",
+    "- ```mermaid\n  A &amp;gt; B\n  ```\n&gt; quoted `&gt;`",
+    "```a &lt; b``` (conf-1)",
+    "A slug `[x-y-z] &lt;` and (conf-2) `&quot;`",
+]
+
+
+@pytest.mark.parametrize("text", ENTITY_SAMPLES)
+def test_answer_filter_decodes_like_repair_answer_for_every_split(text: str) -> None:
+    expected = repair_answer(text, CODE_SNIPPETS, entities=ALL_ENTITIES)
+    assert expected.text != repair_answer(text, CODE_SNIPPETS).text  # something is decoded
+
+    def run(pieces: list[str]) -> tuple[str, list[str], int]:
+        stream = AnswerFilter(CODE_SNIPPETS, ALL_ENTITIES)
+        out = "".join(stream.feed(piece) for piece in pieces) + stream.flush()
+        return out, stream.stripped, stream.mapped
+
+    assert run(list(text)) == tuple(expected)
+    for cut in range(len(text) + 1):
+        assert run([text[:cut], text[cut:]]) == tuple(expected), cut
+
+
+def test_an_unclosed_block_is_decoded_to_the_end() -> None:
+    repaired = repair_answer(
+        "```mermaid\nA --&gt; B\n\nC &lt; D &g", CODE_SNIPPETS, entities=ALL_ENTITIES
+    )
+    assert repaired.text == "```mermaid\nA --> B\n\nC < D &g"
+
+
+def test_answer_filter_holds_back_only_a_possible_entity_in_code() -> None:
+    stream = AnswerFilter(CODE_SNIPPETS, ALL_ENTITIES)
+    assert stream.feed("```\nA --") == "```\nA --"
+    assert stream.feed("&g") == ""
+    assert stream.feed("t; B &am") == "> B "
+    assert stream.flush() == "&am"

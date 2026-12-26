@@ -52,6 +52,7 @@ from polder_fusion.config import (
     log_profile_overrides,
 )
 from polder_fusion.decline import is_pure_decline
+from polder_fusion.entities import escaped_entities
 from polder_fusion.llm import FinishReason
 from polder_fusion.schema import (
     Citation,
@@ -758,7 +759,9 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
 
     # Only the snippets the model read can be cited (#381).
     valid_ids = [s.id for s in rendered.kept]
-    repaired = citations_mod.repair_answer(raw_answer, rendered.kept)
+    repaired = citations_mod.repair_answer(
+        raw_answer, rendered.kept, entities=escaped_entities(rendered.content)
+    )
     answer = repaired.text
     parsed = citations_mod.parse_citations(answer)
     valid, invalid_ids = citations_mod.validate(parsed, valid_ids)
@@ -905,10 +908,12 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
     Tokens pass through :class:`polder_fusion.citations.AnswerFilter`, which repairs a
     parenthesized id, and turns a title slug into the citation of the snippet it names or drops
-    it, before it reaches the client. Dropped slugs are reported in ``invalidCitations``. When
-    the relevance gate fires, the abstain answer is sent as one token event and a done event
-    without citations. ``uncited`` and ``declined`` on the done event are computed on the streamed
-    text, as on ``/synthesize``; ``declined`` is sent only when true.
+    it, before it reaches the client. It also turns the entities of the prompt's XML escape back
+    into their characters in the answer's code (see :mod:`polder_fusion.entities`). Dropped slugs
+    are reported in ``invalidCitations``. When the relevance gate fires, the abstain answer is
+    sent as one token event and a done event without citations. ``uncited`` and ``declined`` on
+    the done event are computed on the streamed text, as on ``/synthesize``; ``declined`` is sent
+    only when true.
     """
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
@@ -973,7 +978,9 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                 while True:
                     # Only the snippets the model reads can be cited (#381). A retry starts
                     # afresh (nothing was sent yet), possibly with fewer snippets.
-                    answer_filter = citations_mod.AnswerFilter(current.kept)
+                    answer_filter = citations_mod.AnswerFilter(
+                        current.kept, escaped_entities(current.content)
+                    )
                     finish = llm_mod.FinishRecorder()
                     token_iter = _open_stream(
                         client, current.content, settings, cancel_event, finish
