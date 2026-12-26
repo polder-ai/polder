@@ -30,6 +30,10 @@ _DIGEST_ROWS = 8192
 # has the file open blocks the swap for as long as the read takes.
 _REPLACE_DELAYS_S = (0.1, 0.2, 0.4, 0.8, 1.6, 3.2)
 
+# Waits between the attempts to read a pair, 0.37 seconds in total. Short, because a question is
+# waiting: on Windows a file cannot be opened at the moment it is being swapped.
+_READ_DELAYS_S = (0.02, 0.05, 0.1, 0.2)
+
 # (index mtime_ns, index size, sidecar mtime_ns, sidecar size)
 ShardStamp = tuple[int, int, int, int]
 
@@ -84,8 +88,20 @@ def read_shard(
         ShardPairError: When the sidecar is missing or describes other vectors.
         ValueError: When the sidecar is not valid JSON or not a sidecar.
         RuntimeError: When FAISS cannot parse the index.
-        OSError: When a file cannot be opened.
+        OSError: When a file cannot be opened; ``PermissionError`` only after the waits.
     """
+    for delay in _READ_DELAYS_S:
+        try:
+            return _read_pair(index_path, meta_path)
+        except PermissionError:
+            time.sleep(delay)
+    return _read_pair(index_path, meta_path)
+
+
+def _read_pair(
+    index_path: str | os.PathLike[str], meta_path: str | os.PathLike[str]
+) -> tuple[Any, ShardMetadata]:
+    """One attempt of :func:`read_shard`: both files are read, so a retry never mixes versions."""
     index = faiss_io.read_index(index_path)
     meta = Path(meta_path)
     if not meta.exists():

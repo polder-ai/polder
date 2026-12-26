@@ -231,3 +231,82 @@ def test_a_refused_project_shard_names_no_command(config, caplog):
 
     assert "it is skipped" in caplog.text
     assert "rebuild-index" not in caplog.text
+
+
+def _lock(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Every index read fails the way Windows does during a swap; returns the attempts."""
+    attempts: list[Path] = []
+
+    def _read(path: Path) -> object:
+        attempts.append(Path(path))
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(shard_files, "_READ_DELAYS_S", ())
+    monkeypatch.setattr(faiss_io, "read_index", _read)
+    return attempts
+
+
+@pytest.mark.parametrize("max_cached", CACHES)
+def test_a_locked_shard_keeps_the_previous_version_and_is_tried_again(
+    config, monkeypatch, caplog, max_cached
+):
+    _save(config, OLD)
+    _age(config)
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=max_cached)) == OLD
+    _save(config, NEW)
+
+    with monkeypatch.context() as locked:
+        attempts = _lock(locked)
+        for _question in range(2):
+            assert _texts(search_mod._get_shard(config, "ONE", max_cached=max_cached)) == OLD
+        assert len(attempts) == 2
+
+    assert "the previous version stays in use" in caplog.text
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=max_cached)) == NEW
+
+
+@pytest.mark.parametrize("max_cached", CACHES)
+def test_a_locked_shard_without_a_previous_version_is_an_error(config, monkeypatch, max_cached):
+    _save(config, OLD)
+
+    with monkeypatch.context() as locked:
+        _lock(locked)
+        with pytest.raises(PermissionError):
+            search_mod._get_shard(config, "ONE", max_cached=max_cached)
+
+    assert not search_mod._shard_cache
+    assert not search_mod._bounded_cache
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=max_cached)) == OLD
+
+
+def test_a_locked_load_returns_the_version_another_search_cached(config, monkeypatch):
+    _save(config, OLD)
+    good = IndexManager(config, domain="ONE")
+    assert good.total_vectors == len(OLD)
+    key = search_mod._cache_key(_shard_paths(config, "ONE")[0])
+
+    def _load(*_args: object) -> IndexManager | None:
+        monkeypatch.setattr(search_mod, "_load_shard", lambda *_args: good)
+        search_mod._get_bounded_shard(config, "ONE", key, (1, 1, 1, 1), 4)
+        raise PermissionError("the file is in use")
+
+    monkeypatch.setattr(search_mod, "_load_shard", _load)
+
+    assert search_mod._get_shard(config, "ONE", max_cached=4) is good
+    assert search_mod._bounded_cache[key] == (good, (1, 1, 1, 1))
+
+
+def test_a_shard_deleted_during_a_locked_load_is_not_answered_from_memory(config, monkeypatch):
+    _save(config, OLD)
+    _age(config)
+    assert _texts(search_mod._get_shard(config, "ONE", max_cached=4)) == OLD
+    _save(config, NEW)
+
+    def _load(*_args: object) -> IndexManager | None:
+        search_mod.evict_shards_under(config.index_dir)
+        raise FileNotFoundError("the project is gone")
+
+    monkeypatch.setattr(search_mod, "_load_shard", _load)
+
+    with pytest.raises(FileNotFoundError):
+        search_mod._get_shard(config, "ONE", max_cached=4)
