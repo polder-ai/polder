@@ -1,12 +1,16 @@
 """Telling a busy classifier server from a failing one, for both backends (#300).
 
-The Ollama backend runs on the real ollama client, the other on the shared inference client; only
-HTTP is mocked (pytest-httpx). What a run does with a busy server is in test_classifier_outage.
+The Ollama backend runs on the real ollama client, or without that extra (as in CI) on a stand-in
+that raises as it does; the other on the shared inference client. Only HTTP is mocked.
+What a run does with a busy server is in test_classifier_outage.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -21,6 +25,33 @@ from polder_sdk.inference_client import InferenceError
 
 OLLAMA = "http://127.0.0.1:11434"
 OPENAI = "http://127.0.0.1:8005"
+
+
+class _ResponseError(Exception):
+    """``ollama.ResponseError``: the text and the status, without the headers."""
+
+    def __init__(self, error: str, status_code: int) -> None:
+        super().__init__(error)
+        self.status_code = status_code
+
+
+class _OllamaClient:
+    """``ollama.Client`` as far as a failing chat goes: it raises while it handles httpx's error."""
+
+    def __init__(self, host: str, trust_env: bool = True) -> None:
+        self._client = httpx.Client(base_url=host, trust_env=trust_env)
+
+    def chat(self, **body: Any) -> None:
+        try:
+            self._client.post("/api/chat", json=body).raise_for_status()
+        except httpx.HTTPStatusError as e:
+            raise _ResponseError(e.response.text, e.response.status_code) from None
+
+
+@pytest.fixture(autouse=True)
+def _ollama_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    if importlib.util.find_spec("ollama") is None:
+        monkeypatch.setitem(sys.modules, "ollama", SimpleNamespace(Client=_OllamaClient))
 
 
 def _failure(httpx_mock: HTTPXMock, backend: str, **response: Any) -> Exception:

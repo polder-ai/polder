@@ -114,7 +114,7 @@ describe('nearMiss', () => {
 describe('openPrefix', () => {
   const at = (marked: string) => {
     const caret = marked.indexOf('|');
-    return openPrefix(marked.replace('|', ''), caret, COMMANDS);
+    return openPrefix(marked.replaceAll('|', ''), caret, COMMANDS);
   };
 
   it.each([

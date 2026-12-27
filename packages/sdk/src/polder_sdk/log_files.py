@@ -71,25 +71,25 @@ class SharedRotatingFileHandler(RotatingFileHandler):
         """
         if sys.platform == "win32":
             yield True
-            return
-        try:
-            folder = os.open(os.path.dirname(self.baseFilename), os.O_RDONLY)
-        except OSError:
-            yield True
-            return
-        try:
-            alone = True
+        else:  # in an else, so that mypy on Windows leaves fcntl alone
             try:
-                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                alone = False
+                folder = os.open(os.path.dirname(self.baseFilename), os.O_RDONLY)
             except OSError:
-                pass  # a file system without locks: rotate as before
-            yield alone
-        finally:
-            with contextlib.suppress(OSError):  # not only close(): a fork may share the lock
-                fcntl.flock(folder, fcntl.LOCK_UN)
-            os.close(folder)
+                yield True
+                return
+            try:
+                alone = True
+                try:
+                    fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    alone = False
+                except OSError:
+                    pass  # a file system without locks: rotate as before
+                yield alone
+            finally:
+                with contextlib.suppress(OSError):  # not only close(): a fork may share the lock
+                    fcntl.flock(folder, fcntl.LOCK_UN)
+                os.close(folder)
 
     def _rotate(self) -> None:
         try:
