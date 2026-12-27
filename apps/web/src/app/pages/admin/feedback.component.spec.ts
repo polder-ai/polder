@@ -7,7 +7,10 @@ import { signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { AppSettingsResponse, FeedbackItem } from '@polder-ai/shared-types';
 
+import { CATALOG_FILES } from '../../../testing/i18n-testing';
+import { LANG_STORAGE_KEY } from '../../i18n/i18n.config';
 import { i18nText } from '../../i18n/i18n-text';
+import { LanguageService } from '../../i18n/language.service';
 import { AppSettingsError, AppSettingsService } from '../../services/app-settings.service';
 import { CapabilitiesService } from '../../services/capabilities.service';
 import { FeedbackError, FeedbackService } from '../../services/feedback.service';
@@ -83,7 +86,7 @@ describe('FeedbackPageComponent', () => {
 
   async function render(answer = settings(true), items = [UP, DOWN]): Promise<void> {
     settingsApi.get.mockResolvedValue(answer);
-    api.shared.mockResolvedValue({ items });
+    api.shared.mockResolvedValue({ items, nextCursor: null });
     TestBed.configureTestingModule({
       imports: [FeedbackPageComponent],
       providers: [
@@ -217,13 +220,81 @@ describe('FeedbackPageComponent', () => {
     area.value = 'Menu 2026';
     area.dispatchEvent(new Event('input'));
     api.export.mockRejectedValue(new FeedbackError(400, i18nText('errors.api.invalid_request')));
-    api.shared.mockResolvedValue({ items: [DOWN] });
+    api.shared.mockResolvedValue({ items: [DOWN], nextCursor: null });
     await click(q('feedback-export'));
     expect(text('feedback-action-error')).toContain('no longer shared');
     expect(downloads).toEqual([]);
     expect(rows()).toHaveLength(1);
     // What was filled in is still there.
     expect(q<HTMLTextAreaElement>('feedback-expected')!.value).toBe('Menu 2026');
+  });
+
+  /** Two pages: UP, then DOWN behind the button. */
+  async function renderPages(): Promise<void> {
+    await render();
+    api.shared.mockImplementation((cursor?: string) =>
+      Promise.resolve(
+        cursor === 'c-1' ? { items: [DOWN], nextCursor: null } : { items: [UP], nextCursor: 'c-1' },
+      ),
+    );
+    fixture.destroy();
+    fixture = TestBed.createComponent(FeedbackPageComponent);
+    document.body.append(fixture.nativeElement);
+    await settle();
+  }
+
+  it.each(['en', 'nl'] as const)('adds older ratings and goes to the first (%s)', async (lang) => {
+    await renderPages();
+    TestBed.inject(LanguageService).set(lang);
+    await settle();
+    expect(rows()).toHaveLength(1);
+    expect(text('feedback-more')).toBe(CATALOG_FILES[lang].admin['feedback'].list.older);
+    await click(q('feedback-more'));
+    expect(rows()).toHaveLength(2);
+    expect(document.activeElement).toBe(box(rows()[1]));
+    expect(q('feedback-more')).toBeNull();
+    localStorage.removeItem(LANG_STORAGE_KEY);
+  });
+
+  it('keeps the older ratings and what was filled in there when the list is loaded again', async () => {
+    await renderPages();
+    await click(q('feedback-more'));
+    await click(q('feedback-all'));
+    const area = q<HTMLTextAreaElement>('feedback-expected', rows()[1])!;
+    area.value = 'Menu 2026';
+    area.dispatchEvent(new Event('input'));
+    api.export.mockRejectedValue(new FeedbackError(400, i18nText('errors.api.invalid_request')));
+    await click(q('feedback-export'));
+    expect(rows()).toHaveLength(2);
+    expect(q<HTMLTextAreaElement>('feedback-expected', rows()[1])!.value).toBe('Menu 2026');
+  });
+
+  it('says why older ratings did not load, and keeps the button', async () => {
+    await renderPages();
+    api.shared.mockRejectedValue(new FeedbackError(0, i18nText('errors.network')));
+    await click(q('feedback-more'));
+    expect(text('feedback-more-error')).toContain('could not be loaded');
+    expect(rows()).toHaveLength(1);
+    expect(q('feedback-more')).not.toBeNull();
+  });
+
+  it('loads the older ratings when the last one on the screen is removed', async () => {
+    await renderPages();
+    api.remove.mockResolvedValue(undefined);
+    api.shared.mockResolvedValue({ items: [DOWN], nextCursor: null });
+    await click(q('feedback-remove'));
+    await click(root().querySelector('.btn-confirm'));
+    expect(q('feedback-empty')).toBeNull();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('refuses more ratings than one export takes, before it asks the gateway', async () => {
+    const many = Array.from({ length: 501 }, (_, i) => ({ ...UP, id: `f-${i}` }));
+    await render(settings(true), many);
+    await click(q('feedback-all'));
+    await click(q('feedback-export'));
+    expect(text('feedback-action-error')).toContain('at most 500');
+    expect(api.export).not.toHaveBeenCalled();
   });
 
   it('removes a rating only after a confirmation', async () => {

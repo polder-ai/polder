@@ -2,14 +2,15 @@
  * What an administrator may see of a rated answer, and whether they may see it at all (#299,
  * ADR 0031).
  *
- * `feedbackSnapshot` is the one place that decides what may be shared. It fails closed: null
+ * `feedbackSnapshots` is the one place that decides what may be shared. It fails closed: none
  * unless the stored rows show that the answer came from shared sources only. Private are:
  *
  *   - an answer to a question asked of a project, a calculation (always over a project) or the
  *     chat's own files, or whose options are not recorded (migration 000017) or do not parse;
  *   - an answer with a snippet of anything but an agent (`project`, `conversation`), or with a
  *     citation whose snippet is gone (the snippets of a deleted project are purged);
- *   - an answer given after its chat got files, whatever it cites: the question may be about them.
+ *   - an answer given after its chat got files, whatever it cites: the question may be about them;
+ *   - every answer after a private one or a private question in the same chat, for the same reason.
  *
  * Incognito answers are never stored, so they cannot be rated.
  */
@@ -42,30 +43,47 @@ export interface FeedbackSnapshot {
 }
 
 /**
- * The snapshot of the answer `answerId` among `rows` (its thread, oldest first), or null when it
- * is private. `filesSince`: when the chat got its own files (epoch ms), null when it has none.
+ * Per answer that may be shared its snapshot, by message id; an answer without one is private.
+ * `rows` is the whole chat, oldest first. `filesSince`: when the chat got its own files (epoch ms),
+ * null when it has none.
+ *
+ * The first private turn ends it: a follow-up question can repeat what a private answer said.
  */
-export function feedbackSnapshot(
+export function feedbackSnapshots(
   rows: readonly RatedRow[],
-  answerId: string,
   filesSince: number | null,
-): FeedbackSnapshot | null {
-  const at = rows.findIndex((row) => row.id === answerId);
-  const answer = rows[at];
-  if (answer?.role !== 'assistant') return null;
-  if (filesSince !== null && filesSince <= answer.createdAt) return null;
-
+): ReadonlyMap<string, FeedbackSnapshot> {
+  const snapshots = new Map<string, FeedbackSnapshot>();
   // Two questions in a row (one was stopped, or two tabs asked at once): the answer is taken to
-  // be of the last one, and all of them must be free to share.
-  const questions: { content: string; ask: StoredAsk }[] = [];
-  for (let i = at - 1; i >= 0 && rows[i].role === 'user'; i--) {
-    const ask = sharedAsk(rows[i].ask);
-    if (ask === null) return null;
-    questions.push({ content: rows[i].content, ask });
+  // be of the last one.
+  let question: { content: string; picks: AgentSource[] } | null = null;
+  for (const row of rows) {
+    if (row.role === 'user') {
+      const ask = sharedAsk(row.ask);
+      if (ask === null) break;
+      question = { content: row.content, picks: unique(ask.picks ?? []) };
+      continue;
+    }
+    if (row.role === 'assistant') {
+      if (filesSince !== null && filesSince <= row.createdAt) break;
+      const cited = sharedCitations(row);
+      if (cited === null) break;
+      if (question !== null) {
+        snapshots.set(row.id, {
+          question: question.content,
+          citedTitles: unique(cited.map((s) => s.title)),
+          sources: unique(cited.map((s) => s.source)),
+          picks: question.picks,
+        });
+      }
+    }
+    question = null;
   }
-  const [question] = questions;
-  if (question === undefined) return null;
+  return snapshots;
+}
 
+/** The snippets an answer cites, or null when one of its snippets is private or unknown. */
+function sharedCitations(answer: RatedRow): Snippet[] | null {
   const snippets = parseList<Snippet>(answer.snippets);
   const citations = parseList<Citation>(answer.citations);
   if (snippets === null || citations === null) return null;
@@ -78,12 +96,7 @@ export function feedbackSnapshot(
     if (snippet === undefined) return null;
     cited.push(snippet);
   }
-  return {
-    question: question.content,
-    citedTitles: unique(cited.map((s) => s.title)),
-    sources: unique(cited.map((s) => s.source)),
-    picks: unique(question.ask.picks ?? []),
-  };
+  return cited;
 }
 
 /** The snapshot a row holds, or null when it holds none. */

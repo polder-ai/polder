@@ -443,7 +443,8 @@
       "loadFailed": "Gedeelde beoordelingen niet opgehaald: {{ reason }}",
       "all": "Alles kiezen",
       "cited": "Het antwoord citeerde:",
-      "citedNone": "Het antwoord citeerde geen documenten."
+      "citedNone": "Het antwoord citeerde geen documenten.",
+      "older": "Oudere beoordelingen"
     },
     "expect": {
       "label": "Een goed antwoord…",
@@ -459,7 +460,8 @@
     "export": {
       "button": "Exporteren ({{ count }})",
       "done": "Geëxporteerde vragen: {{ count }}.",
-      "stale": "Minstens één gekozen beoordeling wordt niet meer gedeeld. De lijst is vernieuwd."
+      "stale": "Minstens één gekozen beoordeling wordt niet meer gedeeld. De lijst is vernieuwd.",
+      "tooMany": "Kies hoogstens {{ count }} beoordelingen voor één export."
     },
     "remove": {
       "button": "Verwijderen",

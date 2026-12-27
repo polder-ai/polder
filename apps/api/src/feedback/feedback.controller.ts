@@ -1,6 +1,8 @@
 /**
- * The feedback routes (#299, ADR 0031). Every one answers 404 `feedback_disabled` while
- * `feedback.enabled` is off, before anything else is checked (FeedbackEnabledGuard).
+ * The feedback routes (#299, ADR 0031). Every one but the user's own DELETE answers 404
+ * `feedback_disabled` while `feedback.enabled` is off, before anything else is checked
+ * (FeedbackEnabledGuard). Taking a rating back is always possible: the ratings stay when feedback
+ * is turned off.
  *
  *   - PUT, DELETE /api/threads/:threadId/messages/:messageId/feedback: the caller's own rating
  *     of a stored answer; 404 `feedback_message_not_found` for anybody else's. An incognito
@@ -21,6 +23,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import type {
@@ -35,7 +38,7 @@ import { RequireAdmin } from '../auth/required-group.decorator';
 import { RoleGuard } from '../auth/role.guard';
 import { CurrentUser } from '../identity/current-user.decorator';
 
-import { parseExportRequest, parseMessageFeedback } from './feedback.dto';
+import { parseCursor, parseExportRequest, parseMessageFeedback } from './feedback.dto';
 import { FeedbackService } from './feedback.service';
 
 @Injectable()
@@ -49,11 +52,11 @@ export class FeedbackEnabledGuard implements CanActivate {
 }
 
 @Controller('api/threads/:threadId/messages/:messageId/feedback')
-@UseGuards(FeedbackEnabledGuard, JsonBodyGuard)
 export class MessageFeedbackController {
   constructor(private readonly feedback: FeedbackService) {}
 
   @Put()
+  @UseGuards(FeedbackEnabledGuard, JsonBodyGuard)
   @Header('Cache-Control', 'no-store')
   rate(
     @CurrentUser() userId: string,
@@ -65,6 +68,7 @@ export class MessageFeedbackController {
   }
 
   @Delete()
+  @UseGuards(JsonBodyGuard)
   @HttpCode(204)
   clear(
     @CurrentUser() userId: string,
@@ -83,8 +87,8 @@ export class FeedbackAdminController {
 
   @Get()
   @Header('Cache-Control', 'no-store')
-  async list(): Promise<FeedbackListResponse> {
-    return { items: await this.feedback.list() };
+  list(@Query('cursor') cursor: unknown): Promise<FeedbackListResponse> {
+    return this.feedback.list(parseCursor(cursor));
   }
 
   @Post('export')

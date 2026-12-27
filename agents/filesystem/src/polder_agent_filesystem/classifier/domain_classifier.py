@@ -119,8 +119,9 @@ class DomainClassifier:
         # is worth its re-classification cost. Same lock rationale as above.
         self._resolve_stats: dict[str, int] = {}
         self._resolve_lock = threading.Lock()
-        #: Ends a wait for a busy server when set. The pipeline puts the stop event of its run
-        #: here, so a stopped run does not sit out waits of minutes.
+        #: Ends a wait for a busy server when set. The pipeline puts an event of its own here and
+        #: sets it when classifying ends for any reason (a stop, Ctrl-C, a failure), so that a run
+        #: that ends does not sit out waits of minutes.
         self.stop = threading.Event()
 
     # --- Keyword pre-pass ----------------------------------------------------

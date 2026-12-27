@@ -1,10 +1,13 @@
 /** Unit tests for the source-link and media-url builders. */
 
+import type { Snippet } from '@polder-ai/shared-types';
+
 import {
   filesystemHref,
   mediaThumbSrcset,
   resolveMediaThumbUrl,
   resolveMediaUrl,
+  snippetHref,
 } from './source-link.util';
 
 describe('filesystemHref', () => {
@@ -23,6 +26,31 @@ describe('filesystemHref', () => {
   it('falls back to the agent url when the path is empty or unrecognised', () => {
     expect(filesystemHref('', 'file:///X:/x.pdf')).toBe('file:///X:/x.pdf');
     expect(filesystemHref('relative/path.pdf', 'file:///X:/x.pdf')).toBe('file:///X:/x.pdf');
+  });
+});
+
+describe('snippetHref', () => {
+  const file: Snippet = {
+    id: 'filesystem-1-0',
+    source: 'filesystem',
+    title: 'plan.pdf',
+    url: 'file:///X:/share/plan.pdf',
+    score: 1,
+    text: '',
+    metadata: { path: 'X:\\share\\plan.pdf' }, // hygiene: allow
+  };
+
+  it('links the path of a file, and the url of any other source', () => {
+    expect(snippetHref(file)).toBe('X:/share/plan.pdf');
+    expect(snippetHref({ ...file, source: 'jira', url: 'https://jira.example/1' })).toBe(
+      'https://jira.example/1',
+    );
+    expect(snippetHref({ ...file, source: 'project' })).toBe('');
+  });
+
+  it('never links a path the gateway changed', () => {
+    expect(snippetHref({ ...file, url: '', documentKey: 'document-1' })).toBe('');
+    expect(snippetHref({ ...file, documentKey: 'document-1' })).toBe(file.url);
   });
 });
 

@@ -164,6 +164,19 @@ describe('CitationPanelComponent', () => {
     expect(root.querySelector('.path-text')?.textContent?.trim()).toBe('X:/share/plan.pdf');
   });
 
+  it('shows a path the gateway changed, without a link or a copy button', () => {
+    host.snippet.set({
+      ...SNIPPET,
+      url: '',
+      metadata: { path: 'X:/share/EMAIL-REMOVED.pdf' },
+      documentKey: 'document-1',
+    });
+    fixture.detectChanges();
+    expect(root.querySelector('.path-text')?.textContent).toContain('EMAIL-REMOVED');
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.path-copy')).toBeNull();
+  });
+
   it('shows a project document by name with a Project label, no link, path or images', async () => {
     host.snippet.set(PROJECT_DOC);
     await render();

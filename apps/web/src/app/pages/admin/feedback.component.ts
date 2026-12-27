@@ -5,7 +5,7 @@
  *     page only says what the configuration chose. The ratings stay when it is turned off.
  *   - The ratings that users shared: the question, the titles the answer cited, the rating and the
  *     day. The gateway leaves out who shared it and what the answer said, so there is nothing of
- *     that here.
+ *     that here. They come in pages; "Older ratings" adds the next one.
  *   - The export: the chosen ratings with what a good answer cites, as a question set that
  *     tools/eval_citations.py reads. A "helpful" rating proposes the titles its answer cited; for a
  *     "not helpful" one only the administrator knows them, so they start empty.
@@ -26,7 +26,11 @@ import {
   signal,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
-import type { AppSettingsResponse, FeedbackItem } from '@polder-ai/shared-types';
+import type {
+  AppSettingsResponse,
+  FeedbackItem,
+  FeedbackListResponse,
+} from '@polder-ai/shared-types';
 
 import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
 import { type I18nText, i18nText } from '../../i18n/i18n-text';
@@ -42,6 +46,8 @@ import { lastLoaded, reloadFailed } from './admin.util';
 /** The gateway's limits of one question in the export. */
 const MAX_TITLES = 20;
 const MAX_TITLE_LENGTH = 500;
+/** And of the questions in one export. */
+const MAX_QUESTIONS = 500;
 
 /** What the administrator says about one rating, for the export. */
 interface Draft {
@@ -185,6 +191,7 @@ function draftProblem(draft: Draft): I18nText | null {
                     <label class="check question">
                       <input
                         type="checkbox"
+                        [id]="'choose-' + item.id"
                         [checked]="draft.chosen"
                         (change)="patch(item.id, { chosen: isChecked($event) })"
                       />
@@ -279,6 +286,24 @@ function draftProblem(draft: Draft): I18nText | null {
                 </li>
               }
             </ul>
+            @if (moreError(); as message) {
+              <p class="error" role="alert" data-testid="feedback-more-error">
+                {{ message | plText }}
+              </p>
+            }
+            @if (nextCursor()) {
+              <button
+                type="button"
+                class="pl-btn"
+                data-testid="feedback-more"
+                [attr.aria-disabled]="loadingMore()"
+                (click)="loadMore()"
+              >
+                {{
+                  (loadingMore() ? 'admin.common.loading' : 'admin.feedback.list.older') | transloco
+                }}
+              </button>
+            }
           }
         </section>
       }
@@ -439,9 +464,17 @@ export class FeedbackPageComponent {
 
   // -------------------------------------------------------------------- the list
 
+  /** Pages on the screen; a reload fetches as many, so that what was filled in there stays. */
+  private pages = 1;
   protected readonly list = resource({
     params: () => (this.enabled() ? {} : undefined),
-    loader: () => this.api.shared(),
+    loader: async () => {
+      let answer = await this.api.shared();
+      for (let page = 1; page < this.pages && answer.nextCursor; page++) {
+        answer = withPage(answer, await this.api.shared(answer.nextCursor));
+      }
+      return answer;
+    },
   });
   protected readonly items = computed<readonly FeedbackItem[]>(() =>
     this.list.hasValue() ? this.list.value().items : [],
@@ -449,6 +482,11 @@ export class FeedbackPageComponent {
   protected readonly listError = computed(() =>
     this.list.status() === 'error' ? loadErrorText(this.list.error()) : null,
   );
+  protected readonly nextCursor = computed(() =>
+    this.list.hasValue() ? this.list.value().nextCursor : null,
+  );
+  protected readonly loadingMore = signal(false);
+  protected readonly moreError = signal<I18nText | null>(null);
   /** Per rating what the export says about it; a reload keeps what was filled in. */
   protected readonly drafts = linkedSignal<readonly FeedbackItem[], Drafts>({
     source: this.items,
@@ -514,6 +552,10 @@ export class FeedbackPageComponent {
     this.checked.set(true);
     this.exported.set(null);
     this.actionError.set(null);
+    if (items.length > MAX_QUESTIONS) {
+      this.actionError.set(i18nText('admin.feedback.export.tooMany', { count: MAX_QUESTIONS }));
+      return;
+    }
     const incomplete = items.find((item) => draftProblem(drafts[item.id]!) !== null);
     if (incomplete) {
       this.focusNext(`expected-${incomplete.id}`);
@@ -539,6 +581,27 @@ export class FeedbackPageComponent {
     }
   }
 
+  /** Adds the next, older page; dropped when the list was loaded again meanwhile. */
+  protected async loadMore(): Promise<void> {
+    const cursor = this.nextCursor();
+    if (!cursor || this.loadingMore()) return;
+    this.loadingMore.set(true);
+    this.moreError.set(null);
+    try {
+      const page = await this.api.shared(cursor);
+      if (this.list.isLoading() || this.nextCursor() !== cursor) return;
+      this.pages += 1;
+      this.list.update((answer) => (answer ? withPage(answer, page) : answer));
+      // The button can be gone, and the new ratings are above it: go to the first of them.
+      const [first] = page.items;
+      if (first) this.focusNext(`choose-${first.id}`);
+    } catch (err) {
+      this.moreError.set(loadErrorText(err));
+    } finally {
+      this.loadingMore.set(false);
+    }
+  }
+
   protected async remove(): Promise<void> {
     const item = this.removing();
     this.removing.set(null);
@@ -548,8 +611,12 @@ export class FeedbackPageComponent {
     try {
       await this.api.remove(item.id);
       this.list.update((answer) =>
-        answer ? { items: answer.items.filter((other) => other.id !== item.id) } : answer,
+        answer
+          ? { ...answer, items: answer.items.filter((other) => other.id !== item.id) }
+          : answer,
       );
+      // The last one on the screen, with older ones left: those come in its place.
+      if (this.items().length === 0 && this.nextCursor()) this.list.reload();
       // Its button is gone, so the focus goes to the top of the list.
       this.focusNext('feedback-list-title');
     } catch (err) {
@@ -588,6 +655,10 @@ export class FeedbackPageComponent {
       },
     );
   }
+}
+
+function withPage(answer: FeedbackListResponse, next: FeedbackListResponse): FeedbackListResponse {
+  return { items: [...answer.items, ...next.items], nextCursor: next.nextCursor };
 }
 
 function settingsErrorText(err: unknown): I18nText {

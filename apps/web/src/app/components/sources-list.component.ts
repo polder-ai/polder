@@ -10,7 +10,8 @@
  *   the chat session stays put. For filesystem sources this is a file:// URI;
  *   whether the browser honours it depends on local policy
  *   (IntranetFileLinksEnabled) — the copy-path button is the fallback.
- * - "Copy path" — filesystem only, copies metadata.path to the clipboard.
+ * - "Copy path" — filesystem only, copies metadata.path to the clipboard;
+ *   not for a path the gateway changed (Snippet.documentKey).
  *
  * Clicking the row itself emits `openSnippet` so the parent can show the
  * snippet text in the citation side panel.
@@ -34,10 +35,10 @@ import {
 } from '../services/access.util';
 import type { SnippetImageRef } from './image-lightbox.component';
 import {
-  filesystemHref,
   isOwnDocument,
   mediaThumbSrcset,
   resolveMediaThumbUrl,
+  snippetHref,
 } from './source-link.util';
 
 /** Max thumbnail tiles rendered before collapsing the rest into "+N". */
@@ -121,7 +122,11 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
                     </span>
                   }
                   <span class="source-actions">
-                    @if (entry.snippet.source === 'filesystem' && path(entry.snippet)) {
+                    @if (
+                      entry.snippet.source === 'filesystem' &&
+                      path(entry.snippet) &&
+                      !entry.snippet.documentKey
+                    ) {
                       <button
                         type="button"
                         class="action-btn"
@@ -439,7 +444,7 @@ export class SourcesListComponent {
           chunkCount: 1,
           images: [],
           detail: this.detail(s),
-          href: this.openHref(s),
+          href: snippetHref(s),
           visibleImages: [],
           hiddenImageCount: 0,
         };
@@ -491,21 +496,6 @@ export class SourcesListComponent {
   }
 
   /**
-   * Href for the "Open" action. Filesystem sources link the bare drive-path
-   * form (X:/share/…) instead of file:/// (see filesystemHref).
-   */
-  openHref(s: Snippet): string {
-    if (isOwnDocument(s)) {
-      // No link to the original in beta.1; never an empty or local href.
-      return '';
-    }
-    if (s.source === 'filesystem') {
-      return filesystemHref(this.path(s), s.url);
-    }
-    return s.url;
-  }
-
-  /**
    * Keyboard activation of the row itself. Guarded on `currentTarget` so an
    * Enter/Space on the inner "Open"/"Copy path" controls (whose keydown
    * bubbles up) does not ALSO open the panel.
@@ -536,16 +526,17 @@ export class SourcesListComponent {
   }
 
   /**
-   * What makes two snippets the same document: its link or path, else its
-   * title. A project document (also a file of this chat) has neither link nor
-   * path, and two documents may share a name: its id (metadata.documentId, or
+   * What makes two snippets the same document: the gateway's `documentKey` when
+   * it changed the link or path, else its link or path, else its title. A
+   * project document (also a file of this chat) has neither link nor path, and
+   * two documents may share a name: its id (metadata.documentId, or
    * metadata.uploadId for an incognito file) tells them apart.
    */
   private groupKey(s: Snippet): string {
     if (isOwnDocument(s)) {
       return `${s.source}|${s.metadata?.['documentId'] ?? s.metadata?.['uploadId'] ?? s.title}`;
     }
-    return `${s.source}|${s.url || this.path(s) || s.title}`;
+    return `${s.source}|${s.documentKey || s.url || this.path(s) || s.title}`;
   }
 
   /**

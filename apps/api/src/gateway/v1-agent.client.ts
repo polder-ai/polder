@@ -41,6 +41,7 @@ import {
 import { combineSignals } from '../common/abort-signals';
 import { withRequestId } from '../common/request-context';
 import type { AgentConfig } from '../config/configuration';
+import { rememberDocumentId } from '../guards/document-id';
 
 import { applyScoreFloor } from './score-floor';
 
@@ -307,6 +308,7 @@ export class V1AgentClient implements AgentSearchClient {
     };
     const images = this.images(hit.images);
     if (images) snippet.images = images;
+    rememberDocumentId(snippet, doc.id);
     return snippet;
   }
 

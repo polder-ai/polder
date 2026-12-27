@@ -40,6 +40,14 @@ describe('sourcesCoverageNote', () => {
     expect(sourcesCoverageNote(undefined, [t1, t2], [t1], 'en')).toBeDefined();
   });
 
+  it('counts documents that look alike after redaction by their key', () => {
+    const path = { path: 'X:/share/EMAIL-REMOVED.pdf' };
+    const p1 = hit('fs-5-1', '', { metadata: path, documentKey: 'document-1' });
+    const p2 = hit('fs-5-2', '', { metadata: path, documentKey: 'document-2' });
+    expect(sourcesCoverageNote(undefined, [p1, p2], [p1], 'en')).toBeDefined();
+    expect(sourcesCoverageNote(undefined, [p1, p2], [p1, p2], 'en')).toBeUndefined();
+  });
+
   it('is undefined for a project question, and ignores the chat’s own files', () => {
     expect(sourcesCoverageNote('p-1', [A1, B], [A1], 'en')).toBeUndefined();
     const file = hit('cnv-0-1', '', {

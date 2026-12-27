@@ -263,13 +263,14 @@ export function sourcesCoverageNote(
 /**
  * The document a snippet comes from, as the web app's source list groups snippets
  * (sources-list.component.ts, groupKey): a project document by its `documentId`, any other by
- * its link, else its path, else its title.
+ * the `documentKey` of the guards when it has one, else its link, its path, or its title.
  */
 function documentKey(s: Snippet): string {
   const documentId = s.metadata?.['documentId'];
   if (s.source === 'project' || s.source === 'conversation') {
     return `${s.source}|${typeof documentId === 'string' ? documentId : s.title}`;
   }
+  if (s.documentKey) return `${s.source}|${s.documentKey}`;
   const path = s.metadata?.['path'];
   return `${s.source}|${s.url || (typeof path === 'string' ? path : '') || s.title}`;
 }

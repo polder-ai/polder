@@ -119,6 +119,41 @@ describe('redactPii', () => {
     expect(redactPii(text, only('phone'))).toBe(text);
   });
 
+  it.each([
+    ['a soft hyphen in a BSN', 'BSN: 1234\u00ad56782', 'BSN: BSN-REMOVED'],
+    ['one in the label', 'burger\u00adservice\u00adnummer 123456782', /nummer BSN-REMOVED$/],
+    ['non-breaking hyphens in a BSN', 'BSN 1234\u201156\u2010782', 'BSN BSN-REMOVED'],
+    [
+      'a zero-width space in an email address',
+      'Mail jan@exam\u200bple.com.',
+      'Mail EMAIL-REMOVED.',
+    ],
+    ['one around the @', 'jan\u200b@\u2060example.com', 'EMAIL-REMOVED'],
+    ['a non-breaking hyphen in a name', 'a jan\u2011piet@example.com', 'a EMAIL-REMOVED'],
+    ['a zero-width space in an IBAN', 'NL91\u200bABNA\u200b0417164300', 'IBAN-REMOVED'],
+    ['hyphens in an IBAN', 'NL91\u2011ABNA\u20110417\u20111643\u201100', 'IBAN-REMOVED'],
+    ['a variation selector in a phone number', '06\u{E0101}12345678', 'PHONE-REMOVED'],
+    ['a word joined by one', 'Jan\u200b0612345678', 'Jan\u200bPHONE-REMOVED'],
+    ['the characters around a value', '\u200b06-12345678\u200b!', '\u200bPHONE-REMOVED\u200b!'],
+  ])('sees through %s', (_what, text, expected) => {
+    expect(redactPii(text, ALL)).toEqual(
+      typeof expected === 'string' ? expected : expect.stringMatching(expected),
+    );
+  });
+
+  it('leaves invisible characters and hyphens alone where there is no value', () => {
+    for (const text of [
+      'soft\u00adhyphen \u{1F468}\u200d\u{1F469} non\u2011breaking',
+      'On 06\u201112\u20112026 14:30',
+      'Order 1234\u00ad56782',
+    ]) {
+      expect(redactPii(text, ALL)).toBe(text);
+    }
+    expect(redactPii('co\u00adop\u2011x 06-12345678 co\u00adop\u2011x', ALL)).toBe(
+      'co\u00adop\u2011x PHONE-REMOVED co\u00adop\u2011x',
+    );
+  });
+
   it('replaces only the kinds asked for, and nothing without a kind', () => {
     const text = 'BSN 123456782, jan@example.com, NL91ABNA0417164300, 06-12345678';
     expect(redactPii(text, new Set())).toBe(text);
@@ -142,9 +177,20 @@ describe('redactPii', () => {
   });
 
   it('stays fast on long hostile text', () => {
-    const texts = ['1', '1 ', '@', 'a@', 'a.', '+1', '06 ', 'NL91 ', 'BSN 1', '- ', 'tel '].map(
-      (s) => s.repeat(Math.ceil(100_000 / s.length)),
-    );
+    const texts = [
+      '1',
+      '1 ',
+      '@',
+      'a@',
+      'a.',
+      '+1',
+      '06 ',
+      'NL91 ',
+      'BSN 1',
+      '- ',
+      'tel ',
+      '1\u200b',
+    ].map((s) => s.repeat(Math.ceil(100_000 / s.length)));
     const start = performance.now();
     for (const text of texts) redactPii(text, ALL);
     expect(performance.now() - start).toBeLessThan(5_000);

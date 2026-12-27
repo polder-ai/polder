@@ -14,6 +14,7 @@ import {
 } from '@polder-ai/shared-types';
 
 import type { AgentConfig } from '../config/configuration';
+import { loggedDocumentId } from '../guards/document-id';
 
 import { allowedLink, createAgentClients, V1AgentClient } from './v1-agent.client';
 
@@ -293,6 +294,14 @@ describe('V1AgentClient — mapping each agent shape', () => {
 });
 
 describe('V1AgentClient — mapping rules', () => {
+  it('remembers the document id for the log, and not in the snippet', async () => {
+    const id = `file:${IMG_A}`;
+    mockAgent('filesystem', () => json({ hits: [hit({ document: doc({ id }) })] }));
+    const { snippets } = await new V1AgentClient(cfg('filesystem')).search('q');
+    expect(loggedDocumentId(snippets[0])).toBe(id);
+    expect(JSON.stringify(snippets)).not.toContain(IMG_A);
+  });
+
   it('titles fall back to the path, then to an empty string', async () => {
     mockAgent('confluence', () =>
       json({

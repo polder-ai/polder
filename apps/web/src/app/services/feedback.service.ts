@@ -51,9 +51,15 @@ export class FeedbackService {
     await this.call('DELETE', this.ratingPath(answer));
   }
 
-  /** Administrators: the ratings users shared. */
-  shared(): Promise<FeedbackListResponse> {
-    return this.call('GET', '/feedback');
+  /**
+   * Administrators: one page of the ratings users shared, the newest first; pass the previous
+   * page's `nextCursor` for the next, older one.
+   */
+  shared(cursor?: string | null): Promise<FeedbackListResponse> {
+    return this.call(
+      'GET',
+      cursor ? `/feedback?cursor=${encodeURIComponent(cursor)}` : '/feedback',
+    );
   }
 
   /** Administrators: the chosen ratings as a question set for `tools/eval_citations.py`. */

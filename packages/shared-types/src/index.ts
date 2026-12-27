@@ -147,6 +147,13 @@ export interface Snippet {
    * chat's own project), uploadId for incognito.
    */
   metadata: Record<string, string | number | null>;
+  /**
+   * Set when a guard of the gateway changed the link or path (ADR 0028), so that two documents can
+   * look the same and the path leads nowhere. Equal for the snippets of one document within one
+   * answer and one source; it means nothing outside that answer and says nothing about the text
+   * that is gone.
+   */
+  documentKey?: string;
   /** Images that belong to this evidence chunk, served via the API media proxy. Absent for text-only snippets and for pre-existing persisted messages. */
   images?: SnippetImage[];
 }
@@ -2575,7 +2582,8 @@ export interface AccessAdminErrorBody {
  *     nothing to search, such as `conversation` in a chat without files;
  *     never answered from the other sources instead; `field` is `picks`;
  *   - `feedback_disabled` (404): any feedback route while feedback is off
- *     (CapabilitiesResponse.feedback absent);
+ *     (CapabilitiesResponse.feedback absent), except the DELETE of the
+ *     user's own rating;
  *   - `feedback_message_not_found` (404): feedback on an unknown message, a
  *     message of another user, or one that is not an answer.
  *     The file checks of POST /api/uploads answer with the `project_file_*`,
@@ -2763,15 +2771,20 @@ export interface FeedbackItem {
   /** The agents those documents came from. */
   sources: AgentSource[];
   /**
-   * ISO 8601 date and time, always midnight UTC: the day only, so that an administrator cannot
-   * find the user by laying the time next to a log line.
+   * ISO 8601 date and time, always midnight UTC: the day only, so that the list does not say
+   * when the user was there (the request log can, see ADR 0031).
    */
   createdAt: string;
 }
 
-/** Answer of GET /api/feedback (admin only): shared ratings only. */
+/**
+ * One page of GET /api/feedback (admin only): shared ratings only, the newest day first. The order
+ * within a day is random, so that it does not say who came first.
+ */
 export interface FeedbackListResponse {
   items: FeedbackItem[];
+  /** Opaque; pass as `?cursor=` for the next, older page. Null on the last page. */
+  nextCursor: string | null;
 }
 
 /** One question of an evaluation set, in the format tools/eval_citations.py reads. */

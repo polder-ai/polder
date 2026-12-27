@@ -114,6 +114,34 @@ describe('SourcesListComponent rows', () => {
   });
 });
 
+describe('SourcesListComponent with paths the gateway changed', () => {
+  it('keeps two documents with the same path apart, without a link or a path to copy', () => {
+    TestBed.configureTestingModule({ imports: [SourcesListComponent] });
+    const fixture = TestBed.createComponent(SourcesListComponent);
+    const root = fixture.nativeElement as HTMLElement;
+    const file = (id: string, documentKey: string): Snippet => ({
+      ...FILE,
+      id,
+      url: '',
+      metadata: { path: 'X:\\HR\\EMAIL-REMOVED.pdf' }, // hygiene: allow
+      documentKey,
+    });
+    fixture.componentRef.setInput('snippets', [
+      file('fs-1-0', 'document-1'),
+      file('fs-1-1', 'document-1'),
+      file('fs-2-0', 'document-2'),
+    ]);
+    fixture.detectChanges();
+    (root.querySelector('.sources-toggle') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
+    expect(root.querySelector('.source-detail')?.textContent).toContain('EMAIL-REMOVED');
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.action-btn')).toBeNull();
+    fixture.destroy();
+  });
+});
+
 describe('SourcesListComponent with project documents', () => {
   let fixture: ComponentFixture<SourcesListComponent>;
   let root: HTMLElement;

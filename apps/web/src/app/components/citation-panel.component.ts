@@ -59,10 +59,10 @@ import {
 import { currentFocus, restoreFocus, trapTabKey } from './dialog-focus.util';
 import type { SnippetImageRef } from './image-lightbox.component';
 import {
-  filesystemHref,
   isOwnDocument,
   mediaThumbSrcset,
   resolveMediaThumbUrl,
+  snippetHref,
 } from './source-link.util';
 
 @Component({
@@ -124,9 +124,11 @@ import {
           @if (filePath()) {
             <div class="snippet-path">
               <code class="path-text" [title]="filePath()">{{ filePath() }}</code>
-              <button type="button" class="path-copy" (click)="copyPath()">
-                {{ (copied() ? 'chat.sources.copied' : 'chat.sources.copyPath') | transloco }}
-              </button>
+              @if (!s.documentKey) {
+                <button type="button" class="path-copy" (click)="copyPath()">
+                  {{ (copied() ? 'chat.sources.copied' : 'chat.sources.copyPath') | transloco }}
+                </button>
+              }
             </div>
             @if (fileModified()) {
               <div class="snippet-date">
@@ -504,18 +506,11 @@ export class CitationPanelComponent {
   });
 
   /** "Open source" href: filesystem sources link the bare drive-path form
-   * (X:/share/…) instead of file:/// (see filesystemHref); other sources use
+   * (X:/share/…) instead of file:/// (see snippetHref); other sources use
    * the agent-provided url unchanged. */
   readonly openHref = computed(() => {
     const s = this.snippet();
-    if (!s || isOwnDocument(s)) {
-      // A project document (or a file of this chat) has no link to the original in beta.1.
-      return '';
-    }
-    if (s.source === 'filesystem') {
-      return filesystemHref(this.filePath(), s.url);
-    }
-    return s.url;
+    return s ? snippetHref(s) : '';
   });
 
   readonly fileModified = computed(() => {

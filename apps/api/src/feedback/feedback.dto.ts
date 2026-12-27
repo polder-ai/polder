@@ -15,7 +15,7 @@ import {
 
 import { feedbackInvalid } from './feedback.errors';
 
-/** Most ratings the admin list shows, and most questions of one export. */
+/** Most ratings on one page of the admin list, and most questions of one export. */
 export const FEEDBACK_MAX_ITEMS = 500;
 /** Most expected documents of one question, and the longest title or path of one. */
 export const EXPECTED_MAX_ITEMS = 20;
@@ -31,6 +31,30 @@ function objectOf(value: unknown, field: string, keys: readonly string[]): Json 
     throw feedbackInvalid(field, `${field} may only hold: ${keys.join(', ')}.`);
   }
   return value as Json;
+}
+
+/** Where a page of the admin list ends: after the rating `id` of `day` (days since 1970). */
+export interface FeedbackCursor {
+  day: number;
+  id: string;
+}
+
+export function encodeCursor({ day, id }: FeedbackCursor): string {
+  return Buffer.from(`${day}|${id}`, 'utf8').toString('base64url');
+}
+
+/** The `cursor` of GET /api/feedback; undefined for the first page. */
+export function parseCursor(value: unknown): FeedbackCursor | undefined {
+  if (value === undefined || value === '') return undefined;
+  const text =
+    typeof value === 'string' && value.length <= 200
+      ? Buffer.from(value, 'base64url').toString('utf8')
+      : '';
+  const match = /^(\d{1,9})\|([^|]+)$/.exec(text);
+  if (!match) {
+    throw feedbackInvalid('cursor', 'Invalid cursor; start again from the first page.');
+  }
+  return { day: Number(match[1]), id: match[2] };
 }
 
 /** Body of PUT /api/threads/:id/messages/:mid/feedback. */

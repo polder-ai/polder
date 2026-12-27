@@ -14,6 +14,10 @@
  *     (`+1.234.567`), a coordinate, a date, a zero-padded article number (`0012345678`) and a
  *     commodity code (`0406 90 01 00`) are not phone numbers.
  *
+ * The rules look at a copy of the text: without the characters that no font shows (a soft hyphen,
+ * a zero-width space), and with a plain hyphen for U+2010 and the non-breaking U+2011. Only a value
+ * that is found changes in the text itself.
+ *
  * polder_sdk/redact.py serves another purpose (reports that leave the machine) and masks far more.
  */
 
@@ -54,11 +58,11 @@ export function redactPii(
       if (!taken.some((t) => s.start < t.end && t.start < s.end)) taken.push(s);
     }
   };
-  // An IBAN is always looked for: part of one must not pass for a phone number.
-  claim(ibans(text));
-  if (kinds.has('email')) claim(emails(text));
-  if (kinds.has('bsn')) claim(bsns(text));
-  if (kinds.has('phone')) claim(phones(text));
+  const plain = text.replace(HYPHENS, '-');
+  const visible = withoutInvisible(plain);
+  if (visible !== null) claim(findPii(visible.text, kinds).map(visible.inOriginal));
+  // Also as it is: an invisible space can be all that keeps a value apart from the next word.
+  claim(findPii(plain, kinds));
 
   const figure = options.figure === undefined ? '' : significant(options.figure);
   let out = '';
@@ -70,6 +74,42 @@ export function redactPii(
     at = end;
   }
   return at === 0 ? text : out + text.slice(at);
+}
+
+/** The values in `text`; two of them can overlap, and the first one then counts. */
+function findPii(text: string, kinds: ReadonlySet<PiiKind>): Span[] {
+  return [
+    // An IBAN is always looked for: part of one must not pass for a phone number.
+    ...ibans(text),
+    ...(kinds.has('email') ? emails(text) : []),
+    ...(kinds.has('bsn') ? bsns(text) : []),
+    ...(kinds.has('phone') ? phones(text) : []),
+  ];
+}
+
+const HYPHENS = /[\u2010\u2011]/g;
+const INVISIBLE = /\p{Default_Ignorable_Code_Point}+/gu;
+
+/** `text` without invisible characters, and where a span of that is in `text`; null for none. */
+function withoutInvisible(text: string): { text: string; inOriginal: (s: Span) => Span } | null {
+  let visible = '';
+  let from = 0;
+  /** Per character of `visible`, where it is in `text`. */
+  const at: number[] = [];
+  const keep = (to: number): void => {
+    visible += text.slice(from, to);
+    for (let i = from; i < to; i += 1) at.push(i);
+  };
+  for (const m of text.matchAll(INVISIBLE)) {
+    keep(m.index);
+    from = m.index + m[0].length;
+  }
+  if (from === 0) return null;
+  keep(text.length);
+  return {
+    text: visible,
+    inOriginal: (s) => ({ ...s, start: at[s.start], end: at[s.end - 1] + 1 }),
+  };
 }
 
 /** The digits of a number without the zeros around them: "1.234,50" and "1234.5" are equal. */

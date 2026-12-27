@@ -25,7 +25,9 @@ be shared, and an administrator never sees who shared it.**
 `feedback.enabled` is a runtime setting
 ([ADR 0011](0011-settings-store-and-local-administrator.md)),
 off by default. While it is off, every feedback route answers 404 `feedback_disabled`, to an
-administrator too, and the web app shows no controls. Turning it off keeps the ratings.
+administrator too, and the web app shows no controls. Turning it off keeps the ratings, so one route
+stays open: the `DELETE` of the user's own rating. Taking back what was shared does not depend on the
+administrator.
 
 `PUT` and `DELETE /api/threads/:threadId/messages/:messageId/feedback` store and remove the rating
 of the owner of the chat: `up` or `down`, one of five fixed reasons with `down`, and `shared`, which
@@ -46,6 +48,7 @@ One function decides (`feedback.snapshot.ts`), and it fails closed. An answer is
 | The chat had files of its own when the answer was given | The question may be about those files, whatever the answer cites |
 | A snippet comes from anything but an agent, or a citation has no snippet | The origin is the user's own, or unknown |
 | The question is from before this feature | Its options may not have been recorded; migration 000017 marks these questions |
+| An earlier question or answer in the same chat is private | A follow-up question can repeat what a private answer said |
 | The stored options hold anything but picked agents, or cannot be read | A later version may add an option that is private |
 
 An incognito answer is never stored, so it cannot be rated either.
@@ -55,7 +58,8 @@ An incognito answer is never stored, so it cannot be rated either.
 Sharing copies a snapshot into the rating: the question, the cited titles, their agents, and the
 agents the user picked. `GET /api/feedback` lists the shared ratings with an id of their own, without
 the user, the chat, or the answer. The date is the day only, and the order within a day is random,
-so that nobody can lay the list next to the log and find the user.
+so that the list itself says nothing about the time. The list comes in pages of 500, and every shared
+rating can be reached. The log can still give the user away; see [Consequences](#consequences).
 
 An administrator can take an entry off the list (`DELETE /api/feedback/:id`), for example because it
 names a person. The user keeps the rating, no longer shared.
@@ -85,6 +89,12 @@ evaluation runs on the same machine.
   `threads.lastN`: nothing links the two any more. An administrator can still remove it.
 - The question itself can say who asked it. The web app tells the user to check for that; the
   gateway does not try to detect it.
+- **The request log can link a shared rating to a computer.** Each request is logged with its time,
+  `clientIp`, and the URL with the ids of the chat and the answer. With one `PUT` on a day, the day in
+  the list is enough. With more, the logged response headers are: `Content-Length` and `ETag`, a hash
+  of the body, follow from the question and the titles in the list. Hiding the time of day is thus no
+  protection against an administrator who also reads the log.
+  [Security and privacy](../security.md#ratings-of-answers) says so.
 - In a small team, an administrator can guess who asked. Feedback removes the name, not the
   context.
 - Whoever can read `threads.db` can read everything in it, as before. The rules above are about the

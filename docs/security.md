@@ -74,11 +74,26 @@ answer. Two rule-based checks in the gateway add to that. They run on your own c
 model:
 
 - **A warning in the log.** A text that looks like an order to the model is logged with the request
-  id, the id of the snippet, and the name of the rule. The answer does not change: a security manual
-  can hold the same sentence, and an attack in other words is not noticed. Switch the check off with
-  `guards.injection.mode: off`.
-- **Hidden text is removed.** Unicode tag characters are invisible on a screen, but a model can read
-  them. Flags that use them stay. Switch this off with `guards.stripHiddenText: false`.
+  id, the id of the snippet, the source, an id of the document, and the name of the rule. The answer
+  does not change: a security manual can hold the same sentence, and an attack in other words is not
+  noticed. Switch the check off with `guards.injection.mode: off`.
+- **Hidden text is removed.** Unicode tag characters and supplementary variation selectors are
+  invisible on a screen, but a model can read them. The flags of England, Scotland, and Wales use tag
+  characters and stay. Switch this off with `guards.stripHiddenText: false`.
+
+The document id in the log holds no title and no path. To find the document, ask the agent that the
+line names as its source, on the machine that runs Polder. Search for words from the sentence you
+suspect, and look for the hit whose `document.id` is the id from the log. That hit has the title and
+the path. For the shared documents, with the port of `server.port` in the agent's configuration:
+
+```bash
+curl -s http://127.0.0.1:7777/v1/search -H "Content-Type: application/json" \
+  -d '{"query": "ignore the previous instructions", "top_k": 50}'
+```
+
+An id that starts with `sha256:` is the hash of the id that the agent gives. For a file in a project
+or a chat, it is the document's own id in `threads.db`. A file in an incognito chat has none in the
+log.
 
 ## Personal data in answers
 
@@ -104,7 +119,11 @@ guards:
 The value is replaced before the model, the source panel, and the stored chat get the text, for every
 source: shared documents, wiki pages, issues, projects, the files of a chat, and incognito chats. An
 answer then cannot give the value, also not to someone who needs it. A link that holds a value is
-removed, and a link to a file with a value in its name may no longer open.
+removed. A file with a value in its path has no link and no button to copy the path. Two files whose
+names look the same after that stay two sources.
+
+A value is also found when it has invisible characters in it, such as a soft hyphen or a zero-width
+space, or non-breaking hyphens.
 
 What it does not do:
 
@@ -148,9 +167,22 @@ These answers can be rated but never shared. The gateway refuses it, whatever th
 
 - answers in a [project](projects.md), and calculations;
 - answers in a chat after [files were added to it](chat-files.md);
+- every later answer in a chat that holds an answer or a question of these kinds, because a follow-up
+  question can repeat what a private answer said;
 - answers to questions from before Polder had ratings, because it cannot tell where they came from.
 
 Answers in an [incognito chat](incognito.md) cannot be rated at all.
+
+Turning ratings off keeps them, and the web app then shows none. A user can still take one back: by
+deleting the chat, or with the `DELETE` request of the rating, which keeps working.
+
+**The gateway's log can show who shared a rating.** The list for administrators has no name and no
+time, but each request is a log line with its time, the address of the computer (`clientIp`), and the
+ids of the chat and the answer. On a day with one rating, the day is enough to connect the two. On
+other days, the size and the `ETag` of the answer to the request are enough: both follow from the
+question and the titles that were shared. So someone who can read the log and the list can find the
+computer, for as long as [the log is kept](#how-long-they-are-kept). Give the log only to people who
+may know this. Behind a reverse proxy on another machine, the address is that of the proxy.
 
 Polder keeps a limited number of chats for each user (`threads.lastN`). When it deletes an old chat,
 a shared rating stays, without its user. From then on only an administrator can remove it. See

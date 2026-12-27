@@ -2,7 +2,7 @@
  * Ratings of answers over HTTP (#299, ADR 0031), with the real settings, threads and guards on an
  * in-memory database. The rules this file holds the gateway to:
  *
- *   - off by default, and every route is then a 404;
+ *   - off by default, and every route is then a 404, except taking the own rating back;
  *   - a rating is its user's own: another user gets a 404, and the thread shows it to its owner;
  *   - an administrator sees shared ratings only, without a user, thread, message or time of day,
  *     and nobody else sees them at all (403);
@@ -18,7 +18,12 @@ import { join } from 'node:path';
 import { type INestApplication, Logger } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import type { FeedbackItem, MessageFeedback, StoredAsk } from '@polder-ai/shared-types';
+import type {
+  FeedbackItem,
+  FeedbackListResponse,
+  MessageFeedback,
+  StoredAsk,
+} from '@polder-ai/shared-types';
 import cookieParser from 'cookie-parser';
 import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
@@ -40,6 +45,7 @@ import { ThreadRelevanceService } from '../threads/thread-relevance.service';
 import { ThreadsModule } from '../threads/threads.module';
 import { ThreadsService } from '../threads/threads.service';
 
+import { FEEDBACK_MAX_ITEMS } from './feedback.dto';
 import { FeedbackModule } from './feedback.module';
 
 const TOKEN: AdminToken = { value: 'k'.repeat(43), source: 'file', path: null };
@@ -162,12 +168,11 @@ describe('feedback HTTP API (#299)', () => {
   ];
 
   describe('off (the default)', () => {
-    it('answers 404 feedback_disabled on every route, to an administrator too', async () => {
+    it('answers 404 feedback_disabled on every other route, to an administrator too', async () => {
       await start({});
       const { url, threadId } = await turn();
       const answers = [
         await put(url, { rating: 'up', shared: false }),
-        await http().delete(url).set('Host', HOST),
         await http().get('/api/feedback').set('Host', HOST).set('Cookie', admin()),
         await http().get('/api/feedback').set('Host', HOST),
         await http().post('/api/feedback/export').set('Host', HOST).set('Cookie', admin()).send({}),
@@ -178,6 +183,30 @@ describe('feedback HTTP API (#299)', () => {
       }
       expect(await stored()).toEqual([]);
       expect(await ownRatings(threadId)).toEqual([undefined, undefined]);
+    });
+
+    it('lets a user take the own rating back, and nothing else', async () => {
+      await start();
+      const { url, threadId } = await turn({ snippets: DOCS });
+      const other = await turn();
+      const at = (t: string, m: string) => `/api/threads/${t}/messages/${m}/feedback`;
+      const [question] = (await threads.detail('ann', threadId)).messages;
+      await put(url, { rating: 'up', shared: true });
+      await app.get(SettingsService).update({ 'feedback.enabled': 'false' }, TEST_ACTOR);
+
+      const remove = (path: string, user = 'ann') =>
+        http().delete(path).set('Host', HOST).set('x-test-user', user);
+      for (const res of [
+        await remove(url, 'ben'),
+        await remove(at(threadId, question.id)),
+        await remove(at(threadId, randomUUID())),
+        await remove(at(threadId, other.messageId)),
+      ]) {
+        expect([res.status, res.body.code]).toEqual([404, 'feedback_message_not_found']);
+      }
+      expect(await stored()).toHaveLength(1);
+      expect((await remove(url)).status).toBe(204);
+      expect(await stored()).toEqual([]);
     });
 
     it('follows the runtime setting at once, and shows no rating while it is off', async () => {
@@ -357,6 +386,43 @@ describe('feedback HTTP API (#299)', () => {
     });
   });
 
+  describe('a follow-up question', () => {
+    it.each<[string, Turn]>([
+      ['a question of a project', { ask: { projectId: 'p-1' } }],
+      ['an answer from a private file', { snippets: [{ source: 'project', title: 'Pay.pdf' }] }],
+      ['an answer whose source was purged', { cited: [7] }],
+      ['a question with unknown options', { ask: { notebookId: 'n-1' } as StoredAsk }],
+    ])('is never shared after %s, however many turns later', async (_what, options) => {
+      await start();
+      const AT = 1_000_000;
+      const before = await turn({ snippets: DOCS, at: AT });
+      const chat = before.threadId;
+      await turn({ ...options, at: AT + 10 }, 'ann', chat);
+      for (const at of [AT + 20, AT + 30]) {
+        const later = await turn({ snippets: DOCS, at }, 'ann', chat);
+        const rated = await put(later.url, { rating: 'down', shared: false });
+        expect([rated.status, rated.body.preview]).toEqual([200, undefined]);
+        const res = await put(later.url, { rating: 'down', shared: true });
+        expect([res.status, res.body.field]).toEqual([400, 'shared']);
+      }
+      expect(await list()).toEqual([]);
+      // The answer from before the private turn is not about it.
+      expect((await put(before.url, { rating: 'up', shared: true })).status).toBe(200);
+    });
+
+    it('is shared after turns that can be shared', async () => {
+      await start();
+      const first = await turn({ snippets: DOCS, at: 1_000_000 });
+      const next = await turn(
+        { question: 'And for part-timers?', at: 1_000_010 },
+        'ann',
+        first.threadId,
+      );
+      expect((await put(next.url, { rating: 'up', shared: true })).status).toBe(200);
+      expect((await list()).map((item) => item.question)).toEqual(['And for part-timers?']);
+    });
+  });
+
   describe('what an administrator sees', () => {
     it('is the question, the cited titles and the day, and nothing that names the user', async () => {
       await start();
@@ -395,6 +461,68 @@ describe('feedback HTTP API (#299)', () => {
         await ds.getRepository(MessageFeedbackEntity).update({ messageId }, { id, createdAt: at });
       }
       expect((await list()).map((item) => item.id)).toEqual(['b', 'a', 'c']);
+    });
+
+    it('comes in pages that reach every shared rating once, also when one goes meanwhile', async () => {
+      await start();
+      const day = 20_000 * DAY_MS;
+      const count = 2 * FEEDBACK_MAX_ITEMS + 3;
+      const snapshot = JSON.stringify({ question: 'Q', citedTitles: [], sources: [], picks: [] });
+      const row = (i: number, over: object = {}) => ({
+        id: `r-${String((i * 7) % count).padStart(4, '0')}`,
+        messageId: `m-${i}`,
+        threadId: 't',
+        userId: 'ann',
+        rating: 'up' as const,
+        shared: 1,
+        snapshot,
+        // Three days; the time within a day follows neither the id nor the page.
+        createdAt: day + (i % 3) * DAY_MS + i,
+        updatedAt: 0,
+        ...over,
+      });
+      const rows = ds.getRepository(MessageFeedbackEntity);
+      await rows.save(
+        Array.from({ length: count }, (_, i) => row(i)),
+        { chunk: 50 },
+      );
+      await rows.save(row(count, { id: 'r-private', shared: 0, snapshot: '' }));
+      const page = async (cursor?: string): Promise<FeedbackListResponse> => {
+        const res = await http()
+          .get('/api/feedback')
+          .query(cursor === undefined ? {} : { cursor })
+          .set('Host', HOST)
+          .set('Cookie', admin());
+        expect(res.status).toBe(200);
+        return res.body as FeedbackListResponse;
+      };
+
+      const first = await page();
+      // The one the cursor names is withdrawn before the next page is asked for.
+      await rows.update({ id: first.items.at(-1)!.id }, { shared: 0, snapshot: '' });
+      const second = await page(first.nextCursor!);
+      const third = await page(second.nextCursor!);
+      expect([first, second, third].map((p) => p.items.length)).toEqual([500, 500, 3]);
+      expect(third.nextCursor).toBeNull();
+      const all = [first, second, third].flatMap((p) => p.items);
+      expect(new Set(all.map((item) => item.id)).size).toBe(count);
+      const order = all.map((item) => [item.createdAt, item.id] as const);
+      expect(order).toEqual(
+        [...order].sort((a, b) => b[0].localeCompare(a[0]) || a[1].localeCompare(b[1])),
+      );
+    });
+
+    it.each(['x', 'MXx8', '%00', 'a'.repeat(300)])('refuses the cursor %j', async (cursor) => {
+      await start();
+      const res = await http()
+        .get(`/api/feedback?cursor=${cursor}`)
+        .set('Host', HOST)
+        .set('Cookie', admin());
+      expect([res.status, res.body.code, res.body.field]).toEqual([
+        400,
+        'invalid_request',
+        'cursor',
+      ]);
     });
 
     it('is for administrators only', async () => {

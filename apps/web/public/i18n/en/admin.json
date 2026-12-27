@@ -443,7 +443,8 @@
       "loadFailed": "Shared ratings could not be loaded: {{ reason }}",
       "all": "Choose all",
       "cited": "The answer cited:",
-      "citedNone": "The answer cited no documents."
+      "citedNone": "The answer cited no documents.",
+      "older": "Older ratings"
     },
     "expect": {
       "label": "A good answer…",
@@ -459,7 +460,8 @@
     "export": {
       "button": "Export ({{ count }})",
       "done": "Questions exported: {{ count }}.",
-      "stale": "At least one chosen rating is no longer shared. The list has been refreshed."
+      "stale": "At least one chosen rating is no longer shared. The list has been refreshed.",
+      "tooMany": "Choose at most {{ count }} ratings for one export."
     },
     "remove": {
       "button": "Remove",

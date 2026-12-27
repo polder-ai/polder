@@ -8,8 +8,8 @@
  *     answer is private (400 `invalid_request`, field `shared`). Taking it back empties the row's
  *     snapshot.
  *   - An administrator gets the rating, the question, the cited titles and the day: no user,
- *     thread or message id, no answer text and no time of day, which could be laid next to a log
- *     line. Removing an entry takes the sharing back; the user keeps the rating.
+ *     thread or message id, no answer text and no time of day (what the request log still gives
+ *     away is in the ADR). Removing an entry takes the sharing back; the user keeps the rating.
  *   - A deleted chat takes its ratings along, shared or not. When a chat is pruned, the private
  *     ratings go and a shared one loses its user, thread and message (`detachGone`, also at
  *     startup). Both happen while feedback is off too.
@@ -24,6 +24,7 @@ import type {
   FeedbackExport,
   FeedbackExportRequest,
   FeedbackItem,
+  FeedbackListResponse,
   MessageFeedback,
   MessageFeedbackRequest,
   ThreadMessage,
@@ -42,11 +43,16 @@ import {
 import { SettingsService } from '../settings/settings.service';
 import { ThreadsService } from '../threads/threads.service';
 
-import { FEEDBACK_MAX_ITEMS } from './feedback.dto';
+import { encodeCursor, FEEDBACK_MAX_ITEMS, type FeedbackCursor } from './feedback.dto';
 import { feedbackDisabled, feedbackInvalid, feedbackNotFound } from './feedback.errors';
-import { feedbackSnapshot, type FeedbackSnapshot, parseSnapshot } from './feedback.snapshot';
+import { feedbackSnapshots, type FeedbackSnapshot, parseSnapshot } from './feedback.snapshot';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** What the admin list reads of a row; `day` counts from 1970. */
+type ListedRow = Pick<MessageFeedbackEntity, 'id' | 'rating' | 'reason' | 'snapshot'> & {
+  day: number;
+};
 
 @Injectable()
 export class FeedbackService implements OnModuleInit {
@@ -83,7 +89,8 @@ export class FeedbackService implements OnModuleInit {
     input: MessageFeedbackRequest,
   ): Promise<MessageFeedback> {
     const rows = await this.ownAnswer(userId, threadId, messageId);
-    const snapshot = feedbackSnapshot(rows, messageId, await this.filesSince(threadId));
+    const snapshots = feedbackSnapshots(rows, await this.filesSince(threadId));
+    const snapshot = snapshots.get(messageId) ?? null;
     if (input.shared && snapshot === null) {
       throw feedbackInvalid('shared', 'This answer is private and cannot be shared.');
     }
@@ -114,7 +121,7 @@ export class FeedbackService implements OnModuleInit {
     return toMessageFeedback(stored, snapshot);
   }
 
-  /** Deletes the caller's rating of the answer, and with it what was shared. */
+  /** Deletes the caller's rating of the answer, and with it what was shared; also while off. */
   async clear(userId: string, threadId: string, messageId: string): Promise<void> {
     await this.ownAnswer(userId, threadId, messageId);
     await this.rows.delete({ messageId });
@@ -148,13 +155,12 @@ export class FeedbackService implements OnModuleInit {
     if (!this.settings.effective().feedback.enabled) return;
     const ratings = await this.rows.find({ where: { threadId: thread.id, userId: thread.userId } });
     if (ratings.length === 0) return;
-    const filesSince = await this.filesSince(thread.id);
+    const snapshots = feedbackSnapshots(rows, await this.filesSince(thread.id));
     const byMessage = new Map(ratings.map((r) => [r.messageId, r]));
     for (const message of messages) {
       const rating = byMessage.get(message.id);
       if (!rating) continue;
-      const snapshot = feedbackSnapshot(rows, message.id, filesSince);
-      message.feedback = toMessageFeedback(rating, snapshot);
+      message.feedback = toMessageFeedback(rating, snapshots.get(message.id) ?? null);
     }
   }
 
@@ -166,17 +172,25 @@ export class FeedbackService implements OnModuleInit {
 
   /* ---- what an administrator sees ---------------------------------------------------------- */
 
-  /** The newest shared ratings, by day; within a day in no order that says who came first. */
-  async list(): Promise<FeedbackItem[]> {
-    const rows = await this.rows.find({
-      where: { shared: 1 },
-      order: { createdAt: 'DESC' },
-      take: FEEDBACK_MAX_ITEMS,
-    });
-    return rows
-      .map(toItem)
-      .filter((item) => item !== null)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+  /**
+   * A page of the shared ratings, the newest day first; within a day by their random id, so in no
+   * order that says who came first. A page ends after a rating, not after a number of them, so one
+   * that is shared or withdrawn meanwhile moves no other to another page.
+   */
+  async list(after?: FeedbackCursor): Promise<FeedbackListResponse> {
+    const day = `"created_at" / ${DAY_MS}`;
+    const rows: ListedRow[] = await this.rows.query(
+      `SELECT "id", "rating", "reason", "snapshot", ${day} AS "day" FROM "message_feedback"
+        WHERE "shared" = 1 ${after ? `AND (${day} < ? OR (${day} = ? AND "id" > ?))` : ''}
+        ORDER BY "day" DESC, "id" LIMIT ?`,
+      [...(after ? [after.day, after.day, after.id] : []), FEEDBACK_MAX_ITEMS + 1],
+    );
+    const page = rows.slice(0, FEEDBACK_MAX_ITEMS);
+    const last = page.at(-1);
+    return {
+      items: page.map(toItem).filter((item) => item !== null),
+      nextCursor: last && rows.length > page.length ? encodeCursor(last) : null,
+    };
   }
 
   /** Takes the entry `id` out of the list for good. The user keeps the rating, no longer shared. */
@@ -250,7 +264,7 @@ function toMessageFeedback(
   };
 }
 
-function toItem(row: MessageFeedbackEntity): FeedbackItem | null {
+function toItem(row: ListedRow): FeedbackItem | null {
   const snapshot: FeedbackSnapshot | null = parseSnapshot(row.snapshot);
   if (snapshot === null) return null;
   return {
@@ -260,6 +274,6 @@ function toItem(row: MessageFeedbackEntity): FeedbackItem | null {
     question: snapshot.question,
     citedTitles: snapshot.citedTitles,
     sources: snapshot.sources,
-    createdAt: new Date(Math.floor(row.createdAt / DAY_MS) * DAY_MS).toISOString(),
+    createdAt: new Date(row.day * DAY_MS).toISOString(),
   };
 }
