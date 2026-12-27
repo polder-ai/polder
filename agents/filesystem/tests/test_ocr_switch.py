@@ -28,6 +28,7 @@ from polder_agent_filesystem.config import (
 from polder_agent_filesystem.pipeline import orchestrator as orchestrator_module
 from polder_agent_filesystem.pipeline import progress
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
+from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION, parser_version_for
 from polder_agent_filesystem.processor.parser_registry import EMPTY_MESSAGE, SCANNED_MESSAGE
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import ClassificationResult
@@ -78,9 +79,10 @@ def test_a_damaged_switch_leaves_the_config_in_charge(tmp_path, caplog):
     assert "Ignoring the OCR switch" in caplog.text
 
 
-@pytest.mark.parametrize("available", [True, False])
+@pytest.mark.parametrize("available", [True, False, None])
 def test_the_status_says_whether_scans_are_read(monkeypatch, available):
-    monkeypatch.setattr(progress, "ocr_available", lambda _config: available)
+    """None: Tesseract has not answered yet. The field is left out then, as the contract allows."""
+    monkeypatch.setattr(progress, "ocr_status", lambda _config: available)
     settings = Settings()
     settings.parsers.ocr = OcrConfig(enabled=True)
     db = Database(":memory:")
@@ -90,7 +92,8 @@ def test_the_status_says_whether_scans_are_read(monkeypatch, available):
     finally:
         db.close()
 
-    assert (status["ocr_available"], status["ocr_switch"]) == (available, "on")
+    assert (status.get("ocr_available"), status["ocr_switch"]) == (available, "on")
+    assert ("ocr_available" in status) is (available is not None)
 
 
 # --- reading files again ------------------------------------------------------------------------
@@ -137,9 +140,10 @@ def _scanned_pdf(path: Path) -> None:
 
 
 class _Ocr:
-    """Whether the orchestrator believes that OCR is available."""
+    """Whether the orchestrator believes that OCR is available, and in which languages."""
 
     available = False
+    languages = "eng"
 
     def __call__(self, _config) -> bool:
         return self.available
@@ -149,6 +153,7 @@ class _Ocr:
 def ocr(monkeypatch, parse_fakes) -> _Ocr:
     fake = _Ocr()
     monkeypatch.setattr(orchestrator_module, "ocr_available", fake)
+    monkeypatch.setattr(orchestrator_module, "ocr_languages", lambda _config: fake.languages)
     # As in the bundle: without PyMuPDF a scan ends as an error, not as a file with a picture.
     monkeypatch.setattr(orchestrator_module, "parse_worker", parse_fakes.parse_worker_without_fitz)
     return fake
@@ -248,3 +253,124 @@ def test_switching_ocr_off_reads_nothing_again_and_keeps_the_text(env, ocr):
     assert result.files_resumed == 0
     assert _rows(db) == before
     assert db.get_state("ocr") == "off"
+
+
+SCAN_TEXT = "[page 1 (OCR)]\nOur letter about the invoice"
+
+
+def _store_ocr_text(db: Database, name: str, text: str = SCAN_TEXT, version: int | None = 1) -> int:
+    """Give a file the text that OCR read in an earlier run, with parser version ``version``."""
+    row = _rows(db)[name]
+    stored = (row["size_bytes"], row["mtime"], row["content_hash"])
+    db.update_after_parse(row["id"], text, version, *stored)
+    db.update_after_classify(
+        row["id"],
+        ClassificationResult(domain="GENERAL", confidence=0.9, input_hash="x"),
+        CLASSIFICATION_VERSION,
+    )
+    return row["id"]
+
+
+# --- other languages ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def read_in_english(env, ocr):
+    """The index after a run with OCR in English only: ``scan.pdf`` has text from OCR."""
+    settings, db = env
+    ocr.available = True
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    _store_ocr_text(db, "scan.pdf", version=parser_version_for("pdf"))
+    assert db.get_state("ocr_languages") == "eng"
+    assert _to_read(settings, db) == set()
+    return settings, db
+
+
+def test_text_from_ocr_is_read_again_once_when_the_languages_change(read_in_english, ocr):
+    settings, db = read_in_english
+    ocr.languages = "eng+nld"
+
+    assert _to_read(settings, db) == {"scan.pdf", "empty.docx", "letter.docx"}
+    assert db.get_state("ocr_languages") == "eng"  # a dry run stores nothing
+
+    result = PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert result.files_resumed == 3
+    assert db.get_state("ocr_languages") == "eng+nld"
+    assert _to_read(settings, db) == set()
+
+
+def test_an_image_with_text_counts_as_read_with_ocr(read_in_english, ocr):
+    settings, db = read_in_english
+    db._execute("UPDATE media SET ocr_text = 'words'")
+
+    ocr.languages = "nld"
+
+    assert "letter.docx" in _to_read(settings, db)
+
+
+def test_languages_that_were_never_stored_are_only_remembered(read_in_english, ocr):
+    settings, db = read_in_english
+    db._execute("DELETE FROM agent_state WHERE key = 'ocr_languages'")
+    ocr.languages = "eng+nld"
+
+    result = PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+
+    assert result.files_resumed == 0
+    assert db.get_state("ocr_languages") == "eng+nld"
+
+
+def test_the_languages_are_remembered_while_ocr_is_off(read_in_english, ocr):
+    settings, db = read_in_english
+    ocr.available = False
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert db.get_state("ocr_languages") == "eng"
+
+    ocr.available, ocr.languages = True, "eng+nld"
+    assert "scan.pdf" in _to_read(settings, db)
+
+
+# --- a new parser version while OCR is off ------------------------------------------------------
+
+
+def test_a_new_parser_version_without_ocr_keeps_the_text_ocr_read(env, ocr):
+    settings, db = env
+    file_id = _store_ocr_text(db, "scan.pdf")
+    plain_id = _store_ocr_text(db, "plain.docx", "An old reading of the letter.")
+
+    result = PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+
+    assert result.files_resumed == 1  # the file with text of its own is parsed as ever
+    assert db.get_full_text(plain_id) == "A plain letter."
+    assert db.get_full_text(file_id) == SCAN_TEXT
+    row = _rows(db)["scan.pdf"]
+    assert (row["status"], row["parser_version"]) == ("active", 1)
+
+    # The new version still reads it, on the first run with OCR.
+    ocr.available = True
+    assert "scan.pdf" in _to_read(settings, db)
+
+
+def test_a_changed_scan_does_not_keep_the_text_of_its_earlier_content(env):
+    settings, db = env
+    _store_ocr_text(db, "scan.pdf")
+    _scanned_pdf(Path(settings.sources.roots[0].path) / "scan.pdf")
+
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+
+    assert _rows(db)["scan.pdf"]["error_message"] == SCANNED_MESSAGE
+
+
+def test_kept_text_still_gets_the_redaction_of_this_version(env):
+    settings, db = env
+    file_id = _store_ocr_text(db, "scan.pdf", f"{SCAN_TEXT}\npassword: Zomer2026!x")
+
+    dry, _ = PipelineOrchestrator(settings, db).partition(dry_run=True)
+    assert "scan.pdf" not in {Path(w.scanned.abspath).name for w in dry.work if w.needs_parse}
+    assert "Zomer2026" in db.get_full_text(file_id)
+
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+
+    text = db.get_full_text(file_id)
+    assert text.startswith(SCAN_TEXT)
+    assert "Zomer2026" not in text
+    assert _rows(db)["scan.pdf"]["classification_version"] == CLASSIFICATION_VERSION

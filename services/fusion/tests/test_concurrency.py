@@ -128,8 +128,8 @@ async def _until(condition: Callable[[], bool], what: str) -> None:
 
 def _assert_busy_429(res: httpx.Response) -> None:
     assert res.status_code == 429
-    assert res.headers["retry-after"] == "5"
-    assert res.json() == {"detail": {"code": "busy", "message": BUSY_MESSAGE, "retryAfterS": 5}}
+    assert res.headers["retry-after"] == "30"
+    assert res.json() == {"detail": {"code": "busy", "message": BUSY_MESSAGE, "retryAfterS": 30}}
 
 
 # --- how many answers at once ----------------------------------------------------------------
@@ -197,7 +197,7 @@ def test_a_queue_that_fills_after_the_stream_started_is_a_busy_event(
         late = await client.post("/synthesize/stream", json=_payload())
         assert late.status_code == 200
         assert _events(late.text) == [
-            {"type": "error", "code": "busy", "message": BUSY_MESSAGE, "retryAfterS": 5}
+            {"type": "error", "code": "busy", "message": BUSY_MESSAGE, "retryAfterS": 30}
         ]
         model.release.set()
         assert _events((await first).text)[-1]["type"] == "done"
@@ -224,7 +224,7 @@ def test_no_place_in_time_is_busy(
             _assert_busy_429(res)
         else:
             assert [(e["type"], e["code"], e["retryAfterS"]) for e in _events(res.text)] == [
-                ("error", "busy", 5)
+                ("error", "busy", 30)
             ]
         assert queue_mod.get_gate().waiting == 0
 
@@ -418,16 +418,22 @@ def test_a_client_that_leaves_the_queue_never_reaches_the_model(
     assert not any("abandoned" in question for question in model.questions)
 
 
-def test_a_client_that_leaves_while_a_frame_is_sent_frees_the_place(
-    make_client: Callable[..., TestClient],
+@pytest.mark.parametrize("leaves", [True, False])
+def test_a_client_that_stops_reading_a_frame_frees_the_place(
+    make_client: Callable[..., TestClient], monkeypatch: pytest.MonkeyPatch, leaves: bool
 ) -> None:
     """The generator is then suspended at its ``yield``: nothing but the response closes it.
 
-    Without that, the only place is held until the garbage collector finds the generator.
+    Without that, the only place is held until the garbage collector finds the generator or,
+    when the client stays connected, for as long as it likes: the deadline is only looked at
+    between two frames.
     """
     model = GatedModel(first_token=True)
     make_client(model)
-    body = json.dumps(_payload()).encode()
+    if not leaves:
+        monkeypatch.setattr(fusion_app, "_SEND_GRACE_S", 0.1)
+    payload = _payload() if leaves else _payload(timeoutMs=1000)
+    body = json.dumps(payload).encode()
 
     async def scenario(_client: httpx.AsyncClient) -> None:
         sending = asyncio.Event()
@@ -437,6 +443,8 @@ def test_a_client_that_leaves_while_a_frame_is_sent_frees_the_place(
             message = next(requests, None)
             if message is None:
                 await sending.wait()
+                if not leaves:
+                    await asyncio.Event().wait()
                 return {"type": "http.disconnect"}
             return message
 

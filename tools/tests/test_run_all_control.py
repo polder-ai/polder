@@ -297,19 +297,20 @@ def test_detached_services_get_their_own_process_group_and_the_group_is_signalle
     _free_ports(monkeypatch)
     started, _events, _honors = children
     groups: list[tuple[int, int]] = []
-    by_pid = {}
 
     def killpg(pgid: int, sig: int) -> None:
         groups.append((pgid, sig))
-        if sig in (signal.SIGTERM, signal.SIGKILL) and pgid in by_pid:
-            by_pid[pgid].rc = 0
+        # `started` as it is now: run-all writes the run file before it starts the services, so
+        # when the stop below is called on a busy machine they may not all be there yet.
+        for child in started:
+            if child.pid == pgid and sig in (signal.SIGTERM, signal.SIGKILL):
+                child.rc = 0
 
     monkeypatch.setattr(run_all.os, "killpg", killpg)
     run_file = tmp_path / "run.json"
 
     def stop():
         _wait_for(run_file)
-        by_pid.update({c.pid: c for c in started})
         return _call(json.loads(run_file.read_text(encoding="utf-8")), "POST", "/stop")
 
     thread, result = _in_background(stop, on_error=_interrupt_run_all)

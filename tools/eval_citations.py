@@ -78,7 +78,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -331,27 +331,54 @@ def snippet_matches(snippet: dict[str, Any], expected: str) -> bool:
 
 # The rule of apps/api/src/rerank/repeats.ts (#531); keep the two in step.
 _UNCOMPARED_SOURCES = frozenset({"project", "conversation", "incognito"})
-_EXTENSION_RE = re.compile(r"\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,10}\Z")
+_EXTENSION_RE = re.compile(
+    r"\.(?:pdf|docx?|docm|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|txt|md|markdown|html?|csv|json|xml)\Z"
+)
 
 
 def _same_text_key(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).lower().split())
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _folder_numbers(snippet: Mapping[str, Any]) -> list[str] | None:
+    """The numbers in the folders above the document; None when its path is not known."""
+    path = (snippet.get("metadata") or {}).get("path")
+    if not isinstance(path, str):
+        return None
+    return re.findall(r"[0-9]+", "/".join(re.split(r"[\\/]", path)[:-1]))
+
+
+def _differs(snippet: Mapping[str, Any], kept: Mapping[str, Any]) -> bool:
+    """Whether something else than title and text sets ``snippet`` apart from ``kept``."""
+    metadata, kept_metadata = snippet.get("metadata") or {}, kept.get("metadata") or {}
+    pairs = [(metadata.get(key), kept_metadata.get(key)) for key in ("modified_at", "created_at")]
+    pairs.append((_folder_numbers(snippet), _folder_numbers(kept)))
+    if any(one is not None and other is not None and one != other for one, other in pairs):
+        return True
+    images, kept_images = (
+        {image.get("id") for image in s.get("images") or []} for s in (snippet, kept)
+    )
+    return not images <= kept_images
 
 
 def repeated_snippets(snippets: Sequence[dict[str, Any]]) -> int:
     """How many snippets repeat an earlier one: equal full text and title without extension.
 
-    The user's own files (project, chat, incognito upload) are not compared.
+    Not a repeat: another day or folder number, or an image the earlier one lacks. The user's own
+    files (project, chat, incognito upload) are not compared.
     """
-    keys = [
-        (
-            _EXTENSION_RE.sub("", _same_text_key(str(s.get("title") or ""))),
-            _same_text_key(str(s.get("text") or "")),
-        )
-        for s in snippets
-        if s.get("source") not in _UNCOMPARED_SOURCES
-    ]
-    return len(keys) - len(set(keys))
+    kept: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    repeats = 0
+    for s in snippets:
+        if s.get("source") in _UNCOMPARED_SOURCES:
+            continue
+        title = _EXTENSION_RE.sub("", _same_text_key(str(s.get("title") or "")).lower())
+        alike = kept.setdefault((title, _same_text_key(str(s.get("text") or ""))), [])
+        if any(not _differs(s, other) for other in alike):
+            repeats += 1
+        else:
+            alike.append(s)
+    return repeats
 
 
 # A fenced code block, up to its closing fence or, without one, the end of the answer. Local and

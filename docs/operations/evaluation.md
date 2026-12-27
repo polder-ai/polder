@@ -523,7 +523,11 @@ profile:
 ([#531](https://github.com/polder-ai/polder/issues/531)) lets the gateway drop a snippet that
 repeats a better-ranked one, so the next best snippet takes its place. A snippet counts as a
 repeat when its full text and its title without the file extension equal those of the other,
-ignoring case, white space and the Unicode form. There is no comparison of near-identical text. A
+ignoring white space, the Unicode form, and the case of the title. Only the extensions of common
+document types count, so `Report.v2` and `Report.v3` stay two titles. There is no comparison of
+near-identical text. Both snippets stay when their modification or creation dates differ, when the
+numbers in their folder paths differ (`2025` and `2026`), or when the lower-ranked one has an image
+that the other lacks. A Word file and the PDF made from it at another time are therefore both kept. A
 project's snippets, a chat's own files and incognito uploads are never dropped, and nothing is
 dropped when rerank fell back to the fan-out order. The answer does not name the other places
 where the text was found. It ships off; no numbers are recorded yet.

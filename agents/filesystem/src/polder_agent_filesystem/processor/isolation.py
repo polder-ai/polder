@@ -100,7 +100,6 @@ from polder_sdk import libreoffice
 # Re-exported: the commands of this agent import both from here.
 from polder_sdk.sigterm import TERM_WAIT_S as _TERM_WAIT_S
 from polder_sdk.sigterm import children_end_first_on_sigterm as children_end_first_on_sigterm
-from polder_sdk.sigterm import sigterm_reaches as sigterm_reaches
 
 logger = logging.getLogger("filesystem.parser")
 

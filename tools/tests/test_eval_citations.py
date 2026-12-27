@@ -537,16 +537,41 @@ def _passage(
 
 def test_repeated_snippets_follow_the_gateway_rule():
     first = _passage("a", "Leave policy.pdf")
-    assert ec.repeated_snippets([first, _passage("b", "leave  POLICY.docx", "ONE month\n notice.")])
+    assert ec.repeated_snippets([first, _passage("b", "leave  POLICY.docx", "One month\n notice.")])
     assert ec.repeated_snippets([first] * 3) == 2
     for other in (
         _passage("b", "Leave policy.pdf", "Two months notice."),
         _passage("b", "Leave policy BE.pdf"),
+        _passage("b", "Leave policy.pdf", "ONE month notice."),
         _passage("b", "Leave policy.pdf", source="incognito"),
+        {**_passage("b", "Leave policy.pdf"), "images": [{"id": "x"}]},
     ):
         assert ec.repeated_snippets([first, other]) == 0
-    numbered = [_passage("a", "Release 1.2"), _passage("b", "Release 1.3")]
-    assert ec.repeated_snippets(numbered) == 0
+    for one, two in (
+        ("Release 1.2", "Release 1.3"),
+        ("Release 1.2b", "Release 1.3b"),
+        ("Contract J.Jansen", "Contract J.Bakker"),
+        ("Invoice 2025.Q1", "Invoice 2025.Q2"),
+    ):
+        assert ec.repeated_snippets([_passage("a", one), _passage("b", two)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "repeats"),
+    [
+        ({"modified_at": "2024-01-01"}, {"modified_at": "2025-01-01"}, 0),
+        ({"created_at": "2024-01-01"}, {"created_at": "2025-01-01"}, 0),
+        ({"modified_at": "2024-01-01"}, {}, 1),
+        ({"path": "2024/Contract.docx"}, {"path": "2025/Contract.docx"}, 0),
+        ({"path": "2024/a/Contract.docx"}, {"path": "2024\\b\\Contract.docx"}, 1),
+    ],
+)
+def test_copies_of_another_date_or_folder_are_no_repeats(first, second, repeats):
+    snippets = [
+        {**_passage(sid, "Contract.docx"), "metadata": metadata}
+        for sid, metadata in (("a", first), ("b", second))
+    ]
+    assert ec.repeated_snippets(snippets) == repeats
 
 
 def test_the_report_gives_the_share_with_repeated_snippets(serve, tmp_path, capsys):

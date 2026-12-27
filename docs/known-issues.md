@@ -84,19 +84,19 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   a PDF this way only when none of its pages has text, and then the first 10 pages: a scanned page
   between pages with text is not read, and neither is a picture in a PDF that has text. Tables in a
   scan become plain lines. See [Scanned PDFs](projects.md#scanned-pdfs).
-- **After an update from 0.1, scans are read as English until you choose the documents folder
-  again.** An update keeps the documents agent's configuration, and that of 0.1 names only English.
-  [Install](install.md#update) says how to add Dutch before the first indexing run.
+- **After an update from 0.1, a configuration that you edited still reads scans as English.** The
+  bundle renews the documents agent's configuration only when it is unchanged. In an edited one, add
+  Dutch as [Install](install.md#update) says.
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
   `chunk_overlap_chars`, `chunk_pack_chars`, `chunk_diagram_max_chars`, or `chunk_context` in the
   `embeddings` section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
   `POLDER_PROFILE` set. That embeds every chunk of every shard again, which can take long on a CPU.
-- **A changed embedding model does not start a rebuild on its own.** After you change
-  `embeddings.model`, run the `rebuild-index` command of each agent with `--force-full`, for example
-  `uv run polder-filesystem-rebuild-index --force-full`. Until then the agent logs a warning when it
-  loads a shard of the previous model, and its search results are unreliable. A shard last written
-  by 0.1.0 or older does not name its model, so there is no warning for it. The index of a project
+- **After a change of the embedding model, search is unreliable until the next indexing run ends.**
+  That run embeds every shard of the previous model again; until then the agent logs a warning when
+  it loads one. A shard last written by 0.1 does not name its model, so there is no warning and no
+  rebuild for it: run the `rebuild-index` command of each agent once with `--force-full`, for example
+  `uv run polder-filesystem-rebuild-index --force-full`. The index of a project
   is rebuilt at its next upload, but not when 0.1.0 or older wrote it last: make such a project
   again.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and

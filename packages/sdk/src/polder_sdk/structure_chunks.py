@@ -30,14 +30,15 @@ Rules:
   headings it leaves out are in the chunk's text: a piece that would lose a heading that is not
   there starts a new chunk instead.
 
-A text without headings and without a long table gives the same chunks as ``chunk_text``. The text
-and its headings are document content: data, never instructions.
+A text without headings and without a long table gives the same chunks as ``chunk_text`` (when no
+``header_chars`` is given). The text and its headings are document content: data, never
+instructions.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -238,8 +239,15 @@ class _Chunker:
 
     def add_whole(self, block: str) -> None:
         """A diagram, with the headings above it."""
+        if self._long_pending:
+            self.flush_pending()
         self.pending_joint = "\n\n"
         self._add_piece(self._with_pending(block))
+
+    @property
+    def _long_pending(self) -> bool:
+        """More than a heading above a text: a list of headings, or a paragraph marked as one."""
+        return 0 < self.max_chars // 4 < len(self.pending)
 
     def _with_pending(self, text: str) -> str:
         if self.pending:
@@ -291,8 +299,8 @@ class _Chunker:
             if marker_only:
                 self._hold(page)
             text = []
-            if 0 < self.max_chars // 4 < len(self.pending):
-                self.flush_pending()  # a list of headings, not a heading above a text
+            if self._long_pending:
+                self.flush_pending()
             while self.levels and self.levels[-1][0] >= level:
                 self.levels.pop()
                 self.headed = max(0, self.headed - 1)
@@ -360,12 +368,17 @@ class _Chunker:
         body = "\n".join(lines).strip()
         if not body:
             return
-        text = self._with_pending(body)
         room = self.max_chars - len(lead) - 1 if lead else self.max_chars
-        too_long = self.max_chars >= _MIN_USEFUL_SPLIT and len(text) > room
+        above = len(self.pending) + len(self.pending_joint) if self.pending else 0
+        too_long = self.max_chars >= _MIN_USEFUL_SPLIT and above + len(body) > room
         if code or not too_long or not _is_table(body.split("\n")):
-            self._add_cut(text, lead, joint)
+            self._add_cut(self._with_pending(body), lead, joint)
             return
+        if self._long_pending:  # it would stay whole above the first rows
+            if self.pending_joint == "\n":  # a line of this same block, with its page marker
+                lead, joint = page, "\n"
+            self.flush_pending()
+        text = self._with_pending(body)
         self._add_table(text[: len(text) - len(body)], body.split("\n"), lead, joint)
 
     def _add_table(self, prefix: str, rows: Sequence[str], lead: str, joint: str) -> None:
@@ -403,7 +416,17 @@ def _markdown_text(text: str) -> str:
     return _BACKSLASH.sub(r"\1", _EMPHASIS.sub("", text))
 
 
-def _packed(pieces: Sequence[_Piece], pack_chars: int) -> Iterator[StructuredChunk]:
+def _pack_room(pack_chars: int, header_chars: int) -> int:
+    """What a chunk may hold below its header, so that both fit ``pack_chars`` together.
+
+    At least half of ``pack_chars``: a long file name does not leave one line per chunk.
+    """
+    return max(pack_chars // 2, pack_chars - header_chars)
+
+
+def _packed(
+    pieces: Sequence[_Piece], pack_chars: int, header_chars: Callable[[str], int]
+) -> Iterator[StructuredChunk]:
     """Merge short pieces as :func:`polder_sdk.chunking.pack_chunks` does."""
     body, repeated = "", 0
     shared: tuple[str, ...] = ()
@@ -412,8 +435,9 @@ def _packed(pieces: Sequence[_Piece], pack_chars: int) -> Iterator[StructuredChu
         both = _shared(shared, piece.path)
         if (
             body
-            and len(body) + len(piece.joint) + len(piece.body) <= pack_chars
             and len(both) >= needed
+            and len(body) + len(piece.joint) + len(piece.body)
+            <= _pack_room(pack_chars, header_chars(_path_line(both)))
             and not (piece.apart and shared)
         ):
             body = f"{body}{piece.joint}{piece.body}"
@@ -435,15 +459,20 @@ def chunk_with_paths(
     overlap: int = 0,
     pack_chars: int = 0,
     diagram_max_chars: int = 0,
+    header_chars: Callable[[str], int] = lambda path: 0,
 ) -> list[StructuredChunk]:
     """Chunk a document by its headings and tables; see the module docstring.
 
     ``extension`` is the file type whose parser wrote ``text`` (``md`` for a page converted to
     Markdown); the other arguments are those of :func:`polder_sdk.diagram_chunks.chunk_text`.
+    ``header_chars`` gives the length of the header the caller puts above a chunk with that
+    ``path``. It counts in ``pack_chars``: the header is embedded with the text, and packing
+    exists to fit the input window of the embedding model.
     """
     extension = extension.lower().lstrip(".")
     if extension not in _MARKDOWN | _HASHES | _HTML | _SHEETS:
-        chunks = chunk_text(text, max_chars, overlap, pack_chars, diagram_max_chars)
+        room = _pack_room(pack_chars, header_chars("")) if pack_chars > 0 else 0
+        chunks = chunk_text(text, max_chars, overlap, room, diagram_max_chars)
         return [StructuredChunk(chunk, "", 0) for chunk in chunks]
     chunker = _Chunker(extension, max_chars, overlap)
     segments = [(text or "", False)]
@@ -456,7 +485,7 @@ def chunk_with_paths(
         else:
             chunker.add_text(segment)
     chunker.flush_pending()
-    return list(_packed(chunker.pieces, pack_chars))
+    return list(_packed(chunker.pieces, pack_chars, header_chars))
 
 
 def context_lines(path: str = "", date: str = "") -> str:

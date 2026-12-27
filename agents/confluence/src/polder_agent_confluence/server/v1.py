@@ -10,8 +10,8 @@ carries the resolved page link and the images after the boilerplate filter and t
 relevance floor.
 
 - ``text`` is the chunk, ``shard`` the hit's space key (the manifest's ``shard_unit``), and ``n``
-  the 1-based rank in the response. Search returns the hits sorted by the ``score`` returned
-  here (after the retrieval boost), so the order is best first.
+  the 1-based rank in the response, best first. With hybrid search the fused rank decides that
+  order, so ``score`` (the dense score after the retrieval boost) need not fall from hit to hit.
 - ``document`` is a :class:`polder_sdk.document.Document`: ``id`` is opaque and stable:
   ``confluence:`` and the sha256 of the chunk record's ``doc_key`` (``page:<space>:<page id>``,
   or ``attachment:...`` for a document attachment). ``source_url`` is the page link

@@ -2552,6 +2552,23 @@ def test_build_tesseract_ships_the_program_its_data_and_the_licenses_only(
     assert f"-DPNG_LIBRARY={lib}/{names[1]}" in configured["leptonica"]
 
 
+@pytest.mark.parametrize("key", ["macos-arm64", "windows-x86_64"])
+def test_libpng_never_gets_a_backslash_flag_while_it_uses_awk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """With an AWK, libpng writes CFLAGS unquoted into a CMake script; CMake 4 refuses ``\\a``."""
+    build, archives, calls = _tesseract_build(tmp_path, monkeypatch, key)
+    build.build_tesseract(archives)
+    [(command, env)] = [
+        (c, e) for c, e in calls if "-B" in c and Path(c[c.index("-B") + 1]).name == "libpng"
+    ]
+    assert env is not None
+    if build.target.is_windows:
+        assert "\\" in env["CFLAGS"]  # the flag that broke the build is still needed
+    # An empty value: CMake then neither searches for an AWK nor runs one.
+    assert "-DAWK=" in command
+
+
 @pytest.mark.parametrize(
     ("key", "flag"),
     [("linux-x86_64", "-ffile-prefix-map={}=ocr"), ("windows-x86_64", "/d1trimfile:{}\\")],

@@ -44,6 +44,7 @@ the /v1/admin/rebuild-index endpoint).
 
 import logging
 import os
+import re
 import threading
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -73,12 +74,13 @@ from polder_agent_filesystem.processor.isolation import (
     ParseStopped,
     Stopped,
 )
-from polder_agent_filesystem.processor.ocr import ocr_available
+from polder_agent_filesystem.processor.ocr import ocr_available, ocr_languages
 from polder_agent_filesystem.processor.parser_registry import (
     EMPTY_MESSAGE,
     SCANNED_MESSAGE,
     legacy_route,
 )
+from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.database import (
     INTERRUPTED_REASON,
     Database,
@@ -98,6 +100,9 @@ _STOPPED_TAG = "stopped"
 
 #: Formats that OCR can read when a file gives no text (.doc and .xls only through LibreOffice).
 _OCR_EXTENSIONS = ("pdf", "docx", "xlsx")
+
+#: The line above text that OCR read from a page or a picture of a file without text of its own.
+_OCR_BLOCK = re.compile(r"^\[(?:page|image) \d+ \(OCR\)\]$", re.MULTILINE)
 
 #: Status of a run that was stopped before it finished (also what a killed run is marked).
 INTERRUPTED = "interrupted"
@@ -190,7 +195,8 @@ class PipelineOrchestrator:
 
         db_index = self.db.get_files_index()
         self._reread_after_route_switch(db_index, dry_run)
-        self._reread_after_ocr_switch(db_index, dry_run)
+        reads_scans = self._reread_after_ocr_switch(db_index, dry_run)
+        kept = 0  # files with an outdated parser version whose text only OCR can read
         part = PartitionResult()
         # Every key in the configuration, scanned or not: a disabled root keeps its rows. As text,
         # the way SQLite stores it (YAML reads `key: 2024` as a number).
@@ -298,7 +304,11 @@ class PipelineOrchestrator:
                     continue
 
                 retry = retry_failed and row["status"] == "error"
-                if retry or needs_reparse(row["parser_version"], sf.extension):
+                reparse = needs_reparse(row["parser_version"], sf.extension)
+                if reparse and not reads_scans and self._keep_ocr_text(row, dry_run):
+                    reparse = False
+                    kept += 1
+                if retry or reparse:
                     part.work.append(
                         _WorkItem(
                             scanned=sf,
@@ -364,6 +374,10 @@ class PipelineOrchestrator:
                         result.domains_touched.append(r["domain"])
 
         self._sweep_orphaned_roots(db_index, configured, all_seen, result, dry_run)
+        if kept:
+            logger.info(
+                "OCR is not available: %d scanned file(s) keep the text that OCR read before", kept
+            )
 
         result.files_scanned = part.scanned
         result.files_skipped = part.skipped
@@ -405,24 +419,41 @@ class PipelineOrchestrator:
             if not dry_run:
                 self.db.set_state(key, route)
 
-    def _reread_after_ocr_switch(self, db_index: dict[str, dict], dry_run: bool) -> None:
+    def _reread_after_ocr_switch(self, db_index: dict[str, dict], dry_run: bool) -> bool:
         """Parse the files that OCR can add text to again, once OCR has become available (#472).
 
         Whether the last run had OCR is remembered (``agent_state``, key ``ocr``); a database
         that remembers nothing counts as read without it. From off to on, the parser version is
         forgotten of the files that failed as a scan or without text, and of the files with an
         image that has no text. From on to off nothing is read again, so text that OCR read
-        stays. A dry run changes the partition's view only, not the database.
+        stays (see also :meth:`_keep_ocr_text`).
+
+        The languages OCR read with are remembered too (key ``ocr_languages``). When they differ
+        now, the files with text from OCR are read again as well: a Dutch letter read as English
+        is full of mistakes. A database without that key remembers them only: every release that
+        did not write it also had older parser versions. A dry run changes the partition's view
+        only, not the database. Returns whether OCR is available.
         """
         parsers = self.settings.parsers
-        now = "on" if ocr_available(parsers.ocr) else "off"
-        if now == "on" and self.db.get_state("ocr") != "on":
+        available = ocr_available(parsers.ocr)
+        languages = ocr_languages(parsers.ocr) if available else None
+        before = self.db.get_state("ocr_languages") if languages else None
+        changed = before is not None and languages != before
+        if available and (changed or self.db.get_state("ocr") != "on"):
             converted = [e for e in LEGACY_OFFICE_EXTENSIONS if e in parsers.extensions]
             converted = [e for e in converted if legacy_route(parsers, e) == "libreoffice"]
             ids = self.db.files_to_read_with_ocr(
                 (*_OCR_EXTENSIONS, *converted), (SCANNED_MESSAGE, EMPTY_MESSAGE)
             )
-            if ids:
+            if changed:
+                ids |= self.db.files_read_with_ocr()
+                logger.info(
+                    "OCR reads %s now, and read %s before: reading %d file(s) again",
+                    languages,
+                    before,
+                    len(ids),
+                )
+            elif ids:
                 logger.info("OCR is available now: reading %d file(s) with it", len(ids))
             for row in db_index.values():
                 if row["id"] in ids:
@@ -430,7 +461,41 @@ class PipelineOrchestrator:
             if not dry_run:
                 self.db.forget_parser_versions_of(ids)
         if not dry_run:
-            self.db.set_state("ocr", now)
+            self.db.set_state("ocr", "on" if available else "off")
+            if languages:
+                self.db.set_state("ocr_languages", languages)
+        return available
+
+    def _keep_ocr_text(self, row: dict, dry_run: bool) -> bool:
+        """Whether an unchanged file keeps its text, because only OCR can read it and OCR is off.
+
+        A new parser version would find a scan, and the text would be gone. The stored parser
+        version stays, so the file is parsed again on the first run with OCR. Redaction does not
+        wait for that: a new version may be there because it finds more secrets.
+        """
+        if row["status"] not in ("active", "missing"):
+            return False
+        text = self.db.get_full_text(row["id"]) or ""
+        if not _OCR_BLOCK.search(text):
+            return False
+        if dry_run or row["status"] != "active":
+            return True
+        try:
+            redacted, _hits = redact_text(text, self.settings.parsers.redaction)
+        except Exception as e:  # a bad pattern in config.yaml; a parse would fail on it too
+            logger.warning("Redaction failed (file id %d): %s", row["id"], type(e).__name__)
+            return True
+        if redacted != text:
+            self.db.update_after_parse(
+                row["id"],
+                redacted,
+                row["parser_version"],
+                row["size_bytes"],
+                row["mtime"],
+                row["content_hash"],
+            )
+            row["classification_version"] = None  # as stored: this run classifies the new text
+        return True
 
     def _sweep_orphaned_roots(
         self,

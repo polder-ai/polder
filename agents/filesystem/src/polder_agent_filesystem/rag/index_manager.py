@@ -178,6 +178,18 @@ class IndexManager(ShardIndex):
             # of every long paragraph instead of making it a second chunk. A
             # Mermaid diagram stays in one chunk (#362), and a long table is cut between
             # its rows (#297).
+            date = str(base_meta.get("modified_at") or "")
+
+            def header(path: str, title: str = title, date: str = date) -> str:
+                # Without a title (project uploads: the agent never sees display names)
+                # there is no heading line, rather than an empty one.
+                context = context_lines(path, date) if with_context else ""
+                lines = "\n".join(x for x in (f"### {title}" if title else "", context) if x)
+                return f"{lines}\n\n" if lines else ""
+
+            def header_chars(path: str, header: Callable[[str], str] = header) -> int:
+                return len(header(path))
+
             pieces = chunk_with_paths(
                 text,
                 str(base_meta.get("extension") or ""),
@@ -185,17 +197,12 @@ class IndexManager(ShardIndex):
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
                 getattr(self.config, "chunk_diagram_max_chars", 0) or 0,
+                header_chars=header_chars,
             )
-            date = str(base_meta.get("modified_at") or "")
             doc_key = self.doc_key_fn(base_meta)
             for i, (para, path, repeated) in enumerate(pieces):
-                # Without a title (project uploads: the agent never sees display names)
-                # there is no heading line, rather than an empty one.
                 context = context_lines(path, date) if with_context else ""
-                header = "\n".join(
-                    line for line in (f"### {title}" if title else "", context) if line
-                )
-                chunk_text = f"{header}\n\n{para}" if header else para
+                chunk_text = header(path) + para
                 meta = {
                     **base_meta,
                     "title": title,

@@ -53,8 +53,12 @@ _vlm_client_lock = threading.Lock()
 #: ``time.monotonic()`` after which the current parse starts no more tables or OCR.
 _deadline: ContextVar[float | None] = ContextVar("parse_deadline", default=None)
 
-#: What ``pytesseract.get_languages`` can list; a name like ``script/Latin`` never shows up there.
+#: A language Tesseract lists by this name; ``script/Latin`` is listed in another way on Windows.
 _LISTED_LANGUAGE = re.compile(r"[a-z_]+")
+
+#: How long :func:`ocr_status` waits for the first answer of Tesseract. A caller of GET /status
+#: gives up after a few seconds.
+_STATUS_WAIT_S = 1.0
 
 
 @contextlib.contextmanager
@@ -142,6 +146,8 @@ class TesseractOcr:
     def __init__(self, config: OcrConfig):
         self.config = config
         self._available: bool | None = None
+        self._probe_lock = threading.Lock()
+        self._prober: threading.Thread | None = None
         self._tesseract = find_tesseract(config.tesseract_path)
         #: The configured languages that are installed; all of them until ``available()`` ran.
         self.languages: list[str] = list(config.languages)
@@ -159,12 +165,11 @@ class TesseractOcr:
         return self._tesseract.selected(pytesseract, OMP_THREAD_LIMIT=threads)
 
     def _probe(self) -> bool:
-        """Run the program once for its version and its languages."""
-        import pytesseract
+        """Run the program once for its version and its languages, within ``timeout_s`` each."""
+        import pytesseract  # noqa: F401 - an optional extra: without it there is no OCR
 
-        with self._selected(pytesseract):
-            version = pytesseract.get_tesseract_version()
-            installed = set(pytesseract.get_languages())
+        version = self._tesseract.version(self.config.timeout_s)
+        installed = self._tesseract.languages(self.config.timeout_s)
         wanted = [part for name in self.config.languages for part in name.split("+") if part]
         usable = [n for n in wanted if n in installed or not _LISTED_LANGUAGE.fullmatch(n)]
         missing = [name for name in wanted if name not in usable]
@@ -188,19 +193,34 @@ class TesseractOcr:
 
     def available(self) -> bool:
         """Probe the Tesseract binary once; warn (not fail) when missing."""
+        with self._probe_lock:
+            if self._available is None:
+                try:
+                    self._available = self._probe()
+                except Exception as e:
+                    logger.warning(
+                        "OCR enabled but Tesseract is not available (%s). Skipping OCR "
+                        "this run. Install Tesseract plus the traineddata files for the "
+                        "configured languages, or set parsers.ocr.tesseract_path in "
+                        "config.yaml.",
+                        e,
+                    )
+                    self._available = False
+            return self._available
+
+    def available_within(self, wait_s: float) -> bool | None:
+        """:meth:`available`, or None when the answer is not there after ``wait_s`` seconds.
+
+        The program is started in a thread of its own, once; a later call has the answer.
+        """
         if self._available is None:
-            try:
-                self._available = self._probe()
-            # pytesseract raises SystemExit for a version number it cannot read.
-            except (Exception, SystemExit) as e:
-                logger.warning(
-                    "OCR enabled but Tesseract is not available (%s). Skipping OCR "
-                    "this run. Install Tesseract plus the traineddata files for the "
-                    "configured languages, or set parsers.ocr.tesseract_path in "
-                    "config.yaml.",
-                    e,
-                )
-                self._available = False
+            with _engine_lock:
+                if self._prober is None:
+                    self._prober = threading.Thread(
+                        target=self.available, name="ocr-probe", daemon=True
+                    )
+                    self._prober.start()
+            self._prober.join(wait_s)
         return self._available
 
     def image_to_text(self, image) -> str:
@@ -264,6 +284,23 @@ def ocr_available(config: OcrConfig) -> bool:
     least one configured language. The program is started once per process; the answer is kept."""
     engine = get_ocr_engine(config)
     return engine is not None and engine.available()
+
+
+def ocr_status(config: OcrConfig, wait_s: float = _STATUS_WAIT_S) -> bool | None:
+    """:func:`ocr_available` for a caller that cannot wait: None while Tesseract still starts.
+
+    The first start can take long (a virus scanner, a slow disk).
+    """
+    engine = get_ocr_engine(config)
+    return engine.available_within(wait_s) if isinstance(engine, TesseractOcr) else False
+
+
+def ocr_languages(config: OcrConfig) -> str | None:
+    """The languages scans are read in now, sorted (``eng+nld``); None without OCR."""
+    engine = get_ocr_engine(config)
+    if engine is None or not engine.available():
+        return None
+    return "+".join(sorted(set(getattr(engine, "languages", config.languages))))
 
 
 def get_vlm_client(config: OcrConfig) -> VlmOcrClient | None:

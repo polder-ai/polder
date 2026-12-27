@@ -173,7 +173,7 @@ def test_an_error_or_a_cancellation_of_the_holder_frees_the_place() -> None:
 @pytest.mark.parametrize(
     ("holds", "waiting", "limit", "expected"),
     [
-        ([], 8, 1, 5),  # Nothing measured yet.
+        ([], 8, 1, 30),  # Nothing measured yet.
         ([20.0, 40.0], 3, 1, 90),
         ([20.0, 40.0], 3, 2, 45),
         ([30.0], 0, 1, 30),  # Nobody waits (a queue of 0): one answer still has to end.
@@ -199,6 +199,22 @@ def test_a_rewrite_does_not_count_as_an_answer() -> None:
         async with gate.slot(0):
             pass
         assert len(gate._holds) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("error", [ConnectionError, asyncio.CancelledError])
+def test_a_request_that_failed_does_not_count_as_an_answer(error: type[BaseException]) -> None:
+    """17 instant failures would otherwise bring an estimate of 90 seconds down to 14."""
+
+    async def scenario() -> None:
+        gate = SynthesisGate()
+        gate._holds.extend([90.0] * 3)
+        for _ in range(17):
+            with pytest.raises(error):
+                async with gate.slot(1):
+                    raise error
+        assert (gate.retry_after_s(), gate.locked()) == (90, False)
 
     asyncio.run(scenario())
 

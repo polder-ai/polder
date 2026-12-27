@@ -101,6 +101,17 @@ def test_a_chunk_names_its_file_section_and_date(settings, embedder):
     assert sorted(r["chunk_index"] for r in mgr._metadata) == [0, 1, 2, 3]
 
 
+@pytest.mark.parametrize("name", ["notes.docx", "notes.txt"])
+def test_the_header_counts_in_the_size_of_a_packed_chunk(settings, embedder, name):
+    settings.embeddings.chunk_pack_chars = 300
+    text = "\n\n".join(f"Line {n} of the list." for n in range(60))
+
+    stored = _stored(_build(settings, embedder, _doc(text, name=name)))
+
+    assert len(stored) > 3
+    assert 250 < max(len(chunk) for chunk in stored) <= 300
+
+
 def test_switched_off_the_header_is_the_file_name_alone(settings, embedder):
     settings.embeddings.chunk_context = False
     mgr = _build(settings, embedder, _doc())

@@ -245,6 +245,8 @@ can read the token is the admin, of these settings and of roles and permissions 
 | 409                    | `source_pick_unavailable`                                | The chat has no files to search                  |
 | 400, 409               | `invalid` (with `fieldErrors`), `locked`                 | `PUT /api/settings` refused                      |
 | 429                    | `rate_limited`                                           | Too many requests; honor `Retry-After`           |
+| 429                    | `fusion_busy`                                            | The answer model is busy; honor `Retry-After`    |
+| 429                    | `calculation_busy`                                       | Another calculation runs; honor `Retry-After`    |
 
 ## Endpoints (summary)
 

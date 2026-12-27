@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import subprocess
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from rapidfuzz import fuzz, process
 from polder_document_tools.config import get_settings
 from polder_document_tools.extractors.pdf_pages import first_pages
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
-from polder_sdk.tesseract import find_tesseract
+from polder_sdk.tesseract import Tesseract, find_tesseract
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,10 @@ EXTRACTION_VERSION = 1
 
 # Render resolution of a page for OCR, in dots per inch. PDF page sizes are in points (1/72 in).
 OCR_DPI = 220
+# The languages of the documents this extractor knows the phrases of, as Tesseract names them.
+OCR_LANGUAGES = ("eng", "nld")
+# Tesseract lists its languages at once; one that does not answer must not hold the job.
+TESSERACT_ANSWER_TIMEOUT_S = 30
 
 
 # ---------------------------
@@ -338,6 +343,20 @@ def render_pixels(page: pdfplumber.page.Page, dpi: int = OCR_DPI) -> int:
     return int(float(page.width) * scale) * int(float(page.height) * scale)
 
 
+def _ocr_language(tesseract: Tesseract) -> str | None:
+    """The installed ones of :data:`OCR_LANGUAGES`, as Tesseract takes them (``eng+nld``).
+
+    Asking for one that is not installed would make every page fail. None, Tesseract's own
+    default, when none is installed or the program does not say.
+    """
+    try:
+        installed = tesseract.languages(TESSERACT_ANSWER_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("ocr_languages_unknown", extra={"error": type(exc).__name__})
+        return None
+    return "+".join(name for name in OCR_LANGUAGES if name in installed) or None
+
+
 def ocr_pdf_pages_if_needed(
     pdf_path: Path,
     max_pages: int = 5,
@@ -357,6 +376,7 @@ def ocr_pdf_pages_if_needed(
         return None
 
     tesseract = find_tesseract(tesseract_path)
+    language = _ocr_language(tesseract)
     ocr_pages: list[tuple[int, str]] = []
     with first_pages(pdf_path, max_pages) as pages:
         for i, page in enumerate(pages, start=1):
@@ -370,7 +390,7 @@ def ocr_pdf_pages_if_needed(
             try:
                 img = page.to_image(resolution=OCR_DPI).original
                 with tesseract.selected(pytesseract):
-                    txt = pytesseract.image_to_string(img)
+                    txt = pytesseract.image_to_string(img, lang=language)
                 if txt and txt.strip():
                     ocr_pages.append((i, txt))
             except Exception as exc:  # one unreadable page must not stop the others

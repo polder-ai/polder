@@ -28,3 +28,5 @@ server:
     sending: "sending..."
     error_prefix: "ERROR: "
     error_request_failed: "request failed"
+    long_wait: "Still busy: other questions may be before yours. Keep this page open."
+    error_no_answer: "the connection ended before the answer came. Many questions may be waiting, or the server has stopped. Try again in a few minutes."

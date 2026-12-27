@@ -390,6 +390,8 @@ _SCRIPT_KEYS = (
     "sending",
     "error_prefix",
     "error_request_failed",
+    "error_no_answer",
+    "long_wait",
 )
 
 #: Catalog keys (under ``server.ui.``) placed in the markup, HTML-escaped.

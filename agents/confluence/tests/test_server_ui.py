@@ -81,6 +81,36 @@ def test_the_page_script_asks_only_v1_routes() -> None:
     assert re.findall(r"""fetch\(["']([^"']+)""", script) == ["/v1/ask"]
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "### Leave\n\n",
+        "### Leave\nLabels: hr, policy\n\n",
+        "### Leave\nSection: Rules \u203a Days\nLabels: hr\nDate: 2026-03-01\n\n",
+        "",
+    ],
+)
+def test_the_preview_of_a_source_starts_with_its_text(header: str) -> None:
+    script = _page(Settings()).split("<script>", 1)[1]
+    found = re.search(r'function preview\(text\)\{return .*?\.replace\(/(.+?)/,""\)', script)
+    assert found, "preview() strips no header"
+    text = "First paragraph.\n\n### A heading of the page\n\nMore."
+    assert re.sub(found.group(1), "", header + text, count=1) == text
+
+
+@pytest.mark.parametrize("language", ["en", "nl"])
+def test_a_long_wait_and_a_lost_connection_have_their_own_message(language: str) -> None:
+    settings = Settings()
+    settings.language = language
+    page = _page(settings)
+    script = page.split("<script>", 1)[1]
+    strings = _ui_strings(page)
+
+    assert re.search(r"setTimeout\(\(\)=>\{statusEl\.textContent=T\.long_wait;\}", script)
+    assert "catch(e){showError(T.error_no_answer);}" in script
+    assert strings["long_wait"] != strings["error_no_answer"]
+
+
 def test_script_json_never_closes_the_script_element() -> None:
     text = script_json({"a": "</script><!-- & -->"})
     for char in "<>&":

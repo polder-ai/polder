@@ -19,8 +19,11 @@ on:
       - "deploy/bundle/**"
       - "uv.lock"
       # The build ends with reading two scans through these (ADR 0029).
+      - "agents/filesystem/src/polder_agent_filesystem/config.py"
       - "agents/filesystem/src/polder_agent_filesystem/processor/ocr.py"
+      - "agents/filesystem/src/polder_agent_filesystem/processor/parser_registry.py"
       - "packages/sdk/src/polder_sdk/bundle.py"
+      - "packages/sdk/src/polder_sdk/tesseract.py"
       # The gateway in the bundle is installed from these (#163).
       - ".node-version"
       - "package.json"

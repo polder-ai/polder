@@ -75,6 +75,7 @@ cp agents/jira/config.example.yaml agents/jira/config.yaml
 | `keyword_routing` | Query keywords that select project shards; `fallback_all_projects` searches all shards when nothing matches |
 | `deeplink.base_url`, `deeplink.attachment_base_url` | Issue and attachment deep links, composed at query time |
 | `storage.database_path` | SQLite database |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact issue keys, error codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
 | `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server |
 | `research.*` | Answer synthesis backend and limits |
 | `media.*` | Image harvest filters, OCR (`media.ocr_languages`), optional VLM second pass |
@@ -127,7 +128,7 @@ Pipeline options:
 ```bash
 uv run polder-jira-pipeline --no-rebuild     # ingestion only
 uv run polder-jira-pipeline --rebuild-only   # rebuild the shards only
-uv run polder-jira-pipeline --force-full     # embed everything again, after changing embeddings.model
+uv run polder-jira-pipeline --force-full     # embed everything again
 uv run polder-jira-pipeline --dry-run        # check config + database, writes nothing
 uv run polder-jira-rebuild-index --project PROJ --force   # embed one shard again
 uv run polder-jira-rebuild-index --migrate-metadata       # upgrade shard sidecars, no embedding
@@ -137,8 +138,8 @@ The pipeline runs the index rebuild as a subprocess
 (`python -m polder_agent_jira.cli.rebuild_index`), because the embedding libraries are not
 fork-safe on macOS. Ordinary rebuilds reuse the vectors of unchanged chunks from the previous
 shard and log the split as `N reused / M newly embedded`. `--force` and `--force-full` embed every
-chunk again, which can take long without a GPU. Run `--force-full` after you change
-`embeddings.model`: an ordinary run looks only at projects with new or changed issues.
+chunk again, which can take long without a GPU. After you change `embeddings.model`, an ordinary run
+embeds every shard of the previous model again.
 
 `--dry-run` opens the database through a read-only `file:...?mode=ro` URI: no schema, no
 migrations, and no `pipeline_runs` row, so the database file stays byte-identical.

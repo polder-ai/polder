@@ -756,10 +756,11 @@ def _ocr_harvested_image(
 
     Nothing is cached when the engine is unavailable: writing "" there would
     mark the image permanently text-free, and installing Tesseract afterwards
-    would never fix it.
+    would never fix it. Text that OCR read before is still used then, whatever its settings
+    were: switching OCR off saves the time, and does not take text away.
     """
     if engine is None:
-        return ""
+        return store.get_ocr(media_id, params=None) or ""
     cached = store.get_ocr(media_id, params=params)
     if cached is not None:
         counters.ocr_cache_hits += 1

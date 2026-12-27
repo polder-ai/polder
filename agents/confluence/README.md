@@ -25,7 +25,8 @@ Each page goes through: export parsing → text and image extraction → SQLite 
 per page) → per-space shard rebuild in a subprocess. Ordinary rebuilds reuse the stored vectors of
 unchanged documents and only embed what changed; `--force` and `--force-full` embed every chunk
 again. `EXTRACTION_VERSION` and `EMBEDDING_VERSION` in `storage/versioning.py` decide what an
-ordinary run reprocesses after an upgrade. After you change `embeddings.model`, run `--force-full`.
+ordinary run reprocesses after an upgrade. After you change `embeddings.model`, an ordinary run embeds
+every shard of the previous model again.
 
 ## Install
 
@@ -76,6 +77,7 @@ Key settings:
 | `media.*` | Image harvest filters, the boilerplate filter, the image relevance floor |
 | `ocr.*` | The Tesseract program (`ocr.tesseract_path`; empty = the one in the Polder bundle, else the one on `PATH`), its languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
 | `retrieval.*` | Candidate window and the label/ancestor bonus weights |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact page titles, product codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `research.*` | Inference server URL, offline fallback models, `top_k`, prompt budget |
 | `server.*` | Host (loopback only; anything else is refused) and port |
@@ -101,7 +103,7 @@ uv run polder-confluence-pipeline --dry-run       # read-only look at config and
 uv run polder-confluence-pipeline --sync-api      # also sync through the REST API (api.enabled)
 uv run polder-confluence-server                   # HTTP server on server.host:server.port
 uv run polder-confluence-rebuild-index            # rebuild dirty shards (normally run for you)
-uv run polder-confluence-rebuild-index --force-full   # embed everything again, after changing embeddings.model
+uv run polder-confluence-rebuild-index --force-full   # embed everything again
 ```
 
 The pipeline runs the rebuild as a subprocess (`python -m

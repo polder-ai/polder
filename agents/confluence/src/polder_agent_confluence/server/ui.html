@@ -124,22 +124,26 @@
     }
   }
 
-  // The chunk without the heading line the index puts above it, cut to a preview.
-  function preview(text){return String(text||"").replace(/^### [^\n]*\n\n/,"").slice(0,300);}
+  // The chunk without the header the index puts above it (title, section, labels), cut to a preview.
+  function preview(text){return String(text||"").replace(/^### [\s\S]*?\n\n/,"").slice(0,300);}
   function showError(detail){ansEl.textContent=T.error_prefix+(typeof detail==="string"&&detail?detail:T.error_request_failed);}
 
+  const LONG_WAIT_MS=60000;
   async function sendQuestion(){
     const question=qEl.value.trim();if(!question)return;
     timingEl.textContent="";ansEl.textContent="";sourcesEl.replaceChildren();
     addToHistory(question);
     loadingEl.style.display="block";statusEl.textContent=T.sending;sendBtn.disabled=true;
     // The answer comes in the response itself; the wait includes the questions before this one.
+    // One request stays open all that time: say so after a while, and say it when it is cut off.
     const started=performance.now();
+    const longWait=setTimeout(()=>{statusEl.textContent=T.long_wait;},LONG_WAIT_MS);
     try{
       const r=await fetch("/v1/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question})});
       const j=await r.json();
       if(r.ok){ansEl.textContent=j.answer||"";renderSources(j.sources);}else{showError(j.detail);}
-    }catch(e){showError("");}
+    }catch(e){showError(T.error_no_answer);}
+    clearTimeout(longWait);
     timingEl.textContent=fmt(T.timing_total,{total:fmtSeconds((performance.now()-started)/1000)});
     statusEl.textContent="";loadingEl.style.display="none";sendBtn.disabled=false;
   }

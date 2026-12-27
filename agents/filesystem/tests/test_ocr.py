@@ -10,7 +10,9 @@ PDF tests here run with ``import fitz`` failing.
 
 import io
 import os
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -533,7 +535,7 @@ def test_images_skipped_for_time_are_read_on_the_next_run(tmp_path, parsers, mon
 
 
 class FakeTesseract:
-    """Stands in for the functions of pytesseract that start the program."""
+    """Stands in for what starts the program: ``Tesseract._ask`` and pytesseract."""
 
     def __init__(self, monkeypatch, languages=("eng", "nld", "osd"), error=None):
         import pytesseract
@@ -543,8 +545,9 @@ class FakeTesseract:
         self.calls: list[dict] = []
         self.module = pytesseract
         monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
-        monkeypatch.setattr(pytesseract, "get_tesseract_version", self._version)
-        monkeypatch.setattr(pytesseract, "get_languages", lambda config="": self.languages)
+        monkeypatch.setattr(
+            tesseract_module.Tesseract, "_ask", lambda found, *args: self._answer(found, *args)
+        )
         monkeypatch.setattr(pytesseract, "image_to_string", self._read)
 
     def _record(self, **extra) -> None:
@@ -557,11 +560,17 @@ class FakeTesseract:
             }
         )
 
-    def _version(self) -> str:
-        self._record()
+    def _answer(self, found, option, timeout_s) -> str:
+        if option == "--list-langs":
+            return "\n".join(['List of available languages in "/data/" (2):', *self.languages])
+        self._record(
+            command=found.command,
+            tessdata=found.tessdata and str(found.tessdata),
+            timeout=timeout_s,
+        )
         if self.error is not None:
             raise self.error
-        return "5.5.0"
+        return "tesseract 5.5.0\n leptonica-1.87.0"
 
     def _read(self, image, lang, config, timeout) -> str:
         self._record(image=image, lang=lang, timeout=timeout)
@@ -630,15 +639,39 @@ def test_without_a_bundle_tesseract_comes_from_the_path(monkeypatch):
         (OcrConfig(enabled=True, engine="other"), ["eng"], None),
         (OcrConfig(enabled=True), ["deu", "osd"], None),
         (OcrConfig(enabled=True), ["eng"], RuntimeError("not found")),
-        # What pytesseract raises for a version it cannot read.
-        (OcrConfig(enabled=True), ["eng"], SystemExit("Invalid tesseract version")),
+        (OcrConfig(enabled=True), ["eng"], subprocess.TimeoutExpired("tesseract", 60)),
     ],
-    ids=["off", "unknown engine", "no language", "no program", "odd version"],
+    ids=["off", "unknown engine", "no language", "no program", "hangs"],
 )
 def test_ocr_is_not_available(monkeypatch, config, languages, error):
     FakeTesseract(monkeypatch, languages, error)
 
     assert ocr.ocr_available(config) is False
+    assert ocr.ocr_status(config) is False
+
+
+def test_the_status_does_not_wait_for_a_program_that_starts_slowly(monkeypatch):
+    """The gateway gives up after 5 seconds; a first start behind a virus scanner takes longer."""
+    tesseract = FakeTesseract(monkeypatch)
+    go_on = threading.Event()
+    answer = tesseract._answer
+    tesseract._answer = lambda *args: (go_on.wait(30), answer(*args))[1]
+    config = OcrConfig(enabled=True, timeout_s=7)
+
+    assert ocr.ocr_status(config, wait_s=0.01) is None
+    assert ocr.ocr_status(config, wait_s=0.01) is None
+    go_on.set()
+    assert ocr.ocr_status(config, wait_s=30) is True
+    assert ocr.ocr_available(config) is True
+    # Started once, with the time limit of the configuration.
+    assert [call["timeout"] for call in tesseract.calls] == [7]
+
+
+def test_the_languages_in_use_are_the_installed_ones(monkeypatch):
+    FakeTesseract(monkeypatch, ["nld", "eng", "osd"])
+
+    assert ocr.ocr_languages(OcrConfig(enabled=False)) is None
+    assert ocr.ocr_languages(OcrConfig(enabled=True, languages=["nld", "eng", "deu"])) == "eng+nld"
 
 
 def test_a_missing_language_is_left_out_with_one_warning(monkeypatch, caplog):
@@ -683,6 +716,20 @@ def test_text_read_without_a_language_is_read_again_once_it_is_installed(
     assert read(["eng"]) == 0  # cached
     assert read(["eng", "nld"]) == 1
     assert read(["eng", "nld"]) == 0
+
+
+def test_text_read_from_an_image_stays_when_ocr_is_switched_off(tmp_path, parsers, monkeypatch):
+    """A new parser version reads the file again; the image keeps the excerpt it had."""
+    f = tmp_path / "letter.docx"
+    _letterhead_scan(f, _paragraph)
+    media = MediaConfig(dir=str(tmp_path / "media"))
+    FakeTesseract(monkeypatch)
+    before = extract_text(str(f), "docx", parsers, media)
+    assert "read text" in before
+
+    parsers.ocr = OcrConfig(enabled=False, languages=["eng"])
+
+    assert extract_text(str(f), "docx", parsers, media) == before
 
 
 @pytest.mark.parametrize("fmt", ["PNG", "JPEG", "GIF", "TIFF"])

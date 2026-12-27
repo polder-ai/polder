@@ -25,8 +25,8 @@ EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     4: "2026-12-27 — every chunk says where it stands: a 'Section:' line with the headings above "
     "it and a 'Date:' line with the file's modification date (embeddings.chunk_context, #297). A "
     "chunk ends at a heading, and a long table is cut between its rows with the header row "
-    "repeated (polder_sdk.structure_chunks). The date changes the text of nearly every chunk, so "
-    "the rebuild embeds the whole index again.",
+    "repeated (polder_sdk.structure_chunks). These lines count in embeddings.chunk_pack_chars. The "
+    "date changes the text of nearly every chunk, so the rebuild embeds the whole index again.",
 }
 
 

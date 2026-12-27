@@ -379,6 +379,39 @@ def _pid(path: Path, timeout: float = 30.0) -> int:
             time.sleep(0.05)
 
 
+def test_a_sigterm_while_the_rebuild_is_started_ends_it_too(tmp_path):
+    """The signal comes after the process was made and before anything knows it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    script = _pipeline(tmp_path, work, "rebuild")
+    signalled = """
+import os, pathlib, signal, subprocess
+
+class Popen(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        pathlib.Path(WORK, "started.pid").write_text(str(self.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+
+subprocess.Popen = Popen
+
+if __name__ == "__main__":"""
+    text = script.read_text(encoding="utf-8")
+    script.write_text(text.replace('if __name__ == "__main__":', signalled), encoding="utf-8")
+    pipeline = subprocess.Popen([sys.executable, str(script)], process_group=0)
+    pid = 0
+    try:
+        pipeline.wait(60)
+        pid = _pid(work / "started.pid")
+        assert _ended(pid), "the rebuild outlived the pipeline command"
+    finally:
+        if pid:
+            _kill(pid)
+        if pipeline.poll() is None:
+            os.killpg(pipeline.pid, 9)
+            pipeline.wait()
+
+
 @pytest.mark.parametrize("mode", ["parse", "rebuild"])
 def test_a_sigterm_to_the_pipeline_command_alone_ends_its_children(tmp_path, bystander, mode):
     """`polder stop` of a console run signals the command only: its children end with it."""

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,3 +70,42 @@ def test_the_environment_is_set_for_the_block_only(monkeypatch):
     assert "OMP_THREAD_LIMIT" not in os.environ
     with Tesseract("tesseract").selected(module):
         assert os.environ["TESSDATA_PREFIX"] == "/usr/share/own"
+
+
+def _answers(monkeypatch, *outputs: str) -> list[dict]:
+    """Let ``subprocess.run`` answer with ``outputs`` in turn; returns the calls."""
+    calls: list[dict] = []
+    left = list(outputs)
+
+    def run(command, **options):
+        calls.append({"command": command, **options})
+        return subprocess.CompletedProcess(command, 0, left.pop(0))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return calls
+
+
+def test_the_program_is_asked_with_a_time_limit_and_its_own_data(monkeypatch):
+    listed = 'List of available languages in "/b c/tessdata/" (2):\neng\nnld\n'
+    calls = _answers(monkeypatch, "tesseract v5.5.6\n leptonica-1.87.0\n", listed)
+    found = Tesseract("/b c/tesseract", Path("tessdata"))
+
+    assert found.version(9) == "5.5.6"
+    assert found.languages(9) == {"eng", "nld"}
+
+    assert [call["command"][1] for call in calls] == ["--version", "--list-langs"]
+    for call in calls:
+        assert call["command"][0] == "/b c/tesseract"
+        assert (call["timeout"], call["env"]["TESSDATA_PREFIX"]) == (9, "tessdata")
+
+
+def test_zero_is_no_time_limit(monkeypatch):
+    calls = _answers(monkeypatch, "", "")
+    assert Tesseract("tesseract").version(0) == "unknown"
+    assert Tesseract("tesseract").languages() == frozenset()
+    assert [call["timeout"] for call in calls] == [None, None]
+
+
+def test_a_program_that_is_not_there_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        Tesseract(str(tmp_path / "none")).version(9)

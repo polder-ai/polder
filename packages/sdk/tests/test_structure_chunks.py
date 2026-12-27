@@ -182,6 +182,29 @@ def _table(rows: int) -> list[str]:
     return [f"Grain {n:03d} |  | {n}.50" for n in range(rows)]
 
 
+@pytest.mark.parametrize("extension", ["docx", "md", "pdf"])
+@pytest.mark.parametrize("gap", ["\n", "\n\n"])
+def test_a_very_long_heading_stays_out_of_the_table_below_it(extension: str, gap: str) -> None:
+    rows = [f"item{n} | {n}.00" for n in range(300)]
+    text = f"[page 1]\n# {'word ' * 2000}{gap}" + "\n".join(rows)
+
+    chunks = chunk_with_paths(text, extension, 2000, 200, 1200, 6000)
+
+    assert max(len(chunk.body) for chunk in chunks) <= 2000
+    assert all(chunk.path.startswith("word word") for chunk in chunks[1:])
+    joined = "\n".join(chunk.body for chunk in chunks)
+    assert [row for row in rows if row not in joined] == []
+
+
+def test_a_very_long_heading_stays_out_of_the_diagram_below_it() -> None:
+    diagram = "```mermaid\ngraph TD\n  A-->B\n```"
+
+    chunks = chunk_with_paths(f"# {'word ' * 2000}\n\n{diagram}", "md", 2000, 200, 0, 6000)
+
+    assert max(len(chunk.body) for chunk in chunks) <= 2000
+    assert chunks[-1].body == diagram
+
+
 def test_a_long_table_is_cut_between_rows_and_repeats_its_header_row() -> None:
     header, rows = "Item | Code | Price", _table(60)
     text = "\n".join(["[sheet: Grains]", "Price list 2026", header, *rows])
@@ -287,6 +310,32 @@ def test_a_hostile_text_takes_no_long_time(text: str, extension: str) -> None:
 
 
 # --- the header of a chunk ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("extension", "path"), [("docx", "Terms"), ("txt", "")])
+def test_a_packed_chunk_fits_together_with_its_header(extension: str, path: str) -> None:
+    """The header is embedded too; past the input window the end of the text is lost."""
+    text = "# Terms\n\n" + "\n\n".join(f"Line {n} of the list." for n in range(200))
+
+    def header(at: str) -> str:
+        return f"### {'a long name ' * 10}\n{at}\n\n"
+
+    chunks = chunk_with_paths(
+        text, extension, 2000, 0, 600, header_chars=lambda at: len(header(at))
+    )
+
+    assert {chunk.path for chunk in chunks} == {path}
+    sizes = [len(header(chunk.path) + chunk.body) for chunk in chunks]
+    assert max(sizes) <= 600
+    assert min(sizes[:-1]) > 550
+
+
+def test_a_header_leaves_at_least_half_of_the_packed_size_for_the_text() -> None:
+    text = "\n\n".join(f"Line {n:03} of the list." for n in range(100))
+
+    chunks = chunk_with_paths(text, "docx", 2000, 0, 600, header_chars=lambda _path: 5000)
+
+    assert 250 < max(len(chunk.body) for chunk in chunks) <= 300
 
 
 def test_the_header_is_told_from_the_text() -> None:

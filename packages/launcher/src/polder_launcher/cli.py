@@ -97,6 +97,9 @@ CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
+#: Knows whether the filesystem agent's config is still the example an earlier release shipped.
+SETUP_JOBS_TOOL = Path("tools") / "setup_jobs.py"
+_SETUP_JOBS_MODULE = "polder_setup_jobs_for_launcher"
 #: The diagnostics report of the installation (``polder diagnostics``), loaded like setup: a
 #: bundle has no uv to run it with (#283).
 DIAGNOSTICS_TOOL = Path("tools") / "diagnostics.py"
@@ -358,11 +361,30 @@ def _load_setup(root: Path) -> ModuleType:
     return _load_tool(root / SETUP_TOOL, _SETUP_MODULE)
 
 
+def _refresh_filesystem_config(setup: ModuleType, installation: Installation) -> str:
+    """The first start after an update; what it did, or "". A failure never stops the start."""
+    target = setup.filesystem_config_target(installation.root, installation.env)
+    example = installation.root / setup.FILESYSTEM_CONFIG_EXAMPLE
+    try:
+        jobs = _load_tool(installation.root / SETUP_JOBS_TOOL, _SETUP_JOBS_MODULE)
+        if not jobs.refresh_root_config(target, example):
+            return ""
+    except (OSError, ValueError, LauncherError) as exc:
+        return f"The settings of the documents agent stay as they are ({target}): {exc}"
+    finally:
+        sys.modules.pop(_SETUP_JOBS_MODULE, None)
+    return (
+        f"Updated {target} to the settings of this version. It was still the file an earlier "
+        "version made; your documents folder is kept."
+    )
+
+
 def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
     """Create the data directory and the configs a first start needs; False when that failed.
 
     The same steps as setup, with setup's own helpers: the folders owner-only, ``polder.yaml``
-    copied from the example, and the filesystem agent's config. Existing files are kept.
+    copied from the example, and the filesystem agent's config. Existing files are kept, but a
+    filesystem config that is still the example of an earlier release becomes this one's.
     """
     data = installation.data_dir
     ctx.out(f"Your Polder data: {data}")
@@ -379,6 +401,9 @@ def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
             setup.prepare_data_dir(installation.env)
             setup.ensure_platform_config(root=installation.root, env=installation.env)
             setup.ensure_filesystem_config(root=installation.root, env=installation.env)
+            refreshed = _refresh_filesystem_config(setup, installation)
+        if refreshed:
+            lines.append(refreshed)
     except (OSError, ValueError, LauncherError) as exc:
         lines.append(f"Polder cannot prepare {data}: {exc}")
         return False

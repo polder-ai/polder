@@ -940,10 +940,37 @@ def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
         raise JobError(str(exc)) from exc
     if not target.parent.exists():
         paths.ensure_private_dir(target.parent)
+    _replace_config(target, text)
+    return {"config": str(target), "root": folder}
+
+
+def _replace_config(target: Path, text: str) -> None:
     temporary = target.with_name(f".{target.name}.tmp")
     temporary.write_bytes(text.encode("utf-8"))
     os.replace(temporary, target)
-    return {"config": str(target), "root": folder}
+
+
+def refresh_root_config(target: Path, example: Path) -> bool:
+    """Bring an untouched filesystem config of an earlier release up to ``example``.
+
+    True when it was rewritten. Setup copied the example of that release, so its settings are
+    nobody's choice, and what a new version improves there (Dutch next to English for OCR) would
+    never reach the user. The chosen folder stays. A config that was changed by hand in any
+    other way, or that is a link to another file, is left alone. For a start of Polder, when no
+    service reads the file. Raises OSError or ValueError; the file is then as it was.
+    """
+    if target.is_symlink() or not target.is_file():
+        return False
+    current, example_bytes = target.read_bytes(), example.read_bytes()
+    state, folder = root_state(current, example_bytes)
+    template = _text(example_bytes)
+    if template is None or folder is None or state not in ("sample", "set"):
+        return False
+    text = template if state == "sample" else set_root(template, folder)
+    if text == _text(current):
+        return False
+    _replace_config(target, text)
+    return True
 
 
 # ---------------------------------------------------------------------------

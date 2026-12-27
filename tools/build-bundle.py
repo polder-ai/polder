@@ -2275,6 +2275,13 @@ def ocr_cmake_options(target: Target, ocr: OcrSpec, prefix: Path) -> list[str]:
     return options
 
 
+#: libpng takes the ``pnglibconf.h`` that comes with it, and generates none, when AWK is empty.
+#: With an AWK (a Windows runner has one), it writes the compiler flags of :func:`ocr_build_env`
+#: into a CMake script without quotes; there CMake 4 reads the backslash of a Windows path as
+#: an invalid escape and stops. Set here and not in ``bundle.yaml``: an option there needs a value.
+LIBPNG_WITHOUT_AWK = "AWK="
+
+
 def ocr_library_options(prefix: Path) -> list[str]:
     """zlib and libpng by path (those that are built already), for libpng and Leptonica.
 
@@ -2576,6 +2583,8 @@ class Build:
             options = [*common, *source.options]
             if source.name in ("libpng", "leptonica"):
                 options += ocr_library_options(prefix)
+            if source.name == "libpng":
+                options.append(LIBPNG_WITHOUT_AWK)
             configure = [cmake, "-S", str(tree), "-B", str(build)]
             run([*configure, *(f"-D{option}" for option in options)], env=env)
             compile_ = [cmake, "--build", str(build), "--config", "Release", "--parallel", jobs]

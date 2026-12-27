@@ -21,7 +21,6 @@ pending.
 
 import asyncio
 import logging
-import subprocess
 import sys
 import threading
 from collections.abc import Coroutine
@@ -34,9 +33,9 @@ from apscheduler.triggers.cron import CronTrigger
 from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
-from polder_agent_filesystem.processor.isolation import sigterm_reaches
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import PipelineRunResult
+from polder_sdk.sigterm import run_child
 
 logger = logging.getLogger("filesystem.scheduler")
 
@@ -89,16 +88,10 @@ def run_rebuild_subprocess(
 ) -> int:
     """Run the index rebuild synchronously in a separate process (fork-safety).
 
-    Inside :func:`~polder_agent_filesystem.processor.isolation.children_end_first_on_sigterm`
-    (the pipeline command) a ``SIGTERM`` to this process reaches the rebuild too, and ``SIGKILL``
-    follows when the rebuild has not ended within that block's grace.
+    A ``SIGTERM`` to this process alone ends the rebuild too, from the moment it is started
+    (:func:`polder_sdk.sigterm.run_child`).
     """
-    with subprocess.Popen(rebuild_command(config_path, extra_args)) as proc, sigterm_reaches(proc):
-        try:
-            return proc.wait()
-        except BaseException:  # as subprocess.run: Ctrl+C or an error does not leave it running
-            proc.kill()
-            raise
+    return run_child(rebuild_command(config_path, extra_args))
 
 
 class PipelineScheduler:

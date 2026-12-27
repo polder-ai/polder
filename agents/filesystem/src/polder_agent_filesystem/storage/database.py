@@ -436,6 +436,18 @@ class Database:
         )
         return {int(r["id"]) for r in rows}
 
+    def files_read_with_ocr(self) -> set[int]:
+        """Ids of the files with text from OCR: of a whole page or picture, or of an image."""
+        rows = self._query(
+            "SELECT id FROM files WHERE status IN ('active', 'missing') "
+            "AND full_text LIKE '% (OCR)]%' "
+            "UNION SELECT f.id FROM files f "
+            "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
+            "JOIN media m ON m.media_id = r.media_id "
+            "WHERE f.status IN ('active', 'missing') AND m.ocr_text != ''"
+        )
+        return {int(r["id"]) for r in rows}
+
     def forget_parser_versions_of(self, file_ids: Iterable[int]) -> None:
         """As :meth:`forget_parser_versions`, for the files with these ids (the OCR switch)."""
         with self._lock:
@@ -761,7 +773,7 @@ class Database:
         self,
         file_id: int,
         full_text: str,
-        parser_version: int,
+        parser_version: int | None,
         size_bytes: int,
         mtime: float,
         content_hash: str,

@@ -36,6 +36,9 @@ DEFAULT_MAX_QUEUED: Final = 8
 #: Bounds of the ``Retry-After`` a refused request gets, in seconds.
 MIN_RETRY_AFTER_S: Final = 5
 MAX_RETRY_AFTER_S: Final = 120
+#: The same before a first answer has finished: an answer takes far longer than the lower bound on
+#: most computers, and a caller that returns too early is only refused again.
+UNKNOWN_RETRY_AFTER_S: Final = 30
 #: How many finished answers the average behind ``Retry-After`` looks back on.
 _RECENT_HOLDS: Final = 20
 
@@ -84,10 +87,10 @@ class SynthesisGate:
         """Seconds until the requests that wait now have probably had their turn.
 
         The average time recent answers held a place, times the waiting requests (at least one),
-        divided by the places; the lower bound until a first answer has finished.
+        divided by the places; :data:`UNKNOWN_RETRY_AFTER_S` until a first answer has finished.
         """
         if not self._holds:
-            return MIN_RETRY_AFTER_S
+            return UNKNOWN_RETRY_AFTER_S
         average = sum(self._holds) / len(self._holds)
         estimate = math.ceil(average * max(1, self._waiting) / self.limit)
         return min(MAX_RETRY_AFTER_S, max(MIN_RETRY_AFTER_S, estimate))
@@ -98,7 +101,8 @@ class SynthesisGate:
 
         Raises :class:`GateBusyError` at once when the queue is full, and after ``timeout_s``
         without a place. With ``timeout_s`` 0 it never waits. ``answer=False`` keeps a short call
-        (a rewrite) out of the average behind ``Retry-After``.
+        (a rewrite) out of the average behind ``Retry-After``; so does an exception in the body: a
+        failed or abandoned request does not say how long an answer takes.
 
         A caller that is cancelled while it waits leaves the queue: the semaphore passes a place
         it was just given on to the next waiter.
@@ -114,9 +118,9 @@ class SynthesisGate:
         held_from = time.monotonic()
         try:
             yield held_from - started
-        finally:
             if answer:
                 self._holds.append(time.monotonic() - held_from)
+        finally:
             self._places.release()
 
     async def _wait(self, timeout_s: float) -> None:

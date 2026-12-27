@@ -74,13 +74,14 @@ Optional extras of `polder-agent-filesystem`:
 **Tesseract.** The program is `parsers.ocr.tesseract_path` when set, else the one a Polder bundle
 ships, else the one on `PATH`. Of the languages in `parsers.ocr.languages` (default `eng` and
 `nld`) the installed ones are used, and one warning names the others. Images whose text was read
-without a language are read again after you install it, when their file is parsed again.
+without a language are read again after you install it: when the set of languages in use changes, the
+next run reads the files again whose text came from OCR, once.
 
 An administrator can switch OCR off and on in the web app (**Administration > Settings**). The choice
 is `ocr.json` next to `config.yaml`; `parsers.ocr.enabled: false` in `config.yaml` always wins. When
 OCR becomes available, the next run reads the files again that failed as a scan or without text, and
-the files with an image that has no text. When it goes, text that was already read stays until the
-file is parsed again.
+the files with an image that has no text. When it goes, text that OCR read before stays, also when an
+update parses unchanged files again; it goes when the file itself changes.
 
 Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
@@ -170,7 +171,7 @@ uv run polder-filesystem-pipeline --dry-run    # partition report only; writes n
 uv run polder-filesystem-pipeline --retry-failed   # also parse unchanged files that failed before
 uv run polder-filesystem-server                # HTTP server on server.host:server.port
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
-uv run polder-filesystem-rebuild-index --force-full   # embed everything again, after changing embeddings.model
+uv run polder-filesystem-rebuild-index --force-full   # embed everything again
 uv run polder-filesystem-pipeline --rollback --extension pdf   # restore the previous generation
 uv run polder-filesystem-project-ingest --project <project id>  # parse and index one project's queued documents
 ```
@@ -586,7 +587,8 @@ The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent
 - `files_unclassified`: how many files with text wait for the classifier now. A run that has ended
   also has the number it left itself (`run.files_unclassified`).
 - `ocr_available`: whether scans are read: OCR is on, Tesseract runs, and it has at least one of the
-  configured languages. Tesseract is started once for this, at the first request.
+  configured languages. Tesseract is started once for this, at the first request. When it does not
+  answer within a second, the field is left out until it has.
 - `ocr_switch`: `on`, `off`, or `config_off` (`config.yaml` says `enabled: false`).
 
 ### Topics

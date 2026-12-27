@@ -585,12 +585,12 @@ Indexing after an update to 0.2.0:
 - **Scans are read.** The bundle now has OCR, and it is on. The next indexing run reads the scans that
   failed before, so it takes longer. An administrator can turn OCR off under **Administration >
   Settings > Read scanned documents (OCR)**. Scans in a project must be added again.
-- **Add Dutch before that run.** The documents agent's configuration of 0.1 names only English for
-  OCR, and an update keeps it. Choose your documents folder once more under **Administration >
-  Documents folder**: that writes the new configuration, with Dutch and English. If you edited the
-  configuration by hand, set `parsers.ocr.languages: ["eng", "nld"]` in it and restart Polder. A scan
-  that was already read with English only is not read again until the file changes. If your
-  configuration says `parsers.ocr.enabled: false`, OCR stays off.
+- **Dutch and English.** The documents agent's configuration of 0.1 names only English for OCR. When
+  you did not edit that file, the first start of 0.2.0 replaces it with the new one and keeps your
+  documents folder. If you edited it, Polder leaves it alone: set
+  `parsers.ocr.languages: ["eng", "nld"]` in it and restart Polder. When the languages change, the next
+  indexing run reads the scans again that were read before. If your configuration says
+  `parsers.ocr.enabled: false`, OCR stays off.
 
 A CI job checks this for every change that touches the data folder: the previous release writes a
 data folder, and the new version must open it with the thread, the settings, and the index intact

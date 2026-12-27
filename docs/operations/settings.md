@@ -160,9 +160,8 @@ where it stops is in [Scanned PDFs](../projects.md#scanned-pdfs).
 - **Turned on:** the next indexing run also reads the files that OCR can add text to: scans and files
   that failed for lack of text, and files with a picture without text. Scans in a project must be
   added again.
-- **Turned off:** nothing is read again, and text that was already read stays. It goes when the file
-  is read again without OCR: after the file changed, or after an update that reads all files of that
-  type again.
+- **Turned off:** nothing is read again, and text that was already read stays, also after an update
+  that reads all files of that type again. It goes when the file itself changes.
 - The section shows the state that the documents agent reports: **On**, **On** but without a usable
   Tesseract (possible in a source checkout; restart Polder after you install one), or **Off**. `parsers.ocr.enabled: false` in the agent's
   `config.yaml` always wins: the section then says so and has no switch.

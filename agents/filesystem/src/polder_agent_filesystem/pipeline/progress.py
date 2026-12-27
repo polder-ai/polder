@@ -18,7 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 from polder_agent_filesystem.config import OcrConfig, Settings
-from polder_agent_filesystem.processor.ocr import ocr_available
+from polder_agent_filesystem.processor.ocr import ocr_status
 from polder_agent_filesystem.storage.database import (
     INTERRUPTED_REASON,
     RUN_ERROR_MAX_CHARS,
@@ -176,7 +176,8 @@ def index_status(
     ``files_to_retry``, the number of files a run with ``--retry-failed`` would parse again,
     ``files_unclassified``, the number of files with text that wait for the classifier,
     ``ocr_available``, whether this agent can read scans, and ``ocr_switch``, whether OCR is
-    switched on. The first call with OCR on starts Tesseract once; the answer is kept.
+    switched on. The first call with OCR on starts Tesseract once; the answer is kept, and
+    ``ocr_available`` is absent until it is there.
 
     ``run.files_unclassified`` is what that run left for the classifier; absent while it runs and
     for a run of an earlier release.
@@ -221,7 +222,7 @@ def index_status(
         }
         if row.get("files_unclassified") is not None:
             run["files_unclassified"] = max(0, int(row["files_unclassified"]))
-    return {
+    status: dict[str, Any] = {
         "roots": _roots(settings),
         "run": run,
         # What a run started with ``--retry-failed`` would parse again (issue #402).
@@ -229,6 +230,9 @@ def index_status(
         # Parsed, but not classified yet: the classifier was down or failed, or a run ended
         # between the two steps. The next run classifies them (issue #401).
         "files_unclassified": db.count_unclassified_files(),
-        "ocr_available": ocr_available(settings.parsers.ocr),
         "ocr_switch": _ocr_switch(settings.parsers.ocr),
     }
+    available = ocr_status(settings.parsers.ocr)
+    if available is not None:
+        status["ocr_available"] = available
+    return status

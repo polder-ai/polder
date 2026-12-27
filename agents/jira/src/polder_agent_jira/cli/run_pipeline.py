@@ -76,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
+        help="Embed every chunk of ALL shards again. Not needed after changing embeddings.model: "
+        "an ordinary run does that.",
     )
     parser.add_argument(
         "--dry-run",

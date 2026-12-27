@@ -24,3 +24,5 @@ server:
     sending: "sending..."
     error_prefix: "ERROR: "
     error_request_failed: "request failed"
+    long_wait: "Nog bezig: er kunnen andere vragen voor de uwe zijn. Houd deze pagina open."
+    error_no_answer: "de verbinding werd verbroken voordat het antwoord er was. Misschien wachten er veel vragen, of de server is gestopt. Probeer het over een paar minuten opnieuw."

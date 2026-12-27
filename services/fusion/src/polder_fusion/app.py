@@ -234,6 +234,9 @@ app = FastAPI(title="Polder fusion service", version=__version__, lifespan=lifes
 # under the raw completion transport.
 _STOP = ["</answer>"]
 
+#: How long after its deadline a stream may still be sending, before it is cut off.
+_SEND_GRACE_S = 5.0
+
 # Time-gate the disconnect poll so a stream does not pay a syscall per token. 50 ms keeps
 # cancellation responsive while smoothing variable token rates. /synthesize polls as often.
 _DISCONNECT_POLL_INTERVAL_S = 0.05
@@ -378,15 +381,24 @@ class _EventStreamResponse(StreamingResponse):
     Starlette stops reading the generator when the client leaves. When that happens while a frame
     is being sent, the generator is left suspended at its ``yield`` until it is garbage-collected,
     and would keep its place at the model all that time.
+
+    A client that stays connected but stops reading suspends it there too, once the buffers are
+    full, and the deadline inside the generator is then never looked at. So the whole response
+    ends ``_SEND_GRACE_S`` after ``expires_at``, which leaves time for the generator's last event.
     """
 
-    def __init__(self, events: AsyncGenerator[str, None]) -> None:
+    def __init__(self, events: AsyncGenerator[str, None], expires_at: float) -> None:
         super().__init__(events, media_type="text/event-stream")
         self._events = events
+        self._ends_at = expires_at + _SEND_GRACE_S
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            await super().__call__(scope, receive, send)
+            async with asyncio.timeout_at(self._ends_at):
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            # Returning without the end of the response makes the server close the connection.
+            logger.warning("synthesize_stream_client_stalled")
         finally:
             await self._events.aclose()
 
@@ -1094,7 +1106,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                 FusionStreamChunk(type="done", citations=[], uncited=False, declined=True)
             )
 
-        return _EventStreamResponse(_abstain_stream())
+        return _EventStreamResponse(_abstain_stream(), budget.expires_at)
 
     client = await _ensure_inference_available()
     if client is None:
@@ -1107,7 +1119,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
         async def _error_stream() -> AsyncGenerator[str, None]:
             yield _sse_pack(FusionStreamChunk(type="error", message=msg))
 
-        return _EventStreamResponse(_error_stream())
+        return _EventStreamResponse(_error_stream(), budget.expires_at)
 
     gate = queue_mod.get_gate()
     if gate.full():
@@ -1270,4 +1282,4 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             code, message = _failure(exc, request_id, "synthesize_stream_failed")
             yield _sse_pack(FusionStreamChunk(type="error", code=code, message=message))
 
-    return _EventStreamResponse(_event_stream())
+    return _EventStreamResponse(_event_stream(), budget.expires_at)
