@@ -177,6 +177,19 @@ class FusionSettings(BaseSettings):
     # (``profile.fusion.context_budget_tokens``, see _ProfileSource). A prompt the server still
     # refuses is retried with shorter snippets.
     context_budget_tokens: int = Field(default=6000, ge=1)
+    # How many answers the model writes at the same time (#529). With an active system profile never
+    # more than its ``llama.parallel`` (see answer_limit); a profile can set it
+    # (``profile.fusion.max_concurrent_answers``). Two at once share the hardware: the second
+    # starts sooner, both write slower.
+    max_concurrent_answers: int = Field(default=1, ge=1)
+    # How many more requests may wait for a place (#300). The next one is refused with a 429 and a
+    # ``Retry-After``. 0: nobody waits.
+    max_queued_answers: int = Field(default=8, ge=0)
+    # Longest wait for a place (seconds), and never more than half of the request's time.
+    queue_timeout_s: float = Field(default=300.0, gt=0, allow_inf_nan=False)
+    # Most time one request may take (seconds), waiting included; a request's ``timeoutMs`` can
+    # only shorten it. Next to ``inference_timeout_s``, which bounds the silence between two tokens.
+    request_deadline_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
     # Delays between inference-server probes at startup (seconds). The server may still be
     # loading its model when every service starts at once; afterwards each request re-probes.
     startup_probe_delays_s: list[float] = Field(default=[1.0, 2.0, 4.0, 8.0, 8.0, 8.0, 8.0])
@@ -246,6 +259,40 @@ class FusionSettings(BaseSettings):
 def get_settings() -> FusionSettings:
     """Build a fresh settings instance (cheap; no global cache by design)."""
     return FusionSettings()
+
+
+def answer_limit(settings: FusionSettings) -> int:
+    """How many answers may run at once: ``max_concurrent_answers``, within the profile's slots.
+
+    With an active system profile at most its ``llama.parallel``, the slots its inference server
+    starts with, and 1 when the profile does not set that key: llama.cpp's own slots then share one
+    context, which holds one full prompt and answer. An answer beyond the slots would only wait in
+    the inference server, where nobody sees the queue. Without a profile the setting counts as it
+    is. Logs the result once, at startup.
+    """
+    wanted = settings.max_concurrent_answers
+    profile = load_active_profile()
+    if profile is None:
+        limit = wanted
+    else:
+        llama = profile.runtime.get("llama")
+        slots = llama.get("parallel") if isinstance(llama, dict) else None
+        if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1:
+            slots = 1
+        limit = min(wanted, slots)
+        if limit < wanted:
+            logger.warning(
+                "fusion.maxConcurrentAnswers %d is limited to %d, the inference slots "
+                "(llama.parallel) of profile %s",
+                wanted,
+                limit,
+                profile.id,
+            )
+    logger.info(
+        "fusion_answer_limit",
+        extra={"max_concurrent_answers": limit, "max_queued_answers": settings.max_queued_answers},
+    )
+    return limit
 
 
 def log_profile_overrides(settings: FusionSettings) -> None:

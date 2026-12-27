@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import time
 from collections.abc import Callable
 from typing import Any
 
@@ -13,6 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+import polder_fusion.app as fusion_app
 from polder_fusion import queue as queue_mod
 from polder_fusion import rewrite as rewrite_mod
 from polder_sdk.inference_client import InferenceError
@@ -101,8 +101,7 @@ def test_busy_model_is_503_without_a_call(
     with make_client(stub) as client:
 
         async def held() -> int:
-            lock = queue_mod.get_synthesis_lock()
-            async with lock:
+            async with queue_mod.get_gate().slot(1):
                 transport = httpx.ASGITransport(app=client.app)
                 async with httpx.AsyncClient(
                     transport=transport, base_url="http://127.0.0.1"
@@ -115,32 +114,25 @@ def test_busy_model_is_503_without_a_call(
     assert stub.calls == []
 
 
-def test_lock_wait_counts_toward_the_deadline(
+@pytest.mark.parametrize("limit", ["1", "2"])
+def test_rewrite_takes_a_free_place_only(
     make_client: Callable[..., TestClient],
     stub_cls: type[Any],
     monkeypatch: pytest.MonkeyPatch,
+    limit: str,
 ) -> None:
-    """A lock that looks free but is taken first by another waiter: 503 at the deadline, no call."""
-
-    class LateLock:
-        def locked(self) -> bool:
-            return False
-
-        async def __aenter__(self) -> None:
-            await asyncio.sleep(2)
-
-        async def __aexit__(self, *exc: object) -> None:
-            return None
-
-    monkeypatch.setattr(queue_mod, "get_synthesis_lock", LateLock)
+    """With one answer running, the second place (#529) is enough for a rewrite."""
     stub = stub_cls(text='{"query": "q"}')
-    with make_client(stub) as client:
-        started = time.monotonic()
-        res = client.post("/rewrite", json=_payload(timeoutMs=200))
-        elapsed = time.monotonic() - started
-    assert res.status_code == 503
-    assert elapsed < 1.5
-    assert stub.calls == []
+
+    async def scenario() -> int:
+        async with fusion_app.lifespan(fusion_app.app), queue_mod.get_gate().slot(1):
+            transport = httpx.ASGITransport(app=fusion_app.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as ac:
+                return (await ac.post("/rewrite", json=_payload())).status_code
+
+    make_client(stub, max_concurrent_answers=limit)  # Only for the stub and the setting.
+    assert asyncio.run(scenario()) == (503 if limit == "1" else 200)
+    assert len(stub.calls) == (0 if limit == "1" else 1)
 
 
 @pytest.mark.parametrize(

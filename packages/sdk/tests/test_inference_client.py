@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -26,6 +27,7 @@ from polder_sdk.inference_client import (
     _finish_reason,
     _parse_sse_line,
     _payload,
+    parse_retry_after,
 )
 
 
@@ -322,8 +324,14 @@ def test_chat_completion_sends_extra_body_without_overriding_its_own_fields() ->
 _SECRET_REPLY = '{"error":{"message":"cannot parse: the confidential question about ACME"}}'
 
 
+#: On every failure below, so each call is seen to pass the header on.
+_RETRY = {"Retry-After": "12"}
+
+
 def _error_transport() -> httpx.MockTransport:
-    return httpx.MockTransport(lambda request: httpx.Response(400, text=_SECRET_REPLY))
+    return httpx.MockTransport(
+        lambda request: httpx.Response(400, text=_SECRET_REPLY, headers=_RETRY)
+    )
 
 
 def _sync_failure(call: str) -> InferenceError:
@@ -375,9 +383,36 @@ def test_the_servers_error_reply_stays_out_of_the_message(call: str, failure: An
     err = failure(call)
     assert err.status == 400
     assert err.body == _SECRET_REPLY
+    assert err.retry_after_s == 12
     assert "confidential" not in str(err)
     assert "confidential" not in repr(err)
     assert "confidential" not in "".join(str(a) for a in err.args)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("12", 12.0),
+        (" 0 ", 0.0),
+        ("Sat, 26 Dec 2026 10:01:30 GMT", 90.0),
+        ("Sat, 26 Dec 2026 10:01:30 -0000", 90.0),
+        ("Sat, 26 Dec 2026 09:00:00 GMT", 0.0),  # Already past: retry now.
+        (None, None),
+        ("", None),
+        ("-5", None),
+        ("1.5", None),
+        ("soon", None),
+        ("9" * 5000, None),
+        ("Sat, 26 Dec 99999 10:01:30 GMT", None),
+    ],
+)
+def test_parse_retry_after(value: str | None, expected: float | None) -> None:
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=UTC)
+    assert parse_retry_after(value, now) == expected
+
+
+def test_an_error_without_retry_after_has_none() -> None:
+    assert InferenceError("inference 503", status=503).retry_after_s is None
 
 
 # --- Finish reason (#447) ---------------------------------------------------------------------

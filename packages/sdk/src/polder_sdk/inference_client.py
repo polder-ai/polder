@@ -71,8 +71,11 @@ API key
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from types import TracebackType
 from typing import Any
 
@@ -86,6 +89,27 @@ DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_HEALTH_TIMEOUT_S = 5.0
+
+
+_DELAY_SECONDS = re.compile(r"[0-9]{1,9}")
+
+
+def parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
+    """The wait a ``Retry-After`` header asks for, in seconds; None without a readable one.
+
+    The header holds whole seconds or an HTTP date (RFC 9110); a date in the past is 0. The value
+    comes from the server, so a caller that sleeps on it sets its own upper limit.
+    """
+    text = (value or "").strip()
+    if _DELAY_SECONDS.fullmatch(text):
+        return float(text)
+    try:
+        at = parsedate_to_datetime(text)
+        if at.tzinfo is None:  # "-0000": UTC, by RFC 5322.
+            at = at.replace(tzinfo=UTC)
+        return max(0.0, (at - (now or datetime.now(UTC))).total_seconds())
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 #: How much of an error reply :class:`InferenceError` keeps in ``body``.
@@ -102,12 +126,22 @@ class InferenceError(RuntimeError):
     log lines and tracebacks; read the attribute where the reply matters,
     such as to detect a context overflow, and never log it.
 
+    ``retry_after_s`` is the wait the reply's ``Retry-After`` header asked for (a busy server's
+    429 or 503), or None without one; see :func:`parse_retry_after`.
+
     A 401 says in ``str()`` what to do: a client reads the key once, so after
     the key changed Polder has to restart, and an account that may not read
     the installed tiers' key file sends none.
     """
 
-    def __init__(self, message: str, *, status: int | None = None, body: str = "") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        body: str = "",
+        retry_after_s: float | None = None,
+    ) -> None:
         if status == 401:
             message += (
                 " (the server refused the API key; restart Polder if the key changed, and "
@@ -116,6 +150,7 @@ class InferenceError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.body = body
+        self.retry_after_s = retry_after_s
 
 
 def _payload(
@@ -362,6 +397,7 @@ class InferenceClient:
                 f"inference {r.status_code}",
                 status=r.status_code,
                 body=r.text[:_ERROR_BODY_CHARS],
+                retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
             )
         try:
             data = r.json()
@@ -406,6 +442,7 @@ class InferenceClient:
                     f"inference {r.status_code}",
                     status=r.status_code,
                     body=detail[:_ERROR_BODY_CHARS],
+                    retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
                 )
             for line in r.iter_lines():
                 if not line:
@@ -447,6 +484,7 @@ class InferenceClient:
                 f"inference {r.status_code}",
                 status=r.status_code,
                 body=r.text[:_ERROR_BODY_CHARS],
+                retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
             )
         try:
             data = r.json()
@@ -494,6 +532,7 @@ class InferenceClient:
                     f"inference {r.status_code}",
                     status=r.status_code,
                     body=detail[:_ERROR_BODY_CHARS],
+                    retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
                 )
             for line in r.iter_lines():
                 if not line:
@@ -596,6 +635,7 @@ class AsyncInferenceClient:
                 f"inference {r.status_code}",
                 status=r.status_code,
                 body=r.text[:_ERROR_BODY_CHARS],
+                retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
             )
         try:
             data = r.json()
@@ -637,6 +677,7 @@ class AsyncInferenceClient:
                     f"inference {r.status_code}",
                     status=r.status_code,
                     body=detail[:_ERROR_BODY_CHARS],
+                    retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
                 )
             async for line in r.aiter_lines():
                 if not line:
@@ -676,6 +717,7 @@ class AsyncInferenceClient:
                 f"inference {r.status_code}",
                 status=r.status_code,
                 body=r.text[:_ERROR_BODY_CHARS],
+                retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
             )
         try:
             data = r.json()
@@ -723,6 +765,7 @@ class AsyncInferenceClient:
                     f"inference {r.status_code}",
                     status=r.status_code,
                     body=detail[:_ERROR_BODY_CHARS],
+                    retry_after_s=parse_retry_after(r.headers.get("Retry-After")),
                 )
             async for line in r.aiter_lines():
                 if not line:

@@ -727,6 +727,13 @@ export interface FusionRequest {
    * Anything but a boolean is a 422.
    */
   inventory?: boolean;
+  /**
+   * How long the caller waits for the answer, in whole milliseconds (1 or
+   * more, else a 422), counted from when fusion reads the request (#300).
+   * Fusion then stops waiting for the model or cancels it. Optional: absent,
+   * or longer than `fusion.requestDeadlineS`, that limit applies.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -1144,18 +1151,23 @@ export type StreamEvent = PhaseEvent | TokenEvent | DoneEvent | ErrorEvent;
 
 /**
  * Why the fusion model gave no answer (#318), on a FusionStreamChunk `error`
- * and as `detail.code` of a 502 from fusion's `POST /synthesize`:
+ * and as `detail.code` of a 502 or a 429 from fusion:
  *   - `context_overflow`: the prompt does not fit the model's context, even
  *     after fusion cut the snippets and tried again;
- *   - `inference_failed`: the model answered with an error, or took longer
- *     than fusion's `inferenceTimeoutS`;
- *   - `inference_unavailable`: the inference server went away.
+ *   - `inference_failed`: the model answered with an error, took longer than
+ *     fusion's `inferenceTimeoutS`, or the request reached its deadline;
+ *   - `inference_unavailable`: the inference server went away;
+ *   - `busy`: the model was not asked, because too many questions wait or no
+ *     turn came in time (#300). A 429 with `Retry-After` and
+ *     `detail.retryAfterS` from both endpoints, or an `error` event with
+ *     `retryAfterS` once the stream has started; never a 502.
  * Mirrors `FusionErrorCode` in services/fusion (schema.py).
  */
 export const FUSION_ERROR_CODES = [
   'context_overflow',
   'inference_failed',
   'inference_unavailable',
+  'busy',
 ] as const;
 export type FusionErrorCode = (typeof FUSION_ERROR_CODES)[number];
 
@@ -1179,6 +1191,8 @@ export interface FusionStreamChunk {
   message?: string;
   /** On an `error` the model caused; absent on other errors. */
   code?: FusionErrorCode;
+  /** On an `error` with code `busy`: whole seconds after which trying again makes sense. */
+  retryAfterS?: number;
 }
 
 /* ------------------------------------------------------------------ */

@@ -195,25 +195,25 @@ def test_stream_cancellation_works_with_throttled_disconnect_poll(
     assert len(token_events) < len(slow_tokens)
 
 
-def test_stream_disconnect_closes_upstream_before_releasing_the_lock(
+def test_stream_disconnect_closes_upstream_before_releasing_the_place(
     monkeypatch: pytest.MonkeyPatch, stream_client: TestClient, stub_cls: type[Any]
 ) -> None:
-    """Closed under the lock, the inference server stops before the next queued request
+    """Closed inside the held place, the inference server stops before the next queued request
     reaches it; left to the garbage collector it would not."""
-    lock_held_at_close: list[bool] = []
+    place_held_at_close: list[bool] = []
     tokens = [f"tok{i}" for i in range(20)]
     probe = stub_cls(
         text="".join(tokens),
         stream_tokens=tokens,
         per_token_delay_s=0.005,
-        on_stream_close=lambda: lock_held_at_close.append(queue_mod.get_synthesis_lock().locked()),
+        on_stream_close=lambda: place_held_at_close.append(queue_mod.get_gate().locked()),
     )
     monkeypatch.setattr(fusion_app.state, "model", probe)
     _disconnect_after_first_poll(monkeypatch)
 
     resp = stream_client.post("/synthesize/stream", json=_payload(["wiki-1"]))
     assert resp.status_code == 200
-    assert lock_held_at_close == [True]
+    assert place_held_at_close == [True]
 
 
 def _wait_until(condition: Callable[[], bool], what: str, timeout_s: float = 10.0) -> None:
@@ -228,11 +228,11 @@ def test_client_that_leaves_before_the_first_token_frees_the_model(
 ) -> None:
     """Our own disconnect poll runs per token, so before the first one only the server ends the
     request. That rests on uvicorn and Starlette together, hence a real server on loopback."""
-    lock_held_at_close: list[bool] = []
+    place_held_at_close: list[bool] = []
     stub = stub_cls(
         stream_tokens=["never sent"],
         per_token_delay_s=3600,
-        on_stream_close=lambda: lock_held_at_close.append(queue_mod.get_synthesis_lock().locked()),
+        on_stream_close=lambda: place_held_at_close.append(queue_mod.get_gate().locked()),
     )
     make_client(stub)  # Only for the stub: uvicorn serves the app here, not the TestClient.
     server = uvicorn.Server(
@@ -250,19 +250,19 @@ def test_client_that_leaves_before_the_first_token_frees_the_model(
             ):
                 assert resp.status_code == 200
                 _wait_until(lambda: bool(stub.calls), "the model call")
-                assert lock_held_at_close == []
+                assert place_held_at_close == []
 
-            _wait_until(lambda: bool(lock_held_at_close), "the model call to end")
-            assert lock_held_at_close == [True]
-            _wait_until(lambda: not queue_mod.get_synthesis_lock().locked(), "a free lock")
+            _wait_until(lambda: bool(place_held_at_close), "the model call to end")
+            assert place_held_at_close == [True]
+            _wait_until(lambda: not queue_mod.get_gate().locked(), "a free place")
         finally:
             server.should_exit = True
             thread.join(timeout=10)
     assert not thread.is_alive()
 
 
-def test_streaming_lock_serializes_concurrent_streams(stream_client: TestClient) -> None:
-    """Two concurrent requests must not interleave: they share the lock."""
+def test_concurrent_streams_both_finish(stream_client: TestClient) -> None:
+    """Two requests at once both get their answer (one at a time: see test_concurrency)."""
     results: list[int] = []
 
     def _hit_stream() -> None:

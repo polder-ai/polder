@@ -264,9 +264,9 @@ async def _relay_stream(
     ``GeneratorExit`` through the ``async with self._client.stream(...)`` in
     ``AsyncInferenceClient``; that closes the httpx response and the TCP connection, the signal
     llama.cpp-server uses to abort in-flight generation. When its client disconnects, the
-    endpoint therefore closes THIS relay with ``aclose()`` while it still holds the synthesis
-    lock. ``cancel_event`` covers a consumer that keeps iterating: the relay stops at the next
-    chunk.
+    endpoint therefore closes THIS relay with ``aclose()`` while it still holds its place at the
+    model (:mod:`polder_fusion.queue`). ``cancel_event`` covers a consumer that keeps iterating:
+    the relay stops at the next chunk.
 
     The explicit ``aclose()`` is what makes cancellation effective upstream. Without it the
     inner generator is only finalized when it is garbage-collected, which can leave the server

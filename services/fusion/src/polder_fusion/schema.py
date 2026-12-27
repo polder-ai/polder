@@ -24,9 +24,12 @@ RequestLanguage = Literal["en", "nl"]
 #: Why the model gave no answer (#318), on a stream ``error`` event and in the ``detail`` of a
 #: 502 from ``/synthesize``: ``context_overflow`` (the prompt does not fit the model's context,
 #: even after fusion cut the snippets), ``inference_failed`` (the model answered with an error,
-#: or took longer than ``inference_timeout_s``), ``inference_unavailable`` (the inference server
-#: went away). Mirrors ``FusionErrorCode`` in ``@polder-ai/shared-types``.
-FusionErrorCode = Literal["context_overflow", "inference_failed", "inference_unavailable"]
+#: took longer than ``inference_timeout_s``, or the request reached its deadline),
+#: ``inference_unavailable`` (the inference server went away). ``busy`` (#300) means the model was
+#: not asked: too many requests wait, or none of its places came free in time. It comes with
+#: ``retryAfterS``, on a stream ``error`` event and in the ``detail`` of a 429. Mirrors
+#: ``FusionErrorCode`` in ``@polder-ai/shared-types``.
+FusionErrorCode = Literal["context_overflow", "inference_failed", "inference_unavailable", "busy"]
 
 
 class SnippetImage(BaseModel):
@@ -97,6 +100,10 @@ class FusionRequest(BaseModel):
     # every chunk. The gateway sets it only for a project question it recognizes as one. Strict:
     # anything but a JSON boolean (a string "true", 1, null) is a 422, never a skipped gate.
     inventory: StrictBool = False
+    # How long the caller waits for the answer, in milliseconds, from the moment fusion reads the
+    # request (#300). Fusion stops at this or at ``request_deadline_s``, whichever comes first, so
+    # the model does not go on for a caller that gave up. Absent: ``request_deadline_s`` only.
+    timeoutMs: Annotated[int, Field(ge=1)] | None = None
 
 
 class FusionResponse(BaseModel):
@@ -160,6 +167,8 @@ class FusionStreamChunk(BaseModel):
     set on ``done`` only, and only when snippets were left out (see
     ``FusionResponse.droppedSnippetIds``). ``finish_reason`` (``finishReason`` on the wire) is set
     on ``done`` only, when the inference server reported one (see ``FusionResponse.finishReason``).
+    ``retry_after_s`` (``retryAfterS`` on the wire) is set on an ``error`` with code ``busy`` only:
+    the whole seconds after which trying again makes sense.
     """
 
     type: Literal["token", "done", "error"]
@@ -172,5 +181,6 @@ class FusionStreamChunk(BaseModel):
     finish_reason: FinishReason | None = Field(default=None, alias="finishReason")
     message: str | None = None
     code: FusionErrorCode | None = None
+    retry_after_s: int | None = Field(default=None, alias="retryAfterS")
 
     model_config = ConfigDict(populate_by_name=True)

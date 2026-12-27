@@ -599,9 +599,10 @@ MATCH_KEYS = (
 GPU_VENDORS = tuple(vendor for vendor in MATCH_GPU_VENDORS if vendor != "none")
 INFERENCE_KEYS = ("model", "ctx_size")
 #: The runtime block under ``profile:`` that the fusion service reads (#381), and its keys: the
-#: fusion settings a profile may set because they follow its hardware (``inference.ctx_size``).
+#: fusion settings a profile may set because they follow its hardware (``inference.ctx_size``,
+#: ``llama.parallel``).
 FUSION_PROFILE_BLOCK = "fusion"
-FUSION_KEYS = ("context_budget_tokens", "max_tokens")
+FUSION_KEYS = ("context_budget_tokens", "max_tokens", "max_concurrent_answers")
 
 
 def _is_number(value: object) -> bool:
@@ -690,10 +691,11 @@ def validate_inference(block: object, origin: str) -> None:
 
 
 def validate_fusion(block: object, origin: str) -> None:
-    """Check a profile's ``fusion`` block: ``context_budget_tokens`` and ``max_tokens``.
+    """Check a profile's ``fusion`` block: the keys of :data:`FUSION_KEYS`.
 
     Each is a whole number > 0: the prompt's token budget and the answer's length limit for the
-    profile's ``inference.ctx_size``.
+    profile's ``inference.ctx_size``, and how many answers may run at once, which fusion keeps
+    within ``llama.parallel`` (1 when unset, #529).
 
     The fusion service applies the block over the ``fusion`` section of ``polder.yaml``
     (polder_fusion.config), so an unknown key here would be a setting nobody reads.

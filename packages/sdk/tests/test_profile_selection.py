@@ -795,6 +795,7 @@ def test_an_invalid_inference_block_stops_the_profile_from_loading(
         ({"max_tokens": 0}, "fusion.max_tokens"),
         ({"max_tokens": "1536"}, "fusion.max_tokens"),
         ({"max_tokens": 1.5}, "fusion.max_tokens"),
+        ({"max_concurrent_answers": 0}, "fusion.max_concurrent_answers"),
         ({"temperature": 0.3}, "unknown key fusion.temperature"),
         ({}, "fusion"),
         ([12800], "fusion"),

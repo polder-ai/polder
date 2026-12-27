@@ -119,6 +119,18 @@ fusion:
   # profiles/*.yaml), which wins over this one: 12800 for ctx_size 16384. A prompt the inference
   # server still refuses as too large is sent again with shorter snippets.
   contextBudgetTokens: 6000
+  # How many answers the model writes at the same time. With a system profile never more than its
+  # llama.parallel (1 when it sets none), and a profile's own value
+  # (profile.fusion.max_concurrent_answers) wins over this one. Two at once: the second starts
+  # sooner, both write slower. Measure before you raise it (see profiles/README.md).
+  maxConcurrentAnswers: 1
+  # How many more questions may wait for their turn. The next one is told that the model is busy
+  # (429 with Retry-After). 0: nobody waits.
+  maxQueuedAnswers: 8
+  # Longest wait for a turn in seconds, and never more than half of the question's own time.
+  queueTimeoutS: 300
+  # Most time one question may take in seconds, waiting included. A caller can ask for less.
+  requestDeadlineS: 600
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
   # Relevance gate: when the best rerank score of a question is below this, answer "no
