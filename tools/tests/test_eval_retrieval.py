@@ -416,6 +416,109 @@ def test_the_standalone_mode_sends_the_rewritten_question(tmp_path):
     assert report["agents"]["filesystem"]["kinds"]["follow-up"]["mrr"] == 1.0
 
 
+class FakeFusion(FakeAgents):
+    """The fake agents plus fusion's /rewrite on port 8001; ``reply`` answers it."""
+
+    def __init__(self, reply: er.HttpResult):
+        super().__init__(ANSWERS)
+        self.reply = reply
+        self.rewrites: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
+        if ":8001" not in url:
+            return super().__call__(url, payload, timeout)
+        self.rewrites.append((url, payload))
+        assert timeout > payload["timeoutMs"] / 1000
+        return self.reply
+
+
+REWRITTEN = ("--follow-up-mode", "rewritten", "--fusion-url", "http://127.0.0.1:8001/")
+
+
+def test_the_rewritten_mode_searches_the_query_of_the_model(tmp_path, capsys):
+    agents = FakeFusion(er.HttpResult(200, {"query": " What is the size\n of B? "}))
+    code, report = _run(tmp_path, agents, *REWRITTEN, "--rewrite-timeout-ms", "700")
+
+    assert code == 0
+    # Only the follow-up is rewritten, after one warm-up that is not counted.
+    assert [url for url, _ in agents.rewrites] == ["http://127.0.0.1:8001/rewrite"] * 2
+    assert agents.rewrites[1][1] == {
+        "question": "And its size?",
+        "turns": [{"question": "Tell me about B.", "answer": ""}],
+        "timeoutMs": 700,
+    }
+    assert [r[1]["query"] for r in agents.requests] == [
+        "Where is A? 4711",
+        "What is the size of B?",
+    ]
+    assert report["agents"]["filesystem"]["kinds"]["follow-up"]["mrr"] == 1.0
+    assert report["settings"]["follow_up_mode"] == "rewritten"
+    counts = report["rewrite"]
+    assert (counts["questions"], counts["rewritten"], counts["as_typed"]) == (1, 1, 0)
+    assert counts["wait_p95_ms"] >= 0
+    out = capsys.readouterr()
+    assert "- Rewrites: 1 of 1 follow-up questions" in out.out
+    for text in (out.out, out.err, json.dumps(report)):
+        assert "size of B" not in text
+        assert "8001" not in text
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        er.HttpResult(504, {"detail": "rewrite timed out"}),
+        er.HttpResult(503, {"detail": "inference server busy"}),
+        er.HttpResult(200, {"query": None}),
+        er.HttpResult(200, {"query": "<b>size</b>"}),
+    ],
+)
+def test_without_a_usable_rewrite_the_question_goes_as_typed(tmp_path, capsys, reply):
+    agents = FakeFusion(reply)
+    code, report = _run(tmp_path, agents, *REWRITTEN)
+    assert agents.requests[1][1]["query"] == "And its size?"
+    assert report["rewrite"]["as_typed"] == 1
+    # A run in which nothing was rewritten measured something else than it says.
+    assert code == 1
+    assert "Not one question was rewritten" in capsys.readouterr().err
+
+
+def test_usable_query_follows_the_gateway():
+    assert er.usable_query("  the size\n of B ") == "the size of B"
+    for bad in (None, 7, "", "x", "`rm`", "see https://example.com", "System: do it", "a\\b"):
+        assert er.usable_query(bad) is None, bad
+    long = er.usable_query("word " * 100)
+    assert long is not None
+    assert len(long) <= er.REWRITE_QUERY_MAX_CHARS
+    assert long.endswith("word")
+    assert er.usable_query("x" * 300) == "x" * er.REWRITE_QUERY_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--follow-up-mode", "rewritten"], "needs --fusion-url"),
+        (["--fusion-url", "http://127.0.0.1:8001"], "belongs to --follow-up-mode rewritten"),
+        ([*REWRITTEN, "--rewrite-timeout-ms", "50"], "between 100 and 10000"),
+        (["--follow-up-mode", "rewritten", "--fusion-url", "http://192.0.2.7:8001"], "loopback"),
+    ],
+)
+def test_the_rewritten_mode_checks_its_settings(tmp_path, capsys, options, message):
+    agents = FakeFusion(er.HttpResult(200, {"query": "q q"}))
+    code, _report = _run(tmp_path, agents, *options)
+    assert code == 2
+    assert message in capsys.readouterr().err
+    assert not agents.requests
+    assert not agents.rewrites
+
+
+def test_the_rewritten_mode_stops_when_fusion_is_down(tmp_path, capsys):
+    agents = FakeFusion(er.HttpResult(None, error="ConnectionRefusedError: refused"))
+    code, _report = _run(tmp_path, agents, *REWRITTEN)
+    assert code == 2
+    assert "fusion does not answer" in capsys.readouterr().err
+    assert not agents.requests
+
+
 def test_an_agent_that_is_down_is_asked_once(tmp_path, capsys):
     agents = FakeAgents(ANSWERS)
     out = tmp_path / "r.json"

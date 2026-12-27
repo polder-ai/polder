@@ -22,8 +22,11 @@ Question kinds (a question can have several): ``general``, ``exact-term`` (codes
 numbers), ``follow-up`` (has an earlier turn), ``multi-chunk`` (the answer spans two chunks),
 ``period`` (names a period), ``file-type`` (names a file type). A follow-up question is sent as
 the user typed it (``--follow-up-mode as-asked``, what retrieval sees without rewriting), after
-its earlier turns (``concat``), or as its hand-written standalone form (``standalone``, the
-upper bound of query rewriting).
+its earlier turns (``concat``), as its hand-written standalone form (``standalone``, the
+upper bound of query rewriting), or as the local model rewrites it (``rewritten``, #433): fusion's
+``POST /rewrite`` at ``--fusion-url`` gets the last two earlier questions, with empty answers since
+the sets have none. Like the gateway, that mode searches the question as typed when the model gives
+no usable query within ``--rewrite-timeout-ms``; the report counts how often.
 
 The JSON report doubles as the baseline format: ``--write-baseline`` stores it as
 ``eval/retrieval/baselines/<profile>.json``, and every later run on that profile prints the
@@ -57,8 +60,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -81,7 +87,8 @@ KINDS: tuple[str, ...] = (
     "period",
     "file-type",
 )
-FOLLOW_UP_MODES: tuple[str, ...] = ("as-asked", "concat", "standalone")
+REWRITTEN = "rewritten"
+FOLLOW_UP_MODES: tuple[str, ...] = ("as-asked", "concat", "standalone", REWRITTEN)
 MEASURES: tuple[str, ...] = ("recall@5", "recall@10", "mrr", "ndcg@10")
 MAX_GRADE = 3
 REPORT_FORMAT = 1
@@ -93,6 +100,16 @@ STATUS_NOT_MEASURED = "not measured yet"
 DEFAULT_FETCH_K = 20
 MAX_FETCH_K = 50
 DEFAULT_TIMEOUT_S = 120.0
+#: The follow-up rewrite (#433), as the gateway asks for it and checks it
+#: (apps/api/src/fusion/followup-rewrite.service.ts).
+DEFAULT_REWRITE_TIMEOUT_MS = 1000
+REWRITE_TIMEOUT_RANGE_MS = (100, 10_000)
+REWRITE_MAX_TURNS = 2
+REWRITE_QUESTION_CHARS = 500
+REWRITE_QUERY_MAX_CHARS = 256
+#: Seconds on top of the rewrite's own timeout before the request itself is given up.
+REWRITE_GRACE_S = 5.0
+_NOT_A_QUERY = re.compile(r"[<>{}\[\]`|\\]|://|^\s*(?:system|assistant|user)\s*:", re.IGNORECASE)
 RECALL_KS = (5, 10)
 MRR_K = 10
 NDCG_K = 10
@@ -144,7 +161,12 @@ class Question:
     span: list[str] = field(default_factory=list)
 
     def query(self, mode: str) -> str:
-        """The text sent to ``/search`` for this question under a follow-up mode."""
+        """The text sent to ``/search`` for this question under a follow-up mode.
+
+        ``rewritten`` needs the model: see :class:`Rewriter`.
+        """
+        if mode == REWRITTEN and self.history:
+            raise ValueError("a rewritten question comes from the Rewriter")
         if not self.history or mode == "as-asked":
             return self.question
         if mode == "concat":
@@ -498,6 +520,76 @@ def fetch_hits(
     return [h for h in hits if isinstance(h, dict)]
 
 
+def usable_query(raw: Any) -> str | None:
+    """The model's query as the gateway would search it, or None when it would not use it."""
+    query = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if len(query) < 2 or _NOT_A_QUERY.search(query):
+        return None
+    if len(query) > REWRITE_QUERY_MAX_CHARS:
+        head = query[:REWRITE_QUERY_MAX_CHARS]
+        query = head[: head.rfind(" ")] if " " in head[1:] else head
+    return query
+
+
+@dataclass
+class Rewriter:
+    """Asks fusion's ``POST /rewrite`` for the search query of a follow-up question (#433)."""
+
+    endpoint: str
+    timeout_ms: int
+    transport: Transport
+    #: Outcome of every question asked: whether its query was used, and the seconds it took.
+    used: list[bool] = field(default_factory=list)
+    waits: list[float] = field(default_factory=list)
+
+    def _ask(self, question: Question, timeout_ms: int) -> HttpResult:
+        turns = [
+            {"question": earlier[:REWRITE_QUESTION_CHARS], "answer": ""}
+            for earlier in question.history[-REWRITE_MAX_TURNS:]
+        ]
+        payload = {"question": question.question, "turns": turns, "timeoutMs": timeout_ms}
+        return self.transport(
+            self.endpoint + "/rewrite", payload, timeout_ms / 1000 + REWRITE_GRACE_S
+        )
+
+    def warm_up(self, question: Question) -> None:
+        """One discarded request, so the first measured one does not read the whole prompt.
+
+        Raises SetupError when nothing answers: the run would only measure the typed questions.
+        """
+        http = self._ask(question, REWRITE_TIMEOUT_RANGE_MS[1])
+        if http.status is None:
+            raise SetupError(f"fusion does not answer: {http.error or 'no response'}")
+
+    def query(self, question: Question) -> str:
+        """The rewritten question, or the question as typed when there is no usable rewrite."""
+        started = time.perf_counter()
+        http = self._ask(question, self.timeout_ms)
+        self.waits.append(time.perf_counter() - started)
+        body = http.body if http.status == 200 and isinstance(http.body, dict) else {}
+        query = usable_query(body.get("query"))
+        self.used.append(query is not None)
+        return query or question.question
+
+    def report(self) -> dict[str, Any]:
+        """Counts and waits for the report; never a question or a query."""
+        ranked = sorted(self.waits)
+
+        def wait_ms(share: float) -> int | None:
+            if not ranked:
+                return None
+            return round(ranked[max(1, math.ceil(share * len(ranked))) - 1] * 1000)
+
+        return {
+            "timeout_ms": self.timeout_ms,
+            "questions": len(self.used),
+            "rewritten": sum(self.used),
+            "as_typed": len(self.used) - sum(self.used),
+            "wait_p50_ms": wait_ms(0.5),
+            "wait_p95_ms": wait_ms(0.95),
+        }
+
+
 def run_eval(
     questions: Sequence[Question],
     endpoints: Mapping[str, str],
@@ -508,10 +600,12 @@ def run_eval(
     transport: Transport = urllib_transport,
     progress: Callable[[str], None] | None = None,
     corpus: Mapping[str, set[str]] | None = None,
+    rewriter: Rewriter | None = None,
 ) -> list[QuestionResult]:
     """Ask every question once. An agent that is down is not asked again.
 
     ``corpus``: the document ids of each agent's corpus, to count the hits outside it.
+    ``rewriter``: gives the query of a follow-up question under the mode ``rewritten``.
     """
     results: list[QuestionResult] = []
     down: set[str] = set()
@@ -523,7 +617,7 @@ def run_eval(
                 hits = fetch_hits(
                     q.agent,
                     endpoints[q.agent],
-                    q.query(follow_up_mode),
+                    rewriter.query(q) if rewriter and q.history else q.query(follow_up_mode),
                     fetch_k=fetch_k,
                     timeout=timeout,
                     transport=transport,
@@ -556,8 +650,12 @@ def build_report(
     profile: str,
     fetch_k: int,
     follow_up_mode: str,
+    rewriter: Rewriter | None = None,
 ) -> dict[str, Any]:
-    """The JSON report; the same shape is the baseline format. It names no endpoint."""
+    """The JSON report; the same shape is the baseline format. It names no endpoint.
+
+    ``rewrite`` is there only for a run with a ``rewriter``.
+    """
     return {
         "format": REPORT_FORMAT,
         "profile": profile,
@@ -571,6 +669,7 @@ def build_report(
             "ndcg_k": NDCG_K,
             "span_k": SPAN_K,
         },
+        **({} if rewriter is None else {"rewrite": rewriter.report()}),
         "agents": summarize(results),
         "questions": [asdict(r) for r in results],
     }
@@ -645,6 +744,12 @@ def render_markdown(
         f"- Profile: `{report['profile']}`, run {report['measured_at']}",
         f"- {s['fetch_k']} hits fetched per question; follow-up mode `{s['follow_up_mode']}`",
     ]
+    if rewrite := report.get("rewrite"):
+        lines.append(
+            f"- Rewrites: {rewrite['rewritten']} of {rewrite['questions']} follow-up questions; "
+            f"the others were searched as typed (timeout {rewrite['timeout_ms']} ms, "
+            f"wait p50 {rewrite['wait_p50_ms']} ms, p95 {rewrite['wait_p95_ms']} ms)"
+        )
     if baseline is None:
         lines.append("- Baseline: none for this profile")
     elif baseline.get("status") != STATUS_MEASURED:
@@ -769,7 +874,20 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         "--follow-up-mode",
         choices=FOLLOW_UP_MODES,
         default="as-asked",
-        help="what a follow-up question sends (default as-asked)",
+        help="what a follow-up question sends (default as-asked); rewritten asks the local model "
+        "through --fusion-url",
+    )
+    parser.add_argument(
+        "--fusion-url",
+        default="",
+        help="base URL of the fusion service, for --follow-up-mode rewritten only",
+    )
+    parser.add_argument(
+        "--rewrite-timeout-ms",
+        type=int,
+        default=DEFAULT_REWRITE_TIMEOUT_MS,
+        help="how long one rewrite may take, as threads.followupRewrite.timeoutMs "
+        f"(default {DEFAULT_REWRITE_TIMEOUT_MS})",
     )
     parser.add_argument(
         "--timeout",
@@ -806,6 +924,29 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         "--allow-remote", action="store_true", help="allow an agent on a non-loopback host"
     )
     return parser
+
+
+def make_rewriter(
+    args: argparse.Namespace, questions: Sequence[Question], transport: Transport
+) -> Rewriter | None:
+    """The warmed-up rewriter of ``--follow-up-mode rewritten``; None in the other modes."""
+    url = str(args.fusion_url).strip()
+    if args.follow_up_mode != REWRITTEN:
+        if url:
+            raise SetupError(f"--fusion-url belongs to --follow-up-mode {REWRITTEN}")
+        return None
+    if not url:
+        raise SetupError(f"--follow-up-mode {REWRITTEN} needs --fusion-url")
+    low, high = REWRITE_TIMEOUT_RANGE_MS
+    if not low <= args.rewrite_timeout_ms <= high:
+        raise SetupError(f"--rewrite-timeout-ms must be between {low} and {high}")
+    first = next((q for q in questions if q.history), None)
+    if first is None:
+        raise SetupError("the set has no follow-up question to rewrite")
+    endpoint = check_endpoint("fusion", url, allow_remote=args.allow_remote)
+    rewriter = Rewriter(endpoint, args.rewrite_timeout_ms, transport)
+    rewriter.warm_up(first)
+    return rewriter
 
 
 def main(
@@ -857,6 +998,7 @@ def main(
             endpoints[agent] = check_endpoint(agent, url, allow_remote=args.allow_remote)
         baseline_path = args.baseline or set_dir / BASELINES_DIR / f"{profile}.json"
         baseline = load_baseline(baseline_path)
+        rewriter = make_rewriter(args, questions, transport)
     except SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -870,9 +1012,14 @@ def main(
         transport=transport,
         progress=lambda line: print(line, file=sys.stderr, flush=True),
         corpus=corpus,
+        rewriter=rewriter,
     )
     report = build_report(
-        results, profile=profile, fetch_k=args.fetch_k, follow_up_mode=args.follow_up_mode
+        results,
+        profile=profile,
+        fetch_k=args.fetch_k,
+        follow_up_mode=args.follow_up_mode,
+        rewriter=rewriter,
     )
     measured = baseline is not None and baseline.get("status") == STATUS_MEASURED
     rows = compare(report, baseline) if measured and baseline is not None else []
@@ -884,6 +1031,9 @@ def main(
     print(markdown)
 
     complete = all(r.status == "scored" for r in results)
+    if rewriter is not None and not any(rewriter.used):
+        print("Not one question was rewritten: this run measured them as typed.", file=sys.stderr)
+        complete = False
     code = 0 if complete else 1
     if args.max_drop is not None and measured:
         fallen = drops(rows, args.max_drop)
@@ -896,7 +1046,7 @@ def main(
             code = 1
     if args.write_baseline:
         if not complete:
-            print("Baseline not written: not every question was scored.", file=sys.stderr)
+            print("Baseline not written: the run is not complete.", file=sys.stderr)
             return 1
         foreign = sorted({r.agent for r in results if r.outside_corpus})
         if foreign:

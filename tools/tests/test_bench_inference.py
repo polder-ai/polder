@@ -10,13 +10,16 @@ value.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import importlib.util
+import itertools
 import json
 import secrets
 import socket
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -88,6 +91,13 @@ class FakeLlama:
     #: Tokens the fake tokenizer counts per word (a hostile one says something implausible).
     tokens_per_word: float = 1.0
     body_hook: Callable[[int, dict[str, Any]], dict[str, Any]] | None = None
+    #: One slot for streamed answers, held for `slot_hold_s`; the next request waits for it. The
+    #: `timings` say nothing about that wait, as in llama.cpp.
+    one_slot: bool = False
+    slot_hold_s: float = 0.0
+    #: Events a stream sends instead of its own (a failure half-way, a line that is not JSON).
+    stream_events: list[str] | None = None
+    slot: threading.Lock = field(default_factory=threading.Lock)
     seen: list[Seen] = field(default_factory=list)
     prompt_ns: list[int] = field(default_factory=list)
     url: str = ""
@@ -95,6 +105,20 @@ class FakeLlama:
 
     def chats(self) -> list[Seen]:
         return [s for s in self.seen if s.path == "/v1/chat/completions"]
+
+    def events(self, doc: dict[str, Any]) -> Iterator[str]:
+        """The lines of a streamed answer, in the shape of llama.cpp."""
+        if self.stream_events is not None:
+            yield from self.stream_events
+            return
+        with self.slot if self.one_slot else contextlib.nullcontext():
+            yield 'data: {"choices": [{"delta": {"role": "assistant", "content": null}}]}'
+            yield 'data: {"choices": [{"delta": {"reasoning_content": "o"}}]}'
+            time.sleep(self.slot_hold_s)
+            yield 'data: {"choices": [{"delta": {"content": "k"}}]}'
+            last = {"choices": [{"delta": {}, "finish_reason": "length"}]}
+            yield "data: " + json.dumps({**last, "timings": doc["timings"]})
+            yield "data: [DONE]"
 
     def _timings(self, index: int, prompt_n: int, max_tokens: int) -> dict[str, Any]:
         return {
@@ -166,6 +190,15 @@ def start_fake() -> Iterator[Callable[..., FakeLlama]]:
                     status, doc, where = 401, {"error": {"message": "Invalid API Key"}}, ""
                 else:
                     status, doc, where = fake.answer(self.command, self.path, body)
+                if status == 200 and body.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    with contextlib.suppress(OSError):  # the tool may stop reading an error
+                        for line in fake.events(doc):
+                            self.wfile.write(f"{line}\n\n".encode())
+                            self.wfile.flush()
+                    return
                 payload = json.dumps(doc).encode("utf-8")
                 self.send_response(status)
                 if where:
@@ -890,6 +923,354 @@ def test_parallel_keeps_a_failed_answer_and_exits_1(
     assert any(line.rstrip().endswith("  ok") for line in out.splitlines())
 
 
+def _mode_block(out: str, name: str) -> dict[str, Any]:
+    document = yaml.safe_load("measured:\n" + out[out.index(f"  {name}:") :])
+    result: dict[str, Any] = document["measured"][name]
+    return result
+
+
+def test_parallel_wall_clock_holds_the_wait_for_a_slot(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches a time to first token without the wait that one slot costs (#482)."""
+    fake = start_fake(one_slot=True, slot_hold_s=0.4)
+    code, out, _err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+
+    assert code == 0, out
+    results = _mode_block(out, "inference_parallel")["results"]
+    first, second = sorted(results, key=lambda r: r["wall_time_to_first_token_s"])
+    # The server's own number is the same for both: it starts when a slot takes the request.
+    assert first["time_to_first_token_s"] == second["time_to_first_token_s"]
+    # A wide margin: the two requests do not leave at exactly the same moment.
+    assert second["wall_time_to_first_token_s"] > first["wall_time_to_first_token_s"] + 0.2
+    # The first text stops the first clock, also when it is reasoning; the end of the answer the
+    # second (0.38: both numbers are rounded).
+    for result in (first, second):
+        assert result["wall_total_s"] - result["wall_time_to_first_token_s"] >= 0.38
+    assert "TTFT s  wall TTFT s  wall total s  status" in out
+    assert out.isascii()
+    assert [seen.body["stream"] for seen in fake.chats()] == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    ("events", "message"),
+    [
+        (['data: {"error": {"message": "slot lost"}}'], "/v1/chat/completions: slot lost"),
+        (['error: {"message": "slot lost"}'], "/v1/chat/completions: slot lost"),
+        (["data: {not json"], "an event of the stream is not JSON"),
+        (['data: {"choices": [{"delta": {"role": "assistant"}}]}'], "the stream held no text"),
+        (['data: {"choices": [{"delta": {"content": "x"}}]}'], "the answer has no `timings`"),
+    ],
+)
+def test_parallel_reports_a_broken_stream(
+    start_fake: Any, capsys: pytest.CaptureFixture[str], events: list[str], message: str
+) -> None:
+    """Catches a stream that breaks half-way and still counts as an answer."""
+    fake = start_fake(stream_events=events)
+    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    assert code == 1
+    assert "Traceback" not in err
+    assert out.count("  failed: ") == 2
+    assert message in out
+
+
+def test_a_stream_error_never_shows_the_key(
+    start_fake: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("POLDER_LLAMA_API_KEY", KEY)
+    events = ["data: " + json.dumps({"error": {"message": f"bad key {KEY}"}})]
+    fake = start_fake(key=KEY, stream_events=events)
+    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    assert code == 1
+    assert "bad key [key]" in out
+    assert KEY not in out + err
+
+
+# --- --alternate (#512) ------------------------------------------------------------------------
+
+
+def test_alternate_grows_two_conversations_in_turn_with_the_cache_on(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches turns that are not interleaved, or a follow-up that drops its earlier turns."""
+
+    def reuse_later(index: int, doc: dict[str, Any]) -> dict[str, Any]:
+        if index >= 3:  # 0 is the warm-up, 1 and 2 the first turns of A and B
+            doc["timings"]["cache_n"] = 100 * index
+        return doc
+
+    fake = start_fake(body_hook=reuse_later)
+    code, out, _err = run(
+        capsys, fake.url, "--alternate", "--sizes", "200,600", "--repeats", "3", "--label", "ram-0"
+    )
+
+    assert code == 0, out
+    chats = [seen.body for seen in fake.chats()[1:]]
+    assert len(chats) == 6
+    assert all(body["cache_prompt"] is True and body["stream"] is True for body in chats)
+    for conversation in (chats[::2], chats[1::2]):
+        for earlier, later in itertools.pairwise(conversation):
+            known = len(earlier["messages"])
+            assert later["messages"][:known] == earlier["messages"]
+            # The answer that came back (reasoning and all), then a new question.
+            assert later["messages"][known] == {"role": "assistant", "content": "ok"}
+            assert [m["role"] for m in later["messages"][known:]] == ["assistant", "user"]
+    assert chats[0]["messages"][0] != chats[1]["messages"][0]
+
+    block = _mode_block(out, "inference_alternating")
+    assert block["variant"] == "ram-0"
+    assert (block["conversations"], block["turns"]) == (2, 3)
+    assert [(r["conversation"], r["turn"]) for r in block["results"]] == [
+        ("A", 1), ("B", 1), ("A", 2), ("B", 2), ("A", 3), ("B", 3),
+    ]  # fmt: skip
+    assert block["results"][0]["prompt_tokens"] < block["results"][1]["prompt_tokens"]
+    assert block["first_turn"]["cached_tokens"] == 0
+    assert block["later_turns"]["cached_tokens"] == 450  # the median of 300, 400, 500, 600
+    assert block["later_turns"]["wall_time_to_first_token_s"] >= 0
+    assert "prompt cache on" in out
+
+
+def test_alternate_refuses_a_conversation_that_outgrows_the_slot(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches a check of the first prompt only: the last turn is the largest."""
+    fake = start_fake(n_ctx=600)
+    options = ("--alternate", "--sizes", "200", "--output-tokens", "100")
+    code, _out, err = run(capsys, fake.url, *options, "--repeats", "8")
+    assert code == 1
+    assert "a conversation of 8 turns that starts with 200 tokens does not fit" in err
+    assert len(fake.chats()) == 1  # the warm-up only
+    assert run(capsys, fake.url, *options, "--repeats", "2")[0] == 0
+
+
+# --- --fusion-url (#529, #433) -----------------------------------------------------------------
+
+
+@dataclass
+class FakeFusion:
+    """A fusion service on 127.0.0.1: one answer at a time, like the lock of #529."""
+
+    status: str = "ok"
+    hold_s: float = 0.0
+    finish: str = "stop"
+    fail_from: int = 10**6
+    #: Status of each measured /rewrite request; 200 with a query beyond the list.
+    rewrites: list[int] = field(default_factory=list)
+    rewrite_delay_s: float = 0.0
+    query: str | None = "a standalone query"
+    seen: list[Seen] = field(default_factory=list)
+    url: str = ""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def of(self, path: str) -> list[Seen]:
+        return [s for s in self.seen if s.path == path]
+
+
+@pytest.fixture
+def start_fusion() -> Iterator[Callable[..., FakeFusion]]:
+    started: list[ThreadingHTTPServer] = []
+
+    def start(**options: Any) -> FakeFusion:
+        fake = FakeFusion(**options)
+
+        class Handler(BaseHTTPRequestHandler):
+            def _json(self, status: int, doc: dict[str, Any]) -> None:
+                payload = json.dumps(doc).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def _event(self, doc: dict[str, Any]) -> None:
+                self.wfile.write(f"data: {json.dumps(doc)}\n\n".encode())
+                self.wfile.flush()
+
+            def _handle(self) -> None:
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw) if raw else {}
+                fake.seen.append(
+                    Seen(self.command, self.path, body, self.headers.get("Authorization"))
+                )
+                if self.path == "/healthz":
+                    self._json(200, {"status": fake.status})
+                elif self.path == "/rewrite":
+                    index = len(fake.of("/rewrite")) - 2  # -1 is the warm-up
+                    time.sleep(fake.rewrite_delay_s if index >= 0 else 0)
+                    status = fake.rewrites[index] if 0 <= index < len(fake.rewrites) else 200
+                    self._json(
+                        status, {"query": fake.query} if status == 200 else {"detail": "no query"}
+                    )
+                else:
+                    index = len(fake.of("/synthesize/stream")) - 1
+                    # The headers go out before the lock is free, as in fusion.
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    if index >= fake.fail_from:
+                        self._event({"type": "error", "message": "The model is not reachable."})
+                        return
+                    with fake.lock:
+                        self._event({"type": "token", "text": "Twelve "})
+                        time.sleep(fake.hold_s if index else 0)
+                        self._event({"type": "token", "text": "chars"})
+                        self._event({"type": "done", "citations": [], "finishReason": fake.finish})
+
+            do_GET = _handle
+            do_POST = _handle
+
+            def log_message(self, *_args: Any) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
+        started.append(server)
+        fake.url = f"http://127.0.0.1:{server.server_address[1]}"
+        return fake
+
+    try:
+        yield start
+    finally:
+        for server in started:
+            server.shutdown()
+            server.server_close()
+
+
+def run_fusion(capsys: pytest.CaptureFixture[str], url: str, *options: str) -> tuple[int, str, str]:
+    code = bench.main(["--fusion-url", url, *options])
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def test_fusion_parallel_shows_the_wait_for_the_first_answer(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a clock that stops at the headers, and a llama key sent to fusion."""
+    monkeypatch.setenv("POLDER_LLAMA_API_KEY", KEY)
+    fake = start_fusion(hold_s=0.4)
+    code, out, _err = run_fusion(
+        capsys, fake.url, "--parallel", "2", "--sizes", "4000", "--label", "lock"
+    )
+
+    assert code == 0, out
+    assert out.isascii()
+    block = _mode_block(out, "fusion_parallel")
+    assert (block["concurrent"], block["snippet_tokens_target"]) == (2, 4000)
+    assert block["variant"] == "lock"
+    first, second = sorted(block["results"], key=lambda r: r["wall_time_to_first_token_s"])
+    assert second["wall_time_to_first_token_s"] > first["wall_time_to_first_token_s"] + 0.2
+    assert first["wall_total_s"] - first["wall_time_to_first_token_s"] >= 0.38
+    assert [r["characters"] for r in block["results"]] == [12, 12]
+    assert {r["status"] for r in block["results"]} == {"ok"}
+
+    assert all(seen.auth is None for seen in fake.seen)
+    warmup, one, two = (seen.body for seen in fake.of("/synthesize/stream"))
+    size = sum(len(s["text"]) for s in one["snippets"])
+    assert size / bench.CHARS_PER_TOKEN == pytest.approx(4000, rel=0.1)
+    assert sum(len(s["text"]) for s in warmup["snippets"]) < size / 5
+    assert one["snippets"][0]["text"] != two["snippets"][0]["text"]
+
+
+def test_the_fusion_requests_fit_the_wire_contract() -> None:
+    """Catches a snippet or a turn that the real service would refuse with a 422."""
+    schema = pytest.importorskip("polder_fusion.schema")
+    request = schema.FusionRequest(question="Q?", snippets=bench.fusion_snippets(12000, "Tag."))
+    assert len(request.snippets) == bench.FUSION_SNIPPETS
+    turns = bench.rewrite_turns("0a1b", 50)
+    for timeout_ms in (bench.MIN_REWRITE_TIMEOUT_MS, bench.MAX_REWRITE_TIMEOUT_MS):
+        schema.RewriteRequest(question=bench.REWRITE_QUESTION, turns=turns, timeoutMs=timeout_ms)
+
+
+def test_fusion_parallel_keeps_a_failed_answer_and_marks_a_cut_one(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = start_fusion(fail_from=2, finish="length")
+    code, out, err = run_fusion(capsys, fake.url, "--parallel", "2")
+    assert code == 1
+    assert "Traceback" not in err
+    assert "failed: /synthesize/stream: The model is not reachable." in out
+    results = _mode_block(out, "fusion_parallel")["results"]
+    assert sorted(r["status"] for r in results) == ["cut short", "failed"]
+
+
+def test_fusion_without_its_inference_server_exits_3(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = start_fusion(status="degraded")
+    code, _out, err = run_fusion(capsys, fake.url, "--parallel", "2")
+    assert code == 3
+    assert "its inference server does not answer" in err
+    assert not fake.of("/synthesize/stream")
+
+
+def test_rewrite_counts_outcomes_and_takes_percentiles_of_the_waits(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches a timeout that ends the run or a busy answer that shortens the wait."""
+    fake = start_fusion(rewrites=[200, 504, 503, 429], rewrite_delay_s=0.02)
+    code, out, _err = run_fusion(
+        capsys, fake.url, "--rewrite", "--repeats", "6", "--rewrite-timeout-ms", "2000"
+    )
+    assert code == 0, out
+    block = _mode_block(out, "fusion_rewrite")
+    assert block["requests"] == 6
+    assert (block["rewritten"], block["timeouts"], block["busy"], block["failed"]) == (3, 1, 2, 0)
+    assert 0.02 <= block["wait_p50_s"] <= block["wait_p95_s"]
+    warmup, *measured = (seen.body for seen in fake.of("/rewrite"))
+    assert warmup["timeoutMs"] == bench.MAX_REWRITE_TIMEOUT_MS
+    assert {body["timeoutMs"] for body in measured} == {2000}
+    assert all(len(body["turns"]) == 2 for body in measured)
+    assert measured[0]["turns"] != measured[1]["turns"]
+
+
+def test_rewrite_defaults_and_failures(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = start_fusion(rewrites=[502], query=None)
+    code, out, _err = run_fusion(capsys, fake.url, "--rewrite")
+    assert code == 1
+    block = _mode_block(out, "fusion_rewrite")
+    assert block["requests"] == bench.DEFAULT_REWRITE_REPEATS
+    assert block["timeout_ms"] == bench.DEFAULT_REWRITE_TIMEOUT_MS
+    assert (block["failed"], block["no_query"], block["rewritten"]) == (1, 19, 0)
+
+    busy = start_fusion(rewrites=[503, 503])
+    code, out, _err = run_fusion(capsys, busy.url, "--rewrite", "--repeats", "2")
+    assert code == 1  # nothing was measured
+    assert _mode_block(out, "fusion_rewrite")["wait_p95_s"] is None
+
+
+def test_rewrite_percentiles_are_nearest_rank() -> None:
+    waits = tuple(float(n) for n in range(20, 0, -1))
+    result = bench.RewriteResult(1000, 20, 20, 0, 0, 0, (), waits)
+    assert (result.wait(0.5), result.wait(0.95)) == (10.0, 19.0)
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (["--rewrite"], "add --fusion-url"),
+        (["--fusion-url", "http://127.0.0.1:9"], "--fusion-url needs"),
+        (["--fusion-url", "http://127.0.0.1:9", "--prefix-reuse"], "--fusion-url needs"),
+        (
+            ["--fusion-url", "http://127.0.0.1:9", "--url", "http://127.0.0.1:8", "--rewrite"],
+            "--url names the inference server",
+        ),
+        (["--rewrite-timeout-ms", "500"], "belongs to --rewrite"),
+        (["--alternate", "--repeats", "1"], "--alternate needs --repeats 2"),
+        (["--fusion-url", "http://192.0.2.10:8001", "--rewrite"], "not a loopback address"),
+        (["--fusion-url", "ftp://127.0.0.1", "--rewrite"], "--fusion-url must look like"),
+    ],
+)
+def test_options_that_do_not_go_together_exit_2(
+    options: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert bench.main(options) == 2
+    assert message in capsys.readouterr().err
+
+
 def test_prefix_reuse_sends_the_same_system_prompt_twice_with_cache_on(
     start_fake: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -937,6 +1318,9 @@ def test_label_lands_in_the_block(start_fake: Any, capsys: pytest.CaptureFixture
         ["--parallel", "1"],
         ["--parallel", "17"],
         ["--parallel", "2", "--prefix-reuse"],
+        ["--parallel", "2", "--alternate"],
+        ["--rewrite", "--parallel", "2"],
+        ["--rewrite-timeout-ms", "99"],
         ["--label", "has space"],
         ["--label", "-x"],
     ],

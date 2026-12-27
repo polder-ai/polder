@@ -31,16 +31,27 @@ tiers, else run-all's owner-only run file) and sends it to loopback only. It is 
 Without `--allow-remote` a server on another machine is refused before any connection; with it, no
 key is sent.
 
-Three more modes, one measurement each (see docs/operations/maintenance.md):
+More modes, one measurement each (see docs/operations/maintenance.md):
 
     --parallel N     N answers at the same time, each of the first --sizes value (#464): per
                      request the time to the first token, the generation speed, and whether it
-                     failed or was cut short. Exit 1 when one failed.
+                     failed or was cut short. The answers are streamed, so the table also has the
+                     time on this side of the connection: "wall TTFT" holds the wait for a free
+                     slot, which the server's own time leaves out (#482). Exit 1 when one failed.
     --prefix-reuse   per repeat two requests with the same system prompt (the first --sizes
                      value) and different questions, prompt cache on (#434): the time to the
                      first token cold and warm, and how many tokens the second one reused.
+    --alternate      two conversations that take turns, prompt cache on, --repeats turns each
+                     (#512): per turn the time to the first token and the tokens reused.
     --label NAME     names the server variant under test (for example spec-ngram-mod, #468) in
                      the output and the block; start the server with that variant first.
+
+Two modes measure the fusion service instead of the inference server, with --fusion-url URL and
+the clock on this side only:
+
+    --parallel N     N synthetic questions with snippets to POST /synthesize/stream at once (#529).
+    --rewrite        --repeats follow-ups to POST /rewrite, one after the other (#433): the wait
+                     at p50 and p95, and how many ran into --rewrite-timeout-ms.
 
 Exit codes: 0 done; 1 a request failed or the server reported no usable timings (no block is
 printed); 2 wrong usage; 3 the server is unreachable, still loading, or wants a key; 130 Ctrl+C.
@@ -65,7 +76,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PurePath, PureWindowsPath
@@ -108,12 +119,29 @@ CONTEXT_MARGIN = 0.03
 CACHE_HIT_SHARE = 0.05
 #: Concurrent answers --parallel may send.
 MAX_PARALLEL = 16
+#: --alternate: the fewest turns per conversation (the second is the first that can reuse any).
+MIN_ALTERNATE_TURNS = 2
+#: --parallel with --fusion-url: the snippets of one question, as many as the gateway keeps after
+#: reranking by default, and what a token is taken for (fusion has no tokenizer to ask).
+FUSION_SNIPPETS = 5
+CHARS_PER_TOKEN = 4
+#: --rewrite: requests without --repeats (three give no p95), and what /rewrite accepts.
+DEFAULT_REWRITE_REPEATS = 20
+DEFAULT_REWRITE_TIMEOUT_MS = 1000
+MIN_REWRITE_TIMEOUT_MS = 100
+MAX_REWRITE_TIMEOUT_MS = 10_000
+#: The gateway sends the start of an earlier answer to /rewrite, at most this many characters.
+REWRITE_ANSWER_CHARS = 600
+#: Answers of /rewrite that are a result, not a failure: busy, not ready, and the timeout.
+REWRITE_MISSES = (429, 503, 504)
 #: What a --label may look like (it lands in the block as a YAML string).
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._=+-]{0,63}")
 
 HEALTH_TIMEOUT_S = 10.0
 #: At most this much of a server answer is read; a larger answer is an error.
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+#: The same for a streamed answer: every token is an event of a few hundred bytes.
+MAX_STREAM_BYTES = 32 * 1024 * 1024
 MAX_ERROR_BYTES = 4096
 MAX_ERROR_TEXT = 200
 MAX_LABEL = 80
@@ -135,6 +163,7 @@ QUESTION_TEXT = (
     "Question: Which step of the procedure comes first, and what must the operator check "
     "afterwards? Answer in full sentences."
 )
+REWRITE_QUESTION = "And what must the inspector record after that?"
 CALIBRATION_TAG = "Benchmark calibration."
 
 AUTH_HINT = (
@@ -291,8 +320,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repeats",
         type=_bounded_int("--repeats", 1, MAX_REPEATS),
-        default=DEFAULT_REPEATS,
-        help=f"Requests per size; the median counts (default: {DEFAULT_REPEATS}).",
+        default=None,
+        help=(
+            f"Requests per size; the median counts (default: {DEFAULT_REPEATS}). With "
+            f"--alternate: turns per conversation. With --rewrite: requests (default: "
+            f"{DEFAULT_REWRITE_REPEATS})."
+        ),
     )
     parser.add_argument(
         "--output-tokens",
@@ -337,6 +370,40 @@ def build_parser() -> argparse.ArgumentParser:
             "prompt cache on: time to first token cold and warm (#434)."
         ),
     )
+    mode.add_argument(
+        "--alternate",
+        action="store_true",
+        help=(
+            "Two conversations that take turns, prompt cache on: per turn the time to first token "
+            "and the tokens reused (#512). They start with the first and the second --sizes value "
+            "(or both with the only one) and grow by a question and an answer per turn."
+        ),
+    )
+    mode.add_argument(
+        "--rewrite",
+        action="store_true",
+        help=(
+            "With --fusion-url: send follow-up questions to POST /rewrite one after the other and "
+            "report the wait at p50 and p95 and the timeouts (#433)."
+        ),
+    )
+    parser.add_argument(
+        "--fusion-url",
+        default="",
+        help=(
+            "Base URL of the fusion service (for example http://127.0.0.1:8001). With --parallel "
+            "or --rewrite, measure fusion instead of the inference server."
+        ),
+    )
+    parser.add_argument(
+        "--rewrite-timeout-ms",
+        type=_bounded_int("--rewrite-timeout-ms", MIN_REWRITE_TIMEOUT_MS, MAX_REWRITE_TIMEOUT_MS),
+        default=None,
+        help=(
+            "With --rewrite: the time /rewrite may take, as threads.followupRewrite.timeoutMs "
+            f"(default: {DEFAULT_REWRITE_TIMEOUT_MS})."
+        ),
+    )
     parser.add_argument(
         "--label",
         type=_label_arg,
@@ -347,6 +414,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     return parser
+
+
+def check_mode(args: argparse.Namespace) -> None:
+    """Refuse options that do not go together, and fill in the --repeats of the mode."""
+    if args.rewrite and not args.fusion_url:
+        raise UsageError("--rewrite measures the fusion service; add --fusion-url")
+    if args.fusion_url and not (args.parallel or args.rewrite):
+        raise UsageError("--fusion-url needs --parallel N or --rewrite")
+    if args.fusion_url and args.url:
+        raise UsageError("--url names the inference server; it is not used with --fusion-url")
+    if args.rewrite_timeout_ms is not None and not args.rewrite:
+        raise UsageError("--rewrite-timeout-ms belongs to --rewrite")
+    if args.repeats is None:
+        args.repeats = DEFAULT_REWRITE_REPEATS if args.rewrite else DEFAULT_REPEATS
+    if args.alternate and args.repeats < MIN_ALTERNATE_TURNS:
+        raise UsageError(f"--alternate needs --repeats {MIN_ALTERNATE_TURNS} or more")
 
 
 # --- where the server is -------------------------------------------------------------------------
@@ -377,7 +460,7 @@ def default_url(tools_dir: Path, profile_id: str) -> str | None:
     return f"http://127.0.0.1:{port}"
 
 
-def check_url(url: str, allow_remote: bool) -> str:
+def check_url(url: str, allow_remote: bool, option: str = "--url") -> str:
     """The normalized base URL, or UsageError. Nothing is connected to here.
 
     A URL on another machine needs ``allow_remote``. Credentials in a URL are refused: they
@@ -393,11 +476,11 @@ def check_url(url: str, allow_remote: bool) -> str:
         if host:
             host.encode("idna")  # the name the connection would use must be encodable
     except ValueError:  # UnicodeError (a label of more than 63 characters) is one
-        raise UsageError("--url is not a valid URL") from None
+        raise UsageError(f"{option} is not a valid URL") from None
     if parts.scheme not in ("http", "https") or not host:
-        raise UsageError("--url must look like http://127.0.0.1:8005")
+        raise UsageError(f"{option} must look like http://127.0.0.1:8005")
     if parts.username is not None or parts.password is not None:
-        raise UsageError("--url must not hold a user name or password")
+        raise UsageError(f"{option} must not hold a user name or password")
     if not allow_remote and not is_loopback_url(text):
         raise UsageError(
             f"{_label(host)} is not a loopback address. Nothing was sent. Use --allow-remote to "
@@ -483,15 +566,75 @@ def _call_interruptibly[T](fn: Callable[[], T], deadline_s: float) -> T:
     return value
 
 
-class LlamaServer:
-    """The few llama-server calls the benchmark needs, with the API key kept inside.
+def _sse_events(response: Any) -> Iterator[dict[str, Any]]:
+    """The JSON objects of an event stream, each as soon as its line arrived, up to ``[DONE]``."""
+    received = 0
+    while line := response.readline(MAX_RESPONSE_BYTES):
+        received += len(line)
+        if received > MAX_STREAM_BYTES:
+            raise BenchError(f"the stream is larger than {MAX_STREAM_BYTES} bytes")
+        name, colon, data = line.decode("utf-8", errors="replace").strip().partition(":")
+        if not colon or name not in ("data", "error"):  # an empty line or a comment
+            continue
+        if data.strip() == "[DONE]":
+            return
+        try:
+            event = json.loads(data)
+        except (ValueError, RecursionError):
+            raise BenchError("an event of the stream is not JSON") from None
+        if not isinstance(event, dict):
+            continue
+        # Older llama-server builds send a failure as an `error:` line.
+        yield event if name == "data" else {"error": event}
 
-    For a loopback URL every request carries the key of :func:`polder_sdk.net.llama_auth_headers`
-    as an unredirected header; a remote server never gets one. Every request goes through
-    :func:`polder_sdk.net.direct_opener` (no proxy from the environment or the system, also for
-    a remote server the operator allowed: a benchmark must not hand its traffic to a proxy) and
-    a redirect is a failed request. Errors are :class:`BenchError` with a scrubbed message. No
-    request or header is ever formatted into a message.
+
+@dataclass(frozen=True)
+class StreamedAnswer:
+    """A streamed answer of the llama-server, timed on this side of the connection."""
+
+    #: The event that carried the server's `timings`; empty when none did.
+    body: dict[str, Any]
+    text: str
+    #: From sending the request to the first text, and to the end of the answer.
+    wall_ttft_s: float
+    wall_total_s: float
+
+
+@dataclass(frozen=True)
+class FusionAnswer:
+    """A streamed answer of the fusion service, which reports no timings of its own."""
+
+    wall_ttft_s: float
+    wall_total_s: float
+    characters: int
+    finish_reason: str
+
+    @property
+    def characters_per_s(self) -> float:
+        """The writing speed after the first text; 0 when all of it came at once."""
+        seconds = self.wall_total_s - self.wall_ttft_s
+        return self.characters / seconds if seconds > 0 else 0.0
+
+
+def _delta_text(event: dict[str, Any]) -> str:
+    """The text a chat stream event adds, reasoning included; empty for a role or usage event."""
+    choices = event.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    delta = choice.get("delta") if isinstance(choice, dict) else None
+    if not isinstance(delta, dict):
+        return ""
+    parts = (delta.get("reasoning_content"), delta.get("content"))
+    return "".join(part for part in parts if isinstance(part, str))
+
+
+class _Server:
+    """HTTP calls to one service, with the authorization headers kept inside.
+
+    Every request goes through :func:`polder_sdk.net.direct_opener` (no proxy from the
+    environment or the system, also for a remote server the operator allowed: a benchmark must
+    not hand its traffic to a proxy) and a redirect is a failed request. Errors are
+    :class:`BenchError` with a scrubbed message. No request or header is ever formatted into a
+    message.
     """
 
     def __init__(
@@ -501,21 +644,19 @@ class LlamaServer:
         opener: urllib.request.OpenerDirector | None = None,
         *,
         deadline: float | None = None,
-        environ: Mapping[str, str] | None = None,
+        auth: Mapping[str, str] | None = None,
     ) -> None:
-        """``deadline`` (``time.monotonic()``): no request waits past it (the setup test, #313).
-        ``environ`` is where the API key is looked up (default: the process environment)."""
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s
         self._deadline = deadline
-        self._auth = llama_auth_headers(self._base_url, environ)
+        self._auth = dict(auth or {})
         if opener is None:
             opener = direct_opener()
             opener.add_handler(_RefuseRedirect())
         self._opener = opener
 
     def __repr__(self) -> str:
-        return f"LlamaServer({self._base_url!r})"
+        return f"{type(self).__name__}({self._base_url!r})"
 
     @property
     def base_url(self) -> str:
@@ -531,16 +672,19 @@ class LlamaServer:
             values.extend((value, value.removeprefix("Bearer ")))
         return values
 
-    def _fetch(self, request: urllib.request.Request, timeout_s: float) -> tuple[int, bytes]:
+    def _fetch[T](
+        self, request: urllib.request.Request, timeout_s: float, read: Callable[[Any], T]
+    ) -> tuple[int, T | None, bytes]:
+        """(status, what ``read`` made of a good answer, the body of a refusal)."""
         try:
             with self._opener.open(request, timeout=timeout_s) as response:
-                return int(getattr(response, "status", 0)), response.read(MAX_RESPONSE_BYTES + 1)
+                return int(getattr(response, "status", 0)), read(response), b""
         except urllib.error.HTTPError as exc:  # the answer of a server that refused
             try:
                 body = b"" if 300 <= exc.code < 400 else exc.read(MAX_ERROR_BYTES)
             finally:
                 exc.close()
-            return int(exc.code), body
+            return int(exc.code), None, body
 
     def _http_error(self, path: str, status: int, raw: bytes) -> BenchError:
         if 300 <= status < 400:
@@ -574,9 +718,15 @@ class LlamaServer:
             )
         return BenchError(f"{path}: HTTP {status}{detail}", status=status)
 
-    def _request(
-        self, method: str, path: str, body: dict[str, Any] | None = None, timeout_s: float = 0.0
-    ) -> dict[str, Any]:
+    def _send[T](
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None,
+        read: Callable[[Any], T],
+        timeout_s: float = 0.0,
+    ) -> T:
+        """One request; ``read`` turns the open response of a 2xx answer into the result."""
         timeout_s = timeout_s or self._timeout_s
         if self._deadline is not None:
             left = self._deadline - time.monotonic()
@@ -589,13 +739,15 @@ class LlamaServer:
             request.add_header("Content-Type", "application/json")
         for name, value in self._auth.items():
             request.add_unredirected_header(name, value)
-        health = path == "/health"
+        health = path in ("/health", "/healthz")
         timed_out = BenchError(
             f"{path}: no answer within {timeout_s:g} seconds",
             exit_code=EXIT_UNREACHABLE if health else EXIT_FAILED,
         )
         try:
-            status, raw = _call_interruptibly(lambda: self._fetch(request, timeout_s), timeout_s)
+            status, result, raw = _call_interruptibly(
+                lambda: self._fetch(request, timeout_s, read), timeout_s
+            )
         except TimeoutError:
             raise timed_out from None
         except urllib.error.URLError as exc:
@@ -608,8 +760,17 @@ class LlamaServer:
             ) from None
         except (OSError, http.client.HTTPException) as exc:
             raise BenchError(f"{path}: the connection failed ({type(exc).__name__})") from None
-        if not 200 <= status < 300:
+        if result is None or not 200 <= status < 300:
             raise self._http_error(path, status, raw)
+        return result
+
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None, timeout_s: float = 0.0
+    ) -> dict[str, Any]:
+        """One request whose answer is a JSON object."""
+        raw: bytes = self._send(
+            method, path, body, lambda response: response.read(MAX_RESPONSE_BYTES + 1), timeout_s
+        )
         if len(raw) > MAX_RESPONSE_BYTES:
             raise BenchError(f"{path}: the answer is larger than {MAX_RESPONSE_BYTES} bytes")
         try:
@@ -619,6 +780,34 @@ class LlamaServer:
         if not isinstance(document, dict):
             raise BenchError(f"{path}: the answer is not a JSON object")
         return document
+
+    def _stream_error(self, path: str, error: Any) -> BenchError:
+        """The failure a server reported inside a stream that had started."""
+        message = error.get("message") if isinstance(error, dict) else error
+        shown = _scrub(message, self._secrets()) if isinstance(message, str) else ""
+        return BenchError(f"{path}: {shown or 'the server reported an error'}")
+
+
+class LlamaServer(_Server):
+    """The few llama-server calls the benchmark needs.
+
+    For a loopback URL every request carries the key of :func:`polder_sdk.net.llama_auth_headers`
+    as an unredirected header; a remote server never gets one.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout_s: float,
+        opener: urllib.request.OpenerDirector | None = None,
+        *,
+        deadline: float | None = None,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        """``deadline`` (``time.monotonic()``): no request waits past it (the setup test, #313).
+        ``environ`` is where the API key is looked up (default: the process environment)."""
+        auth = llama_auth_headers(base_url.rstrip("/"), environ)
+        super().__init__(base_url, timeout_s, opener, deadline=deadline, auth=auth)
 
     def health(self) -> None:
         """Raise BenchError (exit 3) unless GET /health says the server is ready."""
@@ -661,16 +850,96 @@ class LlamaServer:
             chat_body(messages, max_tokens, cache_prompt=cache_prompt),
         )
 
+    def chat_stream(
+        self, messages: list[dict[str, str]], max_tokens: int, *, cache_prompt: bool = False
+    ) -> StreamedAnswer:
+        """The same request as :meth:`chat`, streamed and timed on this side.
+
+        The clock starts before the request is sent, so the time to the first text holds the wait
+        for a free slot, which the server's `timings` leave out (#482).
+        """
+        path = "/v1/chat/completions"
+        body = chat_body(messages, max_tokens, cache_prompt=cache_prompt, stream=True)
+        started = time.perf_counter()
+
+        def read(response: Any) -> StreamedAnswer:
+            first: float | None = None
+            parts: list[str] = []
+            timed: dict[str, Any] = {}
+            for event in _sse_events(response):
+                if event.get("error"):
+                    raise self._stream_error(path, event["error"])
+                if text := _delta_text(event):
+                    first = time.perf_counter() if first is None else first
+                    parts.append(text)
+                if isinstance(event.get("timings"), dict):  # the last event carries them
+                    timed = event
+            ended = time.perf_counter()
+            if first is None:
+                raise BenchError(f"{path}: the stream held no text")
+            return StreamedAnswer(timed, "".join(parts), first - started, ended - started)
+
+        return self._send("POST", path, body, read)
+
+
+class FusionServer(_Server):
+    """The fusion calls that --fusion-url measures. No key is ever sent: fusion takes none."""
+
+    def health(self) -> None:
+        """Raise BenchError (exit 3) unless fusion runs and reaches its inference server."""
+        timeout_s = min(HEALTH_TIMEOUT_S, self._timeout_s)
+        if self._request("GET", "/healthz", timeout_s=timeout_s).get("status") != "ok":
+            raise BenchError(
+                "/healthz: fusion runs, but its inference server does not answer",
+                exit_code=EXIT_UNREACHABLE,
+            )
+
+    def synthesize_stream(self, question: str, snippets: list[dict[str, Any]]) -> FusionAnswer:
+        """One streamed answer, timed from before the request is sent."""
+        path = "/synthesize/stream"
+        started = time.perf_counter()
+
+        def read(response: Any) -> FusionAnswer:
+            first: float | None = None
+            characters = 0
+            for event in _sse_events(response):
+                kind = event.get("type")
+                if kind == "error":
+                    raise self._stream_error(path, event)
+                if kind == "token" and event.get("text"):
+                    first = time.perf_counter() if first is None else first
+                    characters += len(str(event["text"]))
+                if kind == "done" and first is not None:
+                    return FusionAnswer(
+                        first - started,
+                        time.perf_counter() - started,
+                        characters,
+                        _label(str(event.get("finishReason") or UNKNOWN)),
+                    )
+            raise BenchError(f"{path}: the stream ended without a complete answer")
+
+        return self._send("POST", path, {"question": question, "snippets": snippets}, read)
+
+    def rewrite(self, question: str, turns: list[dict[str, str]], timeout_ms: int) -> str | None:
+        """The standalone search query for a follow-up; None when the model gave none."""
+        body = {"question": question, "turns": turns, "timeoutMs": timeout_ms}
+        query = self._request("POST", "/rewrite", body).get("query")
+        return query if isinstance(query, str) and query.strip() else None
+
 
 def chat_body(
-    messages: list[dict[str, str]], max_tokens: int, *, cache_prompt: bool = False
+    messages: list[dict[str, str]],
+    max_tokens: int,
+    *,
+    cache_prompt: bool = False,
+    stream: bool = False,
 ) -> dict[str, Any]:
     """The request body: llama.cpp's extras set the prompt cache and turn the early stop off."""
     return {
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": 0,
-        "stream": False,
+        "stream": stream,
         "cache_prompt": cache_prompt,
         "ignore_eos": True,
     }
@@ -908,6 +1177,9 @@ class ParallelResult:
     run: Measurement | None
     error: str
     output_tokens: int
+    #: Timed on this side, from sending the request: the wait for a free slot is in both.
+    wall_ttft_s: float = 0.0
+    wall_total_s: float = 0.0
 
     @property
     def status(self) -> str:
@@ -918,6 +1190,26 @@ class ParallelResult:
         return "ok"
 
 
+def at_once[R](count: int, call: Callable[[int], R]) -> list[R | str]:
+    """``call(0)`` to ``call(count - 1)`` at the same moment; a failed one gives its error text."""
+    results: list[R | str] = ["the request did not finish"] * count
+    start = threading.Barrier(count)
+
+    def one(index: int) -> None:
+        try:
+            start.wait()
+            results[index] = call(index)
+        except (BenchError, threading.BrokenBarrierError) as exc:
+            results[index] = _ascii(str(exc)) or type(exc).__name__
+
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return results
+
+
 def measure_parallel(
     server: LlamaServer,
     n_passages: int,
@@ -926,38 +1218,38 @@ def measure_parallel(
     run_id: str,
 ) -> list[ParallelResult]:
     """Send ``concurrent`` answers at once and wait for all; an error is kept, not raised."""
-    results: list[ParallelResult | None] = [None] * concurrent
-    start = threading.Barrier(concurrent)
 
-    def one(index: int) -> None:
+    def one(index: int) -> ParallelResult:
         tag = f"Benchmark {run_id} parallel {index}."
-        try:
-            start.wait()
-            body = server.chat(build_messages(n_passages, tag), output_tokens)
-            results[index] = ParallelResult(index + 1, parse_timings(body), "", output_tokens)
-        except (BenchError, threading.BrokenBarrierError) as exc:
-            results[index] = ParallelResult(index + 1, None, _ascii(str(exc)), output_tokens)
+        answer = server.chat_stream(build_messages(n_passages, tag), output_tokens)
+        return ParallelResult(
+            index + 1,
+            parse_timings(answer.body),
+            "",
+            output_tokens,
+            wall_ttft_s=answer.wall_ttft_s,
+            wall_total_s=answer.wall_total_s,
+        )
 
-    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(concurrent)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    return [r for r in results if r is not None]
+    return [
+        ParallelResult(index, None, result, output_tokens) if isinstance(result, str) else result
+        for index, result in enumerate(at_once(concurrent, one), start=1)
+    ]
 
 
 def format_parallel(results: Sequence[ParallelResult]) -> list[str]:
-    """One row per concurrent answer, ASCII only."""
-    lines = ["  request  prompt_n  gen_n  gen tok/s  TTFT s  status"]
+    """One row per concurrent answer, ASCII only; "wall" is the time on this side (#482)."""
+    lines = ["  request  prompt_n  gen_n  gen tok/s  TTFT s  wall TTFT s  wall total s  status"]
     for r in results:
         if r.run is None:
             lines.append(
-                f"  {r.index:>7}  {'-':>8}  {'-':>5}  {'-':>9}  {'-':>6}  failed: {r.error}"
+                f"  {r.index:>7}  {'-':>8}  {'-':>5}  {'-':>9}  {'-':>6}  {'-':>11}  {'-':>12}  "
+                f"failed: {r.error}"
             )
             continue
         lines.append(
             f"  {r.index:>7}  {r.run.prompt_n:>8}  {r.run.gen_n:>5}  {r.run.gen_per_s:>9.1f}  "
-            f"{r.run.ttft_s:>6.2f}  {r.status}"
+            f"{r.run.ttft_s:>6.2f}  {r.wall_ttft_s:>11.2f}  {r.wall_total_s:>12.2f}  {r.status}"
         )
     return lines
 
@@ -982,7 +1274,9 @@ def parallel_block(
                 f"      - {{ status: {_yaml_text(r.status)}, prompt_tokens: {r.run.prompt_n}, "
                 f"generated_tokens: {r.run.gen_n}, "
                 f"generation_tokens_per_s: {r.run.gen_per_s:.1f}, "
-                f"time_to_first_token_s: {r.run.ttft_s:.2f} }}"
+                f"time_to_first_token_s: {r.run.ttft_s:.2f}, "
+                f"wall_time_to_first_token_s: {r.wall_ttft_s:.2f}, "
+                f"wall_total_s: {r.wall_total_s:.2f} }}"
             )
     return lines
 
@@ -1059,6 +1353,258 @@ def prefix_block(result: PrefixResult, repeats: int, label: str) -> list[str]:
             f"    warm_time_to_first_token_s: {result.warm_ttft_s:.2f}",
             f"    warm_cached_tokens: {result.warm_cache_n}",
             f"    gain: {_yaml_text(f'{result.gain * 100:.0f}%')}",
+        ]
+    )
+    return lines
+
+
+# --- --alternate: two conversations that take turns (#512) ---------------------------------------
+
+
+@dataclass(frozen=True)
+class AlternatingTurn:
+    """One turn of one of the two conversations."""
+
+    conversation: str
+    turn: int
+    run: Measurement
+    wall_ttft_s: float
+
+    @property
+    def prompt_tokens(self) -> int:
+        """The whole prompt: what was read and what came from the cache."""
+        return self.run.prompt_n + self.run.cache_n
+
+
+def follow_up(conversation: int, turn: int) -> str:
+    """The user message of a later turn; no two turns of a run have the same."""
+    return f"Question {turn}: {passage(1000 * conversation + turn)}\n\n{QUESTION_TEXT}"
+
+
+def conversation_growth(calibration: Calibration, turns: int, output_tokens: int) -> int:
+    """The tokens a conversation adds to its first prompt: ``turns`` answers and their questions."""
+    question = calibration.frame + calibration.overhead + math.ceil(calibration.per_passage)
+    return turns * (output_tokens + question)
+
+
+def measure_alternating(
+    server: LlamaServer, passages: tuple[int, int], turns: int, output_tokens: int, run_id: str
+) -> list[AlternatingTurn]:
+    """A1, B1, A2, B2, ...: every turn sends its whole conversation again, prompt cache on.
+
+    The next prompt of a conversation then starts with all of its previous one, the case in which
+    a prompt that is kept outside the slot can help. The two share no first line, so nothing is
+    reused across them.
+    """
+    chats = [build_messages(n, f"Benchmark {run_id} talk {i}.") for i, n in enumerate(passages, 1)]
+    results: list[AlternatingTurn] = []
+    for turn in range(1, turns + 1):
+        for number, chat in enumerate(chats, start=1):
+            if turn > 1:
+                chat.append({"role": "user", "content": follow_up(number, turn)})
+            answer = server.chat_stream(chat, output_tokens, cache_prompt=True)
+            chat.append({"role": "assistant", "content": answer.text})
+            result = AlternatingTurn(
+                "AB"[number - 1], turn, parse_timings(answer.body), answer.wall_ttft_s
+            )
+            results.append(result)
+            print(
+                f"  turn {turn}/{turns} of {result.conversation}: {result.prompt_tokens} prompt "
+                f"tokens, {result.run.cache_n} reused, TTFT {result.run.ttft_s:.2f} s, "
+                f"wall TTFT {result.wall_ttft_s:.2f} s",
+                flush=True,
+            )
+    return results
+
+
+def alternating_block(results: Sequence[AlternatingTurn], label: str) -> list[str]:
+    """The `inference_alternating` block for ``measured:``: medians, then every turn."""
+    first = [r for r in results if r.turn == 1]
+    later = [r for r in results if r.turn > 1]
+    lines = ["  inference_alternating:"]
+    if label:
+        lines.append(f"    variant: {_yaml_text(label)}")
+    lines.append("    conversations: 2")
+    lines.append(f"    turns: {max(r.turn for r in results)}")
+    for name, group in (("first_turn", first), ("later_turns", later)):
+        tokens = round(statistics.median(r.prompt_tokens for r in group))
+        cached = round(statistics.median(r.run.cache_n for r in group))
+        ttft = statistics.median(r.run.ttft_s for r in group)
+        wall = statistics.median(r.wall_ttft_s for r in group)
+        lines.append(
+            f"    {name}: {{ prompt_tokens: {tokens}, cached_tokens: {cached}, "
+            f"time_to_first_token_s: {ttft:.2f}, wall_time_to_first_token_s: {wall:.2f} }}"
+        )
+    lines.append("    results:")
+    lines.extend(
+        f"      - {{ conversation: {r.conversation}, turn: {r.turn}, "
+        f"prompt_tokens: {r.prompt_tokens}, cached_tokens: {r.run.cache_n}, "
+        f"time_to_first_token_s: {r.run.ttft_s:.2f}, "
+        f"wall_time_to_first_token_s: {r.wall_ttft_s:.2f} }}"
+        for r in results
+    )
+    return lines
+
+
+# --- --fusion-url: whole answers and rewrites through fusion (#529, #433) ------------------------
+
+
+def fusion_snippets(size: int, tag: str) -> list[dict[str, Any]]:
+    """Synthetic snippets of about ``size`` tokens together, each starting with ``tag``."""
+    n_passages = max(FUSION_SNIPPETS, round(size * CHARS_PER_TOKEN / len(passage(100))))
+    return [
+        {
+            "id": f"bench-{number}",
+            "source": "bench",
+            "title": f"Synthetic source {number}",
+            "url": f"https://example.invalid/bench/{number}",
+            "score": round(1.0 - number / 100, 2),
+            "text": "\n\n".join(
+                [tag, *(passage(i) for i in range(number, n_passages + 1, FUSION_SNIPPETS))]
+            ),
+        }
+        for number in range(1, FUSION_SNIPPETS + 1)
+    ]
+
+
+def measure_fusion_parallel(
+    fusion: FusionServer, size: int, concurrent: int, run_id: str
+) -> list[FusionAnswer | str]:
+    """``concurrent`` questions to /synthesize/stream at once; a failed one gives its error."""
+
+    def one(index: int) -> FusionAnswer:
+        tag = f"Benchmark {run_id} parallel {index}."
+        return fusion.synthesize_stream(QUESTION_TEXT, fusion_snippets(size, tag))
+
+    return at_once(concurrent, one)
+
+
+def format_fusion_parallel(results: Sequence[FusionAnswer | str]) -> list[str]:
+    """One row per question, ASCII only."""
+    lines = ["  request  wall TTFT s  wall total s  characters  char/s  finish"]
+    for index, r in enumerate(results, start=1):
+        if isinstance(r, str):
+            lines.append(f"  {index:>7}  {'-':>11}  {'-':>12}  {'-':>10}  {'-':>6}  failed: {r}")
+        else:
+            lines.append(
+                f"  {index:>7}  {r.wall_ttft_s:>11.2f}  {r.wall_total_s:>12.2f}  "
+                f"{r.characters:>10}  {r.characters_per_s:>6.1f}  {r.finish_reason}"
+            )
+    return lines
+
+
+def fusion_parallel_block(
+    results: Sequence[FusionAnswer | str], size: int, label: str
+) -> list[str]:
+    """The `fusion_parallel` block for ``measured:``, indented two spaces."""
+    lines = [
+        "  fusion_parallel:",
+        f"    concurrent: {len(results)}",
+        f"    snippet_tokens_target: {size}",
+    ]
+    if label:
+        lines.append(f"    variant: {_yaml_text(label)}")
+    lines.append("    results:")
+    for r in results:
+        if isinstance(r, str):
+            lines.append(f'      - {{ status: "failed", error: {_yaml_text(r)} }}')
+        else:
+            status = "cut short" if r.finish_reason == "length" else "ok"
+            lines.append(
+                f"      - {{ status: {_yaml_text(status)}, "
+                f"wall_time_to_first_token_s: {r.wall_ttft_s:.2f}, "
+                f"wall_total_s: {r.wall_total_s:.2f}, characters: {r.characters}, "
+                f"characters_per_s: {r.characters_per_s:.1f} }}"
+            )
+    return lines
+
+
+@dataclass(frozen=True)
+class RewriteResult:
+    """The outcomes of the /rewrite requests, and the waits of those the model worked on."""
+
+    timeout_ms: int
+    requests: int
+    rewritten: int
+    no_query: int
+    timeouts: int
+    busy: int
+    #: The error of every other failure.
+    errors: tuple[str, ...]
+    #: Seconds per request that ended in a query, in none, or in the timeout. A busy or failed one
+    #: returns at once and would only make the wait look short.
+    waits: tuple[float, ...]
+
+    def wait(self, share: float) -> float | None:
+        """The nearest-rank percentile of the waits, or None without any."""
+        if not self.waits:
+            return None
+        return sorted(self.waits)[max(1, math.ceil(share * len(self.waits))) - 1]
+
+
+def rewrite_turns(run_id: str, index: int) -> list[dict[str, str]]:
+    """Two earlier turns as the gateway sends them, different for every request."""
+    return [
+        {
+            "question": f"What does option {number} of procedure {run_id} do?",
+            "answer": " ".join(passage(number + i) for i in range(5))[:REWRITE_ANSWER_CHARS],
+        }
+        for number in (10 * index, 10 * index + 5)
+    ]
+
+
+def measure_rewrite(
+    fusion: FusionServer, requests: int, timeout_ms: int, run_id: str
+) -> RewriteResult:
+    """``requests`` follow-up questions to /rewrite, one after the other."""
+    counts = {"rewritten": 0, "no query": 0, "timeout": 0, "busy": 0}
+    errors: list[str] = []
+    waits: list[float] = []
+    for index in range(1, requests + 1):
+        started = time.perf_counter()
+        try:
+            query = fusion.rewrite(REWRITE_QUESTION, rewrite_turns(run_id, index), timeout_ms)
+            outcome = "no query" if query is None else "rewritten"
+        except BenchError as exc:
+            if exc.status not in REWRITE_MISSES:
+                errors.append(_ascii(str(exc)))
+                print(f"  request {index}/{requests}: failed: {errors[-1]}", flush=True)
+                continue
+            outcome = "timeout" if exc.status == 504 else "busy"
+        waited = time.perf_counter() - started
+        counts[outcome] += 1
+        if outcome != "busy":
+            waits.append(waited)
+        print(f"  request {index}/{requests}: {outcome} after {waited:.2f} s", flush=True)
+    return RewriteResult(
+        timeout_ms=timeout_ms,
+        requests=requests,
+        rewritten=counts["rewritten"],
+        no_query=counts["no query"],
+        timeouts=counts["timeout"],
+        busy=counts["busy"],
+        errors=tuple(errors),
+        waits=tuple(waits),
+    )
+
+
+def rewrite_block(result: RewriteResult, label: str) -> list[str]:
+    """The `fusion_rewrite` block for ``measured:``, indented two spaces."""
+    p50, p95 = result.wait(0.5), result.wait(0.95)
+    lines = ["  fusion_rewrite:"]
+    if label:
+        lines.append(f"    variant: {_yaml_text(label)}")
+    lines.extend(
+        [
+            f"    timeout_ms: {result.timeout_ms}",
+            f"    requests: {result.requests}",
+            f"    rewritten: {result.rewritten}",
+            f"    no_query: {result.no_query}",
+            f"    timeouts: {result.timeouts}",
+            f"    busy: {result.busy}",
+            f"    failed: {len(result.errors)}",
+            f"    wait_p50_s: {'null' if p50 is None else f'{p50:.2f}'}",
+            f"    wait_p95_s: {'null' if p95 is None else f'{p95:.2f}'}",
         ]
     )
     return lines
@@ -1158,8 +1704,55 @@ def machine_facts() -> tuple[str, str]:
 # --- main ----------------------------------------------------------------------------------------
 
 
+#: The line above the block of a mode, which holds no date or build of its own.
+PASTE_NOTE = "# Paste under `measured:` (or in the issue) with the date and llama.cpp build."
+
+
+def _run_fusion(args: argparse.Namespace) -> int:
+    """--parallel or --rewrite against the fusion service."""
+    base_url = check_url(args.fusion_url, args.allow_remote, "--fusion-url")
+    fusion = FusionServer(base_url, args.timeout)
+    fusion.health()
+    where = "loopback" if is_loopback_url(base_url) else "remote"
+    print(f"Fusion benchmark: {_ascii(base_url)} ({where}, no API key sent)")
+    if args.label:
+        print(f"  variant {args.label}")
+    print("  (synthetic text; no document is read; times are measured on this side)")
+    print(flush=True)
+
+    run_id = secrets.token_hex(4)
+    if args.rewrite:
+        timeout_ms = args.rewrite_timeout_ms or DEFAULT_REWRITE_TIMEOUT_MS
+        try:  # the discarded warm-up: the first request reads the whole system prompt
+            fusion.rewrite(REWRITE_QUESTION, rewrite_turns(run_id, 0), MAX_REWRITE_TIMEOUT_MS)
+        except BenchError as exc:
+            if exc.status not in REWRITE_MISSES:
+                raise
+        result = measure_rewrite(fusion, args.repeats, timeout_ms, run_id)
+        block = rewrite_block(result, args.label)
+        failed = bool(result.errors) or not result.waits
+    else:
+        size = args.sizes[0]
+        fusion.synthesize_stream(
+            QUESTION_TEXT, fusion_snippets(WARMUP_PASSAGES, f"Benchmark {run_id} warm-up.")
+        )
+        answers = measure_fusion_parallel(fusion, size, args.parallel, run_id)
+        for line in format_fusion_parallel(answers):
+            print(line)
+        block = fusion_parallel_block(answers, size, args.label)
+        failed = any(isinstance(answer, str) for answer in answers)
+    print()
+    print(PASTE_NOTE)
+    for line in block:
+        print(line)
+    return EXIT_FAILED if failed else 0
+
+
 def _run(args: argparse.Namespace) -> int:
     args.label = args.label or ""
+    check_mode(args)
+    if args.fusion_url:
+        return _run_fusion(args)
     from_run_file, from_env, from_state = _profile_inputs()
     profile, source = resolve_profile_id(args.profile or "", from_run_file, from_env, from_state)
     url = args.url or default_url(TOOLS_DIR, profile)
@@ -1185,7 +1778,7 @@ def _run(args: argparse.Namespace) -> int:
         print(f"  variant {args.label}")
     print(
         f"  output {args.output_tokens} tokens | {args.repeats} repeats after 1 warm-up | "
-        f"temperature 0 | prompt cache {'on' if args.prefix_reuse else 'off'}"
+        f"temperature 0 | prompt cache {'on' if args.prefix_reuse or args.alternate else 'off'}"
     )
     print("  (synthetic text; no document is read)")
     print(flush=True)
@@ -1199,7 +1792,7 @@ def _run(args: argparse.Namespace) -> int:
     )
     calibration = with_template_overhead(calibration, warmup.prompt_n)
 
-    if args.parallel or args.prefix_reuse:
+    if args.parallel or args.prefix_reuse or args.alternate:
         return _run_mode(args, server, calibration, info, run_id)
 
     steps = plan(args.sizes, calibration, info.n_ctx, args.output_tokens)
@@ -1241,7 +1834,9 @@ def _run_mode(
     info: ServerInfo,
     run_id: str,
 ) -> int:
-    """--parallel or --prefix-reuse, with the first --sizes value as the prompt size."""
+    """--parallel, --prefix-reuse, or --alternate, from the first --sizes value on."""
+    if args.alternate:
+        return _run_alternate(args, server, calibration, info, run_id)
     size = args.sizes[0]
     step = plan([size], calibration, info.n_ctx, args.output_tokens)[0]
     if isinstance(step, Skipped):
@@ -1254,7 +1849,7 @@ def _run_mode(
         for line in format_parallel(results):
             print(line)
         print()
-        print("# Paste under `measured:` (or in the issue) with the date and llama.cpp build.")
+        print(PASTE_NOTE)
         for line in parallel_block(results, args.parallel, size, args.label):
             print(line)
         return EXIT_FAILED if any(r.run is None for r in results) else 0
@@ -1265,8 +1860,36 @@ def _run_mode(
         f"{result.warm_cache_n} tokens reused | gain {result.gain * 100:.0f}%"
     )
     print()
-    print("# Paste under `measured:` (or in the issue) with the date and llama.cpp build.")
+    print(PASTE_NOTE)
     for line in prefix_block(result, args.repeats, args.label):
+        print(line)
+    return 0
+
+
+def _run_alternate(
+    args: argparse.Namespace,
+    server: LlamaServer,
+    calibration: Calibration,
+    info: ServerInfo,
+    run_id: str,
+) -> int:
+    """--alternate, with the first two --sizes values as the first prompts."""
+    sizes = (args.sizes * 2)[:2]
+    growth = conversation_growth(calibration, args.repeats, args.output_tokens)
+    passages: list[int] = []
+    for step in plan(sizes, calibration, info.n_ctx, growth):
+        if isinstance(step, Skipped):
+            raise BenchError(
+                f"a conversation of {args.repeats} turns that starts with {step.size} tokens does "
+                f"not fit one slot: {step.reason}"
+            )
+        passages.append(step.n_passages)
+    results = measure_alternating(
+        server, (passages[0], passages[1]), args.repeats, args.output_tokens, run_id
+    )
+    print()
+    print(PASTE_NOTE)
+    for line in alternating_block(results, args.label):
         print(line)
     return 0
 
