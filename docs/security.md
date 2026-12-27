@@ -176,13 +176,11 @@ Answers in an [incognito chat](incognito.md) cannot be rated at all.
 Turning ratings off keeps them, and the web app then shows none. A user can still take one back: by
 deleting the chat, or with the `DELETE` request of the rating, which keeps working.
 
-**The gateway's log can show who shared a rating.** The list for administrators has no name and no
-time, but each request is a log line with its time, the address of the computer (`clientIp`), and the
-ids of the chat and the answer. On a day with one rating, the day is enough to connect the two. On
-other days, the size and the `ETag` of the answer to the request are enough: both follow from the
-question and the titles that were shared. So someone who can read the log and the list can find the
-computer, for as long as [the log is kept](#how-long-they-are-kept). Give the log only to people who
-may know this. Behind a reverse proxy on another machine, the address is that of the proxy.
+**The gateway's log does not name who shared a rating, at the normal log level.** The list for
+administrators has no name and no time either. With `POLDER_LOG_LEVEL=debug`, every rating is a log
+line with its time and the address of the computer (`clientIp`), which can be matched with the list.
+A rating that fails or takes long is logged at every level. The requests for the questions themselves
+are logged too, so on a quiet day the date in the list can be enough to guess who asked.
 
 Polder keeps a limited number of chats for each user (`threads.lastN`). When it deletes an old chat,
 a shared rating stays, without its user. From then on only an administrator can remove it. See

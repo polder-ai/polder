@@ -135,7 +135,7 @@ def test_the_diagram_of_each_corpus_is_one_chunk_as_written(built, tmp_path):
     _, records, _ = ConfluenceIndex(ConfluenceEmbeddings(), "ENG")._build_chunks([page])
     (chunk,) = _chunks_with_a_diagram(records)
     diagram = body[body.index("```mermaid") : body.rindex("```") + 3]
-    assert chunk == f"Tables and relations\n--------------------\n\n{diagram}"
+    assert chunk == f"## Tables and relations\n\n{diagram}"
 
     backlog = yaml.safe_load((CORPUS / "jira" / "issues.yaml").read_text(encoding="utf-8"))
     (text,) = [i["description"] for i in backlog["issues"] if "{code:" in i["description"]]

@@ -89,11 +89,10 @@ evaluation runs on the same machine.
   `threads.lastN`: nothing links the two any more. An administrator can still remove it.
 - The question itself can say who asked it. The web app tells the user to check for that; the
   gateway does not try to detect it.
-- **The request log can link a shared rating to a computer.** Each request is logged with its time,
-  `clientIp`, and the URL with the ids of the chat and the answer. With one `PUT` on a day, the day in
-  the list is enough. With more, the logged response headers are: `Content-Length` and `ETag`, a hash
-  of the body, follow from the question and the titles in the list. Hiding the time of day is thus no
-  protection against an administrator who also reads the log.
+- **The request log must not say who shared a rating.** A log line holds the time, `clientIp`, and the
+  `Content-Length` and `ETag` of the answer, which follow from the shared question and titles. So a
+  rating that succeeds is logged at `debug` only, like the health probes. One that fails or is slow is
+  still logged, and so is every rating with `POLDER_LOG_LEVEL=debug`.
   [Security and privacy](../security.md#ratings-of-answers) says so.
 - In a small team, an administrator can guess who asked. Feedback removes the name, not the
   context.
