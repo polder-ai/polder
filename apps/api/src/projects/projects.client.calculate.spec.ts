@@ -324,10 +324,14 @@ describe('ProjectsAgentClient.startCalculation', () => {
   });
 
   it('refuses when starting: 429 calculation_busy, 503, 409 calculation_unavailable, unreachable', async () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'calculation_busy' }, 429));
-    await expect(client().startCalculation(PID, BODY)).rejects.toBeInstanceOf(
-      ProjectsCalculationBusyError,
-    );
+    const running = jsonResponse({ detail: 'calculation_busy' }, 429);
+    running.headers.set('retry-after', '10');
+    fetchMock.mockResolvedValueOnce(running);
+    const busy = await client()
+      .startCalculation(PID, BODY)
+      .catch((e: unknown) => e);
+    expect(busy).toBeInstanceOf(ProjectsCalculationBusyError);
+    expect((busy as ProjectsCalculationBusyError).retryAfterS).toBe(10);
     fetchMock.mockResolvedValueOnce(jsonResponse({ detail: 'calculation_busy' }, 503));
     await expect(client().startCalculation(PID, BODY)).rejects.toBeInstanceOf(
       ProjectsAgentUnavailableError,

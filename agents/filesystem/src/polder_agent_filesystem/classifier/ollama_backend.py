@@ -7,8 +7,9 @@ import os
 import urllib.parse
 from typing import Any, Literal
 
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from polder_agent_filesystem.classifier.busy import is_retryable_at_once
 from polder_agent_filesystem.config import ClassifierConfig, message_catalog
 from polder_sdk.locale import Catalog
 from polder_sdk.net import is_loopback
@@ -44,9 +45,9 @@ def is_local_ollama_host(host: str | None) -> bool:
 class OllamaBackend:
     """Classification backend using the Ollama chat API (format=json).
 
-    With ``classifier.structured_output`` on and a taxonomy passed in, ``format``
-    carries a JSON schema instead of the bare string ``"json"``, and the schema
-    pins ``domain`` to an enum of the known keys. The decoder can then no longer
+    With ``classifier.structured_output`` on, ``format`` carries a JSON schema
+    instead of the bare string ``"json"``, and with a taxonomy passed in the
+    schema pins ``domain`` to an enum of the known keys. The decoder can then no longer
     emit a mangled key (for example "FINANCE DEPT" or "FINANSE" for FINANCE) that
     ``DomainClassifier._resolve_key`` has to repair afterwards.
 
@@ -99,17 +100,20 @@ class OllamaBackend:
         log = log if log is not None else logger
         if not getattr(config, "structured_output", False):
             return "json"
-        if not known_keys:
+        domain: dict[str, Any] = {"type": "string"}
+        if known_keys:
+            domain["enum"] = sorted(known_keys)
+            log.info("Structured output: `domain` pinned to %d taxonomy keys.", len(known_keys))
+        else:
+            # An empty enum would allow no answer at all.
             log.warning(
                 "classifier.structured_output is on but the taxonomy is empty; "
-                "falling back to free-form JSON."
+                "`domain` can be any text."
             )
-            return "json"
-        log.info("Structured output: `domain` pinned to %d taxonomy keys.", len(known_keys))
         return {
             "type": "object",
             "properties": {
-                "domain": {"type": "string", "enum": sorted(known_keys)},
+                "domain": domain,
                 "confidence": {"type": "number", "minimum": 0, "maximum": 1},
                 # NOT enum-constrained on purpose; see the class docstring.
                 "suggested_new_domain": {"type": ["string", "null"]},
@@ -195,6 +199,8 @@ class OllamaBackend:
         return None
 
     @retry(
+        # A busy server is not asked again here: DomainClassifier waits as long as it asks.
+        retry=retry_if_exception(is_retryable_at_once),
         stop=stop_after_attempt(4),
         wait=wait_exponential(multiplier=2, min=5, max=60),
         reraise=True,

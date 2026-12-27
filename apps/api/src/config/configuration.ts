@@ -136,8 +136,8 @@ export interface FusionConfig {
   /** Timeout for the synchronous /synthesize call. */
   timeoutMs: number;
   /**
-   * Hard ceiling for the whole streaming /synthesize/stream call, including queueing behind the
-   * fusion single-flight lock and prompt prefill.
+   * Hard ceiling for the whole streaming /synthesize/stream call, including the wait for a place
+   * at the model (fusion's queue) and prompt prefill.
    */
   streamTimeoutMs: number;
   /**

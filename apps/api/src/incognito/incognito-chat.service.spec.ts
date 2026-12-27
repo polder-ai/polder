@@ -4,10 +4,11 @@
  * keeps the turn in the session's memory only (no ThreadsService exists in this test at all).
  */
 
-import { Observable, of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
 
 import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
+import { FusionBusyError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
 import type { RerankService } from '../rerank/rerank.service';
@@ -232,6 +233,27 @@ describe('IncognitoChatService', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', interrupted: true });
     expect(incognito.recordTurn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['a chunk', of({ type: 'error', code: 'busy', message: 'upstream', retryAfterS: 45 } as const)],
+    ['a 429', throwError(() => new FusionBusyError(45))],
+  ])(
+    'ends with fusion_busy when fusion says so in %s, and keeps no turn (#300)',
+    async (_w, out) => {
+      const svc = make();
+      fusion.synthesizeStream.mockReturnValue(out);
+      const events = await collect(
+        svc.stream({ question: 'Q?' }, 'req-b', { sessionId: SID, sources: ['filesystem'] }),
+      );
+      expect(events.at(-1)).toEqual({
+        type: 'error',
+        source: 'fusion',
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      expect(incognito.recordTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     [

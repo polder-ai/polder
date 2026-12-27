@@ -47,7 +47,7 @@
  * Logs carry ids and counts only: never the question, a document name, a value or an excerpt.
  */
 
-import { Inject, Injectable, Logger, type HttpException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import type {
   AskRequest,
@@ -122,9 +122,18 @@ const EMPTY_PROJECT_RESULT: AgentCalculationResult = {
 export const calculationUnavailable = (): HttpException =>
   projectError(409, 'calculation_unavailable', ERROR_MESSAGES.calculation_unavailable);
 
-/** 429 `calculation_busy`, before any SSE header. */
-export const calculationBusy = (): HttpException =>
-  projectError(429, 'calculation_busy', ERROR_MESSAGES.calculation_busy);
+/**
+ * 429 `calculation_busy`, before any SSE header. An HttpException carries no headers, so the
+ * controller sets `Retry-After` from `retryAfterS` (the agent's, when it sent one).
+ */
+export class CalculationBusyException extends HttpException {
+  constructor(readonly retryAfterS?: number) {
+    super(
+      projectError(429, 'calculation_busy', ERROR_MESSAGES.calculation_busy).getResponse(),
+      429,
+    );
+  }
+}
 
 /** A calculation that ended without an answer; `code` says why. */
 export class CalculationFailedError extends Error {
@@ -448,7 +457,9 @@ export class CalculationStreamService {
 
 /** The JSON refusal of an agent call that did not start: 429 busy, else 409 unavailable. */
 function refusalOf(err: unknown): unknown {
-  if (err instanceof ProjectsCalculationBusyError) return calculationBusy();
+  if (err instanceof ProjectsCalculationBusyError) {
+    return new CalculationBusyException(err.retryAfterS);
+  }
   if (
     err instanceof ProjectsAgentUnavailableError ||
     err instanceof ProjectsCalculationTimeoutError ||

@@ -42,13 +42,7 @@
  */
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import type {
-  AnswerCode,
-  AskRequest,
-  AskResponse,
-  Snippet,
-  StreamErrorCode,
-} from '@polder-ai/shared-types';
+import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
 
 import {
   answerText,
@@ -64,7 +58,7 @@ import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import { streamErrorCodeOf } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
@@ -85,15 +79,6 @@ export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
 export interface AskInvocationContext {
   /** When omitted (e.g. legacy callers / tests), thread persistence is skipped. */
   userId?: string;
-}
-
-/** The failure code stored for an error that ended the answer, as the stream route names it. */
-function failureCode(err: unknown): StreamErrorCode {
-  if (err instanceof FusionUnavailableError) return 'fusion_unavailable';
-  if (err instanceof FusionFailedError) {
-    return err.code === 'context_overflow' ? 'fusion_context_overflow' : 'fusion_error';
-  }
-  return 'stream_failed';
 }
 
 @Injectable()
@@ -311,7 +296,8 @@ export class AskService {
       await this.threads.persistMessage({
         threadId,
         role: 'error',
-        content: failureCode(err),
+        // The code the stream route gives the same failure.
+        content: streamErrorCodeOf(err) ?? 'stream_failed',
       });
     } catch (recordErr) {
       this.logger.warn(`failed to record the failed answer: ${errorSummary(recordErr)}`);

@@ -45,7 +45,7 @@ import {
   type Language,
 } from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
-import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FUSION_ERROR_MESSAGES, streamErrorCode, streamErrorCodeOf } from '../fusion/fusion.client';
 import { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
@@ -289,14 +289,12 @@ export class IncognitoChatService {
                   interrupted = true;
                 } else {
                   failed = true;
-                  const overflow = chunk.code === 'context_overflow';
+                  const code = streamErrorCode(chunk.code);
                   subscriber.next({
                     type: 'error',
                     source: 'fusion',
-                    code: overflow ? 'fusion_context_overflow' : 'fusion_error',
-                    message: overflow
-                      ? FUSION_CONTEXT_OVERFLOW_MESSAGE
-                      : (chunk.message ?? 'fusion service error'),
+                    code,
+                    message: FUSION_ERROR_MESSAGES[code] ?? chunk.message ?? 'fusion service error',
                   });
                 }
               }
@@ -309,11 +307,13 @@ export class IncognitoChatService {
                 return;
               }
               this.logger.warn(`incognito fusion stream failed: ${errorName(err)}`);
+              const code = streamErrorCodeOf(err) ?? 'fusion_unavailable';
               subscriber.next({
                 type: 'error',
                 source: 'fusion',
-                code: 'fusion_unavailable',
-                message: err instanceof Error ? err.message : String(err),
+                code,
+                message:
+                  FUSION_ERROR_MESSAGES[code] ?? (err instanceof Error ? err.message : String(err)),
               });
               subscriber.complete();
             },

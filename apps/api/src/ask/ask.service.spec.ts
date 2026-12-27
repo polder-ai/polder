@@ -6,7 +6,11 @@
 
 import type { Snippet } from '@polder-ai/shared-types';
 
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import {
+  FusionBusyError,
+  FusionFailedError,
+  FusionUnavailableError,
+} from '../fusion/fusion.client';
 
 import { AskService } from './ask.service';
 import { GatewayService } from '../gateway/gateway.service';
@@ -527,6 +531,7 @@ describe('AskService failed answers (#458)', () => {
 
   it.each([
     [new FusionUnavailableError('down'), 'fusion_unavailable'],
+    [new FusionBusyError(45), 'fusion_busy'],
     [new FusionFailedError('too long', 'context_overflow'), 'fusion_context_overflow'],
     [new FusionFailedError('model failed', 'inference_failed'), 'fusion_error'],
     [new Error('boom'), 'stream_failed'],

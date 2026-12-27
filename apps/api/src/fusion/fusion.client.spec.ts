@@ -2,7 +2,14 @@
  * Unit tests for FusionClient — happy path and timeout-error mapping.
  */
 
-import { FusionClient, FusionFailedError, FusionUnavailableError } from './fusion.client';
+import {
+  FusionBusyError,
+  FusionClient,
+  FusionFailedError,
+  FusionUnavailableError,
+  streamErrorCode,
+  streamErrorCodeOf,
+} from './fusion.client';
 import type { FusionConfig } from '../config/configuration';
 
 const cfg: FusionConfig = {
@@ -341,6 +348,91 @@ describe('FusionClient', () => {
       expect(chunks.length).toBeGreaterThan(0);
       expect(chunks.length).toBeLessThan(20);
       expect(error?.message).toMatch(/fusion stream exceeded streamTimeoutMs \(80ms\)/);
+    });
+  });
+
+  describe('a busy model and the deadline (#300)', () => {
+    const busy = (headers: Record<string, string> = {}): Response =>
+      new Response(
+        JSON.stringify({ detail: { code: 'busy', message: 'upstream text', retryAfterS: 45 } }),
+        { status: 429, headers: { 'content-type': 'application/json', ...headers } },
+      );
+    const sentBody = (): { timeoutMs?: unknown } =>
+      JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string) as {
+        timeoutMs?: unknown;
+      };
+
+    it.each([
+      [{ 'retry-after': '45' }, 45],
+      [{}, undefined],
+      [{ 'retry-after': 'soon' }, undefined],
+    ])('synthesize throws FusionBusyError for a 429 with %j', async (headers, seconds) => {
+      fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy(headers));
+
+      const err = await new FusionClient(cfg)
+        .synthesize({ question: 'q', snippets: [] })
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(FusionBusyError);
+      expect((err as FusionBusyError).retryAfterS).toBe(seconds);
+      expect((err as Error).message).not.toContain('upstream text');
+    });
+
+    it('synthesizeStream ends with FusionBusyError for a 429', async () => {
+      fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(busy({ 'retry-after': '45' }));
+
+      const { chunks, error } = await collect(cfg);
+
+      expect(chunks).toEqual([]);
+      expect(error).toBeInstanceOf(FusionBusyError);
+      expect((error as FusionBusyError).retryAfterS).toBe(45);
+    });
+
+    it.each([
+      [120_000, 119_000],
+      [1000, 900],
+      [2.5, 2],
+      [1, 1],
+    ])('gives fusion a whole deadline just inside its own (%d ms)', async (limit, sent) => {
+      fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(jsonResponse({ answer: 'a', citations: [] }));
+      // Only the body matters here: no timer that can fire.
+      const timeout = jest
+        .spyOn(AbortSignal, 'timeout')
+        .mockReturnValue(new AbortController().signal);
+      try {
+        await new FusionClient({ ...cfg, timeoutMs: limit }).synthesize({
+          question: 'q',
+          snippets: [],
+        });
+      } finally {
+        timeout.mockRestore();
+      }
+      expect(sentBody().timeoutMs).toBe(sent);
+    });
+
+    it('gives the stream its own, longer deadline', async () => {
+      fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(sse(timedBody([{ afterMs: 0, frame: doneFrame() }])));
+      await collect({ ...cfg, streamTimeoutMs: 600_000 });
+      expect(sentBody().timeoutMs).toBe(599_000);
+    });
+
+    it('names every failure once, for chunks and thrown errors alike', () => {
+      expect(streamErrorCode('busy')).toBe('fusion_busy');
+      expect(streamErrorCode('context_overflow')).toBe('fusion_context_overflow');
+      expect(streamErrorCode('inference_failed')).toBe('fusion_error');
+      expect(streamErrorCode(undefined)).toBe('fusion_error');
+      expect(streamErrorCodeOf(new FusionBusyError(5))).toBe('fusion_busy');
+      expect(streamErrorCodeOf(new FusionUnavailableError('down'))).toBe('fusion_unavailable');
+      expect(streamErrorCodeOf(new FusionFailedError('x', 'context_overflow'))).toBe(
+        'fusion_context_overflow',
+      );
+      expect(streamErrorCodeOf(new Error('x'))).toBeUndefined();
     });
   });
 

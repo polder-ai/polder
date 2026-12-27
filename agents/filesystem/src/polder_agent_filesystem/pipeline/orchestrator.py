@@ -15,11 +15,12 @@ parse failed (an error, no text, or a stopped parse) is stored with its parser v
 mtime and hash, like an unsupported one, so it is not parsed again until the file or its parser
 changes, or a run is started with ``retry_failed`` (``--retry-failed``).
 
-A file the classifier could not classify (server unreachable, or an error) is not stored as
-classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
+A file the classifier could not classify (server unreachable or busy, or an error) is not stored
+as classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
 version, so the next run classifies it again from its stored text (``resume_classify``). After
-the first connection error the rest of the run uses only what needs no server (the keyword
-pre-pass and the cache); the run reports the count in ``files_unclassified``. A file the server
+the first connection error, or a server that stays busy (HTTP 429 or 503), the rest of the run
+uses only what needs no server (the keyword pre-pass and the cache); the run reports the count in
+``files_unclassified``. A file the server
 answered with an error for ``classifier.max_failed_classifications`` runs in a row is stored in the
 fallback domain as final, until its content changes. A pending file is never archived as a
 generation, so a rollback still finds the last classified one.
@@ -721,6 +722,7 @@ class PipelineOrchestrator:
         progress.update("classify", 0, len(to_classify), result.files_failed)
         if to_classify:
             classifier = self._get_classifier()
+            classifier.stop = stop or threading.Event()  # ends a wait for a busy server
             max_workers = max(1, self.settings.classifier.max_concurrent_classify)
             total_cls = len(to_classify)
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
@@ -728,9 +730,9 @@ class PipelineOrchestrator:
             fallback_domain = self.settings.domains.fallback_domain
             max_failures = max(1, self.settings.classifier.max_failed_classifications)
             given_up = 0
-            # Set by the first file whose classifier call could not reach the server. From then
-            # on the rest of the run asks no server (each call would wait through the backend's
-            # retries first) and those files wait for the next run.
+            # Set by the first file whose classifier call could not reach the server, or found it
+            # busy to the last attempt. From then on the rest of the run asks no server (each call
+            # would wait through the retries first) and those files wait for the next run.
             server_down = threading.Event()
 
             def _classify(item: _WorkItem) -> tuple[_WorkItem, ClassificationResult | None]:
@@ -744,7 +746,7 @@ class PipelineOrchestrator:
                 if server_down.is_set():
                     return item, classifier.classify_without_backend(*args)
                 cls = classifier.classify_file(*args)
-                if cls.method == "fallback" and cls.unreachable:
+                if cls.method == "fallback" and (cls.unreachable or cls.busy):
                     server_down.set()
                 return item, cls
 
@@ -762,7 +764,10 @@ class PipelineOrchestrator:
                 timeout = None if stop is None else _STOP_POLL_S
                 while not wait((future,), timeout=timeout).done:
                     _stop_now()
-                return future.result()
+                item, cls = future.result()
+                if cls is not None and cls.busy:
+                    _stop_now()  # the stop ended the wait for the server: no outcome
+                return item, cls
 
             announced = False
             pool = ThreadPoolExecutor(max_workers=max_workers)
@@ -775,15 +780,15 @@ class PipelineOrchestrator:
                     if server_down.is_set() and not announced:
                         announced = True
                         logger.warning(
-                            "Classifier not reachable: the remaining files of this run are "
-                            "classified by keywords only, the others again on the next run"
+                            "Classifier not reachable or too busy: the remaining files of this "
+                            "run are classified by keywords only, the others again on the next run"
                         )
                     pending = cls_result is None or cls_result.method == "fallback"
                     item.classify_stored = True  # both branches below store an outcome
                     if (
                         cls_result is not None
                         and pending
-                        and not cls_result.unreachable
+                        and not (cls_result.unreachable or cls_result.busy)
                         and self.db.record_classification_failure(file_id) >= max_failures
                     ):
                         # The server answered, with an error, for this file in run after run:

@@ -20,6 +20,7 @@ import { ChatStreamService } from './chat-stream.service';
 import { ThreadsService } from '../threads/threads.service';
 import type { FanOutEvent, GatewayService } from '../gateway/gateway.service';
 import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
+import { FusionBusyError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { RerankService } from '../rerank/rerank.service';
 
@@ -409,7 +410,7 @@ describe('ChatStreamService threads integration', () => {
   });
 
   describe('a failed answer is recorded in the thread (#389)', () => {
-    function harness() {
+    function harness(threadId?: string) {
       const threads = buildThreadsSvc(ds);
       const fanOut$ = new Subject<FanOutEvent>();
       const fusion$ = new Subject<FusionStreamChunk>();
@@ -427,7 +428,7 @@ describe('ChatStreamService threads integration', () => {
         passthroughRelevance,
       );
       const events: StreamEvent[] = [];
-      const stream$ = svc.stream({ question: 'Which secret question?' }, 'req-f', {
+      const stream$ = svc.stream({ question: 'Which secret question?', threadId }, 'req-f', {
         userId: 'user-a',
       });
       let completed = false;
@@ -494,6 +495,7 @@ describe('ChatStreamService threads integration', () => {
 
     it.each([
       ['context_overflow', 'fusion_context_overflow'],
+      ['busy', 'fusion_busy'],
       ['inference_failed', 'fusion_error'],
     ] as const)(
       'stores %s from fusion as %s and completes after the store',
@@ -511,6 +513,43 @@ describe('ChatStreamService threads integration', () => {
         ]);
       },
     );
+
+    it('keeps a busy question (429) for a retry after a reload, which replaces the turn (#300)', async () => {
+      const first = harness();
+      await first.retrieve();
+      first.fusion$.error(new FusionBusyError(45));
+      await first.done;
+
+      const error = first.events.find((e) => e.type === 'error') as Extract<
+        StreamEvent,
+        { type: 'error' }
+      >;
+      expect(error).toMatchObject({
+        source: 'fusion',
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      // What a reload reads: the question and the code of its failure.
+      const reloaded = await first.threads.detail('user-a', error.threadId!);
+      expect(reloaded.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'Which secret question?'],
+        ['error', 'fusion_busy'],
+      ]);
+
+      const retry = harness(error.threadId);
+      await retry.retrieve();
+      retry.fusion$.next({ type: 'token', text: 'The answer.' });
+      retry.fusion$.next({ type: 'done', citations: [] });
+      retry.fusion$.complete();
+      await retry.done;
+
+      const answered = await retry.threads.detail('user-a', error.threadId!);
+      expect(answered.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'Which secret question?'],
+        ['assistant', 'The answer.'],
+      ]);
+      expect(answered.thread.messageCount).toBe(2);
+    });
 
     it('stores stream_failed when the fan-out fails', async () => {
       const h = harness();

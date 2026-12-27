@@ -47,6 +47,7 @@ import {
 
 import { combineSignals } from '../common/abort-signals';
 import { withRequestId } from '../common/request-context';
+import { retryAfterSeconds } from '../common/retry-after';
 import {
   type AgentEndpointConfig,
   DEFAULT_PROJECT_CALCULATE_TIMEOUT_MS,
@@ -100,9 +101,12 @@ export class ProjectsAgentResponseError extends Error {
   }
 }
 
-/** The agent runs another calculation (HTTP 429 `calculation_busy`): one at a time. */
+/**
+ * The agent runs another calculation (HTTP 429 `calculation_busy`): one at a time.
+ * `retryAfterS` is the agent's `Retry-After`, when it sent one.
+ */
 export class ProjectsCalculationBusyError extends Error {
-  constructor() {
+  constructor(readonly retryAfterS?: number) {
     super('filesystem agent projects: another calculation is running');
     this.name = 'ProjectsCalculationBusyError';
   }
@@ -925,7 +929,7 @@ export class ProjectsAgentClient {
     if (!res.ok) {
       const detail = await detailOf(res);
       if (res.status === 429 && detail === 'calculation_busy') {
-        throw new ProjectsCalculationBusyError();
+        throw new ProjectsCalculationBusyError(retryAfterSeconds(res));
       }
       if (res.status === 503) throw new ProjectsAgentUnavailableError('HTTP 503');
       this.warnRefused(res.status);

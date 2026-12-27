@@ -318,28 +318,39 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     it.each([
       [
         'another calculation runs on the agent',
+        new ProjectsCalculationBusyError(10),
+        429,
+        'calculation_busy',
+        '10',
+      ],
+      [
+        'it is busy and does not say for how long',
         new ProjectsCalculationBusyError(),
         429,
         'calculation_busy',
+        undefined,
       ],
       [
         'the agent has calculations off',
         new ProjectsAgentHttpError(409, 'calculation_unavailable'),
         409,
         'calculation_unavailable',
+        undefined,
       ],
       [
         'the agent cannot be reached',
         new ProjectsAgentUnavailableError('unreachable'),
         409,
         'calculation_unavailable',
+        undefined,
       ],
-    ])('refuses before the stream when %s', async (_what, err, status, code) => {
+    ])('refuses before the stream when %s', async (_what, err, status, code, retryAfter) => {
       await boot();
       const { projectId } = await seed(['a.xlsx']);
       startCalculation.mockRejectedValue(err);
       const res = await post({ question: QUESTION, projectId, mode: 'calculate' });
       await expectRefused(res, status, { code, statusCode: status });
+      expect(res.headers['retry-after']).toBe(retryAfter);
       expect(startCalculation).toHaveBeenCalledTimes(1);
     });
   });

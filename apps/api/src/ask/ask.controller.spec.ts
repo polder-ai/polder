@@ -29,7 +29,11 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import {
+  FusionBusyError,
+  FusionFailedError,
+  FusionUnavailableError,
+} from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { FanOutResult, GatewayService } from '../gateway/gateway.service';
 import type { ProjectsService } from '../projects/projects.service';
@@ -311,6 +315,33 @@ describe('AskController — fusion cannot answer yet', () => {
       expect(bad.getStatus()).toBe(502);
       expect(bad.getResponse()).toEqual({ statusCode: 502, code, message });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
+    },
+  );
+
+  it.each([
+    [45, [['Retry-After', '45']]],
+    [undefined, []],
+  ])(
+    'answers 429 fusion_busy with the Retry-After of fusion (%s), and stores it (#300)',
+    async (seconds, headers) => {
+      const controller = await controllerWith(
+        jest.fn().mockRejectedValue(new FusionBusyError(seconds)),
+      );
+      const setHeader = jest.fn();
+      const asked = Object.assign(req(), { res: { setHeader } });
+
+      const err = await controller.post({ question: 'q' }, asked).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(HttpException);
+      expect((err as HttpException).getStatus()).toBe(429);
+      expect((err as HttpException).getResponse()).toEqual({
+        statusCode: 429,
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      expect(setHeader.mock.calls).toEqual(headers);
+      const rows = await ds.getRepository(MessageEntity).find({ order: { createdAt: 'ASC' } });
+      expect(rows.map((m) => m.content)).toContain('fusion_busy');
     },
   );
 

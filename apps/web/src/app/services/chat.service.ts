@@ -745,11 +745,12 @@ export class ChatService {
    * A stream `error` event: fusion failures get their own state, `fatal`
    * ends the answer, the gateway's `no_sources_reached` is left to the
    * `no_results` answer that follows it, and anything else is a non-fatal
-   * agent warning the stream survives. A context overflow is not an
-   * unavailable model: it ends the answer with its own text (#318).
+   * agent warning the stream survives. A context overflow (#318) or a busy
+   * model (#300) is not an unavailable model: it ends the answer with its own
+   * text.
    */
   private handleErrorEvent(evt: ErrorEvent): void {
-    if (evt.source === 'fusion' && evt.code === 'fusion_context_overflow') {
+    if (evt.code === 'fusion_context_overflow' || evt.code === 'fusion_busy') {
       this.handleFatal(streamErrorText(evt.code), evt.message);
     } else if (evt.source === 'fusion') {
       // The fusion model is required for any answer.

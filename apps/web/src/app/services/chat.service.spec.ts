@@ -239,6 +239,27 @@ describe('ChatService (streaming)', () => {
     });
   });
 
+  it('a busy model shows its own text with a retry, not "answer model not available" (#300)', () => {
+    const svc = TestBed.inject(ChatService);
+    capsSubject.next({});
+
+    svc.submit('hello');
+    pending[0]!.subject.next({
+      type: 'error',
+      source: 'fusion',
+      code: 'fusion_busy',
+      message: 'busy',
+    });
+
+    expect(svc.streaming()).toBe(false);
+    expect(svc.messages().map((m) => m.role)).toEqual(['user']);
+    expect(svc.errorState()).toEqual({
+      kind: 'fatal',
+      text: { key: 'errors.stream.fusion_busy' },
+      detail: 'busy',
+    });
+  });
+
   it('a 429 before the stream starts is a fatal state with the rate-limit text', () => {
     apiSpy.streamChat.mockReturnValue(
       throwError(() => new StreamHttpError(429, { statusCode: 429, code: 'rate_limited' })),
@@ -1099,7 +1120,7 @@ describe('ChatService (streaming)', () => {
         },
       );
 
-      it.each(['fusion_context_overflow', 'calculation_time_limit'])(
+      it.each(['fusion_context_overflow', 'fusion_busy', 'calculation_time_limit'])(
         'shows the text of a recorded %s in the fatal block',
         (code) => {
           threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
@@ -1164,20 +1185,23 @@ describe('ChatService (streaming)', () => {
         expect(svc.errorState()).toBeNull();
       });
 
-      it('Retry on a reloaded failure asks again in the same thread', () => {
-        activeId = 't1';
-        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', 'stream_failed']));
-        const svc = TestBed.inject(ChatService);
-        capsSubject.next({});
-        svc.loadThread('t1');
-        expect(svc.errorState()?.kind).toBe('fatal');
+      it.each(['stream_failed', 'fusion_busy'])(
+        'Retry on a reloaded %s asks again in the same thread',
+        (code) => {
+          activeId = 't1';
+          threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
+          const svc = TestBed.inject(ChatService);
+          capsSubject.next({});
+          svc.loadThread('t1');
+          expect(svc.errorState()?.kind).toBe('fatal');
 
-        svc.retryLast();
+          svc.retryLast();
 
-        expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
-        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', threadId: 't1' });
-        expect(svc.errorState()).toBeNull();
-      });
+          expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+          expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', threadId: 't1' });
+          expect(svc.errorState()).toBeNull();
+        },
+      );
 
       it('Retry after a failure in a new chat stays in the thread the gateway made', () => {
         const svc = TestBed.inject(ChatService);

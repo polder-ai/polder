@@ -42,16 +42,17 @@
  *      sent as tokens and stored with the answer
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
- * A fusion `error` before any token is a `fusion_error`, or a
- * `fusion_context_overflow` with the gateway's own text when the question
- * drew on more text than the model's context holds (#318).
+ * A fusion `error` before any token is a `fusion_error`, or, with the
+ * gateway's own text, a `fusion_context_overflow` when the question drew on
+ * more text than the model's context holds (#318) or a `fusion_busy` when too
+ * many questions wait for the model (#300; also fusion's 429).
  *
  * The question filters the agents searched with (#479) go into the `done` event and are stored
  * with the answer, also with a `no_results`, partial or cancelled one.
  *
  * A stream that ends with an error before any token (`stream_failed` of the
  * fan-out, or of the setup once the question is stored; `fusion_error`,
- * `fusion_context_overflow`, `fusion_unavailable`, which covers the fusion
+ * `fusion_context_overflow`, `fusion_busy`, `fusion_unavailable`, which covers the fusion
  * timeout) records the failure in the thread (#389): a
  * message with role `error` whose content is the StreamErrorCode, never the
  * upstream text. The stream completes once that row is stored, so a reload
@@ -123,7 +124,7 @@ import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { truncateForLog } from '../common/log-redact';
 import { GatewayService } from '../gateway/gateway.service';
-import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FUSION_ERROR_MESSAGES, streamErrorCode, streamErrorCodeOf } from '../fusion/fusion.client';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
@@ -622,14 +623,13 @@ export class ChatStreamService {
                     interrupted = true;
                   } else {
                     fusionFailed = true;
-                    const overflow = chunk.code === 'context_overflow';
-                    const code = overflow ? 'fusion_context_overflow' : 'fusion_error';
+                    const code = streamErrorCode(chunk.code);
                     subscriber.next(
                       ending({
                         type: 'error',
                         source: 'fusion',
                         code,
-                        message: overflow ? FUSION_CONTEXT_OVERFLOW_MESSAGE : message,
+                        message: FUSION_ERROR_MESSAGES[code] ?? message,
                       }),
                     );
                     failureRecorded = recordFailureOnce(code);
@@ -651,16 +651,17 @@ export class ChatStreamService {
                 // Route fusion connection/HTTP errors through
                 // source 'fusion' (the stream ends here). The web app
                 // shows a dedicated "fusion service unreachable"
-                // treatment for this code.
+                // treatment for this code. A busy fusion (429) has its own.
+                const code = streamErrorCodeOf(err) ?? 'fusion_unavailable';
                 subscriber.next(
                   ending({
                     type: 'error',
                     source: 'fusion',
-                    code: 'fusion_unavailable',
-                    message,
+                    code,
+                    message: FUSION_ERROR_MESSAGES[code] ?? message,
                   }),
                 );
-                completeAfter(failureRecorded ?? recordFailureOnce('fusion_unavailable'));
+                completeAfter(failureRecorded ?? recordFailureOnce(code));
               },
               complete: () => {
                 if (cancelled) return;

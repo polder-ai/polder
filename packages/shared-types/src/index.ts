@@ -1104,6 +1104,9 @@ export interface CalculationSummary {
  *     text than the answer model's context holds, even after fusion cut the
  *     snippets (fusion's `context_overflow`, #318); asking about fewer
  *     documents, or a larger context, helps, trying again does not;
+ *   - `fusion_busy` (source `fusion`, ends the stream): the answer model is
+ *     busy with other questions and was not asked (fusion's `busy`, #300);
+ *     trying again in a moment helps;
  *   - `stream_failed` (source `fatal`, ends the stream): setup or the agent
  *     fan-out failed;
  *   - `calculation_busy` (source `fatal`, ends the stream): the filesystem
@@ -1120,6 +1123,7 @@ export const STREAM_ERROR_CODES = [
   'fusion_error',
   'fusion_unavailable',
   'fusion_context_overflow',
+  'fusion_busy',
   'stream_failed',
   'calculation_busy',
   'calculation_time_limit',
@@ -2463,6 +2467,8 @@ export interface AccessAdminErrorBody {
  *     more text than the answer model's context holds (#318);
  *   - `fusion_failed` (502): POST /api/ask whose answer model failed or timed
  *     out, so there is no answer (never an empty one);
+ *   - `fusion_busy` (429): POST /api/ask while too many questions wait for the
+ *     answer model (#300); `Retry-After` says when to try again;
  *   - `document_tool_missing` (400): POST /api/documents/extract without `tool_id`;
  *   - `document_file_missing` (400): no file, or an empty one;
  *   - `document_too_large` (413): above documentTools.maxFileSizeMb;
@@ -2563,7 +2569,8 @@ export interface AccessAdminErrorBody {
  *     (`projects.calculation.enabled` off, no local model, or the agent not
  *     reachable); never answered as an ordinary question instead;
  *   - `calculation_busy` (429): POST /api/chat/stream with `mode: 'calculate'`
- *     while another calculation runs (one at a time); try again later;
+ *     while another calculation runs (one at a time); `Retry-After` says when
+ *     to try again;
  *   - `source_pick_unavailable` (409): a picked source (AskRequest.picks) has
  *     nothing to search, such as `conversation` in a chat without files;
  *     never answered from the other sources instead; `field` is `picks`;
@@ -2586,6 +2593,7 @@ export const API_ERROR_CODES = [
   'fusion_unavailable',
   'fusion_context_overflow',
   'fusion_failed',
+  'fusion_busy',
   'document_tool_missing',
   'document_file_missing',
   'document_too_large',

@@ -1013,6 +1013,11 @@ describe('calculations over a project (#319, ADR 0023)', () => {
     }
   });
 
+  it('has a code for a busy answer model, on the stream and on POST /api/ask (#300)', () => {
+    expect(STREAM_ERROR_CODES).toContain('fusion_busy');
+    expect(API_ERROR_CODES).toContain('fusion_busy');
+  });
+
   it('adds the phases, the error codes and the summary on the done event', () => {
     const phases: StreamPhase[] = [
       'calculation.start',

@@ -28,6 +28,8 @@
  * never the upstream error. A model that gave no answer is a 502 with fixed
  * text, never an empty answer (#318): `fusion_context_overflow` when the
  * question draws on more text than its context holds, else `fusion_failed`.
+ * A model that is busy with other questions is a 429 `fusion_busy` with
+ * fusion's `Retry-After` (#300).
  */
 
 import {
@@ -35,6 +37,8 @@ import {
   BadRequestException,
   Body,
   Controller,
+  HttpException,
+  HttpStatus,
   Logger,
   Post,
   Req,
@@ -45,8 +49,11 @@ import type { AgentSource, ApiErrorBody, AskResponse } from '@polder-ai/shared-t
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
+import { setRetryAfter } from '../common/retry-after';
 import {
+  FUSION_BUSY_MESSAGE,
   FUSION_CONTEXT_OVERFLOW_MESSAGE,
+  FusionBusyError,
   FusionFailedError,
   FusionUnavailableError,
 } from '../fusion/fusion.client';
@@ -61,6 +68,13 @@ const FUSION_UNAVAILABLE_BODY: ApiErrorBody = {
   statusCode: 503,
   code: 'fusion_unavailable',
   message: 'Polder is still starting, or the answer model is not running. Try again in a moment.',
+};
+
+/** What POST /api/ask answers, with `Retry-After`, while the model is busy. */
+const FUSION_BUSY_BODY: ApiErrorBody = {
+  statusCode: 429,
+  code: 'fusion_busy',
+  message: FUSION_BUSY_MESSAGE,
 };
 
 /** What POST /api/ask answers when the question draws on more text than the model can read. */
@@ -116,6 +130,11 @@ export class AskController {
       if (err instanceof FusionUnavailableError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);
         throw new ServiceUnavailableException(FUSION_UNAVAILABLE_BODY);
+      }
+      if (err instanceof FusionBusyError) {
+        this.logger.warn(`POST /api/ask: ${err.message}`);
+        setRetryAfter(req.res, err.retryAfterS);
+        throw new HttpException(FUSION_BUSY_BODY, HttpStatus.TOO_MANY_REQUESTS);
       }
       if (err instanceof FusionFailedError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);

@@ -9,7 +9,8 @@ Flow per file:
    unchanged files never pay for a second LLM call.
 3. Low confidence -> the configured fallback domain. An error is not a classification:
    the result says so (``method="fallback"``, ``unreachable`` for a server that cannot be
-   reached), and the pipeline keeps such a file to classify again on its next run.
+   reached, ``busy`` for one that stayed busy), and the pipeline keeps such a file to classify
+   again on its next run.
 
 The prompts come from the message catalog of ``settings.language``.
 
@@ -39,6 +40,7 @@ from typing import Any
 
 import httpx
 
+from polder_agent_filesystem.classifier.busy import MAX_BUSY_ATTEMPTS, busy_wait_s, is_busy
 from polder_agent_filesystem.classifier.ollama_backend import OllamaBackend
 from polder_agent_filesystem.classifier.openai_backend import OpenAIBackend
 from polder_agent_filesystem.classifier.prompts import build_system_prompt, build_user_message
@@ -117,6 +119,9 @@ class DomainClassifier:
         # is worth its re-classification cost. Same lock rationale as above.
         self._resolve_stats: dict[str, int] = {}
         self._resolve_lock = threading.Lock()
+        #: Ends a wait for a busy server when set. The pipeline puts the stop event of its run
+        #: here, so a stopped run does not sit out waits of minutes.
+        self.stop = threading.Event()
 
     # --- Keyword pre-pass ----------------------------------------------------
 
@@ -425,8 +430,8 @@ class DomainClassifier:
         """Classify one file by the keyword pre-pass or the cache only; None otherwise.
 
         What the pipeline uses for the rest of a run once the backend turned out to be
-        unreachable: a file the keywords settle still gets its domain, and the down server is
-        not asked again for every remaining file. Never raises, never calls the backend.
+        unreachable or to stay busy: a file the keywords settle still gets its domain, and that
+        server is not asked again for every remaining file. Never raises, never calls the backend.
         """
         return self._classify_locally(file_id, relpath, filename, full_text)[0]
 
@@ -438,7 +443,8 @@ class DomainClassifier:
         A backend error gives the fallback domain with ``method="fallback"``: no
         classification took place, so the result carries no ``input_hash`` (it must never
         become a cache entry) and the pipeline does not store it as final. ``unreachable`` is
-        set when the server could not be reached at all.
+        set when the server could not be reached at all, ``busy`` when it was still busy after
+        the waits of :meth:`_ask_backend`.
         """
         local, user_message, input_hash = self._classify_locally(
             file_id, relpath, filename, full_text
@@ -447,7 +453,7 @@ class DomainClassifier:
             return local
 
         try:
-            raw = self.backend.classify(self._system_prompt, user_message)
+            raw = self._ask_backend(user_message)
             result = self._postprocess(file_id, relpath, raw, input_hash)
         except Exception as e:
             # The message can quote model output, and model output can quote the document: it
@@ -461,8 +467,33 @@ class DomainClassifier:
                 rationale=f"error: {type(e).__name__}",
                 input_hash=None,
                 unreachable=is_unreachable(e),
+                busy=is_busy(e),
             )
         return result
+
+    def _ask_backend(self, user_message: str) -> dict[str, Any]:
+        """The backend's answer; a busy server is asked at most ``MAX_BUSY_ATTEMPTS`` times.
+
+        Between two attempts it waits as long as the server asks (:func:`busy_wait_s`), or until
+        :attr:`stop` is set. Raises what the backend raised last.
+        """
+        attempt = 1
+        while True:
+            try:
+                return self.backend.classify(self._system_prompt, user_message)
+            except Exception as e:
+                if not is_busy(e) or attempt >= MAX_BUSY_ATTEMPTS:
+                    raise
+                wait_s = busy_wait_s(e, attempt)
+                logger.info(
+                    "Classifier server busy (attempt %d of %d): trying again in %.0f s",
+                    attempt,
+                    MAX_BUSY_ATTEMPTS,
+                    wait_s,
+                )
+                if self.stop.wait(wait_s):
+                    raise
+            attempt += 1
 
     def _postprocess(
         self, file_id: int, relpath: str, raw: dict[str, Any], input_hash: str

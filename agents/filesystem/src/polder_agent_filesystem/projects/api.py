@@ -36,8 +36,8 @@ then one ``{"type": "result", ...}`` or ``{"type": "error", "code"}``. Before th
 404 for an invalid project or document id or a project without a database, 409
 ``calculation_unavailable`` while calculations are off (``projects.calculation.enabled: false``,
 or no loopback model URL), 422 ``invalid_request`` for a malformed body, 429
-``calculation_busy`` while ``max_concurrent`` calculations run. More than ``max_documents`` ids
-is a 200 stream with only a result refusing ``too_many_documents``.
+``calculation_busy`` (with ``Retry-After``) while ``max_concurrent`` calculations run. More than
+``max_documents`` ids is a 200 stream with only a result refusing ``too_many_documents``.
 
 Logs carry ids, sizes and sha256 digests; never text, and the agent never knows a display name.
 """
@@ -99,6 +99,9 @@ UNAVAILABLE_DETAIL = "projects_unavailable"
 PATH_PREFIX = "/projects"
 #: The highest ``max_bytes`` an upload may name.
 MAX_BYTES_CEILING = PROJECT_MAX_FILE_SIZE_MB_CEILING * 1024 * 1024
+#: ``Retry-After`` of a 429 ``calculation_busy``, in seconds. How long the running calculation
+#: still takes is not known; most are done well within ``projects.calculation.time_limit_s``.
+CALCULATION_RETRY_AFTER_S = 10
 
 
 class _UploadRefused(Exception):
@@ -649,7 +652,11 @@ def build_router(service: ProjectsService) -> APIRouter:
             return StreamingResponse(_ndjson(once()), media_type=NDJSON)
         slot = calculation.reserve()
         if slot is None:
-            raise HTTPException(status_code=429, detail=BUSY_DETAIL)
+            raise HTTPException(
+                status_code=429,
+                detail=BUSY_DETAIL,
+                headers={"Retry-After": str(CALCULATION_RETRY_AFTER_S)},
+            )
         events = calculation.run(
             paths,
             body.question,
