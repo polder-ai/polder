@@ -179,3 +179,17 @@ LaunchAgent in the user's `~/Library/LaunchAgents`, active at the next login, ne
 
 The Tauri shell stays the decision for the desktop app. It replaces this icon when it lands, as it
 replaces the Windows tray, and the shared state mapping carries over.
+
+## Amendment (2026-12): notifications on Windows, macOS waits
+
+This replaces "Notifications are left out" in the amendment above, for Windows (#412). The Windows
+icon shows a notification when Polder stopped unexpectedly and when indexing finished with errors:
+the two events a user must act on. It uses `NIF_INFO` on the icon that is already there, which works
+for unsigned builds and adds no dependency. Each event shows once, names no document, and the menu
+item "Show notifications" switches both off.
+
+macOS shows none until Polder has a signed app bundle
+([ADR 0014](0014-signing-and-distribution.md)) or the desktop shell. `UNUserNotificationCenter`
+needs a signed bundle, and `osascript -e 'display notification'` works without one but shows Script
+Editor as the sender, which a user cannot recognize as Polder or switch off under its name. The rules
+for both events are in `polder_launcher.tray` without any Win32, so either one can reuse them.

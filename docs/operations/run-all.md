@@ -104,6 +104,20 @@ folder and never look it up. The shortcut is written in process through the Shel
 `IShellLinkW` COM object, without starting another program. Nothing creates either without that
 request.
 
+The tray shows a notification for two events (#412), each once, as a balloon of the icon it already
+has (`NIF_INFO`):
+
+- **Polder stopped unexpectedly.** The tray saw this supervisor running, and two polls in a row
+  then find its run file while its process is gone or its port is closed. A clean stop removes the
+  file, and a supervisor that was seen stopping never counts.
+- **Indexing finished with errors.** An entry of `index` in `GET /status` ended with an exit code
+  other than 0 and 2 (2 means there was nothing to index), in the state `failed` or `interrupted`,
+  or with `files_failed` above 0. Runs that had ended before the tray's first look are skipped. The
+  text has a count, never a file name.
+
+"Show notifications" in the menu switches both off. The choice is in `tray.json` next to `run.json`
+(`{"notifications": false}`); without the file they are on.
+
 ### macOS status icon
 
 `polder tray` (`./Polder.command tray` in a bundle) starts `python -I -m polder_launcher.tray_macos`
@@ -594,13 +608,23 @@ that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, `index` (the last index run of each service; see below the table), `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
 | `POST /index` | starts indexing through each running service with an `index:` block; answers 202 (started), 200 (already running), or 409 with a top-level `error` and the per-service `results`; on 202 and 200 it writes `<data>/index-state.json`, never on 409; refused (409) while a `filesystem-root` job runs |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
 | `GET /jobs/<id>` | a setup job's state, progress, result, and error |
 | `POST /jobs/<id>/cancel` | ends a running setup job; waits up to 5 seconds for it |
 | `POST /reload` | setup mode only: in the background, stops every service except the gateway, reads the recorded profile again, and starts the services for it |
+
+Each entry of `index` in `GET /status` has `service`, `at` (when it started), `via`, and `state`.
+With `via: pipeline` the state is `running` or `done`, and `rc` is the exit code (null for a moment
+after the end). With `via: agent` it is `started` until the agent's own status names the run, then
+the agent's word for it: `running`, `finished`, `failed`, or `interrupted`. `files_failed` appears
+when the run has ended: how many files it could not read. A pipeline exits with 0 when single files
+fail, so only this number tells. run-all takes the state and the number from the agent's
+`GET /v1/status` on its loopback port, every 5 seconds while the run lasts, and looks for the run
+for at most 5 minutes. An agent without that route keeps `started`. Runs that run-all did not start (a
+schedule, an upload, a pipeline in a terminal) are not in the list.
 
 Every request needs `Authorization: Bearer <token>`; the token is compared in constant time and
 never logged. The channel also refuses a client that is not on loopback, a `Host` header other

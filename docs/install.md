@@ -428,10 +428,17 @@ To show the icon without starting Polder, or to bring it back after you quit it:
 The icon is the Polder mark, or the logo an administrator uploaded, with a colored dot: green when
 Polder runs, amber while it starts or stops, red when a service is down or setup is not finished.
 When Polder is stopped, the mark is grey. A newly uploaded logo shows within a minute. The tooltip says the same in words. Right-click the icon for Open Polder, Start, Stop, Index
-the documents, Show the log, Run doctor, Collect diagnostics, Start the tray with Windows, Use
-this folder for the shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
+the documents, Show the log, Run doctor, Collect diagnostics, Show notifications, Start the tray
+with Windows, Use this folder for the shortcut and autostart, and Quit; double-click opens Polder in the browser. Quit
 asks whether Polder stops as well. The icon stays when you close the browser tab, and also when
 Polder stops, so you can start it again from there.
+
+The icon shows a Windows notification for two things only: Polder stopped unexpectedly, and indexing
+finished with errors. The second gives the number of files Polder could not read, never their names,
+and covers the runs you start yourself: from the setup wizard, the administration pages,
+`.\Polder.cmd index`, or this menu. A run on a schedule or after an upload shows none. To switch
+notifications off or on again, choose **Show notifications** in the menu; a check mark means they
+are on.
 
 The icon starts with Windows only when you choose "Start the tray with Windows" in its menu, or
 run `.\Polder.cmd tray --autostart on`. That adds one value for your user account only;
@@ -505,7 +512,7 @@ icon stays when Polder stops,
 so you can start Polder again from the menu.
 
 Quit removes the icon. Unless Polder is stopped, Quit asks what to do: **Stop Polder**, **Keep Polder
-running**, or **Cancel**. The icon sends no notifications and shows no Dock icon.
+running**, or **Cancel**. The icon sends no notifications (on Windows it does) and shows no Dock icon.
 
 The icon opens at login only when you choose **Open at Login** in its menu, or run:
 

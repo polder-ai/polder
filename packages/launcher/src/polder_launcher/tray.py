@@ -29,12 +29,19 @@ can attach it to an issue without a terminal (#283). Both are redacted with the 
 :mod:`polder_sdk.redact`: the doctor's output passes the redactor here before it is written, and
 the diagnostics report (``polder diagnostics``) is redacted by ``tools/diagnostics.py`` itself.
 Nothing is uploaded; the user reads the report and decides what to share.
+
+The Windows icon shows a notification for two things the user must act on (#412): Polder stopped
+unexpectedly, and indexing finished with errors. :class:`EventWatch` finds both in the polls the
+icon makes anyway, each once, and never names a document. The menu item "Show notifications"
+switches them off (:class:`TraySettings`, ``tray.json`` next to the run file). macOS shows none
+yet: they would not carry Polder's name without a signed app bundle (ADR 0006).
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import locale
 import os
 import plistlib
@@ -65,7 +72,7 @@ from polder_launcher.layout import (
 )
 from polder_sdk import paths
 from polder_sdk.redact import REPORT_HEADER, Redactor, make_redactor, redact_report
-from polder_sdk.runfile import loopback_url
+from polder_sdk.runfile import RunInfo, loopback_url
 
 PRODUCT = "Polder"
 #: Windows cuts a tray tooltip at 127 characters.
@@ -106,6 +113,15 @@ OPEN_COMMAND = "/usr/bin/open"
 OPEN_TIMEOUT_S = 30.0
 #: Held by the running icon (POSIX), next to the run file: one icon per user and installation.
 LOCK_NAME = "tray.lock"
+#: The icon's own settings, next to the run file: only whether it shows notifications.
+SETTINGS_NAME = "tray.json"
+#: Polls in a row that must find a crashed supervisor's run file before the icon says so: a clean
+#: stop closes its port a moment before it removes the file.
+STALE_POLLS = 2
+#: An index run's states after it ended: run-all's word for a pipeline run, then the agent's.
+INDEX_ENDED = ("done", "finished", "failed", "interrupted")
+#: Exit codes of a pipeline without an error; 2 is "nothing to index" (no exports yet).
+INDEX_OK_CODES = (0, 2)
 #: ``FILE_ATTRIBUTE_REPARSE_POINT``: a junction, a symbolic link, or another reparse point.
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 #: The frameworks that say whether a macOS desktop session is there (see :func:`gui_session`).
@@ -138,6 +154,7 @@ class Action(Enum):
     LOGS = "Show the log"
     DOCTOR = "Run doctor"
     DIAGNOSTICS = "Collect diagnostics"
+    NOTIFICATIONS = "Show notifications"
     AUTOSTART = "Start the tray with Windows"
     USE_THIS_FOLDER = "Use this folder for the shortcut and autostart"
     QUIT = "Quit"
@@ -161,13 +178,15 @@ MENU: tuple[Action | None, ...] = (
     Action.LOGS,
     Action.DOCTOR,
     Action.DIAGNOSTICS,
+    Action.NOTIFICATIONS,
     Action.AUTOSTART,
     Action.USE_THIS_FOLDER,
     None,
     Action.QUIT,
 )
-#: Items only the Windows tray has: macOS has no Start menu shortcut or Run value to point here.
-WINDOWS_ONLY: frozenset[Action] = frozenset({Action.USE_THIS_FOLDER})
+#: Items only the Windows tray has: macOS has no Start menu shortcut or Run value to point here,
+#: and its icon shows no notifications.
+WINDOWS_ONLY: frozenset[Action] = frozenset({Action.USE_THIS_FOLDER, Action.NOTIFICATIONS})
 
 
 def menu(platform: str = sys.platform) -> tuple[Action | None, ...]:
@@ -211,12 +230,14 @@ def menu_entries(
     autostart_on: bool,
     platform: str = sys.platform,
     use_this_folder: bool = False,
+    notifications_on: bool = True,
 ) -> list[MenuEntry | None]:
     """The menu for ``view``, top to bottom; ``None`` is a separator.
 
     First a header that cannot be chosen and names the state in words, then :func:`menu` for
-    ``platform``. The autostart item has a check mark while autostart is on. "Use this folder
-    for the shortcut and autostart" is enabled only with ``use_this_folder`` (see
+    ``platform``. The autostart item has a check mark while autostart is on, "Show
+    notifications" (Windows, always enabled) with ``notifications_on``. "Use this folder for
+    the shortcut and autostart" is enabled only with ``use_this_folder`` (see
     :func:`other_folders`), whatever the state.
     """
     entries: list[MenuEntry | None] = [MenuEntry(view.tooltip, None, False), None]
@@ -224,8 +245,11 @@ def menu_entries(
         if action is None:
             entries.append(None)
             continue
-        checked = action is Action.AUTOSTART and autostart_on
+        checked = (action is Action.AUTOSTART and autostart_on) or (
+            action is Action.NOTIFICATIONS and notifications_on
+        )
         enabled = use_this_folder if action is Action.USE_THIS_FOLDER else action in view.enabled
+        enabled = enabled or action is Action.NOTIFICATIONS  # a setting: whatever the state
         entries.append(MenuEntry(label(action, platform), action, enabled, checked))
     return entries
 
@@ -366,8 +390,15 @@ class LogoWatch:
 # ---------------------------------------------------------------------------
 
 
-def poll(installation: Installation, find: Callable[[Path], Supervisor]) -> TrayView:
-    """Read the run file and the supervisor's status once; never raises for a missing Polder."""
+def poll(
+    installation: Installation,
+    find: Callable[[Path], Supervisor],
+    events: EventWatch | None = None,
+) -> TrayView:
+    """Read the run file and the supervisor's status once; never raises for a missing Polder.
+
+    ``events`` (the Windows icon) sees the same answer and keeps what is worth a notification.
+    """
     found = find(installation.run_file)
     body: dict[str, Any] | None = None
     if found.state is SupervisorState.RUNNING and found.info is not None:
@@ -378,7 +409,157 @@ def poll(installation: Installation, find: Callable[[Path], Supervisor]) -> Tray
         else:
             if code != 200:
                 return _view(TrayState.PROBLEM, f"status answered HTTP {code}", "", Action.STOP)
+    if events is not None:
+        events.observe(found, body)
     return view_of(found, body)
+
+
+# ---------------------------------------------------------------------------
+# Notifications (#412): what they say and when, without any Win32
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Notice:
+    """One notification. Windows cuts a title at 63 characters and a text at 255."""
+
+    title: str
+    text: str
+
+
+STOPPED_NOTICE = Notice(
+    "Polder stopped unexpectedly",
+    "Right-click the Polder icon and choose Start to start it again, or Show the log to see "
+    "what happened.",
+)
+
+
+def index_notice(run: Mapping[str, Any]) -> Notice | None:
+    """The notification for one entry of ``index`` in the supervisor's ``GET /status``; None
+    while it runs and when it ended well. Only a count is shown, never a document's name."""
+    state, code, failed = run.get("state"), run.get("rc"), run.get("files_failed")
+    if state not in INDEX_ENDED or (state == "done" and code is None):
+        return None  # still running, or its exit code is not known yet
+    files = failed if isinstance(failed, int) and not isinstance(failed, bool) else 0
+    if state in ("failed", "interrupted") or (code is not None and code not in INDEX_OK_CODES):
+        text = (
+            "Indexing stopped before it was done. Right-click the Polder icon and choose Index "
+            "the documents to try again, or Show the log to see what happened."
+        )
+    elif files > 0:
+        what = "1 file" if files == 1 else f"{files} files"
+        text = f"Polder could not read {what}. Open Polder to see the indexing status."
+    else:
+        return None
+    return Notice("Indexing finished with errors", text)
+
+
+class EventWatch:
+    """Finds what is worth a notification in the polls of one icon, each event once.
+
+    "Stopped unexpectedly" is a run file whose process is gone, for a supervisor this icon saw
+    running, over :data:`STALE_POLLS` polls in a row. A clean stop removes the file; one that was
+    seen stopping, a file whose port another program answers, and a crash from before this icon
+    started say nothing.
+
+    An index run counts once, by its service and start time. The first answer is the baseline:
+    runs that had ended before this icon looked are old news.
+    """
+
+    def __init__(self) -> None:
+        self._running: RunInfo | None = None  # the supervisor seen running, until it is gone
+        self._stopping = False
+        self._stale_polls = 0
+        self._told: set[tuple[str, str]] | None = None  # index runs not to report (again)
+        self._notices: list[Notice] = []
+
+    def take(self) -> list[Notice]:
+        """The notifications since the last call, oldest first."""
+        notices, self._notices = self._notices, []
+        return notices
+
+    def observe(self, found: Supervisor, body: Mapping[str, Any] | None) -> None:
+        """One poll: the run file's supervisor and its ``GET /status`` body (None: no answer)."""
+        if found.state is SupervisorState.RUNNING:
+            if not self._same_run(found.info):
+                self._stopping = False
+            self._running, self._stale_polls = found.info, 0
+            if body is not None:
+                supervisor = body.get("supervisor")
+                if isinstance(supervisor, dict) and supervisor.get("state") == "stopping":
+                    self._stopping = True  # its index runs end because Polder stops
+                else:
+                    self._index_runs(body)
+            return
+        if self._told is None:
+            self._told = set()  # nothing runs: every index run from here on is new
+        if found.state is SupervisorState.NONE:
+            self._running = None
+        gone = found.state is SupervisorState.STALE and not found.problem
+        if not (gone and self._same_run(found.info)):
+            self._stale_polls = 0
+            return
+        self._stale_polls += 1
+        if self._stale_polls >= STALE_POLLS:
+            if not self._stopping:
+                self._notices.append(STOPPED_NOTICE)
+            self._running = None
+
+    def _same_run(self, info: RunInfo | None) -> bool:
+        seen = self._running
+        if seen is None or info is None:
+            return False
+        return (seen.pid, seen.token) == (info.pid, info.token)
+
+    def _index_runs(self, body: Mapping[str, Any]) -> None:
+        runs = body.get("index")
+        ended = {
+            (str(run.get("service")), str(run.get("at"))): run
+            for run in (runs if isinstance(runs, list) else [])
+            if isinstance(run, dict) and run.get("state") in INDEX_ENDED
+        }
+        if self._told is None:
+            self._told = set(ended)
+            return
+        for key, run in ended.items():
+            notice = index_notice(run) if key not in self._told else None
+            if notice is not None:
+                self._told.add(key)
+                self._notices.append(notice)
+
+
+@dataclass
+class TraySettings:
+    """The Windows icon's own setting, in ``tray.json`` next to the run file: whether it shows
+    notifications. On unless the file says ``{"notifications": false}``."""
+
+    path: Path
+    notifications: bool = True
+
+    @classmethod
+    def load(cls, path: Path) -> TraySettings:
+        """The setting in ``path``; on when there is no file or it cannot be read."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        return cls(path, not (isinstance(data, dict) and data.get("notifications") is False))
+
+    def toggle(self) -> bool:
+        """Switch notifications and write the file; returns the new setting.
+
+        Raises:
+            OSError: the file could not be written; the setting then stays as it was.
+        """
+        wanted = not self.notifications
+        _write_private(self.path, json.dumps({"notifications": wanted}) + "\n")
+        self.notifications = wanted
+        return wanted
+
+
+def settings_path(installation: Installation) -> Path:
+    """``tray.json`` next to the run file."""
+    return installation.run_file.with_name(SETTINGS_NAME)
 
 
 # ---------------------------------------------------------------------------
@@ -798,29 +979,9 @@ class TrayActions:
         return _decode(out), code
 
     def _write_report(self, name: str, text: str) -> Path:
-        """Write the report ``name`` next to the logs and return its path.
-
-        The text goes to a new owner-only (0600) file with a random name in the same folder,
-        created exclusively (never an existing file, never through a link), which then replaces
-        the report in one step. A report that is a symbolic link, a junction, or another reparse
-        point is refused (``OSError``); the replace itself never follows one either.
-        """
-        directory = self.installation.log_dir
-        directory.mkdir(parents=True, exist_ok=True)
-        report = directory / name
-        if _is_link(report):
-            raise OSError(
-                errno.ELOOP, "a report is never written through symbolic links", str(report)
-            )
-        fd, temporary = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            os.replace(temporary, report)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
-            raise
+        """Write the report ``name`` next to the logs (:func:`_write_private`); its path."""
+        report = self.installation.log_dir / name
+        _write_private(report, text)
         return report
 
     def redactor(self) -> Redactor:
@@ -886,6 +1047,28 @@ def _decode(output: bytes | str | None) -> str:
         return output.decode("utf-8")
     except UnicodeDecodeError:
         return output.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` in one step.
+
+    The text goes to a new owner-only (0600) file with a random name in the same folder,
+    created exclusively (never an existing file, never through a link), which then replaces
+    ``path``. A ``path`` that is a symbolic link, a junction, or another reparse point is refused
+    (``OSError``); the replace itself never follows one either.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if _is_link(path):
+        raise OSError(errno.ELOOP, "a file is never written through symbolic links", str(path))
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
 
 
 def _is_link(path: Path) -> bool:

@@ -101,6 +101,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import faulthandler
+import http.client
 import importlib.util
 import itertools
 import json
@@ -123,7 +124,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 # Shared bootstrap plumbing lives in stdlib-only sibling modules, so these imports
@@ -3643,11 +3644,74 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# How run-all follows an index run through its agent's GET /v1/status (#412): how often it asks,
+# and how long the run may take to show up there before run-all stops looking for it.
+INDEX_POLL_S = 5.0
+INDEX_APPEAR_S = 300.0
+INDEX_STATUS_PATH = "/v1/status"
+# INDEX_RUN_STATES of polder_sdk.agent_contract, which imports httpx; a test compares the two.
+INDEX_RUN_STATES = ("running", "finished", "failed", "interrupted")
+
+
+class AgentRun(NamedTuple):
+    """The current or last run an agent's ``GET /v1/status`` names; ``id`` None: none yet."""
+
+    id: int | str | None
+    state: str = ""
+    files_failed: int = 0
+
+
+@dataclass
+class IndexRun:
+    """What ``GET /status`` says about an index run that ``POST /index`` started.
+
+    ``state`` is ``started`` until the agent's own status names the run, then the agent's word
+    for it. ``files_failed`` is a count and stays None until the run has ended.
+    """
+
+    at: str
+    state: str = "started"
+    files_failed: int | None = None
+
+    def counts(self) -> dict[str, Any]:
+        return {} if self.files_failed is None else {"files_failed": self.files_failed}
+
+
+def agent_index_run(port: int) -> AgentRun | None:
+    """The run in the agent's status on this loopback port; None without a usable answer."""
+    try:
+        code, body = _request_loopback("GET", f"http://127.0.0.1:{port}{INDEX_STATUS_PATH}", {})
+    except (OSError, http.client.HTTPException):
+        return None
+    index = body.get("index")
+    if code != 200 or not isinstance(index, dict) or "run" not in index:
+        return None
+    run = index["run"]
+    if run is None:
+        return AgentRun(None)
+    if not isinstance(run, dict):
+        return None
+    run_id, state, failed = run.get("id"), run.get("state"), run.get("files_failed")
+    if type(run_id) not in (int, str) or type(failed) is not int:
+        return None
+    if not isinstance(state, str) or state not in INDEX_RUN_STATES:
+        return None
+    return AgentRun(run_id, state, max(0, failed))
+
+
 def _post_loopback(
     url: str, headers: dict[str, str], timeout_s: float = 5.0
 ) -> tuple[int, dict[str, Any]]:
     """POST to a loopback URL without any proxy; (status, JSON body or {})."""
-    request = urllib.request.Request(url, data=b"", method="POST", headers=headers)
+    return _request_loopback("POST", url, headers, timeout_s)
+
+
+def _request_loopback(
+    method: str, url: str, headers: dict[str, str], timeout_s: float = 5.0
+) -> tuple[int, dict[str, Any]]:
+    """Ask a loopback URL without any proxy or redirect; (status, JSON body or {})."""
+    data = b"" if method == "POST" else None
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(request, timeout=timeout_s) as response:
@@ -3776,8 +3840,10 @@ class SupervisorControl:
         self._request_stop = request_stop
         self.started_at = datetime.now().astimezone().isoformat(timespec="seconds")
         self.index_runs: dict[str, Service] = {}
-        self._index_via_agent: dict[str, str] = {}
+        self._index_via_agent: dict[str, IndexRun] = {}
+        self._index_pipeline: dict[str, IndexRun] = {}  # what `index_runs` cannot say itself
         self._index_rc: dict[str, int | None] = {}
+        self._index_watch_stop = threading.Event()  # set once a stop begins
         self._lock = threading.Lock()
         self._stopping = False
         self._report: StopReport | None = None
@@ -3973,6 +4039,7 @@ class SupervisorControl:
     def begin_stop(self) -> None:
         """A stop has begun, however it was asked for: no new index run or setup job from here
         on, and a running setup job is cancelled (a download keeps its .part files)."""
+        self._index_watch_stop.set()
         with self._lock:
             self._stopping = True
             pending, self._restart_request = self._restart_request, None
@@ -4036,15 +4103,6 @@ class SupervisorControl:
                     "start_waits": spec.get("start_waits") is True,
                 }
             )
-        index = [
-            {"service": name, "via": "pipeline", "state": "running" if run.running else "done"}
-            | ({"rc": self._index_rc.get(name)} if not run.running else {})
-            for name, run in self.index_runs.items()
-        ] + [
-            {"service": name, "via": "agent", "state": "started", "at": at}
-            for name, at in self._index_via_agent.items()
-            if name not in self.index_runs
-        ]
         return 200, {
             "supervisor": {
                 "pid": os.getpid(),
@@ -4060,8 +4118,27 @@ class SupervisorControl:
             "gateway_url": self.options.gateway_url,
             "services": services,
             "skipped": [{"name": n, "reason": why} for n, why in self.skipped.items()],
-            "index": index,
+            "index": self._index_status(),
         }
+
+    def _index_status(self) -> list[dict[str, Any]]:
+        """The last index run of each service. A pipeline run has `rc` once it is done (None until
+        tick() has reaped it); `files_failed` is there once the agent reported the run's end."""
+        entries: list[dict[str, Any]] = []
+        with self._lock:
+            for name, process in self.index_runs.items():
+                entry: dict[str, Any] = {"service": name, "via": "pipeline"}
+                if process.running:
+                    entry["state"] = "running"
+                else:
+                    entry |= {"state": "done", "rc": self._index_rc.get(name)}
+                run = self._index_pipeline.get(name)
+                entries.append(entry | ({"at": run.at} | run.counts() if run is not None else {}))
+            for name, run in self._index_via_agent.items():
+                if name not in self.index_runs:
+                    entry = {"service": name, "via": "agent", "state": run.state, "at": run.at}
+                    entries.append(entry | run.counts())
+        return entries
 
     @staticmethod
     def _setup_status() -> dict[str, Any]:
@@ -4294,6 +4371,7 @@ class SupervisorControl:
             self.skipped.clear()
             self.skipped.update(planned.skip_reasons)
             self.index_runs.clear()
+            self._index_pipeline.clear()
             self._index_rc.clear()
             self._index_via_agent.clear()
             self.options.profile = profile_id
@@ -4453,6 +4531,7 @@ class SupervisorControl:
             for name, run in list(self.index_runs.items()):
                 if any(run is stopped for stopped in runs):
                     del self.index_runs[name]
+                    self._index_pipeline.pop(name, None)
                     self._index_rc.pop(name, None)
             for name in names:
                 self._index_via_agent.pop(name, None)
@@ -4558,6 +4637,8 @@ class SupervisorControl:
             run_path = ""  # no way to ask this agent to retry: the pipeline decides below
         elif retry_failed and run_path:
             run_path = f"{run_path}?{block['retry_query']}"
+        # The run the agent knows now, so the one started below is told apart from it.
+        before = agent_index_run(port) if port else None
         if key and port and run_path:
             url = f"http://127.0.0.1:{port}{run_path}"
             shown = run_path.split("?", 1)[0]
@@ -4568,9 +4649,16 @@ class SupervisorControl:
             else:
                 if 200 <= status < 300:
                     answer = str(body.get("status") or "started")
-                    self._index_via_agent[name] = (
-                        datetime.now().astimezone().isoformat(timespec="seconds")
-                    )
+                    run = IndexRun(datetime.now().astimezone().isoformat(timespec="seconds"))
+                    with self._lock:
+                        self._index_via_agent[name] = run
+                        old = self.index_runs.get(name)
+                        if old is not None and old.proc is None:  # an ended pipeline run
+                            del self.index_runs[name]
+                            self._index_pipeline.pop(name, None)
+                            self._index_rc.pop(name, None)
+                    joined = answer == "already-running" and before and before.state == "running"
+                    self._follow_index_run(name, run, port, AgentRun(None) if joined else before)
                     info(f"index: {name} answered {answer} ({shown})")
                     result: dict[str, Any] = {"service": name, "status": answer, "via": "agent"}
                     retrying = body.get("files_to_retry")
@@ -4608,13 +4696,55 @@ class SupervisorControl:
                 )
             except (FileNotFoundError, ValueError) as exc:
                 return {"service": name, "status": "failed", "error": str(exc)}
-            run = Service(f"{name}-index", resolved, new_group=self.options.detached)
-            if not run.start():
+            process = Service(f"{name}-index", resolved, new_group=self.options.detached)
+            if not process.start():
                 return {"service": name, "status": "failed", "error": "could not start"}
-            self.index_runs[name] = run
+            self.index_runs[name] = process
+            self._index_rc.pop(name, None)  # the previous run's
+            run = IndexRun(datetime.now().astimezone().isoformat(timespec="seconds"))
+            self._index_pipeline[name] = run
+        # The pipeline exits 0 when single files failed; only the agent's status counts those.
+        self._follow_index_run(name, run, port, before)
         retrying = " (retrying failed files)" if retry_failed else ""
         info(f"index: started {pipeline} for {name}{retrying}")
         return {"service": name, "status": "started", "via": "pipeline"}
+
+    def _follow_index_run(
+        self, name: str, run: IndexRun, port: int | None, before: AgentRun | None
+    ) -> None:
+        """Follow ``run`` in the agent's status until it ends, in a thread of its own.
+
+        ``before`` is the run the agent named before this one started. Without it (the agent has
+        no usable status) the last run could be taken for this one, so nothing is followed.
+        """
+        if port is None or before is None:
+            return
+        threading.Thread(
+            target=self._poll_index_run,
+            args=(name, run, port, before.id),
+            name=f"index-status-{name}",
+            daemon=True,
+        ).start()
+
+    def _poll_index_run(self, name: str, run: IndexRun, port: int, known: int | str | None) -> None:
+        give_up = time.monotonic() + INDEX_APPEAR_S
+        appeared = False
+        while not self._index_watch_stop.wait(INDEX_POLL_S):
+            with self._lock:
+                current = (self._index_via_agent.get(name), self._index_pipeline.get(name))
+            if not any(run is one for one in current):
+                return  # a newer run took its place, or a restart or reload forgot it
+            found = agent_index_run(port)
+            if found is not None and found.id is not None and (appeared or found.id != known):
+                appeared = True
+                if found.state != "running":
+                    with self._lock:  # both at once: a reader never sees the end without the count
+                        run.state, run.files_failed = found.state, found.files_failed
+                    info(f"index: {name} says {found.state} (files failed: {found.files_failed})")
+                    return
+                run.state = found.state
+            elif not appeared and time.monotonic() > give_up:
+                return
 
 
 def env_of(spec: dict[str, Any]) -> dict[str, str]:
