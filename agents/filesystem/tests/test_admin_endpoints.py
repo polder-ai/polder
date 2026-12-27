@@ -1,6 +1,7 @@
-"""The admin endpoints (/api/run, /api/rebuild-index) fail closed without a configured key.
+"""The admin endpoints (/v1/admin/run, /v1/admin/rebuild-index) fail closed without a configured
+key.
 
-Also GET /status, whose ``index`` block reports indexing progress (#225).
+Also GET /v1/status, whose ``index`` block reports indexing progress (#225).
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from polder_agent_filesystem.server.app import create_app
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import ScannedFile
 
-ENDPOINTS = ("/api/run", "/api/rebuild-index")
+RUN_PATH = "/v1/admin/run"
+ENDPOINTS = (RUN_PATH, "/v1/admin/rebuild-index")
 
 
 def _client(
@@ -80,23 +82,20 @@ def test_correct_key_starts_the_job(tmp_path, path):
 
 # --- retry_failed (#402) ---
 
-RUN_PATHS = ("/api/run", "/v1/admin/run")
 KEY = "test-key-not-a-secret"
 
 
-@pytest.mark.parametrize("path", RUN_PATHS)
-def test_a_run_without_retry_failed_does_not_retry(tmp_path, path):
+def test_a_run_without_retry_failed_does_not_retry(tmp_path):
     jobs: list[bool] = []
     client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
     with client:
-        res = client.post(path, headers={"X-API-Key": KEY})
+        res = client.post(RUN_PATH, headers={"X-API-Key": KEY})
     db.close()
     assert res.json() == {"status": "started"}
     assert jobs == [False]
 
 
-@pytest.mark.parametrize("path", RUN_PATHS)
-def test_retry_failed_starts_a_retrying_run_and_counts_the_files(tmp_path, path):
+def test_retry_failed_starts_a_retrying_run_and_counts_the_files(tmp_path):
     jobs: list[bool] = []
     client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
     for name in ("a.docx", "b.docx", "c.docx"):
@@ -114,19 +113,18 @@ def test_retry_failed_starts_a_retrying_run_and_counts_the_files(tmp_path, path)
         if name != "c.docx":
             db.mark_error(fid, "parse failed", 6, 10, 1.0, "hash")
     with client:
-        res = client.post(f"{path}?retry_failed=true", headers={"X-API-Key": KEY})
+        res = client.post(f"{RUN_PATH}?retry_failed=true", headers={"X-API-Key": KEY})
     db.close()
     assert res.status_code == 200
     assert res.json() == {"status": "started", "files_to_retry": 2}
     assert jobs == [True]
 
 
-@pytest.mark.parametrize("path", RUN_PATHS)
-def test_retry_failed_still_needs_the_key(tmp_path, path):
+def test_retry_failed_still_needs_the_key(tmp_path):
     jobs: list[bool] = []
     client, db = _client(tmp_path, api_key=KEY, jobs=jobs)
     with client:
-        res = client.post(f"{path}?retry_failed=true", headers={"X-API-Key": "wrong"})
+        res = client.post(f"{RUN_PATH}?retry_failed=true", headers={"X-API-Key": "wrong"})
     db.close()
     assert res.status_code == 401
     assert jobs == []
@@ -136,26 +134,24 @@ def test_retry_failed_with_a_running_run_starts_nothing(tmp_path):
     jobs: list[bool] = []
     client, db = _client(tmp_path, api_key=KEY, jobs=jobs, running=True)
     with client:
-        res = client.post("/api/run?retry_failed=true", headers={"X-API-Key": KEY})
+        res = client.post(f"{RUN_PATH}?retry_failed=true", headers={"X-API-Key": KEY})
     db.close()
     assert res.json() == {"status": "already-running"}
     assert jobs == []
 
 
-# --- GET /status: the index block (#225) ---
-
-_STATUS_KEYS = {"last_run", "stats", "pipeline_running", "potential_domains", "schedule"}
+# --- GET /v1/status: the index block (#225) ---
 
 
-def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
+def test_status_is_the_index_block(tmp_path):
     from polder_agent_filesystem.config import SourceRootConfig, SourcesConfig
 
     client, db = _client(tmp_path, api_key="")
     with client:
-        empty = client.get("/status").json()
+        empty = client.get("/v1/status").json()
     db.close()
 
-    assert set(empty) == _STATUS_KEYS | {"index"}
+    assert set(empty) == {"index"}
     assert empty["index"] == {
         "roots": [],
         "run": None,
@@ -175,7 +171,7 @@ def test_status_keeps_its_keys_and_adds_the_index_block(tmp_path):
     run_id = db.start_run(os.getpid())  # this test process: alive
     db.update_progress(run_id, "parse", 120, 800, 3)
     with TestClient(create_app(settings, db)) as live:
-        index = live.get("/status").json()["index"]
+        index = live.get("/v1/status").json()["index"]
     db.close()
 
     assert index["roots"] == [{"key": "docs", "path": str(tmp_path / "docs")}]

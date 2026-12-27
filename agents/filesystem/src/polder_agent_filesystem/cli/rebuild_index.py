@@ -1,7 +1,7 @@
 """Per-domain incremental FAISS index builder: ``polder-filesystem-rebuild-index``.
 
 Invoked as a SUBPROCESS by the pipeline command, the scheduler, and the
-/api/rebuild-index endpoint, never in-process: embedding libraries are not
+/v1/admin/rebuild-index endpoint, never in-process: embedding libraries are not
 fork-safe on macOS, so the environment prelude (``_prepare_environment``, the
 first statement of ``main()``) must run before any of them is imported. Importing
 this module leaves the environment alone. Also works standalone:

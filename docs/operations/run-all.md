@@ -401,7 +401,7 @@ fallback; `--list` names the values that came from the profile. Every type also 
   for the gateway only.
 - `index: {run_path, api_key_env, pipeline, retry_query, retry_arg}`: `polder index` starts this agent's pipeline while
   the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls
-  the agent's `run_path` (`POST /api/run`) with it as `X-API-Key`; otherwise, or when the agent
+  the agent's `run_path` (`POST /v1/admin/run`) with it as `X-API-Key`; otherwise, or when the agent
   refuses, it runs `uv run --no-sync <pipeline>` itself as a one-off child with the service's
   `env`, with its output in the log as `[<service>-index]`. The shipped `filesystem-agent` has
   this block. `retry_query` (one `key=value`, added to `run_path`) and `retry_arg` (one option,

@@ -681,7 +681,7 @@ def test_media_never_serves_a_project_image(client, projects_settings):
     Image.new("RGB", (128, 128), (200, 40, 40)).save(buffer, format="PNG")
     record = MediaStore(_project_dir(projects_settings) / "media").put(buffer.getvalue(), ext="png")
     assert record.path.is_file()
-    assert client.get(f"/media/{record.media_id}").status_code == 404
+    assert client.get(f"/v1/media/{record.media_id}").status_code == 404
 
 
 # --- crash recovery ------------------------------------------------------------------------------

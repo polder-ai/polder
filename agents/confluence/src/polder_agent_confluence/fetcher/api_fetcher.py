@@ -18,7 +18,7 @@ KNOWN LIMITATION: this path harvests no images at all.
     therefore get:
       - no image markers (``[image: …]``) in ``full_text``,
       - no bytes in the MediaStore and no ``media`` / ``media_refs`` rows,
-      - consequently an empty ``images[]`` in ``/ask`` sources.
+      - consequently an empty ``images[]`` in ``/v1/ask`` sources.
     Since ``api.enabled`` is false by default this is harmless, but enabling it would
     silently produce image-less pages, and re-syncing a page that a ZIP export had already
     enriched would overwrite its ``full_text``, dropping the markers it did have.

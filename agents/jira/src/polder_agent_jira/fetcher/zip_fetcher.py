@@ -473,7 +473,7 @@ class ZipFetcher(BaseFetcher):
 
                 # The mimetype recorded in the XML; replaced by the sniffed one
                 # below, because storing "application/octet-stream" would make
-                # GET /media/{media_id} serve an image the browser won't render.
+                # GET /v1/media/{media_id} serve an image the browser won't render.
                 store_mime = mime or ""
                 try:
                     if zf.getinfo(member).file_size > cfg.max_bytes:

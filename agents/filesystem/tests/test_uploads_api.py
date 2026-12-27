@@ -170,7 +170,7 @@ def test_without_a_configured_token_the_routes_answer_503(settings, db, schedule
             response = client.request(method, f"/uploads/{UID}?ext=txt", headers=AUTH, content=b"x")
             assert response.status_code == 503, method
             assert response.json() == {"detail": "projects_unavailable"}
-        assert client.get("/status").json()["index"]["uploads_folder"] is None
+        assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
     assert not _folder(settings).exists()
 
 
@@ -245,7 +245,7 @@ def test_a_linked_subfolder_is_refused(client, settings, tmp_path, target):
         os.symlink(elsewhere, _folder(settings), target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symbolic links are not available here")
-    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
     response = _put(client)
     assert response.status_code == 409
     assert response.json() == {"detail": "target_unavailable"}
@@ -535,7 +535,7 @@ def test_without_dir_fd_the_folder_is_not_offered_and_a_put_is_refused(
 ):
     monkeypatch.setattr(uploads_store, "_USE_DIR_FD", False)
     monkeypatch.setattr(uploads_store, "_USE_WIN_HANDLES", False)
-    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
     response = _put(client)
     assert response.status_code == 409
     assert response.json() == {"detail": "target_unavailable"}
@@ -592,7 +592,7 @@ def test_a_subfolder_in_another_case_is_recorded_as_spelled_on_disk(client, sett
         pytest.skip("this file system tells names apart by case")
     assert _put(client).status_code == 202
     assert [p.name for p in root.iterdir()] == ["polder uploads"]
-    assert client.get("/status").json()["index"]["uploads_folder"] == str(on_disk)
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] == str(on_disk)
     # The scanner's row carries the spelling on disk; the status must find it.
     stored = on_disk / "Kiwi report.txt"
     scanned = ScannedFile(
@@ -617,7 +617,7 @@ def test_a_missing_first_root_is_refused(client, settings):
     response = _put(client)
     assert response.status_code == 409
     assert response.json() == {"detail": "target_unavailable"}
-    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
 
 
 @dir_fd_only
@@ -785,7 +785,7 @@ def test_an_unknown_upload_is_404(client):
 
 @dir_fd_only
 def test_the_status_block_names_the_folder(client, settings):
-    index = client.get("/status").json()["index"]
+    index = client.get("/v1/status").json()["index"]
     assert index["uploads_folder"] == str(_folder(settings))
     assert [root["key"] for root in index["roots"]] == ["first", "second"]
     assert not _folder(settings).exists()  # reporting creates nothing
@@ -884,7 +884,7 @@ def outside(tmp_path: Path) -> Path:
 @windows_only
 def test_a_junction_as_the_subfolder_is_refused(client, settings, outside):
     _junction(_folder(settings), outside)
-    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
     response = _put(client)
     assert response.status_code == 409
     assert response.json() == {"detail": "target_unavailable"}
@@ -1103,7 +1103,7 @@ def test_a_local_root_is_not_remote(tmp_path):
 @windows_only
 def test_a_root_on_a_network_share_is_refused(client, settings, monkeypatch):
     monkeypatch.setattr(_win, "remote", lambda path: True)
-    assert client.get("/status").json()["index"]["uploads_folder"] is None
+    assert client.get("/v1/status").json()["index"]["uploads_folder"] is None
     with pytest.raises(uploads_store.TargetUnavailable) as refused:
         uploads_store.resolve_target(settings, create=True)
     assert refused.value.reason == "remote_root"

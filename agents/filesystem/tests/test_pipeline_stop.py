@@ -302,7 +302,7 @@ def test_the_pipeline_command_does_not_exit_0_for_an_interrupted_run(tmp_path, m
 
 @pytest.mark.parametrize("retry_failed", [False, True])
 def test_the_scheduler_passes_retry_failed_to_the_run(tmp_path, monkeypatch, retry_failed):
-    """POST /api/run?retry_failed=true reaches the orchestrator (issue #402)."""
+    """POST /v1/admin/run?retry_failed=true reaches the orchestrator (issue #402)."""
     db = Database(tmp_path / "filesystem.db")
     db.initialize()
     scheduler = PipelineScheduler(Settings(), db)

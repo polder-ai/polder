@@ -64,7 +64,7 @@ def env(tmp_path):
 
 def test_media_returns_the_bytes_with_the_stored_content_type(env):
     client, media_id, blob, _ = env
-    res = client.get(f"/media/{media_id}")
+    res = client.get(f"/v1/media/{media_id}")
     assert res.status_code == 200
     assert res.content == blob
     assert res.headers["content-type"] == "image/png"
@@ -72,7 +72,7 @@ def test_media_returns_the_bytes_with_the_stored_content_type(env):
 
 def test_media_is_immutably_cacheable_and_etagged_by_id(env):
     client, media_id, _, _ = env
-    res = client.get(f"/media/{media_id}")
+    res = client.get(f"/v1/media/{media_id}")
     assert res.headers["etag"] == media_id
     assert res.headers["cache-control"] == "public, max-age=31536000, immutable"
     assert res.headers["x-content-type-options"] == "nosniff"
@@ -80,7 +80,7 @@ def test_media_is_immutably_cacheable_and_etagged_by_id(env):
 
 def test_unknown_media_id_is_404(env):
     client, _, _, _ = env
-    assert client.get(f"/media/{'b' * 64}").status_code == 404
+    assert client.get(f"/v1/media/{'b' * 64}").status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_unknown_media_id_is_404(env):
 def test_malformed_media_id_is_404_not_a_lookup(env, bad_id):
     """The regex is what keeps the store lookup from taking a path."""
     client, _, _, _ = env
-    assert client.get(f"/media/{bad_id}").status_code == 404
+    assert client.get(f"/v1/media/{bad_id}").status_code == 404
 
 
 def test_bytes_without_a_db_row_still_serve_with_a_sniffed_type(env, tmp_path):
@@ -104,7 +104,7 @@ def test_bytes_without_a_db_row_still_serve_with_a_sniffed_type(env, tmp_path):
     the extension still yields a usable content type."""
     client, _, _, _ = env
     orphan = MediaStore(tmp_path / "media").put(_png_bytes(64, 64), ext="png")
-    res = client.get(f"/media/{orphan.media_id}")
+    res = client.get(f"/v1/media/{orphan.media_id}")
     assert res.status_code == 200
     assert res.headers["content-type"] == "image/png"
 
@@ -246,7 +246,7 @@ def test_search_endpoint_drops_boilerplate_images(env, monkeypatch):
         lambda *a, **kw: SearchOutcome([_hit(LOGO_ID, SCREENSHOT_ID)]),
     )
 
-    res = client.post("/search", json={"query": "how do I add a signature"})
+    res = client.post("/v1/search", json={"query": "how do I add a signature"})
 
     assert res.status_code == 200
     images = res.json()["hits"][0]["images"]
@@ -267,7 +267,7 @@ class _StubInference:
 
 
 def test_ask_drops_boilerplate_before_the_sources_payload(env, monkeypatch):
-    """/ask goes through synthesize(), which must filter before the payload."""
+    """/v1/ask goes through synthesize(), which must filter before the payload."""
     client, _, _, db = env
     _seed_refs(db)
     monkeypatch.setattr(
@@ -276,7 +276,7 @@ def test_ask_drops_boilerplate_before_the_sources_payload(env, monkeypatch):
     )
     monkeypatch.setattr("polder_agent_filesystem.rag.synthesize.InferenceClient", _StubInference)
 
-    res = client.post("/ask", json={"question": "what does the screen look like"})
+    res = client.post("/v1/ask", json={"question": "what does the screen look like"})
 
     assert res.status_code == 200
     sources = res.json()["sources"]
@@ -362,7 +362,7 @@ def test_thumbnail_variant_is_smaller_and_has_its_own_etag(big_env):
     """The UI paints 96 px tiles; without ?w= it downloads the full original."""
     client, media_id, blob = big_env
 
-    res = client.get(f"/media/{media_id}?w=256")
+    res = client.get(f"/v1/media/{media_id}?w=256")
 
     assert res.status_code == 200
     assert res.headers["content-type"] == "image/webp"
@@ -378,7 +378,7 @@ def test_an_unusable_width_serves_the_original(big_env, query):
     """A stray query parameter must never break an <img>."""
     client, media_id, blob = big_env
 
-    res = client.get(f"/media/{media_id}?{query}")
+    res = client.get(f"/v1/media/{media_id}?{query}")
 
     assert res.status_code == 200
     assert res.content == blob

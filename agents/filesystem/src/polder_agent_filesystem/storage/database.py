@@ -548,7 +548,7 @@ class Database:
         was readable and is now password-protected must not leave its old text in
         file_versions, where nothing would ever delete it and ``--rollback`` could
         put it back. The images the file yielded before (the LibreOffice route
-        harvests them) stop being its own too: its media_refs go, so /media/{id}
+        harvests them) stop being its own too: its media_refs go, so /v1/media/{id}
         stops serving them for this file. When the file had been
         embedded, its domain is also copied to prev_domain: that marker is what
         puts the shard on the rebuild list (get_domains_needing_embedding) and

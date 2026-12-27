@@ -112,7 +112,8 @@ def _group_runs(pgid: int) -> bool:
 def test_the_log_file_rotates_with_the_shared_handler(tmp_path: Path) -> None:
     """The server and an index rebuild write to one file (#525)."""
     logger = logging.getLogger("confluence")
-    before = logger.handlers[:]
+    sdk_logger = logging.getLogger("polder_sdk")
+    before, sdk_before, sdk_level = logger.handlers[:], sdk_logger.handlers[:], sdk_logger.level
     setup_logging(LoggingConfig(file=str(tmp_path / "confluence.log")))
     added = [h for h in logger.handlers if h not in before]
     try:
@@ -121,6 +122,8 @@ def test_the_log_file_rotates_with_the_shared_handler(tmp_path: Path) -> None:
         for handler in added:
             logger.removeHandler(handler)
             handler.close()
+        sdk_logger.handlers[:] = sdk_before
+        sdk_logger.setLevel(sdk_level)
 
 
 def test_the_server_refuses_a_non_loopback_host(

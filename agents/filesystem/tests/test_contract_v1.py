@@ -4,8 +4,7 @@ The SDK suite (:func:`polder_sdk.agent_contract.check_agent_contract`) runs agai
 FastAPI app with the manifest in ``agents/filesystem/agent.yaml``. Search is replaced by
 synthetic shard records in the format ``cli/rebuild_index.py`` writes, the inference server by a
 stub, and the media store and database live in ``tmp_path``: no model, no index, no socket.
-The remaining tests pin how a filesystem hit becomes a v1 ``SearchHit`` and that the unversioned
-routes the gateway still calls answer as before.
+The remaining tests pin how a filesystem hit becomes a v1 ``SearchHit``.
 """
 
 from __future__ import annotations
@@ -192,6 +191,7 @@ def test_the_agent_passes_the_contract_suite(agent: _Agent, manifest: dict[str, 
         "index-status",
         "topics",
         "admin",
+        "retired-routes",
     ]
 
 
@@ -286,12 +286,6 @@ def test_ask_answers_with_hit_shaped_sources(agent: _Agent) -> None:
     assert agent.calls[-1] == ("where is Save", 5, ["GENERAL"])
 
 
-def test_status_is_the_index_block_of_the_unversioned_route(agent: _Agent) -> None:
-    assert agent.client.get("/v1/status").json() == {
-        "index": agent.client.get("/status").json()["index"]
-    }
-
-
 @pytest.mark.parametrize(
     ("overrides", "modified_at", "created_at"),
     [
@@ -333,26 +327,11 @@ def test_images_the_media_route_cannot_serve_are_left_out() -> None:
     validate_search_response({"hits": [hit]})
 
 
-# --- the unversioned routes stay as they were ------------------------------------------------
-
-
 def test_healthz_keeps_its_keys_and_adds_the_contract(agent: _Agent) -> None:
     body = agent.client.get("/healthz").json()
     assert {"status", "shards", "schedule_enabled"} <= set(body)
     assert body["agent"] == "filesystem"
     assert body["contract"] == "1.0"
-
-
-def test_the_unversioned_search_and_ask_keep_their_shapes(agent: _Agent) -> None:
-    hits = agent.client.post("/search", json={"query": "q", "domains": ["GENERAL"]}).json()["hits"]
-    assert hits[0]["chunk"].startswith("### manual.docx")
-    assert hits[0]["modified_at"] == "2026-03-02"
-    assert "document" not in hits[0]
-    assert agent.calls[-1] == ("q", 5, ["GENERAL"])
-
-    sources = agent.client.post("/ask", json={"question": "q"}).json()["sources"]
-    assert sources[0]["snippet"].startswith("### manual.docx")
-    assert "document" not in sources[0]
 
 
 @pytest.mark.parametrize("route", ["/v1/search", "/v1/ask"])
@@ -370,8 +349,6 @@ def test_shard_bounds_are_enforced(agent: _Agent, route: str, shards: list[str])
     [
         ("/v1/search", {"query": "Word files from 2026"}),
         ("/v1/ask", {"question": "Word files from 2026"}),
-        ("/search", {"query": "Word files from 2026"}),
-        ("/ask", {"question": "Word files from 2026"}),
     ],
 )
 def test_a_recognized_question_filter_is_reported(
@@ -384,7 +361,7 @@ def test_a_recognized_question_filter_is_reported(
         validate_search_response(res.json())
 
 
-@pytest.mark.parametrize("route", ["/v1/search", "/v1/ask", "/search", "/ask"])
+@pytest.mark.parametrize("route", ["/v1/search", "/v1/ask"])
 def test_no_question_filter_key_without_a_filter(agent: _Agent, route: str) -> None:
     key = "query" if "search" in route else "question"
     res = agent.client.post(route, json={key: "where is Save"})

@@ -546,7 +546,7 @@ def test_a_console_service_starts_without_a_group_of_its_own(children):
 
 AGENT = "filesystem-agent"
 INDEX = {
-    "run_path": "/api/run",
+    "run_path": "/v1/admin/run",
     "api_key_env": "POLDER_EXAMPLE_API_KEY",
     "pipeline": "polder-example-pipeline",
 }
@@ -691,7 +691,7 @@ def test_retry_failed_asks_the_agent_for_it_and_reports_how_many_files(
         "results": [{"service": AGENT, "status": "started", "via": "agent", "files_to_retry": 3}],
         "retry_failed": True,
     }
-    assert AgentStub.paths == ["/api/run?retry_failed=true"]
+    assert AgentStub.paths == ["/v1/admin/run?retry_failed=true"]
     assert AgentStub.keys == ["k-123"]
 
 
@@ -704,7 +704,7 @@ def test_a_plain_index_asks_for_no_retry(children, agent_stub, monkeypatch):
     assert code == 202
     assert "retry_failed" not in body
     assert "files_to_retry" not in body["results"][0]
-    assert AgentStub.paths == ["/api/run"]
+    assert AgentStub.paths == ["/v1/admin/run"]
 
 
 def test_retry_failed_runs_the_pipeline_with_its_option_when_there_is_no_key(children, monkeypatch):
@@ -1520,7 +1520,7 @@ def test_the_shipped_inventory_marks_the_gateway_and_the_indexing_agent():
     assert [n for n, s in services.items() if s.get("gateway")] == ["api"]
     block = run_all.index_block("filesystem-agent", services["filesystem-agent"])
     assert block == {
-        "run_path": "/api/run",
+        "run_path": "/v1/admin/run",
         "api_key_env": "POLDER_FILESYSTEM_API_KEY",
         "pipeline": "polder-filesystem-pipeline",
         "retry_query": "retry_failed=true",
@@ -1886,7 +1886,7 @@ def redirect_pair():
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     _Collect.seen = []
-    _Redirect.target = f"http://127.0.0.1:{servers[1].server_address[1]}/api/run"
+    _Redirect.target = f"http://127.0.0.1:{servers[1].server_address[1]}/v1/admin/run"
     yield servers[0].server_address[1]
     for server in servers:
         server.shutdown()
@@ -1895,7 +1895,7 @@ def redirect_pair():
 
 def test_the_api_key_never_follows_a_redirect(redirect_pair):
     status, _body = run_all._post_loopback(
-        f"http://127.0.0.1:{redirect_pair}/api/run", {"X-API-Key": "k-123"}
+        f"http://127.0.0.1:{redirect_pair}/v1/admin/run", {"X-API-Key": "k-123"}
     )
 
     assert status == 307

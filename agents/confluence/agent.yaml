@@ -9,7 +9,7 @@ description: >-
 # The agent HTTP contract this agent serves (docs/contracts/agent-api.openapi.yaml): GET /healthz
 # and /v1/search, /v1/ask (synchronous), /v1/media/{media_id}, and /v1/topics, per capability.
 contract: "1.0"
-# No index-status (GET /status reports the answer queue, not an index run) and no admin routes.
+# No index-status and no admin: the server has no status or operator routes.
 capabilities: [search, ask, ingest, media, topics]
 default_enabled: true
 shard_unit: space
@@ -17,8 +17,7 @@ shard_unit: space
 # polder.example.yaml); the server only binds to a loopback address.
 port: 8888
 # Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
-# for readers that predate it. The unversioned routes (/search, the queued /ask with
-# /job/{job_id}, /media/{media_id}, /status) stay next to /v1 until the gateway calls only /v1.
+# for readers that predate it.
 health: /healthz
 entrypoints:
   server: polder_agent_confluence.cli.run_server:main

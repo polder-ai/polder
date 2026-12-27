@@ -1,7 +1,7 @@
-"""Tests for POST /search — retrieval only, no LLM.
+"""Tests for POST /v1/search — retrieval only, no LLM.
 
-The Polder gateway runs its own fusion step and discards the agent's answer, so /search
-must return the /ask source shape without ever touching the synthesizer.
+The Polder gateway runs its own fusion step, so /v1/search must return its hits without ever
+touching the synthesizer.
 search() is stubbed with hand-made chunks; nothing is read from exports/ or
 data/. The TestClient is used without its context manager so
 the startup hook (embedding model preload) never runs.
@@ -41,7 +41,7 @@ def client_and_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return [_chunk(i, 0.9 - i * 0.1) for i in range(1, k + 1)]
 
     def no_llm(*args, **kwargs):
-        raise AssertionError("/search must never load or call the synthesizer")
+        raise AssertionError("/v1/search must never load or call the synthesizer")
 
     monkeypatch.setattr("polder_agent_confluence.server.app._preload_models", lambda settings: None)
     monkeypatch.setattr("polder_agent_confluence.rag.search.search", fake_search)
@@ -54,29 +54,29 @@ def client_and_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return TestClient(app), calls, settings
 
 
-def test_returns_the_ask_source_shape_without_an_answer(client_and_calls) -> None:
+def test_returns_the_hits_without_an_answer(client_and_calls) -> None:
     client, _, _ = client_and_calls
 
-    resp = client.post("/search", json={"query": "project dynamo", "top_k": 2})
+    resp = client.post("/v1/search", json={"query": "project dynamo", "top_k": 2})
 
     assert resp.status_code == 200
     body = resp.json()
     assert "answer" not in body
-    sources = body["sources"]
-    assert [s["idx"] for s in sources] == [1, 2]
-    first = sources[0]
-    assert first["title"] == "Page 1"
-    assert first["space_key"] == "HANDBOOK"
-    assert first["page_id"] == "1001"
-    assert first["url"] == f"{_BASE}/display/HANDBOOK/Page+1"
-    assert first["snippet"] == "Content of page 1."
+    hits = body["hits"]
+    assert [h["n"] for h in hits] == [1, 2]
+    first = hits[0]
+    assert first["document"]["title"] == "Page 1"
+    assert first["document"]["source_url"] == f"{_BASE}/display/HANDBOOK/Page+1"
+    assert first["shard"] == "HANDBOOK"
+    assert first["extra"]["page_id"] == "1001"
+    assert first["text"] == "### Page 1\n\nContent of page 1."
     assert first["images"] == []
 
 
-def test_honors_top_k_and_space_keys(client_and_calls) -> None:
+def test_honors_top_k_and_shards(client_and_calls) -> None:
     client, calls, _ = client_and_calls
 
-    client.post("/search", json={"query": "q", "top_k": 3, "space_keys": ["HANDBOOK"]})
+    client.post("/v1/search", json={"query": "q", "top_k": 3, "shards": ["HANDBOOK"]})
 
     assert calls == [{"query": "q", "k": 3, "space_keys": ["HANDBOOK"]}]
 
@@ -84,7 +84,7 @@ def test_honors_top_k_and_space_keys(client_and_calls) -> None:
 def test_falls_back_to_research_top_k(client_and_calls) -> None:
     client, calls, settings = client_and_calls
 
-    client.post("/search", json={"query": "q"})
+    client.post("/v1/search", json={"query": "q"})
 
     assert calls[0]["k"] == settings.research.top_k
     assert calls[0]["space_keys"] is None
@@ -93,17 +93,17 @@ def test_falls_back_to_research_top_k(client_and_calls) -> None:
 def test_empty_query_is_rejected(client_and_calls) -> None:
     client, calls, _ = client_and_calls
 
-    resp = client.post("/search", json={"query": "   "})
+    resp = client.post("/v1/search", json={"query": "   "})
 
-    assert resp.status_code == 400
+    assert resp.status_code == 422
     assert calls == []
 
 
-def test_no_hits_gives_an_empty_source_list(client_and_calls, monkeypatch) -> None:
+def test_no_hits_gives_an_empty_list(client_and_calls, monkeypatch) -> None:
     client, _, _ = client_and_calls
     monkeypatch.setattr("polder_agent_confluence.rag.search.search", lambda *a, **kw: [])
 
-    resp = client.post("/search", json={"query": "q"})
+    resp = client.post("/v1/search", json={"query": "q"})
 
     assert resp.status_code == 200
-    assert resp.json() == {"sources": []}
+    assert resp.json() == {"hits": []}

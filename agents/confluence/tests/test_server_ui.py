@@ -76,6 +76,11 @@ def test_catalog_values_are_escaped_in_markup_and_inert_in_the_script() -> None:
     assert _ui_strings(page)["sources_heading"] == f"{_PAYLOAD}</script>{_IMG_PAYLOAD}"
 
 
+def test_the_page_script_asks_only_v1_routes() -> None:
+    script = _page(Settings()).split("<script>", 1)[1]
+    assert re.findall(r"""fetch\(["']([^"']+)""", script) == ["/v1/ask"]
+
+
 def test_script_json_never_closes_the_script_element() -> None:
     text = script_json({"a": "</script><!-- & -->"})
     for char in "<>&":
@@ -104,7 +109,7 @@ def test_the_page_follows_the_configured_language(language: str) -> None:
     assert messages.get("server.ui.answer_heading") in page
     strings = _ui_strings(page)
     assert strings["sources_heading"] == messages.get("server.ui.sources_heading")
-    assert strings["queue_position"] == messages.get("server.ui.queue_position")
+    assert strings["timing_total"] == messages.get("server.ui.timing_total")
 
 
 def test_the_page_title_comes_from_the_configuration() -> None:

@@ -104,7 +104,7 @@ The agent:
 - **Records what it wrote.** It keeps the upload id, the path relative to the root, and the
   SHA-256 of the content in its data directory, so it can report on that file and delete only a
   file it wrote.
-- **Queues a normal index run.** It starts the pipeline as `POST /api/run` does. When a run is
+- **Queues a normal index run.** It starts the pipeline as `POST /v1/admin/run` does. When a run is
   already going, it marks one more run to start after it, so the file is not left waiting for the
   schedule.
 

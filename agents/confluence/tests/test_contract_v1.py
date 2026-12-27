@@ -4,8 +4,7 @@ The SDK suite (:func:`polder_sdk.agent_contract.check_agent_contract`) runs agai
 FastAPI app with the manifest in ``agents/confluence/agent.yaml``. Search is replaced by synthetic
 chunk records in the format ``cli/rebuild_index.py`` writes, the synthesizer by a stub, and the
 media store lives in ``tmp_path``: no model, no index, no socket. The remaining tests pin how a
-Confluence hit becomes a v1 ``SearchHit`` and that the unversioned routes the gateway and the
-built-in page still call answer as before.
+Confluence hit becomes a v1 ``SearchHit``.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
@@ -172,7 +172,7 @@ def test_the_agent_passes_the_contract_suite(agent: _Agent, manifest: dict[str, 
     checks = check_agent_contract(
         agent.client, manifest, shard="HANDBOOK", expect_hits=True, media_id=agent.media_id
     )
-    assert checks == ["manifest", "healthz", "search", "ask", "media", "topics"]
+    assert checks == ["manifest", "healthz", "search", "ask", "media", "topics", "retired-routes"]
 
 
 def test_the_manifest_declares_the_contract_and_the_package_version(
@@ -316,6 +316,31 @@ def test_ask_answers_503_when_the_ask_path_raises(
     assert res.status_code == 503
     assert res.json() == {"detail": "inference backend unavailable"}
     assert SECRET_ERROR not in res.text
+
+
+def test_two_questions_at_once_are_answered_one_at_a_time(
+    agent: _Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    running: list[int] = []
+    most: list[int] = []
+
+    def ask(question: str, *_args: Any) -> tuple[dict[str, Any], list[Any]]:
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)  # long enough for the other request to get here without the lock
+        running.pop()
+        return {"answer": question, "sources": []}, []
+
+    monkeypatch.setattr("polder_agent_confluence.server.app._run_ask", ask)
+
+    async def scenario() -> list[str]:
+        transport = httpx.ASGITransport(app=agent.client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            asked = [client.post("/v1/ask", json={"question": q}) for q in ("one", "two")]
+            return [res.json()["answer"] for res in await asyncio.gather(*asked)]
+
+    assert asyncio.run(scenario()) == ["one", "two"]
+    assert most == [1, 1]
 
 
 def test_a_cancelled_caller_keeps_waiting_for_its_worker_thread() -> None:
@@ -462,7 +487,7 @@ def test_hits_and_sources_must_pair_up() -> None:
         v1.to_v1_hits([_page("ab" * 32)], [])
 
 
-# --- GET /healthz is new; the unversioned routes stay as they were ----------------------------
+# --- GET /healthz ------------------------------------------------------------------------------
 
 
 def test_healthz_reports_the_agent_and_its_spaces(agent: _Agent) -> None:
@@ -479,46 +504,3 @@ def test_healthz_reports_the_agent_and_its_spaces(agent: _Agent) -> None:
         "contract": "1.0",
         "shards": ["HANDBOOK"],
     }
-
-
-def test_the_unversioned_search_keeps_its_shape(agent: _Agent) -> None:
-    body = agent.client.post(
-        "/search", json={"query": "q", "top_k": 2, "space_keys": ["HANDBOOK"]}
-    ).json()
-    assert set(body) == {"sources"}
-    first = body["sources"][0]
-    assert first["idx"] == 1
-    assert first["snippet"] == "Request leave in the form."
-    assert first["url"] == f"{BASE}/display/HANDBOOK/Leave+policy"
-    assert "document" not in first
-    assert agent.calls[-1] == ("q", 2, ["HANDBOOK"])
-    assert agent.client.post("/search", json={"query": "  "}).status_code == 400
-
-
-def test_the_unversioned_ask_still_queues_a_job(agent: _Agent) -> None:
-    queued = agent.client.post("/ask", json={"question": "leave"}).json()
-    assert queued["queued"] is True
-    deadline = time.monotonic() + 10
-    while (job := agent.client.get(f"/job/{queued['job_id']}").json())["status"] != "done":
-        assert job["status"] in ("queued", "running"), job.get("error")
-        assert time.monotonic() < deadline, "the job did not finish"
-        time.sleep(0.02)
-    assert job["answer"] == ANSWER
-    assert job["sources"][0]["idx"] == 1
-    assert "document" not in job["sources"][0]
-    # The queue searches every routed space with research.top_k, as before.
-    assert agent.calls[-1] == ("leave", agent.settings.research.top_k, None)
-
-
-def test_the_unversioned_status_keeps_its_shape(agent: _Agent) -> None:
-    assert set(agent.client.get("/status").json()) == {"is_busy", "queue_size", "running_job_id"}
-
-
-def test_the_media_routes_answer_their_own_errors(agent: _Agent) -> None:
-    assert agent.client.get(f"/media/{'0' * 64}").json() == {"error": "media not found"}
-    assert agent.client.get("/media/not-a-hash").json() == {"error": "invalid media id"}
-    assert agent.client.get(f"/v1/media/{'0' * 64}").json() == {"detail": "Unknown media id"}
-    for path in (f"/media/{agent.media_id}", f"/v1/media/{agent.media_id}"):
-        res = agent.client.get(path)
-        assert res.status_code == 200
-        assert res.headers["etag"] == agent.media_id

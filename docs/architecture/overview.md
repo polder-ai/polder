@@ -106,17 +106,18 @@ gateway discover agents from these manifests, and the gateway queries every agen
 client over the `/v1` routes (`POST /v1/search`, `GET /v1/media/{id}`, `GET /v1/status`). The
 sources are the enabled agents of that registry, not a fixed list: an agent with a valid manifest
 and `agents.<id>.enabled: true` in `polder.yaml` is queried, granted by roles, and named by its
-manifest's display name (ADR 0025 step 4b). The agents' older routes, which they keep for one more
-release, differ:
+manifest's display name (ADR 0025 step 4b). The unversioned routes from before `/v1` are gone since
+0.2.0 (step 5); the agents serve:
 
 | Endpoint | filesystem | confluence | jira |
 |---|---|---|---|
-| `POST /search` | ✓ | ✓ | ✓ |
-| `POST /ask` | ✓ (synchronous) | ✓ (queued; poll `GET /job/{id}`) | ✓ (synchronous) |
-| `GET /healthz` | ✓ | — (`GET /status`) | ✓ |
-| `GET /status` | ✓ | ✓ | — |
-| `GET /media/{id}` | ✓ | ✓ | ✓ |
-| `POST /api/run`, `/api/rebuild-index` | ✓ (API key; disabled without one) | — | — |
+| `GET /healthz` | ✓ | ✓ | ✓ |
+| `POST /v1/search` | ✓ | ✓ | ✓ |
+| `POST /v1/ask` | ✓ | ✓ | ✓ |
+| `GET /v1/media/{id}` | ✓ | ✓ | ✓ |
+| `GET /v1/topics` | ✓ | ✓ | ✓ |
+| `GET /v1/status` | ✓ | — | — |
+| `POST /v1/admin/run`, `/v1/admin/rebuild-index` | ✓ (API key; disabled without one) | — | — |
 | `/projects/...` (private documents) | ✓ (bearer token; gateway only) | — | — |
 | `GET /` (status page) | ✓ | ✓ | ✓ |
 

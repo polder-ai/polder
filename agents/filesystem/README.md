@@ -73,7 +73,7 @@ ships, else the one on `PATH`. Of the languages in `parsers.ocr.languages` (defa
 `nld`) the installed ones are used, and one warning names the others. Images whose text was read
 without a language are read again after you install it, when their file is parsed again.
 
-Runtime services, all local: an OpenAI-compatible inference server, which serves `/ask` and, by
+Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
 the `local-embeddings` extra. [Ollama](https://ollama.com) is optional. You need it for
 `classifier.backend: ollama`, which the profiles without an inference server (`apple-silicon-36gb`,
@@ -137,7 +137,7 @@ Key settings:
 | `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
 | `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
-| `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
+| `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /v1/status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
 | `projects.*` | Private document collections that users upload through the web app; see [Projects](#projects) |
 
@@ -506,35 +506,38 @@ the hit's text after the final ranking (small-to-big, #435).
 - **No repeated overlap.** Two pieces of one split paragraph share `chunk_overlap_chars`
   characters; the merged text keeps them once and reads as the paragraph did. Chunks from
   different paragraphs are joined by a blank line. The document heading appears once.
-- **What changes in a hit.** Only its text (`chunk`, the contract's `text`) is longer. It keeps
-  its rank, scores, `chunk_index` (citations point at the chunk that matched), and images.
-  `/search` adds `context_chunks`, the chunk indexes the text spans in order; the key is absent
-  when nothing was added.
+- **What changes in a hit.** Only its `text` is longer. It keeps its rank, score, `chunk_index`
+  (citations point at the chunk that matched), and images.
 - **Context budget.** The fusion service budgets every snippet by tokens and cuts the end of one
   that is too long (#318, #381), so a longer text never pushes out another hit. Keep
   `chunk_max_chars` plus `max_extra_chars` within fusion's `token_budget_per_source`, about four
-  characters per token, so the hit itself is not cut. The agent's own `/ask` cuts each snippet at
+  characters per token, so the hit itself is not cut. The agent's own `/v1/ask` cuts each snippet at
   `research.chunk_char_limit`.
 - **Off.** `window: 0`, the default until the retrieval evaluation (#282) has measured it.
 
 ## Endpoints
 
+The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)).
+
 | Endpoint | Purpose |
 |---|---|
 | `GET /` | HTML status page (shards, files per domain) |
-| `POST /search` | Ranked hits: `{"query": "...", "top_k": 5, "domains": [...]}` |
-| `POST /ask` | Hits plus an answer synthesized by the local inference server, with `[n]` citations |
-| `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
+| `POST /v1/search` | Ranked hits, each with its `document`: `{"query": "...", "top_k": 5, "shards": [...]}`. `shards` are domains: absent routes by keyword, `[]` searches all of them |
+| `POST /v1/ask` | Hits plus an answer synthesized by the local inference server, with `[n]` citations |
+| `GET /v1/media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 | `GET /healthz` | Liveness and shard inventory |
-| `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
-| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
-| `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
+| `GET /v1/topics` | What the shards are about (see below) |
+| `GET /v1/status` | The `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
+| `POST /v1/admin/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
+| `POST /v1/admin/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, search, and calculate over the documents of one project; for the API gateway only (bearer token; see [Projects](#projects) and [Calculations](#calculations)) |
 | `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
 
 ### Index status
 
-`GET /status` includes `index`, which the API gateway serves to administrators as
+`GET /v1/status` answers with `index`, which the API gateway serves to administrators as
 `GET /api/index/status` (issue #225):
 
 ```json
@@ -552,13 +555,13 @@ the hit's text after the final ranking (small-to-big, #435).
   `finished`, `failed`, or `interrupted`; `phase` (`scan`, `parse`, `classify`, `embed`) and the
   file counters are set only while it runs, and `embed` has no counters.
 - The run is tracked in the `pipeline_runs` table, so it works whether the run started through
-  `POST /api/run`, the schedule, or a separate `polder-filesystem-pipeline` process. When the
+  `POST /v1/admin/run`, the schedule, or a separate `polder-filesystem-pipeline` process. When the
   index is rebuilt after the run (`research.auto_rebuild_index_after_pipeline`, on by default, and
   no `--no-rebuild`), the run is `finished` only after that rebuild
   (`polder-filesystem-rebuild-index --run-id` records it), and a failed shard makes it `failed`;
   otherwise it is `finished` when the pipeline ends. A run whose process is gone without an
   outcome is `interrupted`.
-- A rebuild started on its own (`POST /api/rebuild-index`, `--rebuild-only`) is not tracked.
+- A rebuild started on its own (`POST /v1/admin/rebuild-index`, `--rebuild-only`) is not tracked.
 - `uploads_folder`: the folder administrators' uploads go to, while the agent could write a file
   there now; `null` otherwise (see
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
@@ -567,13 +570,7 @@ the hit's text after the final ranking (small-to-big, #435).
   retries failed files (below). It is a count of the files in that state now, not of the last
   run's failures.
 
-The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
-([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
-[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
-`POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
-`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), `GET /v1/topics`, and
-`POST /v1/admin/run` and `POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The
-unversioned endpoints above stay until the API gateway calls only `/v1`.
+### Topics
 
 `GET /v1/topics` says what the shards are about, so the web app can propose example questions that
 have an answer: `{"topics": [{"shard": "HR", "name": "Human resources", "names": {"nl":
@@ -845,7 +842,7 @@ the write:
 - **Too small.** A body shorter than `parsers.min_file_size_bytes` is refused before it is read
   (`422 too_small`), since the scanner would skip it.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
-  `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
+  `sources.roots`, the first entry `GET /v1/status` lists under `index.roots`. The agent creates the
   subfolder when it is missing. It refuses when the root cannot be reached, when any part of the
   subfolder is a symbolic link or a Windows junction, when the resolved folder lies outside the
   root or inside the projects directory, or when it cannot write there.

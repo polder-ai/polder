@@ -739,7 +739,7 @@ def build_sources(
 ) -> list[dict]:
     """Numbered source list for a set of FAISS hits, without generating an answer.
 
-    Shared by synthesize() and the retrieval-only POST /search endpoint, so
+    Shared by synthesize() and the retrieval-only POST /v1/search endpoint, so
     both apply the same deeplinks, C2 boilerplate filter and C5 image
     relevance floor.
     """

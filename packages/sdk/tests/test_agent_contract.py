@@ -8,6 +8,7 @@ the validators cannot drift from the description.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -443,6 +444,7 @@ def test_a_compliant_agent_passes_every_check() -> None:
         "index-status",
         "topics",
         "admin",
+        "retired-routes",
     ]
     assert agent.request_ids
     assert set(agent.request_ids) == {"contract-test-0001"}
@@ -498,6 +500,21 @@ def test_a_route_without_its_capability_must_not_be_served() -> None:
         check_agent_contract(client, manifest)
     with _client(FakeAgent("no ask route")) as client:
         assert "ask" not in check_agent_contract(client, manifest)
+
+
+@pytest.mark.parametrize(("method", "template"), contract.RETIRED_ROUTES)
+def test_an_unversioned_route_fails_the_suite(method: str, template: str) -> None:
+    """A served path answers 405 to another method, also where its ids are unknown."""
+    served = re.compile(re.sub(r"\{\w+\}", "[^/]+", template))
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        if served.fullmatch(request.url.path):
+            status = 404 if request.method == method else 405
+            return httpx.Response(status, json={"detail": "unknown id"})
+        return FakeAgent()(request)
+
+    with _client(agent) as client, pytest.raises(ContractViolation, match="unversioned routes"):
+        check_agent_contract(client, MANIFEST)
 
 
 def test_a_topics_route_needs_the_topics_capability() -> None:

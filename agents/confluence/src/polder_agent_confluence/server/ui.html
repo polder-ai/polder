@@ -68,7 +68,6 @@
   <div class="card">
     <div id="loading" style="display:none;">
       <span class="spinner"></span><span>__THINKING__</span>
-      <div class="muted" id="queueinfo"></div>
     </div>
     <h3>__ANSWER_HEADING__</h3>
     <div id="timing" class="muted"></div>
@@ -84,13 +83,12 @@
   const sendBtn=document.getElementById('send'),qEl=document.getElementById('q'),
         timingEl=document.getElementById('timing'),ansEl=document.getElementById('ans'),
         statusEl=document.getElementById('status'),loadingEl=document.getElementById('loading'),
-        queueInfoEl=document.getElementById('queueinfo'),sourcesEl=document.getElementById('sources'),
+        sourcesEl=document.getElementById('sources'),
         themeToggle=document.getElementById('themeToggle'),historySelect=document.getElementById('historySelect'),
         useHistoryBtn=document.getElementById('useHistory'),clearHistoryBtn=document.getElementById('clearHistory');
 
   function fmt(t,p){return String(t).replace(/\{(\w+)\}/g,(m,k)=>Object.prototype.hasOwnProperty.call(p,k)?String(p[k]):m);}
   function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
-  async function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
   function autoResize(e){e.style.height="auto";e.style.height=Math.min(e.scrollHeight,320)+"px";}
   function fmtSeconds(x){return typeof x==="number"?(Math.round(x*10)/10).toFixed(1)+"s":"";}
   function setTheme(t){document.documentElement.setAttribute("data-theme",t);localStorage.setItem("theme",t);themeToggle.textContent=t==="dark"?T.theme_light:T.theme_dark;}
@@ -116,41 +114,34 @@
     sourcesEl.appendChild(el("h4","sources-heading",T.sources_heading));
     for(const s of sources){
       const meta=[];
-      if(s.space_key)meta.push(fmt(T.source_space,{space:s.space_key}));
+      if(s.shard)meta.push(fmt(T.source_space,{space:s.shard}));
       if(typeof s.score==="number")meta.push(fmt(T.source_score,{score:s.score.toFixed(3)}));
       const item=el("div","source-item");
-      item.appendChild(el("div","source-title","["+s.idx+"] "+(s.title||T.untitled)));
+      item.appendChild(el("div","source-title","["+s.n+"] "+((s.document||{}).title||T.untitled)));
       item.appendChild(el("div","source-meta",meta.length?" • "+meta.join(" • "):""));
-      item.appendChild(el("div","source-snippet",s.snippet||""));
+      item.appendChild(el("div","source-snippet",preview(s.text)));
       sourcesEl.appendChild(item);
     }
   }
 
-  async function poll(jobId){
-    while(true){
-      const r=await fetch("/job/"+encodeURIComponent(jobId));const j=await r.json();
-      if(typeof j.total_seconds==="number"){
-        timingEl.textContent=fmt(T.timing_total,{total:fmtSeconds(j.total_seconds)})+((j.queue_seconds!=null&&j.run_seconds!=null)?fmt(T.timing_split,{queue:fmtSeconds(j.queue_seconds),run:fmtSeconds(j.run_seconds)}):"");
-      }
-      statusEl.textContent=fmt(T.status_line,{status:j.status,queue:j.queue_size||0});
-      if(j.status==="queued"||j.status==="running"){
-        queueInfoEl.textContent=j.status==="running"?T.queue_running:j.position>0?fmt(T.queue_position,{position:j.position}):T.queue_waiting;
-      }else{queueInfoEl.textContent="";}
-      if(j.status==="done"){loadingEl.style.display="none";sendBtn.disabled=false;ansEl.textContent=j.answer||"";renderSources(j.sources);return;}
-      if(j.status==="error"){loadingEl.style.display="none";sendBtn.disabled=false;ansEl.textContent=T.error_prefix+(j.error||T.error_unknown);sourcesEl.replaceChildren();return;}
-      loadingEl.style.display="block";await sleep(750);
-    }
-  }
+  // The chunk without the heading line the index puts above it, cut to a preview.
+  function preview(text){return String(text||"").replace(/^### [^\n]*\n\n/,"").slice(0,300);}
+  function showError(detail){ansEl.textContent=T.error_prefix+(typeof detail==="string"&&detail?detail:T.error_request_failed);}
 
   async function sendQuestion(){
     const question=qEl.value.trim();if(!question)return;
     timingEl.textContent="";ansEl.textContent="";sourcesEl.replaceChildren();
     addToHistory(question);
-    loadingEl.style.display="block";statusEl.textContent=T.sending;queueInfoEl.textContent="";sendBtn.disabled=true;
-    const r=await fetch("/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question})});
-    const j=await r.json();
-    if(!r.ok){loadingEl.style.display="none";sendBtn.disabled=false;ansEl.textContent=T.error_prefix+(j.error||T.error_request_failed);return;}
-    await poll(j.job_id);
+    loadingEl.style.display="block";statusEl.textContent=T.sending;sendBtn.disabled=true;
+    // The answer comes in the response itself; the wait includes the questions before this one.
+    const started=performance.now();
+    try{
+      const r=await fetch("/v1/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question})});
+      const j=await r.json();
+      if(r.ok){ansEl.textContent=j.answer||"";renderSources(j.sources);}else{showError(j.detail);}
+    }catch(e){showError("");}
+    timingEl.textContent=fmt(T.timing_total,{total:fmtSeconds((performance.now()-started)/1000)});
+    statusEl.textContent="";loadingEl.style.display="none";sendBtn.disabled=false;
   }
 
   sendBtn.onclick=sendQuestion;

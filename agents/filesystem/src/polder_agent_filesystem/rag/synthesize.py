@@ -60,7 +60,7 @@ def build_sources_payload(hits: list[dict]) -> list[dict]:
     """Sources for /ask.
 
     ``images`` is the chunk's image list from the shard metadata: media ids
-    the caller renders via GET /media/{media_id}. It is always present (empty
+    the caller renders via GET /v1/media/{media_id}. It is always present (empty
     for text-only chunks and for shards built before image harvesting) so
     clients never branch on its absence. The synthesis prompt deliberately
     does NOT see it: the OCR text is already inside the chunk, and the LLM

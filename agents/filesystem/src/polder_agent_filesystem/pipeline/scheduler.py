@@ -2,7 +2,7 @@
 
 The scheduler is fully optional: with ``schedule.enabled: false`` in the configuration it
 never starts, and processing only happens through the ``polder-filesystem-pipeline`` command or
-the POST /api/run endpoint, for systems that cannot afford a nightly scan.
+the POST /v1/admin/run endpoint, for systems that cannot afford a nightly scan.
 
 The index rebuild always runs in a separate process (``python -m
 polder_agent_filesystem.cli.rebuild_index``), never in-process: embedding libraries are not
@@ -226,7 +226,7 @@ class PipelineScheduler:
         """Rebuild dirty shards in a subprocess.
 
         With ``run_id`` the rebuild records itself in that run's row (GET /status ``index``);
-        without it (POST /api/rebuild-index) it is not tracked.
+        without it (POST /v1/admin/rebuild-index) it is not tracked.
         """
         cmd = rebuild_command(self.settings.source_path or None, tracked_rebuild_args(run_id))
         logger.info("Rebuilding FAISS shards in a subprocess: %s", " ".join(cmd))
@@ -264,7 +264,7 @@ class PipelineScheduler:
         if not self.settings.schedule.enabled:
             logger.info(
                 "Scheduler disabled in the configuration (schedule.enabled: false); "
-                "manual runs only (polder-filesystem-pipeline or POST /api/run)"
+                "manual runs only (polder-filesystem-pipeline or POST /v1/admin/run)"
             )
             return
         cron_kwargs = _parse_cron(self.settings.schedule.cron)

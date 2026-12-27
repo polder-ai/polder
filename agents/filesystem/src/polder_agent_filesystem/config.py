@@ -563,8 +563,7 @@ class ServerConfig:
     # the network.
     host: str = "127.0.0.1"
     port: int = 7777
-    # Protects the operator endpoints (POST /api/run, /api/rebuild-index, and their contract v1
-    # forms POST /v1/admin/run, /v1/admin/rebuild-index).
+    # Protects the operator endpoints (POST /v1/admin/run, /v1/admin/rebuild-index).
     # Empty disables those endpoints (they answer 403).
     api_key: str = ""
 
@@ -969,7 +968,7 @@ def _build_projects(
 ) -> ProjectsConfig:
     """Validate the ``projects:`` section and resolve its directory like the other data paths.
 
-    The directory must be a place of its own: never the media store (whose ``GET /media`` route
+    The directory must be a place of its own: never the media store (whose ``GET /v1/media`` route
     is unauthenticated) and never the domain index directory itself, nor a parent of either.
     """
     section = dict(data) if isinstance(data, dict) else {}

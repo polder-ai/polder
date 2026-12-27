@@ -230,9 +230,8 @@ Copy the structure of `agents/jira` (the smallest agent):
 - `src/polder_agent_<id>/`: config loader (same load order as the other agents), fetcher and
   parser, `rag/` (embedder, index manager, search, synthesize), `server/app.py` (loopback only,
   `POST /v1/search`, `GET /v1/media/{media_id}` if the agent serves media, `GET /healthz` with
-  `agent` and `contract`, plus the unversioned `POST /search`, `POST /ask`, and `GET /media/{id}`),
-  `cli/`, and `locales/en` plus
-  `locales/nl`.
+  `agent` and `contract`; no unversioned `/search`, `/ask`, or `/media/{id}`), `cli/`, and
+  `locales/en` plus `locales/nl`.
 - `config.example.yaml`: complete and runnable, `${ENV_VAR}` for secrets.
 - `tests/`: offline unit tests; `README.md`: what it indexes, configuration, limitations.
 
@@ -246,7 +245,7 @@ directory up through their `agents/*` globs.
 |---|---|
 | `polder.yaml` | An `agents.<id>` block with `enabled: true` (and `endpoint`, `timeoutMs`, `topK` where the defaults do not fit) enables the agent: `default_enabled` counts only for the built-in agents, and a block without `enabled: true` leaves it off. In `polder.example.yaml`, add the block commented out, so the agent stays off by default. The environment overrides are `POLDER_AGENTS_<ID>_*`, with the hyphens of the id as underscores |
 | `tools/run-all.yaml` | Nothing: once `polder.yaml` enables the agent, run-all starts it from its manifest as `<id>-agent` ([Agents and their manifests](docs/operations/run-all.md#agents-and-their-manifests)). Add an entry with `agent: <id>` only for what the defaults do not cover, such as `roles`, `index`, or an `env` |
-| `tools/eval-media.py` | Only if the agent serves media: its request protocol in `SOURCES` |
+| `tools/eval-media.py` | Only if the agent serves media: its id in `SOURCES`, and how a hit names its document in `hit_matches_doc` |
 
 An id must match `AGENT_ID_PATTERN`, be at most `AGENT_ID_MAX_LENGTH` (40) characters, and must
 not be one of `RESERVED_SOURCE_IDS` (`project`, `incognito`, `conversation`, `prj`, `inc`, `cnv`,

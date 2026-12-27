@@ -172,7 +172,7 @@ loopback, with the same model and the same hardening:
 
 | Tier | Address | Consumers |
 |---|---|---|
-| **strict** | `127.0.0.1:8005` | consumers that work on local data only and never reach the network: the agents' `/ask` (`research.qa_inference_url`) and fusion (`fusion.inferenceUrl`). This is the default for every consumer. |
+| **strict** | `127.0.0.1:8005` | consumers that work on local data only and never reach the network: the agents' `/v1/ask` (`research.qa_inference_url`) and fusion (`fusion.inferenceUrl`). This is the default for every consumer. |
 | **general** | `127.0.0.1:8006` | consumers that also talk to the network, for example an agent with a remote API sync enabled |
 
 **Why two tiers.** An inference server keeps prompt (KV) cache state between requests. A consumer

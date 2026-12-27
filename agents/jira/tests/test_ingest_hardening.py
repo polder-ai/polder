@@ -129,15 +129,15 @@ def restore_jira_logger() -> Iterator[None]:
     Autouse so a leaked RotatingFileHandler never keeps a tmp_path log file
     open — on Windows that blocks pytest's temp-directory cleanup.
     """
-    jira_logger = logging.getLogger("jira")
-    original = jira_logger.handlers[:]
-    original_level = jira_logger.level
+    loggers = [logging.getLogger(name) for name in ("jira", "polder_sdk")]
+    before = [(logger, logger.handlers[:], logger.level) for logger in loggers]
     yield
-    for handler in jira_logger.handlers[:]:
-        if handler not in original:
-            handler.close()
-            jira_logger.removeHandler(handler)
-    jira_logger.setLevel(original_level)
+    for logger, handlers, level in before:
+        for handler in logger.handlers[:]:
+            if handler not in handlers:
+                handler.close()
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
 
 
 @pytest.fixture

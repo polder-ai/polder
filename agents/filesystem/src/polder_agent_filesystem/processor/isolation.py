@@ -1,7 +1,7 @@
 """Parse files in child processes with a hard time limit and a memory cap (issue #244).
 
 A parser library that loops or allocates without bound on one bad file must not stall a run or
-take down the process that serves ``/search`` and ``/ask``. :class:`ParseProcesses` therefore
+take down the process that serves ``/v1/search`` and ``/v1/ask``. :class:`ParseProcesses` therefore
 runs every task in a child process, started with the ``spawn`` method on every operating system
 (no ``fork`` of a process that runs threads), and ends that child when a task runs longer than
 ``parsers.file_timeout_s``. The task then comes back as :class:`Stopped`, the child is replaced

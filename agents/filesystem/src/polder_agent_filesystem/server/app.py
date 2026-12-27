@@ -1,17 +1,19 @@
 """FastAPI server for the filesystem agent (binds to loopback by default).
 
-Endpoints:
-    GET  /                    minimal HTML status page
-    POST /search              synchronous FAISS search (the primary retrieval contract)
-    POST /ask                 search + LLM synthesis (serialized, one at a time)
-    GET  /media/{media_id}    bytes of one harvested image
-    GET  /healthz             liveness + shard inventory
-    GET  /status              last pipeline run, counters, potential domains, and the
-                              ``index`` block: roots, the current run's progress, and
-                              ``uploads_folder`` (the documents folder uploads go to, or null)
-    POST /api/run             trigger a pipeline run (essential when the scheduler
-                              is disabled with schedule.enabled: false)
-    POST /api/rebuild-index   rebuild dirty shards in a subprocess
+Endpoints (the /v1 routes are the agent contract v1: ADR 0025,
+docs/contracts/agent-api.openapi.yaml):
+    GET  /                       minimal HTML status page
+    GET  /healthz                liveness + ``agent``, ``version``, ``contract``, and the shards
+    POST /v1/search              synchronous FAISS search (the primary retrieval contract)
+    POST /v1/ask                 search + LLM synthesis (serialized, one at a time)
+    GET  /v1/media/{media_id}    bytes of one harvested image
+    GET  /v1/status              the ``index`` block: roots, the current or last run's progress,
+                                 and ``uploads_folder`` (the documents folder uploads go to, or
+                                 null)
+    GET  /v1/topics              what the shards are about (polder_agent_filesystem.server.topics)
+    POST /v1/admin/run           trigger a pipeline run (essential when the scheduler
+                                 is disabled with schedule.enabled: false)
+    POST /v1/admin/rebuild-index rebuild dirty shards in a subprocess
     /projects/...             private project documents, for the API gateway only
                               (bearer token; see polder_agent_filesystem.projects.api)
     /uploads/...              uploads into the shared documents folder, for the API gateway
@@ -20,13 +22,7 @@ Endpoints:
                               token; see polder_agent_filesystem.projects.ephemeral); the
                               ephemeral directory is wiped before the first request is served
 
-The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
-unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask,
-GET /v1/media/{media_id}, GET /v1/status (the ``index`` block), POST /v1/admin/run, and
-POST /v1/admin/rebuild-index. Each runs the same handler logic as its unversioned twin;
-polder_agent_filesystem.server.v1 maps the hits to the v1 shapes. GET /v1/topics has no twin
-(polder_agent_filesystem.server.topics). GET /healthz also reports ``agent``, ``version``, and
-``contract``.
+polder_agent_filesystem.server.v1 has the request models and maps the hits to the v1 shapes.
 
 The status page text comes from the message catalog of ``settings.language``; every value
 interpolated into its HTML is escaped. JSON responses and error details are English API text.
@@ -44,7 +40,6 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
-from pydantic import BaseModel, Field
 
 from polder_agent_filesystem.config import Settings, message_catalog
 from polder_agent_filesystem.pipeline.progress import index_status
@@ -96,13 +91,7 @@ _MEDIA_ID_RE = re.compile(r"^[a-f0-9]{64}$")
 
 # Listed on the status page.
 _ENDPOINTS = (
-    "POST /search",
-    "POST /ask",
-    "GET /media/{media_id}",
     "GET /healthz",
-    "GET /status",
-    "POST /api/run",
-    "POST /api/rebuild-index",
     "POST /v1/search",
     "POST /v1/ask",
     "GET /v1/media/{media_id}",
@@ -111,18 +100,6 @@ _ENDPOINTS = (
     "POST /v1/admin/run",
     "POST /v1/admin/rebuild-index",
 )
-
-
-class SearchRequest(BaseModel):
-    query: str
-    top_k: int = Field(default=5, ge=1, le=50)
-    domains: list[str] | None = None
-
-
-class AskRequest(BaseModel):
-    question: str
-    top_k: int = Field(default=5, ge=1, le=20)
-    domains: list[str] | None = None
 
 
 def create_app(
@@ -210,51 +187,20 @@ def create_app(
             "schedule_enabled": settings.schedule.enabled,
         }
 
-    def index_block() -> dict[str, Any]:
+    @app.get("/v1/status")
+    def status_v1() -> dict[str, Any]:
         # Works for runs started by the scheduler AND by a separate pipeline process:
         # both record their progress in the shared run row (pipeline/progress.py).
         return {
-            **index_status(db, settings, pid_alive),
-            "uploads_folder": uploads.uploads_folder(),
+            "index": {
+                **index_status(db, settings, pid_alive),
+                "uploads_folder": uploads.uploads_folder(),
+            }
         }
-
-    @app.get("/status")
-    def status() -> dict[str, Any]:
-        return {
-            "last_run": db.get_last_run(),
-            "stats": db.get_stats(),
-            "pipeline_running": scheduler.is_running if scheduler else False,
-            "potential_domains": db.get_potential_domains_summary(),
-            "schedule": {
-                "enabled": settings.schedule.enabled,
-                "cron": settings.schedule.cron,
-            },
-            "index": index_block(),
-        }
-
-    @app.get("/v1/status")
-    def status_v1() -> dict[str, Any]:
-        return {"index": index_block()}
 
     @app.get("/v1/topics")
     async def topics_v1() -> dict[str, Any]:
         return {"topics": await asyncio.to_thread(topics, settings, db)}
-
-    async def search_hits(
-        query: str, top_k: int, domains: list[str] | None, route: str
-    ) -> search_mod.SearchOutcome:
-        outcome = await asyncio.to_thread(
-            search_mod.search_detailed, query, settings, top_k, domains
-        )
-        hits = outcome.hits
-        # Corpus dedupe on the way out: logos and letterheads shared by
-        # dozens of documents are house style, not an answer to anything.
-        dropped = await asyncio.to_thread(
-            filter_boilerplate_images, hits, db, settings.media.boilerplate_ref_threshold
-        )
-        if dropped:
-            logger.info("Boilerplate filter dropped %d image(s) from %s", dropped, route)
-        return outcome
 
     def with_filter(body: dict[str, Any], outcome: search_mod.SearchOutcome) -> dict[str, Any]:
         """``body`` with ``question_filter`` when the question named a period or file type."""
@@ -262,42 +208,33 @@ def create_app(
             body["question_filter"] = outcome.question_filter
         return body
 
-    async def ask(
-        question: str, top_k: int, domains: list[str] | None
-    ) -> tuple[dict[str, Any], search_mod.SearchOutcome]:
-        """Search and synthesize; returns the answer payload and the search it numbers [n]."""
-        async with ask_lock:  # LLM calls are serialized
-            outcome = await asyncio.to_thread(
-                search_mod.search_detailed, question, settings, top_k, domains
-            )
-            # synthesize() drops boilerplate images from ``hits`` in place, so the hits
-            # returned here match the sources it built.
-            result = await asyncio.to_thread(synthesize, question, outcome.hits, settings, db)
-        return result, outcome
-
-    @app.post("/search")
-    async def search_endpoint(req: SearchRequest) -> dict[str, Any]:
-        outcome = await search_hits(req.query, req.top_k, req.domains, "/search")
-        return with_filter({"hits": outcome.hits}, outcome)
-
     @app.post("/v1/search")
     async def search_v1(req: SearchRequestV1) -> dict[str, Any]:
-        # ``shards`` has the meaning ``domains`` has: null routes, [] searches every shard.
-        outcome = await search_hits(req.query, req.top_k, req.shards, "/v1/search")
+        # ``shards`` are domains: null routes by keyword, [] searches every shard.
+        outcome = await asyncio.to_thread(
+            search_mod.search_detailed, req.query, settings, req.top_k, req.shards
+        )
+        # Corpus dedupe on the way out: logos and letterheads shared by
+        # dozens of documents are house style, not an answer to anything.
+        dropped = await asyncio.to_thread(
+            filter_boilerplate_images, outcome.hits, db, settings.media.boilerplate_ref_threshold
+        )
+        if dropped:
+            logger.info("Boilerplate filter dropped %d image(s) from /v1/search", dropped)
         return with_filter({"hits": to_v1_hits(outcome.hits)}, outcome)
-
-    @app.post("/ask")
-    async def ask_endpoint(req: AskRequest) -> dict[str, Any]:
-        result, outcome = await ask(req.question, req.top_k, req.domains)
-        return with_filter(result, outcome)
 
     @app.post("/v1/ask")
     async def ask_v1(req: AskRequestV1) -> dict[str, Any]:
-        result, outcome = await ask(req.question, req.top_k, req.shards)
+        async with ask_lock:  # LLM calls are serialized
+            outcome = await asyncio.to_thread(
+                search_mod.search_detailed, req.question, settings, req.top_k, req.shards
+            )
+            # synthesize() drops boilerplate images from ``hits`` in place, so the sources
+            # returned here are the ones the answer numbers [n].
+            result = await asyncio.to_thread(synthesize, req.question, outcome.hits, settings, db)
         body = {"answer": result["answer"], "sources": to_v1_hits(outcome.hits)}
         return with_filter(body, outcome)
 
-    @app.get("/media/{media_id}")
     @app.get("/v1/media/{media_id}")
     async def media(media_id: str, w: str | None = None) -> Response:
         """Serve one harvested image by content hash.
@@ -344,7 +281,6 @@ def create_app(
             },
         )
 
-    @app.post("/api/run")
     @app.post("/v1/admin/run")
     async def run_pipeline(request: Request, retry_failed: bool = False) -> dict[str, Any]:
         _check_api_key(request)
@@ -360,7 +296,6 @@ def create_app(
         scheduler.spawn(scheduler.run_pipeline_job(retry_failed=retry_failed))
         return answer
 
-    @app.post("/api/rebuild-index")
     @app.post("/v1/admin/rebuild-index")
     async def rebuild_index(request: Request) -> dict[str, str]:
         _check_api_key(request)

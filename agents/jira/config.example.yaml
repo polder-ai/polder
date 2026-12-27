@@ -111,7 +111,7 @@ research:
 # Images from Jira attachments. Image attachments in the backup ZIP are stored
 # content-addressed under media.dir (gitignored, reproducible from the export),
 # OCR'd, and placed as an image marker in the issue text. The agent serves the
-# bytes itself at GET /media/{media_id}.
+# bytes itself at GET /v1/media/{media_id}.
 media:
   enabled: true
   dir: "data/media"                       # <dir>/<sha256[:2]>/<sha256>.<ext>

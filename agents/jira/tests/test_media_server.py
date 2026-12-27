@@ -44,7 +44,7 @@ def client_and_media(tmp_path: Path) -> tuple[TestClient, str, bytes]:
 
 def test_media_endpoint_serves_bytes_with_cache_headers(client_and_media) -> None:
     client, media_id, data = client_and_media
-    res = client.get(f"/media/{media_id}")
+    res = client.get(f"/v1/media/{media_id}")
 
     assert res.status_code == 200
     assert res.content == data
@@ -56,7 +56,7 @@ def test_media_endpoint_serves_bytes_with_cache_headers(client_and_media) -> Non
 
 def test_media_endpoint_404s_on_unknown_id(client_and_media) -> None:
     client, _, _ = client_and_media
-    assert client.get(f"/media/{UNKNOWN_ID}").status_code == 404
+    assert client.get(f"/v1/media/{UNKNOWN_ID}").status_code == 404
 
 
 @pytest.mark.parametrize(
@@ -71,7 +71,7 @@ def test_media_endpoint_404s_on_unknown_id(client_and_media) -> None:
 )
 def test_media_endpoint_rejects_malformed_ids(client_and_media, bad_id: str) -> None:
     client, _, _ = client_and_media
-    assert client.get(f"/media/{bad_id}").status_code == 404
+    assert client.get(f"/v1/media/{bad_id}").status_code == 404
 
 
 def test_search_hits_always_carry_an_images_field(
@@ -92,7 +92,7 @@ def test_search_hits_always_carry_an_images_field(
     ]
     monkeypatch.setattr(search_mod, "search", lambda *args, **kwargs: hits)
 
-    body = client.post("/search", json={"query": "anything"}).json()
+    body = client.post("/v1/search", json={"query": "anything"}).json()
 
     assert body["hits"][0]["images"] == []
     assert body["hits"][1]["images"][0]["media_id"] == media_id
@@ -175,7 +175,7 @@ def test_thumbnail_variant_is_smaller_and_has_its_own_etag(
 ) -> None:
     client, media_id, data = client_and_large_media
 
-    resp = client.get(f"/media/{media_id}?w=256")
+    resp = client.get(f"/v1/media/{media_id}?w=256")
 
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/webp"
@@ -193,7 +193,7 @@ def test_an_unusable_width_serves_the_original(
     """A stray query parameter must never break an <img>."""
     client, media_id, data = client_and_large_media
 
-    resp = client.get(f"/media/{media_id}?{query}")
+    resp = client.get(f"/v1/media/{media_id}?{query}")
 
     assert resp.status_code == 200
     assert resp.content == data

@@ -7,7 +7,7 @@ except loopback. The instance name is the tier; its settings come from
 
 | Instance | Port | Settings | Consumers |
 |---|---|---|---|
-| `polder-inference@strict` | `127.0.0.1:8005` | [`inference-strict.env`](inference-strict.env) | offline consumers: agents' `/ask`, fusion |
+| `polder-inference@strict` | `127.0.0.1:8005` | [`inference-strict.env`](inference-strict.env) | offline consumers: agents' `/v1/ask`, fusion |
 | `polder-inference@general` | `127.0.0.1:8006` | [`inference-general.env`](inference-general.env) | consumers that also reach the network |
 
 Why two tiers, the full checklist, and the Windows and macOS equivalents are in

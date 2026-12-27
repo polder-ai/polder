@@ -244,7 +244,7 @@ parsers:
 # Raster images inside PDF/DOCX/XLSX files go to a content-addressed store
 # (<dir>/<sha256[:2]>/<sha256>.<ext>) and get a marker in full_text at their
 # position, so the OCR text is embedded in place and clients can show the
-# images that belong to a citation (GET /media/{media_id}). The store can be
+# images that belong to a citation (GET /v1/media/{media_id}). The store can be
 # rebuilt from the source files. The filters keep decoration (bullets, logos,
 # spacers) out; they do not judge content.
 media:
@@ -308,7 +308,7 @@ potential_domains:
   summary_file: "logs/potential-domains.csv"  # one row per unique suggestion; "" disables
 
 # --- Scheduling ------------------------------------------------------------------
-# Manual runs are always available: polder-filesystem-pipeline and POST /api/run.
+# Manual runs are always available: polder-filesystem-pipeline and POST /v1/admin/run.
 schedule:
   enabled: false                          # true = run the pipeline on the cron below
   cron: "0 1 * * *"                       # daily at 01:00 (5-field cron)
@@ -400,9 +400,8 @@ links:
 server:
   host: "127.0.0.1"                       # loopback only; expose through the API gateway
   port: 7777
-  # Key for POST /api/run and /api/rebuild-index, and for their contract v1 forms
-  # POST /v1/admin/run and /v1/admin/rebuild-index (X-API-Key header). Empty disables all
-  # four endpoints; the pipeline CLI works without it.
+  # Key for POST /v1/admin/run and /v1/admin/rebuild-index (X-API-Key header). Empty disables
+  # both endpoints; the pipeline CLI works without it.
   api_key: "${POLDER_FILESYSTEM_API_KEY:-}"
 
 # --- Projects: private document collections uploaded through the web app ---------------

@@ -1,22 +1,21 @@
 """The agent contract v1 (ADR 0025) for the Confluence agent: request models and hit mapping.
 
-The ``/v1`` routes in :mod:`polder_agent_confluence.server.app` run the same search, source
-building, synthesis, and media logic as the unversioned routes; this module only translates. The
+The routes are in :mod:`polder_agent_confluence.server.app`; this module only translates. The
 contract is ``docs/contracts/agent-api.openapi.yaml``.
 
 A v1 ``SearchHit`` is built from two values that describe the same hit: the chunk record that
 :func:`polder_agent_confluence.rag.search.search` returned, and the source entry that
-:func:`polder_agent_confluence.rag.synthesize.build_sources` made of it (the one ``/search``
-returns), which carries the resolved page link and the images after the boilerplate filter and
-the image relevance floor.
+:func:`polder_agent_confluence.rag.synthesize.build_sources` made of it, which
+carries the resolved page link and the images after the boilerplate filter and the image
+relevance floor.
 
 - ``text`` is the chunk, ``shard`` the hit's space key (the manifest's ``shard_unit``), and ``n``
   the 1-based rank in the response. Search returns the hits sorted by the ``score`` returned
   here (after the retrieval boost), so the order is best first.
 - ``document`` is a :class:`polder_sdk.document.Document`: ``id`` is opaque and stable:
   ``confluence:`` and the sha256 of the chunk record's ``doc_key`` (``page:<space>:<page id>``,
-  or ``attachment:...`` for a document attachment). ``source_url`` is the page link ``/search``
-  returns (the export URL, or one built from ``deeplink.base_url``). ``path`` is the breadcrumb
+  or ``attachment:...`` for a document attachment). ``source_url`` is the page link
+  (the export URL, or one built from ``deeplink.base_url``). ``path`` is the breadcrumb
   of space key, ancestor pages, and title. ``modified_at`` is the record's ``last_modified``
   when it is a date-time with an offset; anything else is ``None``, never a guess. Confluence
   records no author, creation date, or access list in the shard, so those are ``None``.
@@ -74,7 +73,7 @@ Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 class SearchRequestV1(BaseModel):
     """``SearchRequest``: ``shards`` null routes by keyword, ``[]`` searches every space.
 
-    Without ``top_k`` the search takes ``research.top_k``, as ``POST /search`` does.
+    Without ``top_k`` the search takes ``research.top_k``.
     """
 
     query: Text

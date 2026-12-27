@@ -56,4 +56,10 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     )
     logger.addHandler(console_handler)
 
+    # The shared library logs as polder_sdk.*, outside this logger: without handlers its warnings
+    # go to stderr only. Set, not added: a second call never doubles its lines.
+    sdk_logger = logging.getLogger("polder_sdk")
+    sdk_logger.setLevel(logger.level)
+    sdk_logger.handlers[:] = [file_handler, console_handler]
+
     return logger

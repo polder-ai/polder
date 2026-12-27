@@ -17,14 +17,21 @@ SECRET = "Hidden chunk text 4711"
 
 
 def _fs_hit(relpath: str, text: str = SECRET) -> dict[str, Any]:
+    """The keys of a contract v1 hit that the tool reads."""
     return {
-        "relpath": relpath,
-        "abspath": f"/srv/eval/corpus/{relpath}",
-        "path": f"/srv/eval/corpus/{relpath}",
-        "url": f"file:///srv/eval/corpus/{relpath.replace(' ', '%20')}",
-        "chunk": text,
         "score": 0.5,
+        "text": text,
+        "document": {
+            "title": relpath.rsplit("/", 1)[-1],
+            "path": f"/srv/eval/corpus/{relpath}",
+            "source_url": f"file:///srv/eval/corpus/{relpath.replace(' ', '%20')}",
+        },
+        "extra": {"relpath": relpath},
     }
+
+
+def _page_hit(page_id: str, title: str) -> dict[str, Any]:
+    return {"document": {"title": title}, "extra": {"page_id": page_id}}
 
 
 def _q(**kw: Any) -> er.Question:
@@ -227,13 +234,19 @@ def test_a_judged_document_outside_the_corpus_is_reported(tmp_path):
         ("filesystem", _fs_hit("it/vpn-setup.md"), "vpn-setup.md", True),
         ("filesystem", _fs_hit("it/vpn-setup.md"), "setup.md", False),
         ("filesystem", _fs_hit("it/vpn-setup.md"), "IT\\VPN-Setup.md", True),
-        ("filesystem", {"url": "file:///srv/a%20b/plan%20q3.md"}, "a b/plan q3.md", True),
+        (
+            "filesystem",
+            {"document": {"path": None, "source_url": "file:///srv/a%20b/plan%20q3.md"}},
+            "a b/plan q3.md",
+            True,
+        ),
+        ("filesystem", {"document": {"path": "/srv/x/plan.md"}, "extra": {}}, "x/plan.md", True),
         ("filesystem", _fs_hit("a.md"), "", False),
-        ("jira", {"issue_key": "ROTA-104"}, "rota-104", True),
-        ("jira", {"issue_key": "ROTA-1040"}, "ROTA-104", False),
-        ("confluence", {"page_id": "920001", "title": "Release process"}, "920001", True),
-        ("confluence", {"page_id": "9200010", "title": "x"}, "920001", False),
-        ("confluence", {"page_id": "", "title": "Release process"}, "release process", True),
+        ("jira", {"extra": {"issue_key": "ROTA-104"}}, "rota-104", True),
+        ("jira", {"extra": {"issue_key": "ROTA-1040"}}, "ROTA-104", False),
+        ("confluence", _page_hit("920001", "Release process"), "920001", True),
+        ("confluence", _page_hit("9200010", "x"), "920001", False),
+        ("confluence", _page_hit("", "Release process"), "release process", True),
     ],
 )
 def test_hit_matches(agent, hit, doc, match):
@@ -260,7 +273,7 @@ def test_hits_outside_the_corpus_are_counted():
 def test_span_needs_every_anchor_within_the_first_k_hits():
     hits = [
         _fs_hit("a.md", "First part: longer than\n3 hours."),
-        {"relpath": "b.md", "snippet": "nothing"},
+        _fs_hit("b.md", "nothing"),
         _fs_hit("a.md", "Second part: EUR 0.23 per kilometre."),
     ]
     anchors = ["longer than 3 hours", "eur 0.23 PER kilometre"]
@@ -327,7 +340,7 @@ def test_aggregate_per_agent_and_kind():
 
 
 class FakeAgents:
-    """Answers /search from a dict of query -> hits; records every request."""
+    """Answers /v1/search from a dict of query -> hits; records every request."""
 
     def __init__(self, answers: dict[str, list[dict[str, Any]]], *, status: int = 200):
         self.answers = answers
@@ -338,8 +351,7 @@ class FakeAgents:
         self.requests.append((url, payload))
         if "127.0.0.2" in url:
             return er.HttpResult(None, error="ConnectionRefusedError: refused")
-        key = "sources" if ":9003" in url else "hits"
-        return er.HttpResult(self.status, {key: self.answers.get(payload["query"], [])})
+        return er.HttpResult(self.status, {"hits": self.answers.get(payload["query"], [])})
 
 
 def _write_set(tmp_path: Path) -> Path:
@@ -390,8 +402,8 @@ def test_a_run_scores_per_kind_and_keeps_texts_out(tmp_path, capsys):
 
     assert code == 0
     assert agents.requests == [
-        ("http://127.0.0.1:9001/search", {"query": "Where is A? 4711", "top_k": 12}),
-        ("http://127.0.0.1:9001/search", {"query": "And its size?", "top_k": 12}),
+        ("http://127.0.0.1:9001/v1/search", {"query": "Where is A? 4711", "top_k": 12}),
+        ("http://127.0.0.1:9001/v1/search", {"query": "And its size?", "top_k": 12}),
     ]
     fs = report["agents"]["filesystem"]
     assert fs["all"]["mrr"] == pytest.approx(0.75)  # 1 and 1/2
@@ -543,12 +555,19 @@ def test_an_http_error_is_not_scored(tmp_path):
     assert {q["reason"] for q in report["questions"]} == {"HTTP 500"}
 
 
-def test_confluence_hits_come_from_sources():
-    agents = FakeAgents({"q": [{"page_id": "1", "title": "t"}]})
-    hits = er.fetch_hits(
-        "confluence", "http://127.0.0.1:9003", "q", fetch_k=20, timeout=1, transport=agents
-    )
-    assert hits == [{"page_id": "1", "title": "t"}]
+def test_every_agent_is_asked_over_the_same_route():
+    agents = FakeAgents({"q": [_page_hit("1", "t")]})
+    hits = er.fetch_hits("http://127.0.0.1:9003", "q", fetch_k=20, timeout=1, transport=agents)
+    assert hits == [_page_hit("1", "t")]
+    assert agents.requests == [("http://127.0.0.1:9003/v1/search", {"query": "q", "top_k": 20})]
+
+
+def test_an_answer_without_hits_is_an_error():
+    def old_agent(url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
+        return er.HttpResult(200, {"sources": []})
+
+    with pytest.raises(er.AgentError, match="hits"):
+        er.fetch_hits("http://127.0.0.1:9003", "q", fetch_k=20, timeout=1, transport=old_agent)
 
 
 # --- Baselines ---------------------------------------------------------------------------------
@@ -668,7 +687,7 @@ def test_a_remote_agent_is_allowed_on_request(tmp_path):
         tmp_path, agents, "--endpoint", "filesystem=http://192.0.2.10:7777", "--allow-remote"
     )
     assert code == 0
-    assert agents.requests[0][0] == "http://192.0.2.10:7777/search"
+    assert agents.requests[0][0] == "http://192.0.2.10:7777/v1/search"
 
 
 def test_the_urllib_transport_posts_json_to_a_loopback_agent(monkeypatch):
@@ -686,7 +705,7 @@ def test_the_urllib_transport_posts_json_to_a_loopback_agent(monkeypatch):
             length = int(self.headers.get("Content-Length") or 0)
             seen.append({"path": self.path, "body": json.loads(self.rfile.read(length))})
             raw = json.dumps({"hits": [_fs_hit("a.md")]}).encode("utf-8")
-            self.send_response(200 if self.path == "/search" else 404)
+            self.send_response(200 if self.path == "/v1/search" else 404)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -697,17 +716,13 @@ def test_the_urllib_transport_posts_json_to_a_loopback_agent(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         url = f"http://127.0.0.1:{server.server_address[1]}"
-        hits = er.fetch_hits(
-            "filesystem", url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport
-        )
-        assert [h["relpath"] for h in hits] == ["a.md"]
-        assert seen == [{"path": "/search", "body": {"query": "q", "top_k": 20}}]
+        hits = er.fetch_hits(url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport)
+        assert [h["extra"]["relpath"] for h in hits] == ["a.md"]
+        assert seen == [{"path": "/v1/search", "body": {"query": "q", "top_k": 20}}]
         with pytest.raises(er.AgentError, match="HTTP 404"):
-            er.fetch_hits(
-                "filesystem", url + "/x", "q", fetch_k=20, timeout=5, transport=er.urllib_transport
-            )
+            er.fetch_hits(url + "/x", "q", fetch_k=20, timeout=5, transport=er.urllib_transport)
     finally:
         server.shutdown()
         server.server_close()
     with pytest.raises(er.AgentDown):
-        er.fetch_hits("jira", url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport)
+        er.fetch_hits(url, "q", fetch_k=20, timeout=5, transport=er.urllib_transport)

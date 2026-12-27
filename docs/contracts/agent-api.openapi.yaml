@@ -3,8 +3,8 @@
 # Every Polder agent serves GET /healthz and POST /v1/search. The other routes belong to a
 # capability that the agent declares in its agent.yaml manifest; each operation names its
 # capability in `x-polder-capability`. Routes outside this description (projects, uploads,
-# incognito sessions, the status page at GET /, and the unversioned routes of 0.1.0-beta) are
-# agent-specific; see ADR 0025, "What stays agent-specific".
+# incognito sessions, and the status page at GET /) are agent-specific; see ADR 0025, "What stays
+# agent-specific". The unversioned routes of 0.1 (/search, /ask, ...) are removed since 0.2.0.
 #
 # Field names are snake_case. `Document` is mirrored by polder_sdk.document.Document (Python) and
 # AgentDocument (packages/shared-types); packages/sdk/tests/test_document.py keeps the Python

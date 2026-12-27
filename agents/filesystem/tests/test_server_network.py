@@ -82,12 +82,12 @@ def test_the_served_app_answers_only_loopback_host_names(
     assert kwargs["host"] == "127.0.0.1"
 
     client = TestClient(app)  # no lifespan: the scheduler is not started
-    rebound = client.post("/search", json={"query": "q"}, headers={"host": "evil.example:3000"})
+    rebound = client.post("/v1/search", json={"query": "q"}, headers={"host": "evil.example:3000"})
     assert rebound.status_code == 400
     assert client.get("/healthz", headers={"host": "evil.example:7777"}).status_code == 400
 
     # On loopback the request reaches the app: an empty body fails its validation (422).
-    assert client.post("/search", json={}, headers={"host": "127.0.0.1:7777"}).status_code == 422
+    assert client.post("/v1/search", json={}, headers={"host": "127.0.0.1:7777"}).status_code == 422
     assert client.get("/healthz", headers={"host": "localhost:7777"}).status_code == 200
 
 

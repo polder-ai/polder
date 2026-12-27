@@ -176,7 +176,7 @@ def index_status(
     - row ``failed``, or a failed rebuild: ``failed``.
 
     ``phase`` is set only while running; ``files_done``/``files_total`` are null during the
-    scan and embed phases. A rebuild started on its own (POST /api/rebuild-index,
+    scan and embed phases. A rebuild started on its own (POST /v1/admin/rebuild-index,
     ``--rebuild-only``) is not tracked. Pure apart from the database read: ``pid_alive`` is
     injected (``polder_sdk.runfile.pid_alive`` in the server).
     """

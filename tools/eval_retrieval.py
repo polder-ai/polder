@@ -2,7 +2,7 @@
 """Retrieval evaluation per agent: Recall@5, Recall@10, MRR and nDCG@10, per question kind.
 
 Asks every question of the evaluation sets under ``eval/retrieval/<agent>/questions.yaml`` to
-the LIVE ``POST /search`` of that agent (retrieval only, no language model), turns the hits into
+the LIVE ``POST /v1/search`` of that agent (retrieval only, no language model), turns the hits into
 a ranked list of documents, and scores it against the graded judgments of the question with
 ``tools/eval_metrics.py``. The agents must have indexed the synthetic corpus of the set first;
 ``docs/operations/evaluation.md`` gives the commands.
@@ -96,7 +96,7 @@ STATUS_MEASURED = "measured"
 STATUS_NOT_MEASURED = "not measured yet"
 
 #: Default number of hits (chunks) to fetch: enough for ten distinct documents in most cases.
-#: The filesystem agent accepts at most 50.
+#: The agent contract accepts at most 50.
 DEFAULT_FETCH_K = 20
 MAX_FETCH_K = 50
 DEFAULT_TIMEOUT_S = 120.0
@@ -126,10 +126,6 @@ NAMED_SETS: dict[str, tuple[str, ...]] = {
     "large": ("eval", "retrieval", "large"),
 }
 PROFILE_ENV = "POLDER_PROFILE"
-
-#: Where a hit keeps its text, per agent response shape (filesystem and jira: ``chunk``;
-#: confluence: ``chunk`` cut to ``research.chunk_char_limit``, plus ``snippet``).
-TEXT_KEYS = ("chunk", "text", "snippet")
 
 
 class SetupError(Exception):
@@ -161,7 +157,7 @@ class Question:
     span: list[str] = field(default_factory=list)
 
     def query(self, mode: str) -> str:
-        """The text sent to ``/search`` for this question under a follow-up mode.
+        """The text sent to ``/v1/search`` for this question under a follow-up mode.
 
         ``rewritten`` needs the model: see :class:`Rewriter`.
         """
@@ -320,17 +316,28 @@ def _fold(text: str) -> str:
     return " ".join(str(text).split()).casefold()
 
 
+def _hit_value(hit: Mapping[str, Any], part: str, key: str) -> str:
+    """A text of a contract v1 hit: ``part`` is ``document`` or the agent's own ``extra``."""
+    values = hit.get(part)
+    return str(values.get(key) or "").strip() if isinstance(values, Mapping) else ""
+
+
+def _hit_paths(hit: Mapping[str, Any]) -> list[str]:
+    """What names the file of a filesystem hit: its path below the root, its path, its link."""
+    return [
+        _hit_value(hit, "extra", "relpath"),
+        _hit_value(hit, "document", "path"),
+        _hit_value(hit, "document", "source_url"),
+    ]
+
+
 def hit_identity(agent: str, hit: Mapping[str, Any]) -> str:
     """The document a hit comes from, as the agent names it ("" when it names none)."""
     if agent == "jira":
-        return str(hit.get("issue_key") or "").strip()
+        return _hit_value(hit, "extra", "issue_key")
     if agent == "confluence":
-        return str(hit.get("page_id") or hit.get("title") or "").strip()
-    for key in ("relpath", "path", "abspath", "url"):
-        value = str(hit.get(key) or "").strip()
-        if value:
-            return value
-    return ""
+        return _hit_value(hit, "extra", "page_id") or _hit_value(hit, "document", "title")
+    return next((path for path in _hit_paths(hit) if path), "")
 
 
 def hit_matches(agent: str, hit: Mapping[str, Any], doc: str) -> bool:
@@ -344,18 +351,14 @@ def hit_matches(agent: str, hit: Mapping[str, Any], doc: str) -> bool:
     if not want:
         return False
     if agent == "jira":
-        return _norm(hit.get("issue_key") or "") == want
+        return _norm(_hit_value(hit, "extra", "issue_key")) == want
     if agent == "confluence":
-        return str(hit.get("page_id") or "").strip() == doc.strip() or (
-            _norm(hit.get("title") or "") == want
+        return _hit_value(hit, "extra", "page_id") == doc.strip() or (
+            _norm(_hit_value(hit, "document", "title")) == want
         )
-    for key in ("relpath", "path", "abspath", "url"):
-        have = _norm(hit.get(key) or "")
-        if key == "url":
-            have = _norm(urllib.parse.urlparse(str(hit.get(key) or "")).path)
-        if have and (have == want or have.endswith("/" + want)):
-            return True
-    return False
+    relpath, path, url = _hit_paths(hit)
+    haves = (_norm(relpath), _norm(path), _norm(urllib.parse.urlparse(url).path))
+    return any(have and (have == want or have.endswith("/" + want)) for have in haves)
 
 
 def rank_documents(
@@ -382,9 +385,7 @@ def outside_corpus(agent: str, hits: Sequence[Mapping[str, Any]], corpus: set[st
 
 def span_complete(hits: Sequence[Mapping[str, Any]], anchors: Sequence[str], k: int) -> bool:
     """Every anchor phrase appears in the text of the first ``k`` hits."""
-    text = " ".join(
-        _fold(hit.get(key) or "") for hit in hits[:k] for key in TEXT_KEYS if hit.get(key)
-    )
+    text = " ".join(_fold(hit.get("text") or "") for hit in hits[:k])
     return all(_fold(a) in text for a in anchors)
 
 
@@ -505,18 +506,18 @@ def urllib_transport(url: str, payload: dict[str, Any], timeout: float) -> HttpR
 
 
 def fetch_hits(
-    agent: str, endpoint: str, query: str, *, fetch_k: int, timeout: float, transport: Transport
+    endpoint: str, query: str, *, fetch_k: int, timeout: float, transport: Transport
 ) -> list[dict[str, Any]]:
-    """``POST /search`` on one agent; the ranked hits (``sources`` for confluence)."""
-    http = transport(endpoint.rstrip("/") + "/search", {"query": query, "top_k": fetch_k}, timeout)
+    """``POST /v1/search`` on one agent; the ranked hits."""
+    payload = {"query": query, "top_k": fetch_k}
+    http = transport(endpoint.rstrip("/") + "/v1/search", payload, timeout)
     if http.status is None:
         raise AgentDown(http.error or "no response")
     if not 200 <= http.status < 300:
         raise AgentError(f"HTTP {http.status}")
-    key = "sources" if agent == "confluence" else "hits"
-    hits = http.body.get(key) if isinstance(http.body, dict) else None
+    hits = http.body.get("hits") if isinstance(http.body, dict) else None
     if not isinstance(hits, list):
-        raise AgentError(f"no '{key}' list in the response")
+        raise AgentError("no 'hits' list in the response")
     return [h for h in hits if isinstance(h, dict)]
 
 
@@ -615,7 +616,6 @@ def run_eval(
         else:
             try:
                 hits = fetch_hits(
-                    q.agent,
                     endpoints[q.agent],
                     rewriter.query(q) if rewriter and q.history else q.query(follow_up_mode),
                     fetch_k=fetch_k,

@@ -5,7 +5,7 @@ answer, and all of them use synthetic data only.
 
 | Evaluation | Measures | Needs | Where |
 |---|---|---|---|
-| Retrieval per agent | Recall@5, Recall@10, MRR and nDCG@10 of each agent's `/search`, per question kind | The agents, with the evaluation corpus indexed | `tools/eval_retrieval.py`, `eval/retrieval/` |
+| Retrieval per agent | Recall@5, Recall@10, MRR and nDCG@10 of each agent's `/v1/search`, per question kind | The agents, with the evaluation corpus indexed | `tools/eval_retrieval.py`, `eval/retrieval/` |
 | Citation check | Cited, uncited and abstained answers, expected sources, multi-source coherence | A running gateway with the sample corpus | `tools/eval_citations.py`, `eval/citations/` |
 | Fusion | Abstention, citation correctness, hallucination, answer form on fixed snippets | The fusion service | `services/fusion/eval/`, described in `services/fusion/EVAL.md` |
 | Media | Whether images harvested by the agents are found | The agents | `tools/eval-media.py`, described in `eval/README.md` |
@@ -19,7 +19,7 @@ evaluation: measure before and after on the same profile.
 
 ## Retrieval evaluation per agent
 
-`tools/eval_retrieval.py` asks every question of a set to the live `POST /search` of its agent.
+`tools/eval_retrieval.py` asks every question of a set to the live `POST /v1/search` of its agent.
 That is retrieval only: no reranker and no language model. It turns the hits into a ranked list
 of documents and scores the list against the graded judgments of the question.
 
@@ -192,7 +192,7 @@ not touched.
     uv run polder-jira-server --port 17778 > "$EVAL_DIR/jira.log" 2>&1 &
     uv run polder-confluence-server --port 17779 > "$EVAL_DIR/confluence.log" 2>&1 &
     for url in http://127.0.0.1:17777/healthz http://127.0.0.1:17778/healthz \
-               http://127.0.0.1:17779/status; do
+               http://127.0.0.1:17779/healthz; do
       until curl -sf --noproxy '*' "$url" > /dev/null; do sleep 2; done
     done
     ```
@@ -499,7 +499,7 @@ Both ship off. `polder.example.yaml` gets a value only after it is measured on
 None of the evaluations exercises the cut on its own, so measure it in three parts on the same
 profile:
 
-1. **What may not be lost.** `tools/eval_retrieval.py --set large` asks `/search` without a
+1. **What may not be lost.** `tools/eval_retrieval.py --set large` asks `/v1/search` without a
    reranker, so it cannot see the cut. Run it first: it says which relevant documents retrieval
    brings in at all. The cut can only lose those.
 2. **Choosing a gap.** With the cut off, ask the questions of the large set and of the release
@@ -530,12 +530,12 @@ profile:
   sources hold no X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
   split or a model as judge; neither is built, so read the abstain rates together with the
   answers (`--show-answers` on a synthetic set).
-- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so the
+- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/v1/search`, so the
   gateway's rewrite (`threads.followupRewrite`, #433, off by default) is not on its path. Until
   the tool can ask fusion's `/rewrite` for the query, the `standalone` mode stands in for it.
-- **Span@5 reads hit text.** The Confluence agent returns only the first
-  `research.chunk_char_limit` characters of a chunk (400 in the example configuration), so the
-  anchor phrases of its multi-chunk question open a paragraph of their own. A profile that
+- **Span@5 reads hit text.** Every agent returns the whole chunk. A baseline measured before
+  0.2.0 saw only the first `research.chunk_char_limit` characters of a Confluence chunk (400 in
+  the example configuration), so compare its Confluence span@5 with care. A profile that
   changes chunk sizes can move the anchors into one chunk; a test checks the placement for the
   example configuration.
 - **Periods are in names and text only.** File dates in a checkout are the checkout time, and

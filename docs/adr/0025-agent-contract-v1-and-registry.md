@@ -175,9 +175,9 @@ there. `GET /v1/topics` lets it propose only questions that the index can answer
   [ADR 0024](0024-files-in-a-saved-conversation.md).
 - **A breaking change is a new major** with a new prefix (`/v2/`). An agent serves both majors for
   at least one minor release of Polder; the gateway uses the highest major that both support.
-- **The unversioned routes of today** (`/search`, `/ask`, `/job/{id}`, `/media/{id}`, `/status`,
-  `/api/run`, `/api/rebuild-index`) stay until the gateway calls only `/v1`. They are removed in
-  the next minor release after that, with a changelog entry.
+- **The unversioned routes of 0.1** (`/search`, `/ask`, `/job/{id}`, `/media/{id}`, `/status`,
+  `/api/run`, `/api/rebuild-index`) stayed until the gateway called only `/v1`. They are removed in
+  0.2.0, the next minor release after that, and the contract test suite checks that each answers 404.
 - The contract test suite checks an agent against the contract version its manifest declares.
 
 ### The common Document
@@ -224,8 +224,9 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
   assuming `agents.filesystem`.
 - **The status page** at `GET /`, the configuration schema, `shard_unit`, ingestion, and how an
   agent routes a query to shards.
-- **Confluence's job queue** (`POST /ask` + `GET /job/{id}`) stays as a legacy route for its own
-  page. `/v1/ask` is synchronous; the agent may still run answers one at a time.
+- **Confluence's answers run one at a time**, behind a lock: `/v1/ask` is synchronous and waits for
+  the answer before it. Its job queue (`POST /ask` + `GET /job/{id}`) went with the unversioned
+  routes, and its own page now asks `/v1/ask`.
 
 ### Migration
 
@@ -261,12 +262,18 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
    agent is back; a write can keep such a grant but not add one. A Standard role that the seed
    wrote without sources and that nobody edited gets the enabled agents at the next boot.
 
-   Left after step 4: step 5 below. The `polder doctor` check of the install root's ACL (see
+   The `polder doctor` check of the install root's ACL (see
    Consequences) is done and ships in 0.1.0-rc.1. `agents.manifests` (a configured list of
    manifests instead of the scan) is not planned: `agents.<id>.enabled` already selects the agents of the installation,
    and a list in `polder.yaml` would let a file that can live in the data directory name a
    manifest, trusted like code, outside the installation.
 5. The unversioned routes are removed one minor release later.
+
+   Status: done in 0.2.0 ([#466](https://github.com/polder-ai/polder/issues/466)). What the
+   filesystem agent's `/status` had beside its `index` block has no `/v1` route, because nothing in
+   the repository read it: `last_run` is `index.run`, the file counters are on the status page at
+   `GET /`, `schedule_enabled` is in `GET /healthz`, and the suggested domains are in
+   `potential_domains.summary_file`.
 
 ## Decisions to confirm
 
@@ -285,8 +292,8 @@ Every hit carries the document it came from. The type is the same in the OpenAPI
   shared types, and the web app no longer change for it once step 4 lands.
 - Every hit can carry an access list, so #289 can filter before ranking without another contract
   change.
-- The agents serve two sets of routes until the gateway moves to `/v1`, which is more code to
-  keep in step for one release.
+- The agents served two sets of routes until the gateway moved to `/v1`, which was more code to
+  keep in step until 0.2.0.
 - Some fields stay `null` for a while: Confluence has no timestamps or author in its hits today,
   and no agent reads access lists from its source. The contract makes the gaps visible; filling
   them is per-agent work.

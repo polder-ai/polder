@@ -5,9 +5,8 @@
 #   1. the inference server (:8005) and the shared embedding server (:8010) answer /health;
 #   2. fusion (:8001), rerank (:8004), document-tools (:8007) and the API gateway (:3000)
 #      answer /healthz;
-#   3. every agent answers a real `ask` through the inference server within the budget:
-#      confluence (:8888, POST /ask then GET /job/{id}), jira (:9999) and filesystem (:7777)
-#      (POST /ask, synchronous).
+#   3. every agent answers a real question (POST /v1/ask) through the inference server within
+#      the budget: confluence (:8888), jira (:9999) and filesystem (:7777).
 #
 # It proves liveness only: it does not judge answer quality and sends no data anywhere but the
 # loopback services. The agents need an index; an empty one still answers.
@@ -64,40 +63,17 @@ function Probe-Health {
     Ok $Name
 }
 
-# Confluence: POST /ask -> {job_id}; poll GET /job/{id} until done|error.
-function Ask-Job {
+# POST /v1/ask answers in the response itself.
+function Ask-Agent {
     param([string]$Name, [string]$BaseUrl, [int]$BudgetSec)
-    Info "asking $Name (/ask + job polling, ${BudgetSec}s budget)"
+    Info "asking $Name (/v1/ask, ${BudgetSec}s budget)"
     try {
-        $resp = Invoke-RestMethod -Method Post -Uri "$BaseUrl/ask" `
-                  -ContentType 'application/json' -Body $Question -TimeoutSec 15
-    } catch {
-        Fail 3 "$Name /ask failed: $_"
-    }
-    if (-not $resp.job_id) { Fail 3 "$Name /ask returned no job_id" }
-    $deadline = [datetime]::UtcNow.AddSeconds($BudgetSec)
-    while ([datetime]::UtcNow -lt $deadline) {
-        Start-Sleep -Seconds 3
-        try {
-            $job = Invoke-RestMethod -Method Get -Uri "$BaseUrl/job/$($resp.job_id)" -TimeoutSec 10
-        } catch { continue }
-        if ($job.status -eq 'done')  { Ok "$Name (answer: $(([string]$job.answer).Length) chars)"; return }
-        if ($job.status -eq 'error') { Fail 3 "$Name job error: $($job.error)" }
-    }
-    Fail 3 "$Name job not done within ${BudgetSec}s"
-}
-
-# Jira and filesystem: POST /ask answers synchronously.
-function Ask-Sync {
-    param([string]$Name, [string]$BaseUrl, [int]$BudgetSec)
-    Info "asking $Name (/ask, ${BudgetSec}s budget)"
-    try {
-        $resp = Invoke-RestMethod -Method Post -Uri "$BaseUrl/ask" `
+        $resp = Invoke-RestMethod -Method Post -Uri "$BaseUrl/v1/ask" `
                   -ContentType 'application/json' -Body $Question -TimeoutSec $BudgetSec
     } catch {
-        Fail 3 "$Name /ask did not answer within ${BudgetSec}s - $_"
+        Fail 3 "$Name /v1/ask did not answer within ${BudgetSec}s - $_"
     }
-    if (-not $resp) { Fail 3 "$Name /ask returned an empty response" }
+    if (-not $resp) { Fail 3 "$Name /v1/ask returned an empty response" }
     Ok $Name
 }
 
@@ -108,15 +84,15 @@ Probe-Health 'rerank'         "$RerankBase/healthz"
 Probe-Health 'document-tools' "$DocumentToolsBase/healthz"
 Probe-Health 'api'            "$ApiBase/healthz"
 
-Ask-Job 'confluence-agent' $ConfluenceBase $AskBudgetSec
+Ask-Agent 'confluence-agent' $ConfluenceBase $AskBudgetSec
 
 if ($Quick) {
     Ok '-Quick: done after the health checks and one agent'
     exit 0
 }
 
-Ask-Sync 'jira-agent'       $JiraBase       $AskBudgetSec
-Ask-Sync 'filesystem-agent' $FilesystemBase $AskBudgetSec
+Ask-Agent 'jira-agent'       $JiraBase       $AskBudgetSec
+Ask-Agent 'filesystem-agent' $FilesystemBase $AskBudgetSec
 
 Ok 'all checks passed'
 exit 0

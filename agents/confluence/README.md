@@ -42,7 +42,7 @@ Optional extras of `polder-agent-confluence`:
 | `local-models` | In-process embeddings and generation (sentence-transformers, transformers, torch) instead of the shared embedding and inference servers |
 | `ocr` | `pytesseract`; also install the Tesseract binary with the language data for every language in `ocr.languages` (default `eng`) |
 
-Runtime services, all local: an OpenAI-compatible inference server for `/ask`, and either the
+Runtime services, all local: an OpenAI-compatible inference server for `/v1/ask`, and either the
 shared embedding server or the `local-models` extra. Fetch models explicitly; at runtime the
 agent sets `HF_HUB_OFFLINE=1`.
 
@@ -133,29 +133,25 @@ Media summary run 42 | harvested=137 ocr=54 ocr_cached=83 dropped=61 (...)
 
 ## Endpoints
 
+The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)).
+
 | Endpoint | Purpose |
 |---|---|
-| `GET /` | Built-in web UI: one question at a time, others wait in a queue |
-| `POST /search` | Sources only, no LLM: `{"query": "...", "top_k": 5, "space_keys": [...]}` |
-| `POST /ask` | Queue a question: `{"question": "..."}` returns a `job_id` |
-| `GET /job/{job_id}` | Job status, the answer with `[n]` citations, and the sources |
-| `GET /status` | Whether the answer queue is busy |
+| `GET /` | Built-in web UI: one question at a time, others wait |
+| `POST /v1/search` | Hits only, no LLM: `{"query": "...", "top_k": 5, "shards": [...]}` |
+| `POST /v1/ask` | An answer with `[n]` citations and its sources, in the response: `{"question": "..."}` |
+| `GET /v1/topics` | What the shards are about (see below) |
 | `GET /healthz` | Liveness: `status`, `agent`, `version`, `contract`, and the spaces with a shard |
-| `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
+| `GET /v1/media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 
-`POST /search` returns exactly the source shape of a finished `/ask` job (same links,
-boilerplate filter, and image floor) and bypasses the LLM queue; the API gateway uses it.
-Without `space_keys` the keyword routing picks the spaces; `[]` searches all of them.
-`media_id` must be a SHA-256 hex digest; anything else is a 404.
-
-The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
-([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
-[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
-`POST /v1/ask` (a `shards` filter instead of `space_keys`, and a `Document` on every hit),
-`GET /v1/media/{media_id}`, and `GET /v1/topics`. `POST /v1/ask` answers in the request,
-`{answer, sources}`, without a job; it waits while the queue's answer runs, so the LLM still
-answers one question at a time. The unversioned endpoints above stay until the API gateway calls
-only `/v1`.
+`POST /v1/search` returns the hit shape of the `sources` of `POST /v1/ask` (same links,
+boilerplate filter, and image floor) and never waits for the LLM; the API gateway uses it.
+`shards` are space keys: without them the keyword routing picks the spaces; `[]` searches all of
+them. `POST /v1/ask` waits while another answer runs, so the LLM answers one question at a time;
+give the client a timeout that allows for that. `media_id` must be a SHA-256 hex digest; anything
+else is a 404.
 
 `GET /v1/topics` says what the shards are about, so the web app can propose example questions that
 have an answer: `{"topics": [{"shard": "HANDBOOK", "name": "Employee handbook", "documents": 40,

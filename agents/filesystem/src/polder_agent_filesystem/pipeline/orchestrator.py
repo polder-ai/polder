@@ -38,7 +38,7 @@ when the stop event is set at the same time (``processor/isolation.py``).
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
-the /api/rebuild-index endpoint).
+the /v1/admin/rebuild-index endpoint).
 """
 
 import logging

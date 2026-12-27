@@ -8,7 +8,7 @@ project is a directory of its own, apart from the shared domain shards::
         project.db     documents (status, error code, extracted text) and media bookkeeping
         files/         the uploads as <document id>.<extension>; no client name is ever a path
         index/         one FAISS shard (project_documents.faiss + metadata)
-        media/         images harvested for OCR; never served (GET /media reads media.dir only)
+        media/         images harvested for OCR; never served (GET /v1/media reads media.dir only)
 
 Modules:
     store    paths, id checks, the project database, directory removal
