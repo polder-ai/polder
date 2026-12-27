@@ -30,6 +30,7 @@ KNOWN LIMITATION: this path harvests no images at all.
 
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from polder_agent_confluence.config import Settings
@@ -91,7 +92,13 @@ class ApiFetcher(BaseFetcher):
         return {space_key: count}
 
     def sync_space(self, space_key: str, space_id: str, space_name: str = "") -> int:
-        """Incrementally sync one space. Returns number of pages synced."""
+        """Incrementally sync one space. Returns number of pages synced.
+
+        ``last_synced`` only moves when every changed page was stored, and then to the time this
+        sync started (#532). With a page missing it stays, the next sync asks for the same
+        period again, and the space is reported in ``failed_sources``.
+        """
+        started_at = datetime.now(UTC).isoformat()
         self.db.upsert_space(space_key, name=space_name, source="api")
         last_synced = self.db.get_space_last_synced(space_key)
 
@@ -102,6 +109,7 @@ class ApiFetcher(BaseFetcher):
         )
 
         pages_synced = 0
+        pages_failed = 0
         cursor = None
 
         while True:
@@ -121,6 +129,7 @@ class ApiFetcher(BaseFetcher):
                 full_content = self._get_page_content(page_id)
                 if full_content is None:
                     logger.warning("Could not fetch content for page %s", page_id)
+                    pages_failed += 1
                     continue
 
                 full_text = extract_page_text(full_content)
@@ -140,7 +149,19 @@ class ApiFetcher(BaseFetcher):
                 break
             cursor = next_cursor
 
-        self.db.update_space_synced_at(space_key)
+        if pages_failed:
+            self.failed_sources.append(f"{space_key} (REST API)")
+            logger.error(
+                "Space %s: %d page(s) could not be fetched; %d stored. The next sync asks for "
+                "all pages changed since %s again",
+                space_key,
+                pages_failed,
+                pages_synced,
+                last_synced or "the beginning",
+            )
+            return pages_synced
+
+        self.db.update_space_synced_at(space_key, started_at)
         logger.info("Space %s synced: %d pages", space_key, pages_synced)
         return pages_synced
 

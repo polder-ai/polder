@@ -28,7 +28,9 @@ CREATE TABLE IF NOT EXISTS spaces (
     space_key       TEXT NOT NULL UNIQUE,
     name            TEXT,
     last_synced_at  TEXT,
-    source          TEXT NOT NULL DEFAULT 'zip'
+    source          TEXT NOT NULL DEFAULT 'zip',
+    -- Above 0: pages were removed and the shard still holds their chunks (#532).
+    shard_stale     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS pages (
@@ -194,8 +196,26 @@ class Database:
 
         conn = self._get_conn()
         conn.executescript(SCHEMA)
+        self._add_shard_stale_column(conn)
         conn.commit()
         logger.info("Database initialized: %s", self.db_path)
+
+    @staticmethod
+    def _add_shard_stale_column(conn: sqlite3.Connection) -> None:
+        """Add ``spaces.shard_stale`` to a database from before the column existed (#532)."""
+
+        def exists() -> bool:
+            return any(
+                row["name"] == "shard_stale" for row in conn.execute("PRAGMA table_info(spaces)")
+            )
+
+        if exists():
+            return
+        try:
+            conn.execute("ALTER TABLE spaces ADD COLUMN shard_stale INTEGER NOT NULL DEFAULT 0")
+        except sqlite3.OperationalError:
+            if not exists():  # else another process added it in between
+                raise
 
     def close(self) -> None:
         if self._conn is not None:
@@ -227,12 +247,16 @@ class Database:
         )
         conn.commit()
 
-    def update_space_synced_at(self, space_key: str) -> None:
-        """Update last_synced_at after a successful API sync."""
+    def update_space_synced_at(self, space_key: str, synced_at: str) -> None:
+        """Record that everything modified before ``synced_at`` (ISO 8601) is in the database.
+
+        The next sync asks for pages modified since then, so pass the time the sync *started*: a
+        page edited while it ran would otherwise be skipped until its next edit.
+        """
         conn = self._get_conn()
         conn.execute(
             "UPDATE spaces SET last_synced_at = ? WHERE space_key = ?",
-            (_now_iso(), space_key),
+            (synced_at, space_key),
         )
         conn.commit()
 
@@ -250,6 +274,30 @@ class Database:
         conn = self._get_conn()
         rows = conn.execute("SELECT DISTINCT space_key FROM pages ORDER BY space_key").fetchall()
         return [r["space_key"] for r in rows]
+
+    def get_shard_stale(self, space_key: str) -> int:
+        """Above 0 when the shard still holds chunks of removed pages.
+
+        Read it before the pages a rebuild uses, and hand it to :meth:`clear_shard_stale`.
+        """
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT shard_stale FROM spaces WHERE space_key = ?", (space_key,)
+        ).fetchone()
+        return int(row["shard_stale"]) if row else 0
+
+    def clear_shard_stale(self, space_key: str, seen: int) -> None:
+        """Record that the saved shard no longer holds the pages removed up to ``seen``.
+
+        Pages that were removed after ``seen`` was read may be in that shard: the count has
+        changed then, and the space stays stale.
+        """
+        conn = self._get_conn()
+        conn.execute(
+            "UPDATE spaces SET shard_stale = 0 WHERE space_key = ? AND shard_stale = ?",
+            (space_key, seen),
+        )
+        conn.commit()
 
     def count_pages(self) -> int:
         """Total number of pages already in the database.
@@ -346,6 +394,9 @@ class Database:
         bytes may still be referenced from another page, so orphans are left
         for a separate media cleanup.
 
+        The same transaction marks the space's shard stale: its index has no point delete, so
+        the chunks of these pages stay findable until the shard is rebuilt.
+
         Returns the number of pages deleted. An empty ``keep_page_ids`` is
         refused: no caller has a legitimate reason to empty a whole space, and
         a parser that suddenly recognizes nothing must not wipe the corpus.
@@ -375,20 +426,25 @@ class Database:
 
         db_ids = [s[0] for s in stale]
         page_ids = [s[1] for s in stale]
-        for chunk_start in range(0, len(stale), 500):
-            ids = db_ids[chunk_start : chunk_start + 500]
-            pids = page_ids[chunk_start : chunk_start + 500]
-            marks = ",".join("?" * len(ids))
-            conn.execute(f"DELETE FROM page_labels WHERE page_id_fk IN ({marks})", ids)
-            conn.execute(f"DELETE FROM page_ancestors WHERE page_id_fk IN ({marks})", ids)
-            conn.execute(f"DELETE FROM attachments WHERE page_id_fk IN ({marks})", ids)
+        with conn:  # all or nothing, also when a statement fails halfway
+            # A count, not a flag, see clear_shard_stale().
             conn.execute(
-                f"DELETE FROM media_refs WHERE ref_kind = 'page' "
-                f"AND ref_id IN ({','.join('?' * len(pids))})",
-                pids,
+                "UPDATE spaces SET shard_stale = shard_stale + 1 WHERE space_key = ?",
+                (space_key,),
             )
-            conn.execute(f"DELETE FROM pages WHERE id IN ({marks})", ids)
-        conn.commit()
+            for chunk_start in range(0, len(stale), 500):
+                ids = db_ids[chunk_start : chunk_start + 500]
+                pids = page_ids[chunk_start : chunk_start + 500]
+                marks = ",".join("?" * len(ids))
+                conn.execute(f"DELETE FROM page_labels WHERE page_id_fk IN ({marks})", ids)
+                conn.execute(f"DELETE FROM page_ancestors WHERE page_id_fk IN ({marks})", ids)
+                conn.execute(f"DELETE FROM attachments WHERE page_id_fk IN ({marks})", ids)
+                conn.execute(
+                    f"DELETE FROM media_refs WHERE ref_kind = 'page' "
+                    f"AND ref_id IN ({','.join('?' * len(pids))})",
+                    pids,
+                )
+                conn.execute(f"DELETE FROM pages WHERE id IN ({marks})", ids)
         logger.info("[%s] %d stale pages pruned", space_key, len(stale))
         return len(stale)
 
@@ -685,8 +741,12 @@ class Database:
 
     # --- Embedding management ---
 
-    def mark_embedded(self, page_db_id: int, embedding_version: int, text_hash: str) -> None:
-        """Stamp a page after successful embedding."""
+    def mark_embedded(self, page_db_id: int, embedding_version: int, text_hash: str | None) -> None:
+        """Stamp a page after successful embedding.
+
+        ``text_hash`` None, before the shard is saved, says that it *may* hold this page: a run
+        that dies there leaves a page that the next run cannot take for new.
+        """
         conn = self._get_conn()
         conn.execute(
             """
@@ -742,9 +802,9 @@ class Database:
         return [dict(r) for r in rows]
 
     def mark_attachment_embedded(
-        self, attachment_db_id: int, embedding_version: int, text_hash: str
+        self, attachment_db_id: int, embedding_version: int, text_hash: str | None
     ) -> None:
-        """Stamp an attachment after successful embedding."""
+        """Stamp an attachment after successful embedding; see :meth:`mark_embedded`."""
         conn = self._get_conn()
         conn.execute(
             """
@@ -806,10 +866,11 @@ class Database:
         return [dict(r) for r in rows]
 
     def get_spaces_needing_embedding(self, target_embedding_version: int) -> list[str]:
-        """Return space keys with at least one page or attachment to (re-)embed.
+        """Return space keys with at least one page or attachment to (re-)embed, or to remove.
 
         Attachments joined the index in EXTRACTION_VERSION 2 (O5), so a space
-        whose pages are all clean can still be dirty because of an attachment.
+        whose pages are all clean can still be dirty because of an attachment. A space whose
+        shard holds removed pages (``shard_stale``) is dirty too, also without a page left.
         """
         conn = self._get_conn()
         rows = conn.execute(
@@ -832,6 +893,8 @@ class Database:
                     OR a.embedding_version < ?
                     OR a.embedded_text_hash IS NULL
                   )
+                UNION
+                SELECT space_key FROM spaces WHERE shard_stale > 0
             )
             ORDER BY space_key
             """,

@@ -310,6 +310,14 @@ def _index_attachment_members(zf: zipfile.ZipFile) -> dict[str, str]:
     return index
 
 
+def _age_key(path: Path) -> tuple[int, str]:
+    """Sorts ZIPs oldest first by modification time; the name decides between equal times."""
+    try:
+        return path.stat().st_mtime_ns, path.name
+    except OSError:  # gone or unreadable: opening it reports that
+        return 0, path.name
+
+
 class ZipFetcher(BaseFetcher):
     """Ingest Jira system XML backup ZIPs from the exports directory."""
 
@@ -324,7 +332,12 @@ class ZipFetcher(BaseFetcher):
         configure_tesseract(settings.media.tesseract_path)
 
     def fetch(self) -> dict[str, int]:
-        zips = sorted(self.exports_dir.glob("*.zip")) if self.exports_dir.exists() else []
+        # Of an issue in several backups, the newest one is written last and stays (#532).
+        zips = (
+            sorted(self.exports_dir.glob("*.zip"), key=_age_key)
+            if self.exports_dir.exists()
+            else []
+        )
         if not zips:
             self._report_no_sources()
             return {}

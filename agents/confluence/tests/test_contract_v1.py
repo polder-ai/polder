@@ -461,11 +461,13 @@ def test_images_come_from_the_filtered_sources_not_the_raw_record(
 def test_boosted_hits_come_best_first_by_the_score_they_carry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The real search re-sorts after the context bonus; v1 keeps that order and that score."""
+    """The dense search re-sorts after the context bonus; v1 keeps that order and that score."""
     plain = _page("ab" * 32, context={}, score=0.50, page_id="1", doc_key="page:HANDBOOK:1")
     labeled = _page("ab" * 32, context={"labels": ["vacation"]}, score=0.49, page_id="2")
     shard = SimpleNamespace(
-        total_vectors=2, search_with_embedded_query=lambda _q, k: [plain, labeled][:k]
+        space_key="HANDBOOK",
+        total_vectors=2,
+        search_with_embedded_query=lambda _q, k: [plain, labeled][:k],
     )
     monkeypatch.setattr(search_mod, "discover_shards", lambda _config: ["HANDBOOK"])
     monkeypatch.setattr(search_mod, "_get_shard", lambda _config, _space: shard)
@@ -473,7 +475,10 @@ def test_boosted_hits_come_best_first_by_the_score_they_carry(
         search_mod, "get_query_embedder", lambda _config: SimpleNamespace(embed=lambda q: q)
     )
 
-    chunks = search_mod.search("vacation rules", Settings(), k=2, space_keys=[])
+    settings = Settings()
+    settings.search.hybrid.enabled = False  # with it on, the fused rank decides the order
+
+    chunks = search_mod.search("vacation rules", settings, k=2, space_keys=[])
     sources = [{"url": "", "images": []} for _ in chunks]
     hits = v1.to_v1_hits(chunks, sources)
 

@@ -19,6 +19,15 @@ Two export shapes are found:
 - snapshot: exports/<date>/<SPACE>/*.zip, designated by manifest.json
   (see fetcher/snapshot.py); the space name then comes from the manifest;
 - flat: loose ZIPs directly in exports/, the original manual layout.
+
+Several exports of one space (#532): the newest one, by modification time, is the truth.
+
+- ZIPs are read newest first. After an XML export of a space, which is complete, its older
+  exports are skipped. HTML exports add up, on top of the newest XML export older than them.
+- When the newest export fails, the older ones are skipped too: they would put the space back to
+  older content. Only a space without any page is filled from an older export. A ZIP that fails
+  before its space is known may be of any space, so it holds back all older exports of spaces
+  that have pages. The run is "partial" either way.
 """
 
 import logging
@@ -26,6 +35,7 @@ import os
 import re
 import shutil
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -177,6 +187,8 @@ class _ZipSource:
     path: Path
     manifest_key: str = ""
     manifest_name: str = ""
+    # The space this ZIP turned out to be of; "" until its content says so.
+    space_key: str = ""
 
     @property
     def space_tag(self) -> str:
@@ -231,6 +243,12 @@ class ZipFetcher(BaseFetcher):
         self._vlm: VlmSecondPass | None = None  # lazy — see _get_vlm_pass()
         # Shared with the orchestrator so the run can end with one summary.
         self.counters = counters if counters is not None else MediaCounters()
+        # What the newer exports of this run mean for the older ones, see the module docstring.
+        self._had_pages: set[str] = set()  # spaces with pages before this run
+        self._complete: set[str] = set()  # spaces with an XML export ingested in this run
+        self._failed: set[str] = set()  # spaces of which an export failed in this run
+        self._unknown_failed = False  # an export failed before its space was known
+        self._newer_pages: dict[str, set[str]] = {}  # page ids from the HTML exports so far
         # Set when this run found no ZIP at all while the database is not
         # empty; the orchestrator turns that into a non-zero exit code.
         self.sources_missing = False
@@ -318,6 +336,9 @@ class ZipFetcher(BaseFetcher):
 
         logger.info("Found %d ZIP export(s) in %s", len(sources), self._searched_path())
         totals: dict[str, int] = {}
+        self._had_pages = set(self.db.get_all_known_spaces())
+        self._complete, self._failed, self._newer_pages = set(), set(), {}
+        self._unknown_failed = False
 
         for source in sources:
             try:
@@ -325,6 +346,10 @@ class ZipFetcher(BaseFetcher):
             except Exception as exc:  # one unreadable export must not stop the others
                 logger.error("Export %s failed: %s", source.label, exc, exc_info=True)
                 self.failed_sources.append(source.label)
+                if key := source.space_key or source.manifest_key:
+                    self._failed.add(key)
+                else:
+                    self._unknown_failed = True
                 # Free the disk space before the next ZIP is unpacked.
                 shutil.rmtree(self.unzip_base / source.space_tag, ignore_errors=True)
                 continue
@@ -332,8 +357,20 @@ class ZipFetcher(BaseFetcher):
 
         return totals
 
+    def _skip_reason(self, space_key: str) -> str | None:
+        """Why an export of ``space_key`` is not ingested after the newer ones; None to ingest."""
+        if space_key in self._complete:
+            return "a newer export of this space was ingested"
+        if space_key not in self._had_pages:
+            return None
+        if space_key in self._failed:
+            return "a newer export of this space failed, and this one holds older content"
+        if self._unknown_failed:
+            return "a newer export could not be read and may be of this space"
+        return None
+
     def _discover_zips(self) -> list[_ZipSource]:
-        """Designate the ZIPs to process, snapshot or flat layout.
+        """Designate the ZIPs to process, snapshot or flat layout, newest first per space.
 
         With a snapshot the manifest is the work list: only spaces with
         ``method: xml`` and ``status: ok`` whose directory is actually present
@@ -341,11 +378,11 @@ class ZipFetcher(BaseFetcher):
         "processing" it anyway would yield zero pages and prune the space away.
         """
         if self.snapshot is None:
-            return [_ZipSource(path=p) for p in sorted(self.exports_dir.glob("*.zip"))]
+            return [_ZipSource(path=p) for p in _newest_first(self.exports_dir.glob("*.zip"))]
 
         sources: list[_ZipSource] = []
         for space in self.snapshot.xml_spaces():
-            zips = space.zip_paths()
+            zips = _newest_first(space.zip_paths())
             if not zips:
                 logger.warning(
                     "Snapshot %s: space %s was exported as XML but contains "
@@ -357,9 +394,10 @@ class ZipFetcher(BaseFetcher):
                 continue
             if len(zips) > 1:
                 logger.info(
-                    "Space %s contains %d ZIPs — all are processed",
+                    "Space %s contains %d ZIPs — read newest first, starting with %s",
                     space.key,
                     len(zips),
+                    zips[0].name,
                 )
             sources.extend(
                 _ZipSource(path=p, manifest_key=space.key, manifest_name=space.name) for p in zips
@@ -383,7 +421,11 @@ class ZipFetcher(BaseFetcher):
             return 0
 
     def _process_zip(self, source: _ZipSource) -> tuple[str, int]:
-        """Process a single ZIP export. Returns (space_key, pages_processed)."""
+        """Process a single ZIP export. Returns (space_key, pages_processed).
+
+        Sets ``source.space_key`` as soon as the content says which space it is, so a failure
+        after that point is held against that space only.
+        """
         zip_path = source.path
         zip_name = zip_path.name
         unzip_dir = self.unzip_base / source.space_tag
@@ -402,23 +444,34 @@ class ZipFetcher(BaseFetcher):
 
         if entities_path:
             logger.info("Detected XML export (entities.xml) | %s", zip_name)
-            space_key = self._extract_space_key_from_xml(entities_path, zip_path)
-            pages_count = self._process_xml_export(
-                entities_path,
-                unzip_dir,
-                space_key,
-                zip_name,
-                space_name=source.manifest_name,
-            )
+            source.space_key = _space_key_in_xml(entities_path) or ""
+            space_key = source.space_key or _derive_space_key_from_filename(zip_path)
+            skipped = self._skip_reason(space_key)
+            if skipped is None:
+                pages_count = self._process_xml_export(
+                    entities_path,
+                    unzip_dir,
+                    space_key,
+                    zip_name,
+                    space_name=source.manifest_name,
+                )
+                # An export in which the parser recognizes no page says nothing about a space
+                # without pages: an older one may still fill it.
+                if pages_count or space_key in self._had_pages:
+                    self._complete.add(space_key)
         else:
             logger.info("Detected HTML export (no entities.xml) | %s", zip_name)
+            _require_html_export(unzip_dir, zip_name)
             space_key = source.manifest_key or _derive_space_key_from_filename(zip_path)
-            pages_count = self._process_html_export(
-                unzip_dir,
-                space_key,
-                zip_name,
-                space_name=source.manifest_name,
-            )
+            source.space_key = space_key
+            skipped = self._skip_reason(space_key)
+            if skipped is None:
+                pages_count = self._process_html_export(
+                    unzip_dir,
+                    space_key,
+                    zip_name,
+                    space_name=source.manifest_name,
+                )
 
         # entities.xml remains the truth about the key; if the manifest differs,
         # the exporter's directory name does not match the space inside. Report,
@@ -434,6 +487,11 @@ class ZipFetcher(BaseFetcher):
 
         # Clean up unzipped dir to save disk space
         shutil.rmtree(unzip_dir, ignore_errors=True)
+        if skipped is not None:
+            # Expected next to a newer export; worth a warning when that one failed.
+            level = logging.INFO if space_key in self._complete else logging.WARNING
+            logger.log(level, "ZIP skipped | %s | space=%s | %s", zip_name, space_key, skipped)
+            return space_key, 0
         logger.info("ZIP done | %s | space=%s | pages=%d", zip_name, space_key, pages_count)
         return space_key, pages_count
 
@@ -457,8 +515,10 @@ class ZipFetcher(BaseFetcher):
         # still holds and the export does not is stale — a deleted page, or a
         # historical revision from before the parser learned to skip them.
         # Without this the revision filter would change nothing: the old rows
-        # would stay in the database and keep feeding the shards.
-        self.db.prune_pages(space_key, pages_by_id.keys())
+        # would stay in the database and keep feeding the shards. Pages from a newer HTML
+        # export of this run stay (their ids are paths, never one of this export's).
+        newer_pages = self._newer_pages.get(space_key, set())
+        self.db.prune_pages(space_key, [*pages_by_id, *newer_pages] if pages_by_id else [])
 
         atts_by_page: dict[str, list[dict]] = {}
         for att in attachments:
@@ -535,16 +595,10 @@ class ZipFetcher(BaseFetcher):
         space_name: str = "",
     ) -> int:
         """Process HTML-export pages and scanned attachments. Returns page count."""
-        has_page = any(
-            name.lower().endswith((".html", ".htm"))
-            for _, _, names in os.walk(unzip_dir)
-            for name in names
-        )
-        if not has_page and next(_iter_attachments_by_scan(unzip_dir), None) is None:
-            raise ValueError(f"no entities.xml, HTML page, or attachment in {zip_name}")
         self.db.upsert_space(space_key, name=space_name, source="zip")
 
         pages_processed = 0
+        done = self._newer_pages.setdefault(space_key, set())
         for page in iter_html_pages(unzip_dir):
             self.db.upsert_page(
                 space_key=space_key,
@@ -554,6 +608,7 @@ class ZipFetcher(BaseFetcher):
                 extraction_version=EXTRACTION_VERSION,
                 source="zip",
             )
+            done.add(page["id"])
             pages_processed += 1
 
         # Attachment scan
@@ -780,24 +835,52 @@ class ZipFetcher(BaseFetcher):
         }
 
     def _extract_space_key_from_xml(self, entities_path: str, zip_path: Path) -> str:
-        """Try to extract spaceKey from entities.xml, fall back to filename."""
-        import xml.etree.ElementTree as ET
-
-        try:
-            tree = ET.parse(entities_path)
-            root = tree.getroot()
-            for obj in root.findall(".//{*}object"):
-                cls = obj.attrib.get("class", "")
-                if "Space" in cls:
-                    for prop in obj.findall("{*}property"):
-                        if prop.attrib.get("name") == "key" and prop.text:
-                            return prop.text.strip()
-        except Exception as exc:
-            logger.debug("Could not extract spaceKey from XML: %s", exc)
-        return _derive_space_key_from_filename(zip_path)
+        """The spaceKey in entities.xml, else one derived from the file name."""
+        return _space_key_in_xml(entities_path) or _derive_space_key_from_filename(zip_path)
 
 
 # --- Module-level helpers ---
+
+
+def _newest_first(paths: Iterable[Path]) -> list[Path]:
+    """ZIPs by modification time, the newest first; the name decides between equal times."""
+
+    def key(path: Path) -> tuple[int, str]:
+        try:
+            return path.stat().st_mtime_ns, path.name
+        except OSError:  # gone or unreadable: opening it reports that
+            return 0, path.name
+
+    return sorted(paths, key=key, reverse=True)
+
+
+def _space_key_in_xml(entities_path: str) -> str | None:
+    """The spaceKey property in entities.xml, or None without one (or without valid XML)."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        tree = ET.parse(entities_path)
+        root = tree.getroot()
+        for obj in root.findall(".//{*}object"):
+            cls = obj.attrib.get("class", "")
+            if "Space" in cls:
+                for prop in obj.findall("{*}property"):
+                    if prop.attrib.get("name") == "key" and prop.text and prop.text.strip():
+                        return prop.text.strip()
+    except Exception as exc:
+        logger.debug("Could not extract spaceKey from XML: %s", exc)
+    return None
+
+
+def _require_html_export(unzip_dir: Path, zip_name: str) -> None:
+    """Raise when the unpacked ZIP holds no page and no attachment: it is no export."""
+    has_page = any(
+        name.lower().endswith((".html", ".htm"))
+        for _, _, names in os.walk(unzip_dir)
+        for name in names
+    )
+    if not has_page and next(_iter_attachments_by_scan(unzip_dir), None) is None:
+        raise ValueError(f"no entities.xml, HTML page, or attachment in {zip_name}")
 
 
 def _derive_space_key_from_filename(zip_path: Path) -> str:

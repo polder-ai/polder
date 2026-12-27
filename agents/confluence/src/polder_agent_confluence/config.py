@@ -48,6 +48,7 @@ import yaml
 
 from polder_sdk import paths
 from polder_sdk.env import resolve_env_refs
+from polder_sdk.hybrid_search import HybridSearchConfig, validate_hybrid_config
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
@@ -293,6 +294,12 @@ class RetrievalConfig:
 
 
 @dataclass
+class SearchConfig:
+    # Keyword (BM25) search next to the dense search (#478); the same keys as the other agents.
+    hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
+
+
+@dataclass
 class TopicsConfig:
     # Keys of the spaces the start screen of the web app may propose questions about. Everyone who
     # may search this source sees their names, so the default is none: opt in per space.
@@ -319,6 +326,7 @@ class Settings:
     storage: StorageConfig = field(default_factory=StorageConfig)
     embeddings: EmbeddingsConfig = field(default_factory=EmbeddingsConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
     research: ResearchConfig = field(default_factory=ResearchConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     deeplink: DeeplinkConfig = field(default_factory=DeeplinkConfig)
@@ -462,6 +470,15 @@ def _build_topics(data: Any) -> TopicsConfig:
     return topics
 
 
+def _build_search(data: Any) -> SearchConfig:
+    """The ``search`` section, with ``search.hybrid`` checked key by key."""
+    section = {} if data is None else data
+    hybrid = section.get("hybrid") if isinstance(section, dict) else section
+    if not isinstance(section, dict) or not isinstance(hybrid, dict | None):
+        raise ValueError("search.hybrid must be a section, such as {enabled: false}")
+    return SearchConfig(hybrid=validate_hybrid_config(_build_dataclass(HybridSearchConfig, hybrid)))
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -473,7 +490,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         FileNotFoundError: the configuration file is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
         ValueError: the file is not a mapping, ``language`` has no message catalog,
-            ``topics.spaces`` is not a list of keys, or ``server.host`` is not a loopback address.
+            ``topics.spaces`` is not a list of keys, ``search.hybrid`` has a wrong value, or
+            ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -557,6 +575,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         storage=storage,
         embeddings=embeddings,
         retrieval=_build_retrieval(raw.get("retrieval")),
+        search=_build_search(raw.get("search")),
         research=research,
         logging=logging_cfg,
         deeplink=_build_dataclass(DeeplinkConfig, raw.get("deeplink")),

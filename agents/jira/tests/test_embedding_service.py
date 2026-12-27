@@ -488,3 +488,19 @@ def test_index_manager_resolves_the_corpus_embedder_lazily(monkeypatch):
     assert manager.embedder == "stub-embedder"
     assert manager.embedder == "stub-embedder"
     assert len(asked) == 1  # ...and resolved only once
+
+
+@pytest.mark.parametrize(("asked", "shown"), [(None, True), (False, False)])
+def test_the_caller_can_switch_off_the_progress_bar(monkeypatch, asked, shown):
+    """The rebuild reports its own progress; a bar per batch would drown it."""
+    seen = []
+
+    class _Model:
+        def encode(self, texts, *, show_progress_bar, **_kwargs):
+            seen.append(show_progress_bar)
+            return np.zeros((len(texts), 2), dtype="float32")
+
+    monkeypatch.setattr(embedder_module, "_get_shared_model", lambda config: (_Model(), "cpu"))
+    embedder_module.Embedder(_config()).embed(["text"] * 11, show_progress_bar=asked)
+
+    assert seen == [shown]

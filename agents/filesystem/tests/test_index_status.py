@@ -396,7 +396,9 @@ def rebuild_env(tmp_path, monkeypatch, private_environ):
     """rebuild_index.main() over a real temporary database, with the embedding parts faked."""
     path = tmp_path / "filesystem.db"
     fake_settings = SimpleNamespace(
-        embeddings=SimpleNamespace(model="test-model"),
+        embeddings=SimpleNamespace(
+            model="test-model", index_dir=str(tmp_path / "index"), index_prefix="fsdocs"
+        ),
         logging=None,
         storage=SimpleNamespace(database_path=str(path)),
     )

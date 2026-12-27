@@ -327,4 +327,5 @@ class Orchestrator:
             self._failed_sources.append("REST API")
             return {}
         finally:
+            self._failed_sources.extend(fetcher.failed_sources)
             fetcher.close()

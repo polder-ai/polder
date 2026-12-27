@@ -74,6 +74,9 @@ class _FakeDatabase:
     def get_domains_needing_embedding(self, _version):
         return ["general"]
 
+    def get_stats(self):
+        return {"by_domain": []}
+
     def close(self):
         self.closed = True
 

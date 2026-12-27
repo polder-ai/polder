@@ -36,7 +36,7 @@ class _FakeIndex:
 class _FakeEmbedder:
     dimension = 4
 
-    def embed(self, texts: list[str]) -> np.ndarray:
+    def embed(self, texts: list[str], **_kwargs: object) -> np.ndarray:
         return np.zeros((len(texts), self.dimension), dtype="float32")
 
 

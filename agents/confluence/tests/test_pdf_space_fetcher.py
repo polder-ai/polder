@@ -155,6 +155,21 @@ def test_pages_dropped_from_the_export_are_pruned(tmp_path: Path, stub_extractio
     assert left == ["10010001"]
 
 
+def test_a_pdf_that_yields_no_text_keeps_its_page(tmp_path: Path, stub_extraction) -> None:
+    """The page is still in the export: one failed extraction must not remove it from search."""
+    db = _db()
+    _run_pdf(tmp_path, db, [("10010001", "Overview"), ("10010002", "Rules")])
+
+    (tmp_path / "exports" / "20250815" / "FIN" / "pdf" / "0002-Rules-10010002.pdf").unlink()
+    _run_pdf(tmp_path, db, [("10010001", "Overview"), ("10010002", "blank")])
+
+    rows = db._get_conn().execute("SELECT page_id, full_text FROM pages ORDER BY page_id")
+    assert [tuple(r) for r in rows] == [
+        ("10010001", "text from 0001-Overview-10010001.pdf"),
+        ("10010002", "text from 0002-Rules-10010002.pdf"),
+    ]
+
+
 def test_a_space_without_extractable_text_is_never_pruned(
     tmp_path: Path,
     stub_extraction,

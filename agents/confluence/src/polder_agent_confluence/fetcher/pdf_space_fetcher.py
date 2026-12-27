@@ -113,9 +113,9 @@ class PdfSpaceFetcher(BaseFetcher):
 
         # The export is the whole truth about this space, just like an XML export:
         # everything the database still knows and pages.json does not was deleted in
-        # Confluence. Prune on what we actually indexed, not on pages.json, so a PDF that
-        # yielded no text keeps its existing row instead of being wiped.
-        removed = self.db.prune_pages(space.key, indexed)
+        # Confluence. Prune on the PDFs that are there, not on pages.json or on what gave text,
+        # so a PDF that yielded no text keeps its existing row instead of being wiped.
+        removed = self.db.prune_pages(space.key, [page.page_id for page in pages])
         if removed:
             logger.info(
                 "PDF space %s: %d stale page(s) removed",

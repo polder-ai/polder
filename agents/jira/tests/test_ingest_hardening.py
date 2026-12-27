@@ -771,3 +771,24 @@ def test_a_failed_shard_exits_1_after_the_other_shards(
     assert built == ["GOOD"]
     log = (tmp_path / "jira.log").read_text(encoding="utf-8")
     assert "1 of 2 shards failed: BAD" in log
+
+
+@pytest.mark.parametrize("newest", ["a.zip", "b.zip"])
+def test_the_newest_backup_wins_whatever_its_name(tmp_path: Path, newest: str) -> None:
+    """Of an issue in two backups the one from the newest file stays (#532)."""
+    exports = tmp_path / "exports"
+    for name in ("a.zip", "b.zip"):
+        exports.mkdir(exist_ok=True)
+        path = exports / name
+        summary = "newest" if name == newest else "older"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("entities.xml", _ENTITIES_XML.replace("Error when saving", summary))
+        when = 1_800_000_000 + (name == newest)
+        os.utime(path, (when, when))
+    db = Database(":memory:")
+    db.initialize()
+
+    ZipFetcher(_settings(tmp_path / "media", enabled=False), db, exports_dir=exports).fetch()
+
+    assert [i["summary"] for i in db.get_issues_with_text_for_project("TEST")] == ["newest"]
+    db.close()

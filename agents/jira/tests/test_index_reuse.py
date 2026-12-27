@@ -816,7 +816,7 @@ def test_a_failed_save_leaves_the_previous_shard_untouched(tmp_config, model, mo
         path.write_bytes(b"cut off")
         raise OSError("disk full")
 
-    monkeypatch.setattr(f"polder_agent_jira.rag.index_manager.{failing}", _boom)
+    monkeypatch.setattr(f"polder_sdk.shard_index.{failing}", _boom)
     mgr = _mgr(tmp_config)
     mgr.rebuild_from(_corpus(3))
     with pytest.raises(OSError, match="disk full"):

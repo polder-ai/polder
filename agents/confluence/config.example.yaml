@@ -156,6 +156,22 @@ retrieval:
     cap: 0.15                             # maximum total bonus, so loose labels
                                           # never outvote a strong content hit
 
+# --- Hybrid search ----------------------------------------------------------------
+# A keyword (BM25) index next to every shard finds exact tokens such as
+# page titles, product codes and names that dense search misses; reciprocal rank fusion
+# merges both lists. Off = dense only. Switching needs no re-embedding.
+search:
+  hybrid:
+    enabled: true
+    dense_top_k: 20                       # dense candidates in the fusion (at least top_k)
+    bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
+    rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
+    max_query_terms: 32                   # at most this many terms of a question are matched
+    exact_code_places: 3                  # places kept for chunks with a code from the question; 0 = off
+    exact_code_min_digits: 3              # digits in a row that make a word with letters a code
+    exact_number_min_digits: 6            # the same for a word of digits only
+    keep_first_dense: true                # the best dense hit always keeps a place
+
 embeddings:
   model: "BAAI/bge-m3"
   device: "auto"                          # auto | mps | cuda | cpu

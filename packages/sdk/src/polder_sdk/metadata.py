@@ -49,6 +49,9 @@ SHARD_METADATA_FORMAT_VERSION = 3
 # A bare JSON list, as written before the envelope format existed.
 LEGACY_SHARD_METADATA_FORMAT_VERSION = 1
 
+# How much of a sidecar peek_embedding_model() reads: the envelope keys before "records".
+_HEAD_CHARS = 4096
+
 
 @dataclass(frozen=True)
 class ShardMetadata:
@@ -132,6 +135,31 @@ def load_shard_metadata(path: str | Path) -> ShardMetadata:
 
     logger.warning("No metadata found at %s", json_p)
     return ShardMetadata([], SHARD_METADATA_FORMAT_VERSION)
+
+
+def peek_embedding_model(path: str | Path) -> str | None:
+    """The model a sidecar names, read from its first few kilobytes only.
+
+    For a planner that asks this of every shard on every run: a sidecar holds the text of all its
+    chunks, and parsing that to learn one name would cost more than the run itself. None when the
+    file is missing or unreadable, is no envelope, or names no model (written before the name was
+    recorded): nothing is known then, which is no reason to act.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            head = f.read(_HEAD_CHARS)
+    except (OSError, UnicodeDecodeError):
+        return None
+    # save_shard_metadata() writes "records" last. The name cannot be found inside a string
+    # value: JSON escapes the quotes there.
+    envelope, found, _ = head.partition('"records"')
+    if not found:
+        return None
+    try:
+        payload = json.loads(envelope.rstrip().removesuffix(",") + "}")
+    except json.JSONDecodeError:
+        return None
+    return _text(payload.get("embedding_model")) if isinstance(payload, dict) else None
 
 
 def load_metadata(path: str | Path) -> list[dict[str, Any]]:

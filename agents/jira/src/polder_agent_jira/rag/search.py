@@ -7,6 +7,10 @@ Project selection:
 - Keyword routing (`keyword_routing` in the configuration) decides which projects are relevant.
 - No keyword match → all projects (fallback_all_projects: true) or empty.
 - Only physically existing shards are loaded — missing projects don't error.
+
+Hybrid search (``search.hybrid``, #478) is shared with the other agents: see
+:mod:`polder_sdk.hybrid_search`. Both sides search exactly the selected shards; ``score`` stays the
+dense score, and the fusion decides the order.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from pathlib import Path
 from polder_agent_jira.config import EmbeddingsConfig, Settings
 from polder_agent_jira.rag.embedder import get_query_embedder
 from polder_agent_jira.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.hybrid_search import hybrid_hits
 from polder_sdk.shard_files import ShardStamp, shard_stamp
 
 logger = logging.getLogger("jira.rag.search")
@@ -171,13 +176,18 @@ def search(
     embedder = get_query_embedder(config)
     q_emb = embedder.embed([query])
 
-    all_hits: list[dict] = []
+    shards: list[IndexManager] = []
     for project_key in target:
         mgr = _get_shard(config, project_key)
-        if mgr is None or mgr.total_vectors == 0:
-            continue
-        hits = mgr.search_with_embedded_query(q_emb, k=k)
-        all_hits.extend(hits)
+        if mgr is not None and mgr.total_vectors > 0:
+            shards.append(mgr)
+
+    if settings.search.hybrid.enabled:
+        return hybrid_hits(shards, query, q_emb, k, settings.search.hybrid)
+
+    all_hits: list[dict] = []
+    for mgr in shards:
+        all_hits.extend(mgr.search_with_embedded_query(q_emb, k=k))
 
     all_hits.sort(key=lambda h: h.get("score", 0.0), reverse=True)
     return all_hits[:k]
@@ -185,7 +195,7 @@ def search(
 
 def rebuild_shard(settings: Settings, project_key: str, documents: list[dict]) -> int:
     config = settings.embeddings
-    mgr = IndexManager(config, project_key=project_key)
+    mgr = IndexManager(config, project_key=project_key, hybrid=settings.search.hybrid.enabled)
     mgr.rebuild_from(documents)
     mgr.save()
     invalidate_shard_cache(project_key)

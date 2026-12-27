@@ -19,9 +19,12 @@ a failed shard still exits 0, as before, but the run row no longer calls the run
 
 Ordinary rebuilds are reconstruct-based: vectors of unchanged documents are read
 back out of the previous shard, so only the chunks of changed or new documents
-are embedded. The forced ones reuse nothing; use --force-full after changing
-embeddings.model. Every shard line reports the split as
+are embedded. The forced ones reuse nothing. Every shard line reports the split as
 `N reused / M newly embedded`.
+
+A shard that was embedded with another model than embeddings.model is dirty, also when no file
+changed: every chunk is embedded again. A run that is killed leaves its shard dirty, so the next
+ordinary run ends with the same index as an uninterrupted one (#532).
 """
 
 import argparse
@@ -104,13 +107,56 @@ def _to_doc(row: dict[str, Any], settings: Any, db: Any) -> dict[str, Any]:
     }
 
 
+def _announce(db: Any, rows: list[dict], embedding_version: int) -> None:
+    """Put in the database, before save(), that the shard may hold these documents (#532).
+
+    A row with an embedding version and no text hash is one whose chunks may be in the shard while
+    its text is not known to be: the next run rebuilds such a shard, reusing its vectors. So the
+    order is announce, save, mark embedded, and a run that is killed at any point in between is
+    repaired by the next:
+
+    - a new document is never taken for one that is not in the shard yet, nor forgotten when it
+      is deleted before the next run;
+    - a rebuild of documents that were all up to date (a forced one, or another model) leaves
+      one row open. Without it nothing would tell that the save stopped between two files.
+    """
+    dirty = False
+    for row in rows:
+        version = row["embedding_version"]
+        if version is None:
+            db.mark_embedded(row["id"], embedding_version, None)
+        dirty = dirty or version is None or version < embedding_version
+        dirty = dirty or row["embedded_text_hash"] is None
+    if rows and not dirty:
+        db.mark_embedded(rows[0]["id"], embedding_version, None)
+
+
+def _shards_of_another_model(settings: Any, domains: list[str]) -> dict[str, str]:
+    """The shards on disk that were not embedded with embeddings.model: ``{domain: model}``.
+
+    Reads the first bytes of each sidecar only: no model, no index. A sidecar that names no model
+    (from before #506) is no reason to embed everything again.
+    """
+    from polder_agent_filesystem.rag.index_manager import _shard_paths
+    from polder_sdk.metadata import peek_embedding_model
+
+    config = settings.embeddings
+    found: dict[str, str] = {}
+    for domain in domains:
+        index_path, meta_path = _shard_paths(config, domain)
+        model = peek_embedding_model(meta_path) if index_path.exists() else None
+        if model is not None and model != config.model:
+            found[domain] = model
+    return found
+
+
 def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[str, int, int, int]:
     """Process one domain shard.
 
     Returns (status_label, vectors_in_shard, reused_vectors, embedded_vectors).
     The last two feed the `N reused / M newly embedded` reporting.
     """
-    from polder_agent_filesystem.rag.index_manager import IndexManager
+    from polder_agent_filesystem.rag.index_manager import IndexManager, doc_key_for_record
     from polder_agent_filesystem.rag.versioning import EMBEDDING_VERSION
     from polder_agent_filesystem.storage.database import compute_text_hash
 
@@ -130,6 +176,7 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
             logger.info("[%s] rebuild: domain empty -> shard cleared", domain)
             return "rebuild", 0, 0, 0
         mgr.rebuild_from([_to_doc(f, settings, db) for f in all_files], reuse=reuse)
+        _announce(db, all_files, EMBEDDING_VERSION)
         mgr.save()
         for f in all_files:
             db.mark_embedded(f["id"], EMBEDDING_VERSION, compute_text_hash(f["full_text"]))
@@ -161,8 +208,13 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         logger.info("[%s] up-to-date (%d vectors), skip", domain, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
+    if mgr.holds_documents(key for f in candidates if (key := doc_key_for_record(f))):
+        logger.info("[%s] rebuild instead of append: new files are in the shard already", domain)
+        return _rebuild()
+
     # Pure append: all candidates are new (never embedded).
     mgr.add_documents_incremental([_to_doc(f, settings, db) for f in candidates])
+    _announce(db, candidates, EMBEDDING_VERSION)
     mgr.save()
     for f in candidates:
         db.mark_embedded(f["id"], EMBEDDING_VERSION, compute_text_hash(f["full_text"]))
@@ -320,7 +372,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
+        help="Embed every chunk of ALL shards again. Not needed after changing embeddings.model: "
+        "an ordinary run does that.",
     )
     parser.add_argument(
         "--migrate-metadata",
@@ -385,7 +438,18 @@ def main(argv: list[str] | None = None) -> None:
             "[plan] --domain %s: %s", domains, "force rebuild" if args.force else "incremental"
         )
     else:
-        domains = db.get_domains_needing_embedding(EMBEDDING_VERSION)
+        known = [d["domain"] for d in db.get_stats()["by_domain"] if d["domain"]]
+        other_model = _shards_of_another_model(settings, known)
+        for domain, model in other_model.items():
+            logger.info(
+                "[plan] %s: embedded with %s, the configured model is %s",
+                domain,
+                model,
+                settings.embeddings.model,
+            )
+        domains = sorted(
+            set(db.get_domains_needing_embedding(EMBEDDING_VERSION)) | set(other_model)
+        )
         force_domains = set()
         if not domains:
             logger.info("[done] Nothing to do: all shards are up-to-date.")
