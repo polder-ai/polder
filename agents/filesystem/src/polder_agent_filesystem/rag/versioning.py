@@ -8,7 +8,7 @@ vectors of chunks whose text did not change.
 Every bump MUST add a dated entry to EMBEDDING_VERSION_HISTORY.
 """
 
-EMBEDDING_VERSION: int = 3
+EMBEDDING_VERSION: int = 4
 
 EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     1: "2026-07-08 — initial BAAI/bge-m3 (1024-dim, IndexFlatIP per domain shard, "
@@ -22,6 +22,11 @@ EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     "embeddings.chunk_diagram_max_chars stays in one chunk (rag.diagram_chunks, #362). "
     "Only documents that hold a Mermaid block change text, so the rebuild reuses "
     "every other vector.",
+    4: "2026-12-27 — every chunk says where it stands: a 'Section:' line with the headings above "
+    "it and a 'Date:' line with the file's modification date (embeddings.chunk_context, #297). A "
+    "chunk ends at a heading, and a long table is cut between its rows with the header row "
+    "repeated (polder_sdk.structure_chunks). The date changes the text of nearly every chunk, so "
+    "the rebuild embeds the whole index again.",
 }
 
 

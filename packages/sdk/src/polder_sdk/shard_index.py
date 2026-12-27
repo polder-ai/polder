@@ -64,6 +64,7 @@ from polder_sdk.shard_reuse import (
     plan_reuse,
     stamp_doc_keys,
 )
+from polder_sdk.structure_chunks import keyword_text
 
 # Emit a progress log line at most once per this many seconds during
 # embedding — keeps piped/JSON logs informative without flooding them.
@@ -131,8 +132,12 @@ def _has_fts5(logger: logging.Logger) -> bool:
 
 
 def _record_texts(records: list[dict[str, Any]]) -> list[str]:
-    """The text the keyword index holds for each record, in shard order."""
-    return [str(r.get("chunk") or "") for r in records]
+    """The text the keyword index holds for each record, in shard order.
+
+    The chunk itself, without its ``Date:`` line when it has one. A record from before that line
+    existed gives the same text as ever, so the keyword index on disk stays current.
+    """
+    return [keyword_text(r) for r in records]
 
 
 class ShardIndex(ABC):

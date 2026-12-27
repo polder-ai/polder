@@ -21,6 +21,10 @@ of documents whose text actually changed. Each record carries an explicit
 ``doc_key`` (the file's abspath) so that attribution is a lookup rather than an
 assumption.
 
+A chunk starts with a short header, which is embedded and stored with it: the file name, a
+``Section:`` line with the headings above the chunk, and a ``Date:`` line with the file's
+modification date (#297). ``embeddings.chunk_context: false`` leaves the last two out.
+
 Loading, saving, rebuilding, searching, and the keyword index next to each shard
 (``{prefix}_kw_{domain}.sqlite``, #296) are shared with the other agents: see
 :mod:`polder_sdk.shard_index`.
@@ -38,8 +42,13 @@ from tqdm import tqdm  # type: ignore[import-untyped, unused-ignore]
 
 from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag.embedder import get_corpus_embedder
-from polder_sdk.diagram_chunks import chunk_text as chunk_document
 from polder_sdk.shard_index import ShardIndex, keyword_path, shard_paths
+from polder_sdk.structure_chunks import (
+    CHUNK_CONTEXT_FIELD,
+    CHUNK_REPEATED_FIELD,
+    chunk_with_paths,
+    context_lines,
+)
 
 logger = logging.getLogger("filesystem.rag.index")
 
@@ -151,8 +160,11 @@ class IndexManager(ShardIndex):
         Each document: {'title': str, 'text': str, 'metadata': dict} plus an
         optional build-time '_images_by_name' map that turns the
         image markers inside a chunk into that chunk's ``images`` metadata.
-        Underscore-prefixed keys never reach the shard.
+        Underscore-prefixed keys never reach the shard. ``metadata['extension']`` decides what
+        is a heading (polder_sdk.structure_chunks), and ``metadata['modified_at']`` is the date
+        in the header; a project document has none.
         """
+        with_context = getattr(self.config, "chunk_context", True)
         chunks: list[str] = []
         chunk_meta: list[dict] = []
         doc_keys: list[str | None] = []
@@ -164,25 +176,36 @@ class IndexManager(ShardIndex):
             images_by_name = doc.get("_images_by_name") or {}
             # Split, don't truncate: `para[:max_chars]` used to drop the tail
             # of every long paragraph instead of making it a second chunk. A
-            # Mermaid diagram stays in one chunk (diagram_chunks, #362).
-            paragraphs = chunk_document(
+            # Mermaid diagram stays in one chunk (#362), and a long table is cut between
+            # its rows (#297).
+            pieces = chunk_with_paths(
                 text,
+                str(base_meta.get("extension") or ""),
                 self.config.chunk_max_chars,
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
                 getattr(self.config, "chunk_diagram_max_chars", 0) or 0,
             )
+            date = str(base_meta.get("modified_at") or "")
             doc_key = self.doc_key_fn(base_meta)
-            for i, para in enumerate(paragraphs):
+            for i, (para, path, repeated) in enumerate(pieces):
                 # Without a title (project uploads: the agent never sees display names)
-                # the chunk is the paragraph alone, not an empty heading.
-                chunk_text = f"### {title}\n\n{para}" if title else para
+                # there is no heading line, rather than an empty one.
+                context = context_lines(path, date) if with_context else ""
+                header = "\n".join(
+                    line for line in (f"### {title}" if title else "", context) if line
+                )
+                chunk_text = f"{header}\n\n{para}" if header else para
                 meta = {
                     **base_meta,
                     "title": title,
                     "chunk_index": i,
                     "chunk": chunk_text,
                 }
+                if context:
+                    meta[CHUNK_CONTEXT_FIELD] = context
+                if repeated:
+                    meta[CHUNK_REPEATED_FIELD] = repeated
                 if doc_key:
                     meta["doc_key"] = doc_key
                 if images_by_name and self.max_images_per_chunk:

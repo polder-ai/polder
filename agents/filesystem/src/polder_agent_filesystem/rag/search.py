@@ -19,7 +19,8 @@ empty. :func:`search_detailed` reports the filter; :func:`search` returns the hi
 Neighboring chunks (``search.neighbors``, #435): after the final ranking,
 :func:`attach_neighbors` merges the previous and next chunks of each hit's document into the
 hit's ``chunk``, best hits first, within ``max_extra_chars`` per hit. The hit keeps its rank,
-score, and ``chunk_index``; ``context_chunks`` lists the chunk indexes its text now spans. The
+score, and ``chunk_index``; its header names the section the longer text starts in (#297), and
+``context_chunks`` lists the chunk indexes its text now spans. The
 contract's ``text`` is simply longer, so fusion budgets it as any snippet (#318, #381).
 """
 
@@ -53,6 +54,7 @@ from polder_agent_filesystem.rag.question_filter import QuestionFilter, recogniz
 from polder_sdk.hybrid_search import HitKey, accepted_dense_rows
 from polder_sdk.hybrid_search import hybrid_hits as hybrid_hits  # for projects/search.py
 from polder_sdk.shard_files import ShardStamp, shard_stamp
+from polder_sdk.structure_chunks import CHUNK_CONTEXT_FIELD, CHUNK_REPEATED_FIELD, split_header
 
 logger = logging.getLogger("filesystem.rag.search")
 
@@ -313,22 +315,28 @@ def evict_shards_under(directory: str | Path) -> int:
 _MIN_OVERLAP = 16
 
 
-def _chunk_body(chunk: str, title: str) -> tuple[str, str]:
-    """``(heading, body)`` of a chunk: the ``### title`` line every chunk of a titled document
-    starts with (index_manager._build_chunks), and the rest."""
-    heading = f"### {title}\n\n" if title else ""
-    if heading and chunk.startswith(heading):
-        return heading, chunk[len(heading) :]
-    return "", chunk
+def _chunk_body(record: dict) -> tuple[str, str, int]:
+    """``(header, body, repeated)`` of a chunk record.
+
+    The header is the ``### title``, ``Section:`` and ``Date:`` lines above the text
+    (index_manager._build_chunks); the first ``repeated`` characters of the body repeat an
+    earlier chunk of the document (a page marker, the header row of a table).
+    """
+    header, body = split_header(record)
+    repeated = record.get(CHUNK_REPEATED_FIELD)
+    return header, body, repeated if isinstance(repeated, int) else 0
 
 
-def _join_chunks(left: str, right: str, max_overlap: int) -> str:
+def _join_chunks(left: str, right: str, max_overlap: int, repeated: int = 0) -> str:
     """``left`` then ``right``, with the overlap of a split paragraph kept once.
 
     A paragraph split into chunks repeats the end of one chunk at the start of the next
     (``chunk_overlap_chars``); the two join without a separator, as the paragraph read. Chunks
-    from different paragraphs share no such seam and are joined by a blank line.
+    from different paragraphs share no such seam and are joined by a blank line. What ``right``
+    repeats at its start (``repeated`` characters) is left out: it goes on where ``left`` ends.
     """
+    if repeated:
+        return f"{left}\n{right[repeated:]}"
     for n in range(min(len(left), len(right), max_overlap), _MIN_OVERLAP - 1, -1):
         if left.endswith(right[:n]):
             return left + right[n:]
@@ -374,8 +382,7 @@ def attach_neighbors(
             continue
         s, row = key
         mgr = shards[s]
-        title = str(hit.get("title") or "")
-        heading, text = _chunk_body(str(hit.get("chunk") or ""), title)
+        heading, text, repeated = _chunk_body(hit)
         max_chars = int(getattr(mgr.config, "chunk_max_chars", 0) or 0)
         max_overlap = max(int(getattr(mgr.config, "chunk_overlap_chars", 0) or 0), max_chars // 3)
         budget = cfg.max_extra_chars
@@ -393,11 +400,11 @@ def attach_neighbors(
                 ):
                     open_sides[side] = False
                     continue
-                _, body = _chunk_body(str(mgr.record_value(neighbor, "chunk") or ""), title)
+                above, body, again = _chunk_body(mgr.record(neighbor))
                 if side > 0:
-                    merged = _join_chunks(text, body, max_overlap)
+                    merged = _join_chunks(text, body, max_overlap, again)
                 else:
-                    merged = _join_chunks(body, text, max_overlap)
+                    merged = _join_chunks(body, text, max_overlap, repeated)
                 cost = len(merged) - len(text)
                 if cost > budget:
                     open_sides[side] = False
@@ -410,6 +417,9 @@ def attach_neighbors(
                     indexes.append(neighbor_index)
                 else:
                     indexes.insert(0, neighbor_index)
+                    # The passage now starts in this chunk: its section is the one to name. The
+                    # headings of later sections are in the text.
+                    heading, repeated = above, again
         if len(indexes) > 1:
             hit["chunk"] = heading + text
             hit["context_chunks"] = indexes
@@ -548,6 +558,9 @@ def search_detailed(
     attach_neighbors(hits, shards, settings.search.neighbors, accept)
 
     for h in hits:
+        # How the chunk was built, not part of the answer: the header lines are in its text.
+        h.pop(CHUNK_CONTEXT_FIELD, None)
+        h.pop(CHUNK_REPEATED_FIELD, None)
         abspath = h.get("abspath", "")
         if abspath:
             h["url"] = build_file_url(abspath, settings.links)
