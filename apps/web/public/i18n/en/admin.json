@@ -425,5 +425,47 @@
       "network_reachable": "a program started with the block still had network",
       "check_did_not_run": "the network block did not run the check"
     }
+  },
+  "feedback": {
+    "title": "Answer feedback",
+    "switch": {
+      "title": "Rating answers",
+      "intro": "Users can rate an answer as helpful or not helpful. A rating is private, until the user shares it for that answer. You then see the question, the titles of the cited documents, the rating, the reason and the day. You never see the answer or who shared it. Answers in projects, incognito chats and chats with files are never shared.",
+      "on": "Rating answers is on.",
+      "off": "Rating answers is off. Earlier ratings are kept.",
+      "turnOn": "Turn on",
+      "turnOff": "Turn off"
+    },
+    "list": {
+      "title": "Shared ratings",
+      "intro": "Choose the ratings to test your answers with, and say what a good answer is. The export is a question set for tools/eval_citations.py.",
+      "empty": "No user has shared a rating yet.",
+      "loadFailed": "Shared ratings could not be loaded: {{ reason }}",
+      "all": "Choose all",
+      "cited": "The answer cited:",
+      "citedNone": "The answer cited no documents."
+    },
+    "expect": {
+      "label": "A good answer…",
+      "answer": "cites these documents",
+      "abstain": "says that nothing was found"
+    },
+    "expected": {
+      "label": "Titles or paths of the documents",
+      "hint": "One per line."
+    },
+    "expectedMissing": "Fill in at least one document, or choose “says that nothing was found”.",
+    "expectedTooLong": "Fill in at most {{ items }} documents, each of at most {{ length }} characters.",
+    "export": {
+      "button": "Export ({{ count }})",
+      "done": "Questions exported: {{ count }}.",
+      "stale": "At least one chosen rating is no longer shared. The list has been refreshed."
+    },
+    "remove": {
+      "button": "Remove",
+      "label": "Remove: {{ question }}",
+      "title": "Remove this rating?",
+      "message": "It disappears from this list and cannot be exported any more. The user keeps the rating, but only for themselves."
+    }
   }
 }

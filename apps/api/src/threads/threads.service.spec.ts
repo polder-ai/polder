@@ -94,6 +94,23 @@ describe('ThreadsService', () => {
     expect(messages).toHaveLength(0);
   });
 
+  it('shows a thread to its owner without what a failing detail decorator would add (#299)', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const { svc } = buildSvc(ds);
+    const t = await svc.create('user-a');
+    await svc.persistMessage({ threadId: t.id, role: 'assistant', content: 'a' });
+    svc.onDetail(() => Promise.reject(new Error('SECRET')));
+    const off = svc.onDetail(async (thread, rows, messages) => {
+      expect([thread.id, rows.length]).toEqual([t.id, 1]);
+      messages[0].feedback = { rating: 'up', shared: false };
+    });
+    expect((await svc.detail('user-a', t.id)).messages[0].feedback?.rating).toBe('up');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('SECRET');
+    off();
+    expect((await svc.detail('user-a', t.id)).messages[0].feedback).toBeUndefined();
+    warn.mockRestore();
+  });
+
   it('returns the options of a question and the filters of its answer (#458, #479)', async () => {
     const { svc } = buildSvc(ds);
     const t = await svc.create('user-a');

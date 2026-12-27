@@ -13,6 +13,7 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
+import { CATALOG_FILES } from '../../testing/i18n-testing';
 import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { LanguageService } from '../i18n/language.service';
 import { SourcesListComponent } from './sources-list.component';
@@ -84,6 +85,14 @@ describe('SourcesListComponent rows', () => {
     expect(row.querySelector('.action-link')?.getAttribute('href')).toBe(
       'https://jira.example/browse/AINF-385',
     );
+  });
+
+  it('calls a shared document what the source chips call it', () => {
+    expect(rowOf('bap.pdf').textContent).toContain(CATALOG_FILES.en.chat['filter'].documents);
+    TestBed.inject(LanguageService).set('nl');
+    fixture.detectChanges();
+    expect(rowOf('bap.pdf').textContent).toContain(CATALOG_FILES.nl.chat['filter'].documents);
+    localStorage.removeItem(LANG_STORAGE_KEY);
   });
 
   it('shows the file path and links its bare drive-path form', () => {

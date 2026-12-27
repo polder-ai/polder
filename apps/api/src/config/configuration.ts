@@ -4,9 +4,9 @@
  *
  * - The file is found like the Python SDK finds it (see platform-config.ts).
  * - The API owns these top-level sections: `api`, `agents`, `threads`, `identity`, `rateLimit`,
- *   `observability`, `persistence`, `media`, `access`, `projects`, `incognito` and `guards`. In
- *   them an unknown key or an
- *   invalid value stops the boot, so a typo never leaves a setting silently at its default.
+ *   `observability`, `persistence`, `media`, `access`, `projects`, `incognito`, `guards` and
+ *   `feedback`. In them an unknown key or an invalid value stops the boot, so a typo never leaves
+ *   a setting silently at its default.
  * - It also reads a few keys of sections other components own: `web` (the web app's port, for
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
@@ -489,6 +489,12 @@ export interface IncognitoConfig {
   heartbeatGraceSeconds: number;
 }
 
+/** Ratings of answers (#299, ADR 0031). */
+export interface FeedbackConfig {
+  /** Default of the runtime setting `feedback.enabled`; false: every feedback route answers 404. */
+  enabled: boolean;
+}
+
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
 export interface SettingsConfig {
   /** true: GET /api/settings still answers, every PUT gets a 409 and the web form is read-only. */
@@ -577,6 +583,7 @@ export interface PolderConfig {
   incognito: IncognitoConfig;
   /** Checks on every retrieved snippet (ADR 0028), see guards/guards.config.ts. */
   guards: GuardsConfig;
+  feedback: FeedbackConfig;
 }
 
 /* ---- schema: the keys the API knows, for unknown-key checks and env overrides ---------- */
@@ -699,6 +706,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     stripHiddenText: 'boolean',
     pii: { redact: 'strings' },
   },
+  feedback: { enabled: 'boolean' },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
   assistant: { name: 'string', gender: 'string' },
@@ -1772,6 +1780,9 @@ export function validate(
   const projects = validateProjects(new Section('projects', cfg['projects']));
   const incognito = validateIncognito(new Section('incognito', cfg['incognito']));
   const guards = validateGuards(new Section('guards', cfg['guards']));
+  const feedback: FeedbackConfig = {
+    enabled: new Section('feedback', cfg['feedback']).bool('enabled', false),
+  };
 
   return {
     mode,
@@ -1798,6 +1809,7 @@ export function validate(
     projects,
     incognito,
     guards,
+    feedback,
   };
 }
 

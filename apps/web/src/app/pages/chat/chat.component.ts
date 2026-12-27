@@ -335,6 +335,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           [phase]="chat.phase()"
           [waiting]="chat.waitingForFiles()"
           [errorState]="chat.errorState()"
+          [feedback]="feedbackOffered()"
           (citationClick)="onCitationClick($event)"
           (retry)="chat.retryLast()"
           (imageClick)="onImageClick($event)"
@@ -1011,6 +1012,11 @@ export class ChatPageComponent implements OnDestroy {
     const projects = this.chat.capabilities().projects;
     return projects?.available === true && projects.calculate === true;
   });
+
+  /** Answers can be rated (#299): an administrator turned it on. Never in an incognito chat. */
+  protected readonly feedbackOffered = computed<boolean>(
+    () => this.chat.capabilities().feedback?.enabled === true && !this.incognito.active(),
+  );
 
   /** A new chat without a message: the start screen shows. */
   protected readonly chatEmpty = computed<boolean>(

@@ -84,6 +84,46 @@ describe('MessageComponent', () => {
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
   });
 
+  describe('chunks of its own', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const stored = { threadId: 't1', messageId: 'a1' };
+
+    async function show(message: Partial<ChatMessage>, feedback = true): Promise<void> {
+      fixture.componentRef.setInput('feedback', feedback);
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({ role: 'assistant', content: 'Done.', ...message }),
+      );
+      fixture.detectChanges();
+      // The controls load with a dynamic import: wait long enough to see them come.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      fixture.detectChanges();
+    }
+
+    it('offers the rating of a stored answer (#299)', async () => {
+      await show({ stored });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(el().querySelector('pl-answer-feedback')).not.toBeNull();
+      });
+      // The same message, now with feedback turned off.
+      await show({ stored }, false);
+      expect(el().querySelector('pl-answer-feedback')).toBeNull();
+    });
+
+    it.each([
+      ['that is not stored (incognito)', {}],
+      ['that is still streaming', { stored, streaming: true }],
+      ['that was canceled', { stored, cancelled: true }],
+      ['that was interrupted', { stored, interrupted: true }],
+    ])('offers no rating of an answer %s', async (_name, message) => {
+      // The chunk is there: only the message can be the reason.
+      await import('./answer-feedback/answer-feedback.component');
+      await show(message);
+      expect(el().querySelector('pl-answer-feedback')).toBeNull();
+    });
+  });
+
   it('names the picked sources of a question, and none for an ordinary one (#480)', () => {
     fixture.componentRef.setInput(
       'message',

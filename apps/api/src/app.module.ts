@@ -25,6 +25,7 @@
  *   - IncognitoModule (/api/incognito/**: incognito sessions, kept in memory only; ADR 0020)
  *   - SuggestionsModule (/api/suggestions: topics for the example questions; ADR 0025)
  *   - CommandsModule (/api/commands: the `@` and `/` commands of the chat box; ADR 0030)
+ *   - FeedbackModule (/api/feedback and /api/threads/…/feedback: ratings of answers; ADR 0031)
  */
 
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
@@ -70,6 +71,7 @@ import { UploadsModule } from './uploads/uploads.module';
 import { IncognitoModule } from './incognito/incognito.module';
 import { SuggestionsModule } from './suggestions/suggestions.module';
 import { CommandsModule } from './commands/commands.module';
+import { FeedbackModule } from './feedback/feedback.module';
 
 // OIDC sign-in is opt-in via identity.keycloak.enabled. When disabled the AuthModule is not
 // imported, so the /api/auth/* routes do not exist, no client secret is required, and the
@@ -158,6 +160,7 @@ const authModules = _bootCfg.identity.keycloak?.enabled ? [AuthModule.forRoot()]
     IncognitoModule,
     SuggestionsModule,
     CommandsModule,
+    FeedbackModule,
     ...authModules,
   ],
   controllers: [HealthController],

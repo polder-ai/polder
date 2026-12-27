@@ -52,6 +52,7 @@ const SETTINGS: AppSettings = {
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
   projects: { maxFileSizeMb: 25 },
+  feedback: { enabled: false },
 };
 
 const LOGO_ID = 'abcdef0123456789abcdef0123456789';

@@ -130,6 +130,7 @@ describe('AdminShellComponent', () => {
         links: [
           ['Settings', '/settings'],
           ['Indexing', '/indexing'],
+          ['Answer feedback', '/feedback'],
         ],
       },
     ]);
@@ -151,6 +152,7 @@ describe('AdminShellComponent', () => {
     ).toEqual([
       ['Settings', '/settings'],
       ['Indexing', '/indexing'],
+      ['Answer feedback', '/feedback'],
       ['Documents folder', '/setup'],
     ]);
   });

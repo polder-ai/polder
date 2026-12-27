@@ -480,7 +480,7 @@ export class CitationPanelComponent {
       case 'jira':
         return this.i18n.translate('common.sources.jira');
       case 'filesystem':
-        return this.i18n.translate('common.sources.filesystem');
+        return this.i18n.translate('chat.sources.type.filesystem');
       case 'project':
         return this.i18n.translate('common.sources.project');
       case 'conversation':

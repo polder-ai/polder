@@ -71,7 +71,7 @@ the computer's administrators.
 | Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
 | `state.json`: the chosen system profile and a fingerprint of the hardware it was chosen for (OS, CPU and GPU names, memory) | `tools/setup.py`, after a successful run with a profile (`python -m polder_sdk.profile record`) | `data/state.json` | `<data>/state.json` | none (under a kilobyte) |
 | `index-state.json`: when run-all last started an index run (`index_started_at`); the setup wizard and `polder doctor` read it | `tools/run-all.py`, when an index request starts an agent or finds one running; never on a refused request | `data/index-state.json`, next to `state.json` | `<data>/index-state.json` | none (under a kilobyte) |
-| `threads.db` (chat threads, roles, saved settings, audit log, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads.db` (chat threads, roles, saved settings, audit log, ratings of answers, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
 | `admin-token` (single-user mode only; see [Settings and the admin token](operations/settings.md)) | the API gateway, on first start | `data/` | `<data>/admin-token` | none (a few bytes) |
 | The uploaded logo: one folder with a random name, holding the logo and its icons as PNG files (see [The logo](operations/settings.md#the-logo)); a new upload replaces it | the API gateway, when an admin uploads a logo | `data/branding/` | `<data>/branding/` | none (at most about 8 MB) |
 | `logo-<id>.ico`: the uploaded logo as a Windows icon, for the status icon and the Start menu shortcut; `.\Polder.cmd shortcut` removes the ones of earlier logos | the launcher (Windows), when the status icon starts or `.\Polder.cmd shortcut` runs while a logo is uploaded | none | `<data>/launcher/` | none (under 50 KB each) |
@@ -118,6 +118,21 @@ In the table above that is the Projects row. These rules follow from it:
 
 Everything in the project folder is plain, so keep the data directory private to your operating
 system account.
+
+## Ratings of answers
+
+When an administrator has turned on [ratings of answers](security.md#ratings-of-answers), they are in
+`threads.db`, next to the chats:
+
+- **A private rating** is deleted with its chat, also when Polder deletes the oldest chats
+  (`threads.lastN`).
+- **A shared rating** also holds a copy of the question and the titles of the cited documents. It is
+  deleted when the user deletes the chat. When Polder deletes the chat because of `threads.lastN`,
+  the copy stays, without the user and the chat, until an administrator removes it.
+- **Turning ratings off deletes nothing.** They are there again when you turn them on.
+
+An export of shared ratings is a file in the download folder of the administrator's browser. Polder
+keeps no copy and does not delete it.
 
 ## How data-directory mode finds and moves files
 

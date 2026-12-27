@@ -22,6 +22,9 @@
  * down). Pruning is automatic and must neither fail nor delay a request:
  * `afterPrune` is started once the rows are gone and not awaited, and a
  * failure there is logged (counts and the user id only) and ignored.
+ *
+ * Detail decorators (#299, ADR 0031): what the owner sees with a message but is kept elsewhere
+ * (the ratings, by FeedbackService) is added through `onDetail`, for the same reason.
  */
 
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -105,11 +108,23 @@ export interface ThreadRemovalListener {
   afterPrune(userId: string, threadIds: string[]): Promise<void>;
 }
 
+/**
+ * Adds to `messages`, the answer of GET /api/threads/:id to its owner, what is kept elsewhere;
+ * `rows` are the stored messages, in the same order. A rejection is logged, and the thread
+ * shows without it.
+ */
+export type ThreadDetailDecorator = (
+  thread: ThreadEntity,
+  rows: readonly MessageEntity[],
+  messages: ThreadMessage[],
+) => Promise<void>;
+
 @Injectable()
 export class ThreadsService {
   private readonly logger = new Logger(ThreadsService.name);
 
   private readonly removalListeners = new Set<ThreadRemovalListener>();
+  private readonly detailDecorators = new Set<ThreadDetailDecorator>();
 
   constructor(
     private readonly cfg: ConfigService,
@@ -135,6 +150,14 @@ export class ThreadsService {
     this.removalListeners.add(listener);
     return () => {
       this.removalListeners.delete(listener);
+    };
+  }
+
+  /** Registers `decorate` for `detail`; returns the function that removes it. */
+  onDetail(decorate: ThreadDetailDecorator): () => void {
+    this.detailDecorators.add(decorate);
+    return () => {
+      this.detailDecorators.delete(decorate);
     };
   }
 
@@ -164,14 +187,22 @@ export class ThreadsService {
     threadId: string,
   ): Promise<{ thread: Thread; messages: ThreadMessage[] }> {
     const thread = await this.getOwned(userId, threadId);
-    const messages = await this.messages.find({
+    const rows = await this.messages.find({
       where: { threadId },
       order: { createdAt: 'ASC' },
     });
-    return {
-      thread: toThreadDto(thread),
-      messages: messages.map(toMessageDto),
-    };
+    const messages = rows.map(toMessageDto);
+    for (const decorate of this.detailDecorators) {
+      try {
+        await decorate(thread, rows, messages);
+      } catch (err) {
+        this.logger.warn({
+          msg: 'thread detail: a decorator failed',
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+      }
+    }
+    return { thread: toThreadDto(thread), messages };
   }
 
   async create(userId: string, title?: string): Promise<Thread> {

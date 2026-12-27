@@ -41,6 +41,7 @@ import { LogoUploadComponent } from '../admin/logo-upload.component';
 import { PalettePreviewComponent } from '../admin/palette-preview.component';
 import {
   type ResettableKey,
+  type SettingsValues as Values,
   type ToneFix,
   changedSettings,
   changedThemes,
@@ -48,8 +49,6 @@ import {
   paletteReports,
   toneFix,
 } from '../admin/settings.component';
-
-type Values = Record<AppSettingKey, string>;
 
 @Component({
   selector: 'pl-setup-branding',
@@ -359,19 +358,19 @@ export class SetupBrandingComponent {
     void this.load();
   }
 
-  protected colorKey(theme: PaletteTheme, role: PaletteRole): AppSettingKey {
-    return colorSettingKey(theme, role) as AppSettingKey;
+  protected colorKey(theme: PaletteTheme, role: PaletteRole): keyof Values {
+    return colorSettingKey(theme, role) as keyof Values;
   }
 
   protected colorLabel(theme: PaletteTheme, role: PaletteRole): string {
     return `${theme}${role === 'accent' ? 'Accent' : 'Secondary'}`;
   }
 
-  protected fieldError(key: AppSettingKey): I18nText | null {
+  protected fieldError(key: keyof Values): I18nText | null {
     return this.fieldErrors()[key] ?? null;
   }
 
-  protected set(key: AppSettingKey, event: Event): void {
+  protected set(key: keyof Values, event: Event): void {
     const value = (event.target as HTMLInputElement).value;
     this.values.update((v) => (v ? { ...v, [key]: value } : v));
   }
@@ -384,7 +383,7 @@ export class SetupBrandingComponent {
     this.values.set({ ...values, [key]: saved[key] });
   }
 
-  protected applyFix(key: AppSettingKey, hex: string): void {
+  protected applyFix(key: keyof Values, hex: string): void {
     this.values.update((v) => (v ? { ...v, [key]: hex } : v));
   }
 

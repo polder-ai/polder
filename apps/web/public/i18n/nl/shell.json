@@ -5,6 +5,7 @@
     "adminAudit": "Wijzigingslog · Beheer · {{ product }}",
     "adminSettings": "Instellingen · Beheer · {{ product }}",
     "adminIndexing": "Indexeren · Beheer · {{ product }}",
+    "adminFeedback": "Feedback op antwoorden · Beheer · {{ product }}",
     "projects": "Projecten · {{ product }}",
     "incognito": "Incognito · {{ product }}"
   },
@@ -47,6 +48,7 @@
     "platform": "Platform",
     "settings": "Instellingen",
     "indexing": "Indexeren",
+    "feedback": "Feedback op antwoorden",
     "folder": "Documentenmap"
   },
   "access": {

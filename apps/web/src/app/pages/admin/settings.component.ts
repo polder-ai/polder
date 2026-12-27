@@ -80,7 +80,11 @@ import { OcrSwitchComponent } from './ocr-switch.component';
 import { OfficeFilesComponent } from './office-files.component';
 import { PalettePreviewComponent } from './palette-preview.component';
 
-type Values = Record<AppSettingKey, string>;
+/** The settings this form edits; the Answer feedback page has the switch of its own. */
+type FormKey = Exclude<AppSettingKey, 'feedback.enabled'>;
+/** What the form shows, as strings. */
+export type SettingsValues = Record<FormKey, string>;
+type Values = SettingsValues;
 
 /** The text of a save the contrast gate refused. */
 const CONTRAST_BLOCKED = 'admin.settings.contrastBlocked';
@@ -169,11 +173,11 @@ export const RESETTABLE_KEYS = [
   'branding.mascot',
   'assistant.name',
   'projects.maxFileSizeMb',
-] as const satisfies readonly AppSettingKey[];
+] as const satisfies readonly FormKey[];
 export type ResettableKey = (typeof RESETTABLE_KEYS)[number];
 
-function isResettable(key: AppSettingKey): key is ResettableKey {
-  return (RESETTABLE_KEYS as readonly AppSettingKey[]).includes(key);
+function isResettable(key: FormKey): key is ResettableKey {
+  return (RESETTABLE_KEYS as readonly FormKey[]).includes(key);
 }
 
 /**
@@ -189,7 +193,7 @@ export function changedSettings(
   overridden: readonly AppSettingKey[],
 ): AppSettingsUpdate {
   const body: AppSettingsUpdate = {};
-  for (const key of Object.keys(edited) as AppSettingKey[]) {
+  for (const key of Object.keys(edited) as FormKey[]) {
     if (edited[key] === saved[key]) continue;
     if (isResettable(key) && edited[key].trim() === '') {
       if (overridden.includes(key)) body[key] = null;

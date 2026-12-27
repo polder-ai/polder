@@ -11,12 +11,19 @@ import type {
   Citation,
   DocumentToolResult,
   DocumentToolResultField,
+  MessageFeedback,
   QuestionFilter,
   Snippet,
   StoredAsk,
 } from '@polder-ai/shared-types';
 
 export type ChatMessageRole = 'user' | 'assistant';
+
+/** Where an answer is stored: what a rating (#299) is about. */
+export interface StoredAnswer {
+  threadId: string;
+  messageId: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -48,6 +55,10 @@ export interface ChatMessage {
    * The message then shows the web app's own text for the code.
    */
   answerCode?: AnswerCode;
+  /** On an answer that is stored in a chat. Absent while it streams, and always in incognito. */
+  stored?: StoredAnswer;
+  /** The user's own rating of the answer, as the gateway last said it. */
+  feedback?: MessageFeedback;
   /** Assistant messages that render a document-tool result card instead of an answer. */
   kind?: 'document-tool-result';
   documentToolResult?: DocumentToolResult;

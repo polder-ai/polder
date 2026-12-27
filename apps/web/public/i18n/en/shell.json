@@ -5,6 +5,7 @@
     "adminAudit": "Change log · Administration · {{ product }}",
     "adminSettings": "Settings · Administration · {{ product }}",
     "adminIndexing": "Indexing · Administration · {{ product }}",
+    "adminFeedback": "Answer feedback · Administration · {{ product }}",
     "projects": "Projects · {{ product }}",
     "incognito": "Incognito · {{ product }}"
   },
@@ -47,6 +48,7 @@
     "platform": "Platform",
     "settings": "Settings",
     "indexing": "Indexing",
+    "feedback": "Answer feedback",
     "folder": "Documents folder"
   },
   "access": {

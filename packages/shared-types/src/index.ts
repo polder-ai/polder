@@ -2734,7 +2734,23 @@ export interface MessageFeedback {
    * the administrators: a choice of its own, never implied by the rating.
    */
   shared: boolean;
+  /**
+   * In answers of the gateway only: exactly what an administrator sees next to the rating once it
+   * is shared, for the user to read first. Absent when the answer cannot be shared: it came from
+   * a project or from a chat with files, or the gateway does not know its origin.
+   */
+  preview?: FeedbackPreview;
 }
+
+/** What sharing a rating gives away. */
+export interface FeedbackPreview {
+  question: string;
+  /** Titles of the documents the answer cited. */
+  citedTitles: string[];
+}
+
+/** Body of PUT /api/threads/:id/messages/:mid/feedback. */
+export type MessageFeedbackRequest = Omit<MessageFeedback, 'preview'>;
 
 /** A shared rating as an administrator sees it: no user id and no answer text. */
 export interface FeedbackItem {
@@ -2746,7 +2762,10 @@ export interface FeedbackItem {
   citedTitles: string[];
   /** The agents those documents came from. */
   sources: AgentSource[];
-  /** ISO 8601 date and time. */
+  /**
+   * ISO 8601 date and time, always midnight UTC: the day only, so that an administrator cannot
+   * find the user by laying the time next to a log line.
+   */
   createdAt: string;
 }
 
@@ -2763,6 +2782,10 @@ export interface EvalQuestion {
   expected?: string[];
   /** `answer` when absent. */
   expect?: 'answer' | 'abstain';
+  /**
+   * The only agents to search, when the user picked them for the question (AskRequest.picks);
+   * absent: every granted one, as the question was asked.
+   */
   sources?: AgentSource[];
 }
 
@@ -2798,6 +2821,7 @@ export const APP_SETTING_KEYS = [
   'assistant.gender',
   'language',
   'projects.maxFileSizeMb',
+  'feedback.enabled',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 
@@ -2836,6 +2860,11 @@ export interface AppSettings {
    * every other key.
    */
   projects: { maxFileSizeMb: number };
+  /**
+   * Whether users may rate answers (#299, CapabilitiesResponse.feedback). Sent as `'true'` or
+   * `'false'` in AppSettingsUpdate.
+   */
+  feedback: { enabled: boolean };
 }
 
 /** Answer of GET and PUT /api/settings (admin only). */

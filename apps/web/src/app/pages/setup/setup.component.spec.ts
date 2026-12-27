@@ -189,6 +189,7 @@ function appSettings(
       assistant: { name: 'Berta', gender: 'female' },
       language,
       projects: { maxFileSizeMb: 25 },
+      feedback: { enabled: false },
     },
     overridden,
     locked,

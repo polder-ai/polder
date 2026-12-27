@@ -96,6 +96,7 @@ import type {
   AskMode,
   AskRequest,
   ErrorEvent,
+  MessageFeedback,
   SourcePick,
   StoredAsk,
   StreamErrorCode,
@@ -570,6 +571,15 @@ export class ChatService {
     this._accessNotice.set(null);
   }
 
+  /** The gateway stored (or, with null, removed) the user's rating of an answer on screen. */
+  recordFeedback(messageId: string, feedback: MessageFeedback | null): void {
+    this._messages.update((msgs) =>
+      msgs.map((m) =>
+        m.stored?.messageId === messageId ? { ...m, feedback: feedback ?? undefined } : m,
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------- private
 
   /**
@@ -768,6 +778,7 @@ export class ChatService {
           answerCode: evt.answerCode,
           uncited: evt.uncited === true,
           questionFilters: evt.questionFilters,
+          stored: this.incognito() ? undefined : evt.thread,
         });
         if (evt.thread && !this.incognito()) {
           // Persist-side effect: align active thread + refresh sidebar list.
@@ -834,6 +845,7 @@ export class ChatService {
     answerCode?: ChatMessage['answerCode'];
     uncited?: boolean;
     questionFilters?: ChatMessage['questionFilters'];
+    stored?: ChatMessage['stored'];
   }): void {
     const id = this.currentAssistantId;
     if (!id) {
@@ -851,6 +863,7 @@ export class ChatService {
               ...(payload.answerCode ? { answerCode: payload.answerCode } : {}),
               ...(payload.uncited ? { uncited: true } : {}),
               ...(payload.questionFilters ? { questionFilters: payload.questionFilters } : {}),
+              ...(payload.stored ? { stored: payload.stored } : {}),
             }
           : m,
       ),
@@ -1131,5 +1144,7 @@ function threadMessageToChatMessage(m: ThreadMessage & { role: ChatMessageRole }
     ...(m.uncited ? { uncited: true } : {}),
     ...(m.ask ? { ask: m.ask } : {}),
     ...(m.questionFilters ? { questionFilters: m.questionFilters } : {}),
+    ...(m.role === 'assistant' ? { stored: { threadId: m.threadId, messageId: m.id } } : {}),
+    ...(m.feedback ? { feedback: m.feedback } : {}),
   };
 }

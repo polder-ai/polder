@@ -633,6 +633,10 @@ describe('projects', () => {
     expect(PROJECT_MAX_FILE_SIZE_MB_CEILING).toBeGreaterThan(PROJECT_DEFAULT_MAX_FILE_SIZE_MB);
   });
 
+  it('makes the ratings of answers a runtime setting (#299)', () => {
+    expect(APP_SETTING_KEYS).toContain('feedback.enabled');
+  });
+
   it('knows every document status and which ones are still pending', () => {
     expect([...PROJECT_DOCUMENT_STATUSES]).toEqual([
       'queued',

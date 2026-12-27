@@ -324,6 +324,21 @@ const SOURCE_LABEL_KEY: Record<string, string> = {
       .action-btn:hover {
         background: var(--pl-hover);
       }
+      /* No room on a phone for the title between the badge and the actions: it
+         gets a line of its own. */
+      @media (max-width: 480px) {
+        .source-row {
+          flex-wrap: wrap;
+          gap: 6px 10px;
+        }
+        .source-main {
+          flex: 1 0 100%;
+          order: 1;
+        }
+        .source-actions {
+          margin-left: auto;
+        }
+      }
       .thumb-row {
         display: flex;
         flex-wrap: wrap;

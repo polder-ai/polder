@@ -346,6 +346,16 @@ def test_an_unusable_set_is_refused(tmp_path, entries, message):
 # --- End to end against the fake gateway ---------------------------------------------------------
 
 
+def test_the_export_of_the_ratings_page_loads():
+    """The gateway's feedback export (#299); its own test compares its answer to this file."""
+    questions = ec.load_questions(Path(__file__).parent / "fixtures" / "feedback-export.json")
+    assert [(q.id, q.expected, q.expect_abstain, q.sources) for q in questions] == [
+        ("item-up", ["Leave policy", "handbook.md"], False, None),
+        ("item-picked", ["PORTAL-12 Release checklist"], False, ["jira"]),
+        ("item-down", [], True, None),
+    ]
+
+
 def test_the_demo_set_against_a_gateway(serve, tmp_path, capsys):
     base_url, gateway = serve(_demo_gateway)
     out_json, out_md = tmp_path / "r.json", tmp_path / "r.md"

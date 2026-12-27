@@ -465,6 +465,17 @@ describe('validate()', () => {
     });
   });
 
+  describe('feedback (ADR 0031)', () => {
+    it('is off unless the section says otherwise, and has no other key', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).feedback).toEqual({ enabled: false });
+      const on = validate({ ...MINIMAL, feedback: { enabled: true } }, 'dev', ROOT);
+      expect(on.feedback).toEqual({ enabled: true });
+      expect(() => validate({ ...MINIMAL, feedback: { enable: true } }, 'dev', ROOT)).toThrow(
+        /feedback\.enable/,
+      );
+    });
+  });
+
   describe('projects', () => {
     it('defaults: on, 25 MB, every file type, the limits of ADR 0017, no score floor', () => {
       expect(validate(MINIMAL, 'dev', ROOT).projects).toEqual({
@@ -1759,7 +1770,7 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(19);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(20);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {

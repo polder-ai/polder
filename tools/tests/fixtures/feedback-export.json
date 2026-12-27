@@ -1,0 +1,20 @@
+{
+  "questions": [
+    {
+      "id": "item-up",
+      "question": "How many days in advance do I request leave?",
+      "expected": ["Leave policy", "handbook.md"]
+    },
+    {
+      "id": "item-picked",
+      "question": "Which issues block the release?",
+      "expected": ["PORTAL-12 Release checklist"],
+      "sources": ["jira"]
+    },
+    {
+      "id": "item-down",
+      "question": "What does the canteen cost?",
+      "expect": "abstain"
+    }
+  ]
+}

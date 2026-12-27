@@ -1,11 +1,12 @@
-# Security and privacy: logs and personal data
+# Security and privacy: logs, personal data and ratings
 
 Polder keeps your documents and your questions on your own computer, and its logs hold no
 document text. This page says what the gateway does log about the people who sign in, where those
 logs are, and how long they stay. It is the decision of [#465](https://github.com/polder-ai/polder/issues/465):
 the gateway keeps logging the signed-in user name, because it helps an audit of who signed in.
-The page also covers [text that gives the model orders](#text-that-gives-the-model-orders) and
-[personal data in answers](#personal-data-in-answers).
+The page also covers [text that gives the model orders](#text-that-gives-the-model-orders),
+[personal data in answers](#personal-data-in-answers), and [ratings of answers](#ratings-of-answers)
+with what an administrator sees of them.
 For the rest of the security model, see the [architecture overview](architecture/overview.md#security-model-today).
 
 ## When a user name is logged
@@ -121,3 +122,40 @@ figure are redacted.
 
 If the redaction itself fails, Polder leaves out that source and says so, instead of using text it
 could not check. [ADR 0028](adr/0028-guards-on-retrieved-text.md) explains the choices.
+
+## Ratings of answers
+
+An administrator can let users rate answers, under **Administration > Answer feedback** or with
+`feedback.enabled` in `polder.yaml`. This is off by default, and nothing of it leaves your computer.
+The reasons are in [ADR 0031](adr/0031-answer-feedback.md).
+
+A rating is private. Under an answer the user chooses **Helpful** or **Not helpful**, with an optional
+reason. Only that user sees it.
+
+Sharing is a separate choice, for one answer at a time. **Share with administrators** first shows
+exactly what they get to see. After that the user can stop sharing, or remove the rating.
+
+| An administrator sees of a shared rating | An administrator never sees |
+|---|---|
+| The question, as it was typed | Who asked it |
+| The titles of the documents the answer cited | The answer, and the text of the documents |
+| The rating, the reason, and the day | The time, the chat, and the ratings that are not shared |
+
+The question itself can say who asked it, and in a small team an administrator may recognize it. So
+check the question before you share it.
+
+These answers can be rated but never shared. The gateway refuses it, whatever the web app sends:
+
+- answers in a [project](projects.md), and calculations;
+- answers in a chat after [files were added to it](chat-files.md);
+- answers to questions from before Polder had ratings, because it cannot tell where they came from.
+
+Answers in an [incognito chat](incognito.md) cannot be rated at all.
+
+Polder keeps a limited number of chats for each user (`threads.lastN`). When it deletes an old chat,
+a shared rating stays, without its user. From then on only an administrator can remove it. See
+[What lives where](what-lives-where.md#ratings-of-answers).
+
+An administrator can export shared ratings as a question set for `tools/eval_citations.py`, which
+asks a running gateway those questions again (see
+[Evaluation](operations/evaluation.md#citation-check-before-a-release)).

@@ -88,6 +88,7 @@ nav:
       - adr/0028-guards-on-retrieved-text.md
       - adr/0029-bundled-tesseract.md
       - adr/0030-chat-commands.md
+      - adr/0031-answer-feedback.md
 
 markdown_extensions:
   - admonition

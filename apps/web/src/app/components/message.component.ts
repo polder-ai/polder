@@ -23,6 +23,11 @@
  * the sources of an answer, one line per source says which period or file type
  * it read from the question (`questionFilters`, #479).
  *
+ * Under a finished, stored answer the user can rate it (AnswerFeedbackComponent,
+ * #299) while the `feedback` input is on. Those controls and the document-tool
+ * result card are chunks of their own, loaded with the first message that needs
+ * them.
+ *
  * Once the assistant's name is known, assistant messages carry it as a small
  * label above the answer. User messages have no label.
  *
@@ -69,6 +74,7 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { NgComponentOutlet } from '@angular/common';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
@@ -76,7 +82,7 @@ import { answerCodeKey } from '../i18n/error-texts';
 import { type I18nText, i18nText, isI18nText } from '../i18n/i18n-text';
 import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { LanguageService } from '../i18n/language.service';
-import type { ChatMessage } from '../models/chat-message.model';
+import type { ChatMessage, StoredAnswer } from '../models/chat-message.model';
 import { AGENT_REGISTRY, CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
 import { questionFilterText, searchedSourceName } from '../services/question-filter.util';
@@ -87,8 +93,8 @@ import {
   proseCitationMarkers,
   swapCitationMarkers,
 } from './citation-markers.util';
-import { DocumentToolResultComponent } from './document-tool-result/document-tool-result.component';
 import type { SnippetImageRef } from './image-lightbox.component';
+import { lazyComponent } from './lazy-component.util';
 import { MarkdownComponent } from './markdown.component';
 import { isOwnDocument, mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
 import { SourcesListComponent } from './sources-list.component';
@@ -129,7 +135,7 @@ const MAX_STRIP_IMAGES = 6;
   selector: 'pl-message',
   imports: [
     MarkdownComponent,
-    DocumentToolResultComponent,
+    NgComponentOutlet,
     SourcesListComponent,
     TranslocoPipe,
     I18nTextPipe,
@@ -155,12 +161,21 @@ const MAX_STRIP_IMAGES = 6;
               <div class="msg-author" data-testid="msg-author">{{ author }}</div>
             }
             @if (isDocumentToolResult() && message().documentToolResult; as docResult) {
-              <pl-document-tool-result
-                [result]="docResult"
-                [toolLabel]="message().documentToolLabel ?? null"
-                [fields]="message().documentToolFields ?? null"
-                [fileName]="message().documentFileName ?? null"
-              />
+              @if (resultCard.failed()) {
+                <p class="fixed-answer" data-testid="doc-tool-result-failed">
+                  {{ 'chat.documentResult.notLoaded' | transloco }}
+                </p>
+              } @else {
+                <ng-container
+                  [ngComponentOutlet]="resultCard.type()"
+                  [ngComponentOutletInputs]="{
+                    result: docResult,
+                    toolLabel: message().documentToolLabel ?? null,
+                    fields: message().documentToolFields ?? null,
+                    fileName: message().documentFileName ?? null,
+                  }"
+                />
+              }
             } @else if (message().answerCode && !message().streaming) {
               <p class="fixed-answer" data-testid="msg-fixed-answer">
                 @if (fixedAnswerKey(); as key) {
@@ -231,6 +246,12 @@ const MAX_STRIP_IMAGES = 6;
               <div class="cancelled-footer" data-testid="msg-interrupted" role="note">
                 {{ 'chat.message.interrupted' | transloco }}
               </div>
+            }
+            @if (ratedAnswer(); as answer) {
+              <ng-container
+                [ngComponentOutlet]="feedbackControls.type()"
+                [ngComponentOutletInputs]="{ answer, feedback: message().feedback ?? null }"
+              />
             }
           </div>
         </article>
@@ -414,6 +435,8 @@ export class MessageComponent {
   private readonly agents = inject(AGENT_REGISTRY);
 
   readonly message = input.required<ChatMessage>();
+  /** The user may rate answers (#299). */
+  readonly feedback = input<boolean>(false);
   readonly citationClick = output<CitationRef>();
   readonly imageClick = output<SnippetImageRef>();
 
@@ -448,6 +471,25 @@ export class MessageComponent {
     const m = this.message();
     return m.role === 'assistant' && m.kind === 'document-tool-result' && !!m.documentToolResult;
   });
+  protected readonly resultCard = lazyComponent(this.isDocumentToolResult, () =>
+    import('./document-tool-result/document-tool-result.component').then(
+      (m) => m.DocumentToolResultComponent,
+    ),
+  );
+
+  /** The stored answer the user can rate, or null: only one that finished. */
+  protected readonly ratedAnswer = computed<StoredAnswer | null>(() => {
+    const m = this.message();
+    return this.feedback() && !m.streaming && !m.cancelled && !m.interrupted
+      ? (m.stored ?? null)
+      : null;
+  });
+  /** Without its chunk an answer has no controls; nothing else depends on them. */
+  protected readonly feedbackControls = lazyComponent(
+    () => this.ratedAnswer() !== null,
+    () =>
+      import('./answer-feedback/answer-feedback.component').then((m) => m.AnswerFeedbackComponent),
+  );
 
   /**
    * Translation key of a fixed gateway answer (`answerCode`), e.g. no

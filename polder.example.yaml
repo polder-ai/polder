@@ -483,3 +483,9 @@ incognito:
   heartbeatSeconds: 30
   # A session without a heartbeat for this long ends (a closed tab); at least two heartbeats.
   heartbeatGraceSeconds: 180
+
+feedback:
+  # Let users rate answers (ADR 0031). A rating is private until its user shares that answer with
+  # the administrators, who then see the question and the cited titles, never the user or the
+  # answer. An administrator can change this under Administration > Answer feedback.
+  enabled: false

@@ -39,7 +39,8 @@ models on their own data without handing that data to a cloud AI vendor.
 - [Known issues](known-issues.md): what we know does not work yet
 - [Troubleshooting](troubleshooting.md): the messages you may see, and what fixes them
 - [What lives where](what-lives-where.md): what setup puts on your disk, and how to remove it
-- [Security and privacy](security.md): what the logs hold about signed-in users, and how long they stay
+- [Security and privacy](security.md): logs, personal data, text that gives the model orders, and
+  ratings of answers
 - [Architecture overview](architecture/overview.md): what runs today, the target design, and the
   security model
 - [Architecture decision records](adr/index.md): why things are the way they are

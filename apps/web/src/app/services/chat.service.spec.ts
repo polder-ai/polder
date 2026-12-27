@@ -669,6 +669,63 @@ describe('ChatService (streaming)', () => {
     expect(threadsStub.onChatDoneWithThread).toHaveBeenCalledWith('thr-new');
   });
 
+  describe('where an answer is stored, for a rating (#299)', () => {
+    const DONE: StreamEvent = {
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 1 },
+      thread: { threadId: 'thr-new', messageId: 'msg-1' },
+    };
+
+    it('knows it of a new answer once that is stored, and keeps the rating', () => {
+      const svc = TestBed.inject(ChatService);
+      svc.submit('hi');
+      expect(svc.messages()[1]!.stored).toBeUndefined();
+      pending[0]!.subject.next(DONE);
+      expect(svc.messages().map((m) => m.stored)).toEqual([undefined, DONE.thread]);
+
+      const rating = { rating: 'up', shared: false } as const;
+      svc.recordFeedback('another', rating);
+      expect(svc.messages()[1]!.feedback).toBeUndefined();
+      svc.recordFeedback('msg-1', rating);
+      expect(svc.messages()[1]!.feedback).toEqual(rating);
+      svc.recordFeedback('msg-1', null);
+      expect(svc.messages()[1]!.feedback).toBeUndefined();
+    });
+
+    it('never has it in an incognito chat', () => {
+      const stream = new Subject<StreamEvent>();
+      Object.assign(apiSpy, { streamIncognitoChat: () => stream });
+      Object.assign(threadsStub, { selectThread: vi.fn() });
+      const svc = TestBed.inject(ChatService);
+      svc.enterIncognito('s1', () => undefined);
+      svc.submit('q');
+      stream.next(DONE);
+      expect(svc.messages()[1]!.streaming).toBe(false);
+      expect(svc.messages()[1]!.stored).toBeUndefined();
+    });
+
+    it('takes it and the rating from a chat that is opened again', () => {
+      const feedback = { rating: 'down', reason: 'wrong', shared: false } as const;
+      const base = { threadId: 't1', content: 'x', createdAt: 1 };
+      threadsStub.loadDetail.mockReturnValue(
+        of({
+          thread: { id: 't1', title: 't1', createdAt: 0, updatedAt: 0, messageCount: 2 },
+          messages: [
+            { ...base, id: 'u1', role: 'user' },
+            { ...base, id: 'a1', role: 'assistant', feedback },
+          ],
+        }),
+      );
+      const svc = TestBed.inject(ChatService);
+      svc.loadThread('t1');
+      const [question, answer] = svc.messages();
+      expect(question!.stored).toBeUndefined();
+      expect(answer).toMatchObject({ stored: { threadId: 't1', messageId: 'a1' }, feedback });
+    });
+  });
+
   it.each(['fusion_error', 'fusion_unavailable', 'fusion_context_overflow'] as const)(
     'on a %s that names the stored thread, binds to it like a done (#318)',
     (code) => {

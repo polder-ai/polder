@@ -425,5 +425,47 @@
       "network_reachable": "een programma dat met de blokkade werd gestart, had toch netwerk",
       "check_did_not_run": "de netwerkblokkade voerde de controle niet uit"
     }
+  },
+  "feedback": {
+    "title": "Feedback op antwoorden",
+    "switch": {
+      "title": "Antwoorden beoordelen",
+      "intro": "Gebruikers kunnen een antwoord als nuttig of niet nuttig beoordelen. Een beoordeling is privé, totdat de gebruiker die voor dat antwoord deelt. Je ziet dan de vraag, de titels van de geciteerde documenten, de beoordeling, de reden en de dag. Je ziet nooit het antwoord of wie het deelde. Antwoorden in projecten, incognitogesprekken en gesprekken met bestanden worden nooit gedeeld.",
+      "on": "Antwoorden beoordelen staat aan.",
+      "off": "Antwoorden beoordelen staat uit. Eerdere beoordelingen blijven bewaard.",
+      "turnOn": "Aanzetten",
+      "turnOff": "Uitzetten"
+    },
+    "list": {
+      "title": "Gedeelde beoordelingen",
+      "intro": "Kies de beoordelingen waarmee je de antwoorden wilt testen en geef aan wat een goed antwoord is. De export is een vragenset voor tools/eval_citations.py.",
+      "empty": "Er is nog geen beoordeling gedeeld.",
+      "loadFailed": "Gedeelde beoordelingen niet opgehaald: {{ reason }}",
+      "all": "Alles kiezen",
+      "cited": "Het antwoord citeerde:",
+      "citedNone": "Het antwoord citeerde geen documenten."
+    },
+    "expect": {
+      "label": "Een goed antwoord…",
+      "answer": "citeert deze documenten",
+      "abstain": "zegt dat er niets is gevonden"
+    },
+    "expected": {
+      "label": "Titels of paden van de documenten",
+      "hint": "Eén per regel."
+    },
+    "expectedMissing": "Vul minstens één document in, of kies “zegt dat er niets is gevonden”.",
+    "expectedTooLong": "Vul hoogstens {{ items }} documenten in, elk van hoogstens {{ length }} tekens.",
+    "export": {
+      "button": "Exporteren ({{ count }})",
+      "done": "Geëxporteerde vragen: {{ count }}.",
+      "stale": "Minstens één gekozen beoordeling wordt niet meer gedeeld. De lijst is vernieuwd."
+    },
+    "remove": {
+      "button": "Verwijderen",
+      "label": "Verwijderen: {{ question }}",
+      "title": "Deze beoordeling verwijderen?",
+      "message": "De beoordeling verdwijnt uit deze lijst en kan niet meer worden geëxporteerd. De gebruiker houdt de beoordeling, maar alleen voor zichzelf."
+    }
   }
 }

@@ -35,6 +35,7 @@ import { AppSettingEntity } from './entities/app-setting.entity';
 import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
 import { UploadEntity } from './entities/upload.entity';
+import { MessageFeedbackEntity } from './entities/message-feedback.entity';
 
 export const DATA_SOURCE = Symbol('POLDER_DATA_SOURCE');
 export const USER_REPOSITORY = Symbol('POLDER_USER_REPOSITORY');
@@ -50,6 +51,8 @@ export const PROJECT_REPOSITORY = Symbol('POLDER_PROJECT_REPOSITORY');
 export const PROJECT_DOCUMENT_REPOSITORY = Symbol('POLDER_PROJECT_DOCUMENT_REPOSITORY');
 /** Uploads into the shared documents folder (ADR 0020). */
 export const UPLOAD_REPOSITORY = Symbol('POLDER_UPLOAD_REPOSITORY');
+/** Ratings of answers (ADR 0031). */
+export const FEEDBACK_REPOSITORY = Symbol('POLDER_FEEDBACK_REPOSITORY');
 
 const logger = new Logger('Persistence');
 
@@ -125,6 +128,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
         repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
         repositoryProvider(UPLOAD_REPOSITORY, UploadEntity),
+        repositoryProvider(FEEDBACK_REPOSITORY, MessageFeedbackEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -137,6 +141,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         PROJECT_REPOSITORY,
         PROJECT_DOCUMENT_REPOSITORY,
         UPLOAD_REPOSITORY,
+        FEEDBACK_REPOSITORY,
       ],
     };
   }
@@ -160,6 +165,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         repositoryProvider(PROJECT_REPOSITORY, ProjectEntity),
         repositoryProvider(PROJECT_DOCUMENT_REPOSITORY, ProjectDocumentEntity),
         repositoryProvider(UPLOAD_REPOSITORY, UploadEntity),
+        repositoryProvider(FEEDBACK_REPOSITORY, MessageFeedbackEntity),
       ],
       exports: [
         DATA_SOURCE,
@@ -172,6 +178,7 @@ export class PersistenceModule implements OnApplicationShutdown {
         PROJECT_REPOSITORY,
         PROJECT_DOCUMENT_REPOSITORY,
         UPLOAD_REPOSITORY,
+        FEEDBACK_REPOSITORY,
       ],
     };
   }

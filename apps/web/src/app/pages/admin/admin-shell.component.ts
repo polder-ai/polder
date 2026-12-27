@@ -2,8 +2,8 @@
  * AdminShellComponent — layout for the /admin section: a top bar (back to
  * chat, language switch, theme toggle, sign-in status) and a left
  * sub-sidebar hosting a router-outlet, with the access pages (Roles, Change
- * log) and the platform pages (Settings, Indexing; in single-user mode also the
- * documents folder, which the setup wizard at /setup changes). Gated on the
+ * log) and the platform pages (Settings, Indexing, Answer feedback; in single-user mode
+ * also the documents folder, which the setup wizard at /setup changes). Gated on the
  * configured admin group, or the single-user admin, at the route level
  * (adminGuard).
  *
@@ -105,6 +105,9 @@ import { ConnectivityService } from '../../services/connectivity.service';
             </a>
             <a routerLink="indexing" routerLinkActive="active" class="nav-item">
               {{ 'shell.admin.indexing' | transloco }}
+            </a>
+            <a routerLink="feedback" routerLinkActive="active" class="nav-item">
+              {{ 'shell.admin.feedback' | transloco }}
             </a>
             @if (!auth.enabled()) {
               <a routerLink="/setup" class="nav-item" data-testid="admin-folder">

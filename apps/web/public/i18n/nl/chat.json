@@ -147,6 +147,7 @@
   "start": {
     "examples": "Voorbeeldvragen",
     "subtitle": "Waar zoeken we naar?",
+    "commands": "Typ @ om een bron te kiezen of / voor een actie.",
     "greeting": {
       "morning": "Goedemorgen",
       "morningNamed": "Goedemorgen, {{ name }}",
@@ -292,7 +293,7 @@
     "images": "Afbeeldingen bij deze bron",
     "moreImages": "{{ count }} meer afbeeldingen",
     "type": {
-      "filesystem": "Bestand",
+      "filesystem": "Documenten",
       "project": "Project",
       "conversation": "Dit gesprek",
       "incognito": "Incognitobestand"
@@ -320,7 +321,8 @@
     "noFields": "Deze tool gaf geen resultaten.",
     "yes": "Ja",
     "no": "Nee",
-    "evidence": "Bewijs ({{ count }})"
+    "evidence": "Bewijs ({{ count }})",
+    "notLoaded": "Het resultaat kon niet worden getoond. Laad de pagina opnieuw en probeer het nog eens."
   },
   "sidebar": {
     "renameLabel": "Nieuwe titel voor gesprek {{ title }}",
@@ -359,6 +361,35 @@
       "message": "Bestanden die je zo toevoegt, worden opgeslagen in {{ folder }}. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen, en de volgende indexering verwerkt ze zoals elk ander bestand daar. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
       "messageNoFolder": "Bestanden die je zo toevoegt, worden opgeslagen in de map met gedeelde documenten, de eerste map van de index. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
       "ok": "Bestanden toevoegen"
+    }
+  },
+  "feedback": {
+    "question": "Was dit antwoord nuttig?",
+    "up": "Nuttig",
+    "down": "Niet nuttig",
+    "why": "Wat ging er mis?",
+    "reason": {
+      "wrong": "Onjuist",
+      "incomplete": "Onvolledig",
+      "wrong_source": "Verkeerde bron",
+      "no_answer": "Geen antwoord",
+      "other": "Iets anders"
+    },
+    "status": {
+      "private": "Alleen jij ziet deze beoordeling.",
+      "neverShared": "Alleen jij ziet deze beoordeling. Dit antwoord kan niet worden gedeeld, omdat het je eigen bestanden kan gebruiken.",
+      "shared": "Gedeeld met de beheerders, zonder je naam.",
+      "removed": "Beoordeling verwijderd."
+    },
+    "share": "Delen met beheerders…",
+    "stopSharing": "Niet meer delen",
+    "panel": {
+      "intro": "Dit krijgen de beheerders te zien. Controleer het op persoonlijke gegevens.",
+      "question": "Je vraag",
+      "cited": "Documenten die het antwoord citeert",
+      "citedNone": "Geen",
+      "hidden": "Ze zien ook je beoordeling, de reden en de dag. Ze zien niet je naam en niet het antwoord.",
+      "confirm": "Delen"
     }
   }
 }

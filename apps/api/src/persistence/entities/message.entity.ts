@@ -48,7 +48,11 @@ export class MessageEntity {
   @Column({ type: 'integer', default: 0 })
   uncited!: number;
 
-  /** JSON-encoded StoredAsk of a user message (migration 000016). Empty string when none. */
+  /**
+   * JSON-encoded StoredAsk of a user message (migration 000016). Empty string when none.
+   * `{"unrecorded":true}` on a question from before the options were stored (migration 000017):
+   * it may have been asked of a project, so its answer is never shared (ADR 0031).
+   */
   @Column({ type: 'text', default: '' })
   ask!: string;
 
