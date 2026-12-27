@@ -263,6 +263,7 @@ class OcrConfig:
     tesseract_path: str = ""
     # Tesseract language codes; install the traineddata for each one.
     languages: list[str] = field(default_factory=lambda: ["eng"])
+    timeout_s: int = 60  # per-image Tesseract timeout; 0 = no limit
     vlm_enabled: bool = False
     vlm_host: str = "http://localhost:11434"
     vlm_model: str = "qwen3-vl:8b"

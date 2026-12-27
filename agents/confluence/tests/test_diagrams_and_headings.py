@@ -64,7 +64,7 @@ def _macro(
 def test_a_diagram_in_a_macro_becomes_a_fenced_block(macro: str) -> None:
     text = extract_page_text(f"<h2>Orders</h2><p>Before</p>{macro}<p>After</p>")
 
-    assert text.split(BLOCK)[0].split() == ["Orders", "------", "Before"]
+    assert text.split(BLOCK)[0].split() == ["##", "Orders", "Before"]
     assert text.split(BLOCK)[1].split() == ["After"]
 
 
@@ -79,16 +79,34 @@ def test_the_title_of_the_macro_stays() -> None:
     assert text.endswith(BLOCK)
 
 
-def test_other_code_is_converted_as_before() -> None:
-    page = f"<p>Before</p>{_macro('select a_b\nfrom t', language='sql')}<p>After</p>"
-    assert extract_page_text(page) == "Before\n\nsqlselect a\\_b\nfrom t\n\nAfter"
+@pytest.mark.parametrize(
+    ("macro", "block"),
+    [
+        (_macro("select a_b\n\nfrom t", language="sql"), "```sql\nselect a_b\n\nfrom t\n```"),
+        (_macro("# a comment\nls", name="noformat"), "```\n# a comment\nls\n```"),
+        (_macro("x\r\n```\ny", end="]] >"), "````\nx\n```\ny\n````"),
+        (_macro("x", language="a `b`\nc"), "```\nx\n```"),
+        (_macro("x < 1").replace("<![CDATA[x < 1]]>", "x &lt; 1"), "```\nx < 1\n```"),
+    ],
+)
+def test_other_code_becomes_a_fenced_block_with_its_language(macro: str, block: str) -> None:
+    page = f"<p>Before</p>{macro}<p>After</p>"
+    assert extract_page_text(page) == f"Before\n\n\n{block}\n\n\nAfter"
+
+
+def test_code_in_a_table_stays_in_its_cell_on_one_line() -> None:
+    page = (
+        "<table><tr><th>Task</th><th>Command</th></tr><tr><td>restart</td>"
+        f"<td>{_macro('# as root' + chr(10) + 'stop | start', language='bash')}</td></tr></table>"
+    )
+    assert extract_page_text(page).split("\n")[-1] == "| restart | # as root stop \\| start |"
 
 
 def test_code_in_an_export_does_not_swallow_the_rest_of_the_page() -> None:
     page = f"{_macro('x = 1', end=']] >')}<h2>Next_step</h2><p>After</p>"
     text = extract_page_text(page)
     assert "<" not in text
-    assert "Next\\_step\n----------" in text
+    assert "\n## Next\\_step\n" in text
 
 
 def test_a_diagram_in_a_table_or_a_list_starts_at_a_line_start() -> None:
@@ -103,12 +121,12 @@ def test_a_diagram_in_a_table_or_a_list_starts_at_a_line_start() -> None:
     table = text.split(BLOCK)[0].strip().split("\n")
     assert len(table) == 4
     assert all(row.startswith("|") for row in table)
-    assert "PolderDiagram" not in text
+    assert "PolderBlock" not in text
 
 
 def test_a_page_that_uses_the_placeholder_word_keeps_it() -> None:
-    text = extract_page_text(f"<p>PolderDiagramN0N</p>{_macro(DIAGRAM)}")
-    assert text.startswith("PolderDiagramN0N\n")
+    text = extract_page_text(f"<p>PolderBlockN0N</p>{_macro(DIAGRAM)}")
+    assert text.startswith("PolderBlockN0N\n")
     assert text.count(BLOCK) == 1
 
 
@@ -233,6 +251,28 @@ def test_the_text_of_a_file_has_no_headings(config: EmbeddingsConfig, source: st
     records = _records(config, doc)
 
     assert [r["chunk"] for r in records] == ["### Prices\n\n# not a heading", "### Prices\n\nBody."]
+
+
+def test_a_comment_in_a_code_macro_is_no_heading(config: EmbeddingsConfig) -> None:
+    code = _macro("cd /srv\n# Restart the server\n\nsystemctl restart x", language="bash")
+    text = extract_page_text(f"<h2>Oils</h2><p>Olive.</p>{code}<p>{'Costs thirty. ' * 20}</p>")
+    records = _records(config, _doc(text))
+
+    assert len(records) > 2
+    assert {record["chunk_context"] for record in records} == {"Section: Oils"}
+
+
+@pytest.mark.parametrize("level", [1, 2])
+@pytest.mark.parametrize("heading", ["2. Prices", "2) Prices", "- Prices", "A"])
+def test_a_heading_that_starts_like_a_list_item_or_has_one_letter_counts(
+    config: EmbeddingsConfig, level: int, heading: str
+) -> None:
+    text = extract_page_text(
+        f"<h{level}>Oils</h{level}><p>Olive.</p><h{level}>{heading}</h{level}><p>Thirty.</p>"
+    )
+    records = _records(config, _doc(text))
+
+    assert [r["chunk_context"] for r in records] == ["Section: Oils", f"Section: {heading}"]
 
 
 def test_a_horizontal_rule_at_the_top_hides_no_headings(config: EmbeddingsConfig) -> None:

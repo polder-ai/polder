@@ -1,8 +1,8 @@
 """Content extraction for Confluence pages and attachments.
 
 Supports:
-- HTML/Confluence storage format → markdown text (via markdownify); a Mermaid diagram in a
-  code macro becomes a ```mermaid block, copied as it is
+- HTML/Confluence storage format → markdown text (via markdownify); the text of a code or noformat
+  macro becomes a fenced block, copied as it is, and a Mermaid diagram a ```mermaid block
 - PDF → plain text (pypdf)
 - DOCX → plain text in reading order (python-docx, polder_sdk.docx_text)
 - SVG → text elements (xml.etree)
@@ -20,10 +20,10 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from polder_sdk import docx_text, imageguard
-from polder_sdk.mermaid_text import mermaid_block
+from polder_sdk.mermaid_text import fenced_block, mermaid_block
 from polder_sdk.tesseract import PROGRAM, Tesseract, find_tesseract
 from polder_sdk.vlm_ocr import VlmOcrError
 
@@ -32,6 +32,7 @@ logger = logging.getLogger("confluence.processor.content_extractor")
 # The Tesseract in use, see configure_tesseract(). When it is absent, pytesseract reports a clear
 # "not found" error that is logged per image.
 _tesseract = Tesseract(PROGRAM)
+_timeout_s: float = 60
 _OCR_ENGINE = "tesseract"
 # Tesseract languages when ocr.languages is not set. The language set is part of
 # the OCR cache fingerprint: changing it invalidates every cached OCR result.
@@ -63,10 +64,14 @@ class OcrCache(Protocol):
     def put(self, text: str) -> None: ...
 
 
-def configure_tesseract(path: str = "") -> None:
-    """Select the Tesseract: ``ocr.tesseract_path``, the one in the Polder bundle, or PATH."""
-    global _tesseract
+def configure_tesseract(path: str = "", timeout_s: float = 60) -> None:
+    """Select the Tesseract: ``ocr.tesseract_path``, the one in the Polder bundle, or PATH.
+
+    ``timeout_s`` is what one image may take (``ocr.timeout_s``); 0 = no limit.
+    """
+    global _tesseract, _timeout_s
     _tesseract = find_tesseract(path)
+    _timeout_s = timeout_s
 
 
 def _tess_lang(languages: Sequence[str] | None) -> str:
@@ -182,13 +187,14 @@ def build_image_marker(file_name: str, ocr_text: str = "") -> str:
     return f"[image: {file_name}]"
 
 
-# --- Mermaid diagrams in macros ---
+# --- Code and Mermaid diagrams in macros ---
 #
 # <ac:structured-macro ac:name="code"><ac:parameter ac:name="language">mermaid</ac:parameter>
 #   <ac:plain-text-body><![CDATA[flowchart TD ...]]></ac:plain-text-body></ac:structured-macro>
 #
-# Read with patterns, before any HTML parser: markdownify joins the lines of the body and escapes
-# it, and html.parser ends the CDATA in different places in different Python versions.
+# Read with patterns, before any HTML parser: markdownify writes the body as ordinary text, where a
+# "# comment" is a heading, and html.parser ends the CDATA in different places in different Python
+# versions.
 _MACRO_START = re.compile(
     r"<ac:(?:structured-macro|macro)\b(?P<attrs>[^<>]*)>"
     r"(?P<params>(?:\s*<ac:parameter\b[^<>]*>[^<]*</ac:parameter>)*)"
@@ -202,6 +208,10 @@ _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 # A space export writes the end of a CDATA section inside entities.xml as "]] >". Newer Python
 # versions no longer read that as the end, and the rest of the page would become part of the code.
 _EXPORTED_CDATA_END = re.compile(r"\]\]\s+>(?=\s*</ac:plain-text-body>)")
+#: The macros whose body is text as typed. Another one with such a body, for example with Markdown
+#: or HTML in it, is converted like the page itself.
+_CODE_MACROS = frozenset({"code", "noformat"})
+_LANGUAGE = re.compile(r"[\w+#./-]{1,40}")
 
 
 def _macro_name(attributes: str) -> str:
@@ -209,16 +219,33 @@ def _macro_name(attributes: str) -> str:
     return match[1].strip().lower() if match else ""
 
 
-def _park_diagrams(html_body: str) -> tuple[str, dict[str, str]]:
-    """Replace each macro that holds a Mermaid diagram by a word of its own.
+class _Block(NamedTuple):
+    """The text of a macro."""
 
-    Returns the new body and ``{word: fenced block}``. The title of the macro stays, as a
-    paragraph before the diagram.
+    fenced: str
+    #: On one line, for a table cell; None for a diagram, which only a fence can hold.
+    in_cell: str | None = None
+
+
+def _code_block(text: str, language: str) -> _Block | None:
+    """The text of a code macro; None when it is empty."""
+    text = text.replace("\r\n", "\n").strip("\n")
+    if not text.strip():
+        return None
+    fenced = fenced_block(text, language if _LANGUAGE.fullmatch(language) else "")
+    return _Block(fenced, " ".join(text.split()).replace("|", "\\|"))
+
+
+def _park_blocks(html_body: str) -> tuple[str, dict[str, _Block]]:
+    """Replace each macro that holds code or a Mermaid diagram by a word of its own.
+
+    Returns the new body and the blocks by word. The title of the macro stays, as a paragraph
+    before the block.
     """
-    word = "PolderDiagram"
+    word = "PolderBlock"
     while word in html_body:
         word += "X"
-    diagrams: dict[str, str] = {}
+    blocks: dict[str, _Block] = {}
     parts: list[str] = []
     done = 0
     while (start := _MACRO_START.search(html_body, done)) is not None:
@@ -231,10 +258,12 @@ def _park_diagrams(html_body: str) -> tuple[str, dict[str, str]]:
             for attributes, value in _MACRO_PARAMETER.findall(start["params"])
         }
         language = parameters.get("language") or parameters.get("") or ""
-        block = mermaid_block(
-            "".join(_CDATA.findall(raw)) if "<![CDATA[" in raw else html.unescape(raw),
-            named="mermaid" in _macro_name(start["attrs"]) or language.lower() == "mermaid",
-        )
+        name = _macro_name(start["attrs"])
+        text = "".join(_CDATA.findall(raw)) if "<![CDATA[" in raw else html.unescape(raw)
+        diagram = mermaid_block(text, named="mermaid" in name or language.lower() == "mermaid")
+        block = _Block(diagram) if diagram is not None else None
+        if block is None and name in _CODE_MACROS:
+            block = _code_block(text, language)
         end = body_end + len(_MACRO_BODY_END)
         if block is None:
             parts.append(html_body[done:end])
@@ -242,32 +271,36 @@ def _park_diagrams(html_body: str) -> tuple[str, dict[str, str]]:
             continue
         if (macro_end := _MACRO_END.match(html_body, end)) is not None:
             end = macro_end.end()
-        key = f"{word}N{len(diagrams)}N"
-        diagrams[key] = block
+        key = f"{word}N{len(blocks)}N"
+        blocks[key] = block
         title = f"<p>{parameters['title']}</p>" if parameters.get("title") else ""
         parts.append(f"{html_body[done : start.start()]}{title}<p>{key}</p>")
         done = end
-    return "".join(parts) + html_body[done:], diagrams
+    return "".join(parts) + html_body[done:], blocks
 
 
-def _restore_diagrams(text: str, diagrams: dict[str, str]) -> str:
-    """Put the diagrams back, each on lines of its own, where a fence is a fence.
+def _restore_blocks(text: str, blocks: dict[str, _Block]) -> str:
+    """Put the blocks back, each on lines of its own, where a fence is a fence.
 
-    One inside a table row or a quote moves below that table or quote, which stays whole.
+    Code in a table row stays in its cell, on one line. A diagram there, and any block in a quote,
+    moves below that table or quote, which stays whole.
     """
-    if not diagrams:
+    if not blocks:
         return text
-    word = re.compile("|".join(diagrams))
+    word = re.compile("|".join(blocks))
     lines: list[str] = []
     waiting: list[str] = []
     for line in [*text.split("\n"), ""]:
         found = word.findall(line)
         if found and line.strip() == found[0]:
-            lines += ["", diagrams[found[0]], ""]
+            lines += ["", blocks[found[0]].fenced, ""]
             continue
+        if found and line.startswith("|"):
+            line = word.sub(lambda match: blocks[match[0]].in_cell or "", line)
+            found = [key for key in found if blocks[key].in_cell is None]
         if waiting and not line.strip():
             for key in waiting:
-                lines += ["", diagrams[key]]
+                lines += ["", blocks[key].fenced]
             waiting = []
         lines.append(word.sub("", line) if found else line)
         waiting += found
@@ -288,18 +321,21 @@ def extract_page_text(
             conversion; unknown images are left untouched (markdownify drops
             ``<ac:image>`` and keeps ``<img>`` exactly as it did before).
 
-    A Mermaid diagram in a macro becomes a fenced block (:mod:`polder_sdk.mermaid_text`), byte
-    for byte, so the index keeps it in one chunk and the chat can draw it (#462).
+    Code in a macro becomes a fenced block, so nothing in it is taken for a heading. A Mermaid
+    diagram does too (:mod:`polder_sdk.mermaid_text`), byte for byte, so the index keeps it in one
+    chunk and the chat can draw it (#462).
+
+    Headings are written with ``#``: "2. Prices" with a line under it is not one in Markdown.
     """
     if not html_body or not html_body.strip():
         return ""
     try:
         from markdownify import markdownify as md
 
-        html_body, diagrams = _park_diagrams(_EXPORTED_CDATA_END.sub("]]>", html_body))
+        html_body, blocks = _park_blocks(_EXPORTED_CDATA_END.sub("]]>", html_body))
         if image_lookup:
             html_body = inject_image_markers(html_body, image_lookup)
-        return _restore_diagrams(md(html_body), diagrams)
+        return _restore_blocks(md(html_body, heading_style="ATX"), blocks)
     except Exception as exc:
         logger.warning("HTML→markdown conversion failed: %s", exc)
         return ""
@@ -642,6 +678,7 @@ def _run_tesseract(img_path: str, lang: str) -> str:
                 im,
                 lang=lang,
                 config=f"--psm {_TESS_PSM}",
+                timeout=_timeout_s,
             )
     logger.debug("OCR done | %s | chars=%d", img_path, len(text))
     return text

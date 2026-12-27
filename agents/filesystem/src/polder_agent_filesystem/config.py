@@ -265,8 +265,8 @@ _IN_BRACKETS = r"(?:[ \t]*\([^()|\n]{1,40}\))"
 _LABEL_END = r"\*{0,3}" + _IN_BRACKETS + r"?\*{0,3}(?:[ \t]*[:=])?\*{0,3}"
 # A cell that is a column heading and no secret, also next to "Password". Only words of the eight
 # characters a secret needs (min_secret_len) matter behind a label; the shorter ones tell a header
-# row from a row with values (_secret_column). All other words in a cell behind a label count as
-# its value: a password may be a word.
+# row from a row with values (secret_column_pattern). All other words in a cell behind a label count
+# as its value: a password may be a word.
 _COLUMN_NAME = (
     r"\*{0,3}(?:(?:user|account|login|log-?in|host|file|display|first|last|full)[ _-]?names?|"
     r"names?|naam|namen|(?:gebruikers|account|inlog|host|server|bestands|voor|achter)na(?:am|men)|"
@@ -286,12 +286,14 @@ _COLUMN_NAME = (
     r"(?:snmp )?communit(?:y|ies)(?: strings?)?|credentials?|secrets?|api[ _-]?keys?|tokens?)"
     r"\*{0,3}[ \t]*(?:\||$)"
 )
-# What makes a password in one cell ("Wachtwoord wifi | x") something else than an ordinary word:
-# a letter with a digit, or a sign of a password. Dates, web addresses and mail addresses are not.
+# What makes a password something else than an ordinary word: a letter with a digit, or a sign of a
+# password.
+_NO_WORD = r"(?:(?=[^\s|]*\d)(?=[^\s|]*[^\W\d_])|(?=[^\s|]*[!@#$%^&?+=~]))"
+# The same for a whole cell ("Wachtwoord wifi | x"). Dates, web and mail addresses are not one.
 _SECRET_SHAPE = (
     r"(?!https?://|[^\s|@]+@[^\s|@]+\.[a-z]{2,}[ \t]*(?:\||$))"
-    r"(?=[^\s|]*(?:\d[^\s|]*[^\W\d_]|[^\W\d_][^\s|]*\d|[!@#$%^&?+=~]))"
-    r"(?=[^\s|]+[ \t]*(?:\||$))"
+    + _NO_WORD
+    + r"(?=[^\s|]+[ \t]*(?:\||$))"
 )
 # Up to three words between a label and the end of its cell, none of which says that the cell is
 # about passwords instead of holding one.
@@ -308,34 +310,13 @@ _YEAR_HEADING = (
 )
 
 
-def _secret_column(label: str, value: str, heading: str = _COLUMN_NAME) -> str:
-    """A pattern for the value below a column heading, in the first row under the header row.
-
-    Only a pattern of the header row and that one row can say which column a value is in, and a
-    pattern replaces one value: the rows after it keep theirs. A row is a header row when nothing
-    but column headings (``heading``) follow the label, and, with the label in a later column,
-    when no cell before it holds a figure or a colon.
-    """
-    columns = range(1, 8)
-    before = after = ""
-    for n in reversed(columns):
-        first = r"[ \t]*[^\s|\d:=]" if n == 1 else ""
-        before = rf"(?:(?P<c{n}>{first}[^|\n\d:=]*\|){before})?"
-    for n in columns:
-        after += rf"(?(c{n})[^|\n]*\|)"
-    rest = r"[ \t]*(?:\||$)"
-    return (
-        r"^(?P<edge>[ \t]*\|)?"
-        + before
-        + r"[^|\n\d:=]{0,40}?"
-        + label
-        # Behind the label: a column heading; or nothing, when there is a cell before it.
-        + rf"\*{{0,3}}{_IN_BRACKETS}?\*{{0,3}}"
-        + rf"(?:{_NEXT_CELL}(?={heading})[^\n]*|(?(c1)[ \t|]*|(?!)))"
-        # The line under the header row of a Markdown table.
-        r"\n(?:[ \t]*\|?[ \t]*:?-[-:| \t]*\n)?"
-        r"(?(edge)[ \t]*\|)" + after + rf"[ \t]*(?!{_COLUMN_NAME})" + value + rf"(?={rest})"
-    )
+# The separator of a label in bold, "**Password:** x" or "**Password**: x". Such a label also opens
+# a paragraph ("**Tokens:** Refresh tokens expire"), so the value must look like a secret or stand
+# alone.
+_BOLD_SEPARATOR = (
+    r"(?:\*{1,3}[ \t]*[:=]|[ \t]*[:=][*_]{1,3}(?=\s))[ \t]*(?:\r?\n[ \t]*)?(?!https?://)"
+    r"(?:" + _NO_WORD + r"|(?=[^\s|]+[ \t\r]*(?:[(|*]|$)))"
+)
 
 
 @dataclass
@@ -432,12 +413,9 @@ class RedactionConfig:
             + _LABEL_END
             + _NEXT_CELL
             + _SECRET_SHAPE
+            + r"|"
+            + _BOLD_SEPARATOR
             + r"|\s*[:=]\s*)(?P<secret>[^\s|]\S{3,})",
-            _secret_column(
-                r"(?:wachtwoord(?:en)?|passwords?|passwd|api[ _-]?keys?|passphrases?|"
-                r"community[ \t]+strings?|snmp[ \t]+community)",
-                r"(?![-+€$]?\d[\d.,]*[ \t]*(?:\||$))(?P<secret>[^\s|]{4,})",
-            ),
             # The prose forms of English and Dutch documents ("the password is
             # X"), because that is how such documents are actually written.
             # Only here, the lookahead spares a letters-only first word that
@@ -461,17 +439,20 @@ class RedactionConfig:
             # filled cell ("Pincode | 8812", "PIN | 8812"); in lowercase a bare
             # 'pin' is a part there, with a price behind it.
             r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b\*{0,3}(?:[ \t]+[\w()]+){0,4}?\*{0,3}"
-            r"(?:[ \t]*(?::|=| is | wordt )\*{0,3}|(?=[ \t]*\|))|\bpin\b[ \t]*[:=]|"
+            r"(?:[ \t]*(?::|=| is | wordt )\*{0,3}|(?=[ \t]*\|))|\bpin\b\*{0,3}[ \t]*[:=]\*{0,3}|"
             r"(?-i:(?<!\w)PINs?\b)" + _LABEL_END + r"(?=[ \t]*\|))"
-            r"(?:" + _NEXT_CELL + r"|[ \t]*\n?[ \t]*)"
+            r"(?:" + _NEXT_CELL + r"|[ \t]*(?:\n[ \t]*)?)"
             rf"(?!{_YEAR_HEADING})(?P<pin>\d{{4,}}(?:[ -]\d{{2,}})*)\b",
-            _secret_column(
-                r"(?:toegangscodes?|pin[ _-]?codes?|(?-i:(?<!\w)PINs?\b))",
-                r"(?P<pin>\d{4,}(?:[ -]\d{2,})*)",
-                heading=rf"(?:{_COLUMN_NAME}|{_YEAR})",
-            ),
         ]
     )
+    # Table columns that hold secrets, by the end of their heading, and the headings that may stand
+    # next to one. processor/redaction.py reads the tables with these; it says what a header is.
+    secret_column_pattern: str = (
+        r"wachtwoord(?:en)?|passwords?|passwd|api[ _-]?keys?|passphrases?|"
+        r"community[ \t]+strings?|snmp[ \t]+community"
+    )
+    pin_column_pattern: str = r"toegangscodes?|pin[ _-]?codes?|(?-i:(?<!\w)PINs?)"
+    column_name_pattern: str = _COLUMN_NAME
     log_hits: bool = True  # counts and pattern names only, never the match
 
 

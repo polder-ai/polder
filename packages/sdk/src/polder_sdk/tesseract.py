@@ -8,22 +8,35 @@ is an optional extra of the callers, so they import it and pass it in; this modu
 The bundled program reads no compressed image format but PNG. ``pytesseract`` hands over a PIL
 picture in the format it was opened from, and as PNG when it has none: convert a picture first
 (``image.convert(...)`` drops the format).
+
+The program gets only the environment variables it needs, not the API tokens of the agent, and the
+pictures and texts it exchanges with ``pytesseract`` are in a folder only this user can open.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import os
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from polder_sdk.bundle import current_bundle
+from polder_sdk.libreoffice import ENV_ALLOWLIST, ENV_ALLOWLIST_PREFIXES
 
 #: The program looked up on ``PATH``.
 PROGRAM = "tesseract"
+#: What Tesseract may inherit beyond the names LibreOffice may (compared upper-case): its language
+#: data, its threads, and the libraries of a build of the user's own.
+_ENV_NAMES = ENV_ALLOWLIST | {"TESSDATA_PREFIX", "LD_LIBRARY_PATH"}
+_ENV_PREFIXES = (*ENV_ALLOWLIST_PREFIXES, "OMP_", "DYLD_")
+_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -39,23 +52,58 @@ class Tesseract:
         """Let ``pytesseract`` run this program inside the block, with ``variables`` set for it.
 
         ``TESSDATA_PREFIX`` rather than ``--tessdata-dir``: pytesseract splits its options as a
-        shell would, which breaks a Windows path with a space or a backslash. It hands
-        ``os.environ`` to the program, so the variables are set there and put back after the
-        block: a lasting change would reach every later child process. Not for two threads at once.
+        shell would, which breaks a Windows path with a space or a backslash.
+
+        pytesseract takes neither an environment nor a folder for its files: it hands over its
+        ``environ`` and writes world-readable files next to a ``NamedTemporaryFile``. Those two
+        names in its module are replaced for the block, so ``os.environ`` and the temporary folder
+        of this process stay as they are. Not for two threads at once.
         """
-        pytesseract.pytesseract.tesseract_cmd = self.command
+        module = pytesseract.pytesseract
+        with tempfile.TemporaryDirectory(prefix="polder-ocr-", ignore_cleanup_errors=True) as tmp:
+            # Not found: a path without a program, which pytesseract reports as not installed.
+            module.tesseract_cmd = self._program() or str(Path(tmp) / PROGRAM)
+            replaced = {
+                "environ": self._environment(**variables),
+                "NamedTemporaryFile": functools.partial(tempfile.NamedTemporaryFile, dir=tmp),
+            }
+            before = {name: getattr(module, name, _MISSING) for name in replaced}
+            try:
+                for name, value in replaced.items():
+                    setattr(module, name, value)
+                yield
+            finally:
+                for name, value in before.items():
+                    if value is _MISSING:
+                        delattr(module, name)
+                    else:
+                        setattr(module, name, value)
+
+    def _environment(self, **variables: str) -> dict[str, str]:
+        """What the program inherits: no token or key, whatever this process holds."""
+        env = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _ENV_NAMES or name.upper().startswith(_ENV_PREFIXES)
+        }
+        env.update(variables)
         if self.tessdata is not None:
-            variables["TESSDATA_PREFIX"] = str(self.tessdata)
-        before = {name: os.environ.get(name) for name in variables}
-        try:
-            os.environ.update(variables)
-            yield
-        finally:
-            for name, value in before.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+            env["TESSDATA_PREFIX"] = str(self.tessdata)
+        return env
+
+    def _program(self) -> str | None:
+        """The program to start: a bare name as its absolute path on ``PATH``, None without one.
+
+        Relative ``PATH`` entries are skipped, and Windows is not left to look itself: the working
+        directory can never supply the program.
+        """
+        if os.path.dirname(self.command):
+            return self.command
+        for entry in os.get_exec_path():
+            folder = Path(entry.strip().strip('"'))
+            if folder.is_absolute() and (found := shutil.which(str(folder / self.command))):
+                return found
+        return None
 
     def version(self, timeout_s: float | None = None) -> str:
         """The version the program reports (``5.5.6``); see :meth:`_ask` for the errors."""
@@ -74,12 +122,12 @@ class Tesseract:
         Raises ``OSError`` when it cannot start and ``subprocess.SubprocessError`` when it fails
         or takes longer than ``timeout_s`` (None or 0: no limit); it is ended then.
         """
-        env = dict(os.environ)
-        if self.tessdata is not None:
-            env["TESSDATA_PREFIX"] = str(self.tessdata)
+        program = self._program()
+        if program is None:
+            raise FileNotFoundError(errno.ENOENT, "not found on PATH", self.command)
         result = subprocess.run(
-            [self.command, option],
-            env=env,
+            [program, option],
+            env=self._environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,  # version 3 answers there

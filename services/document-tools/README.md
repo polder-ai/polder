@@ -192,7 +192,8 @@ Its payload has two `countries` fields, `originCountries` and `dispatchCountries
 OCR is requested per job with the option `{"ocr": true}` and only runs on PDFs that have (almost)
 no text layer. It needs the `ocr` extra (see [Install and run](#install-and-run)); without it, the
 option is ignored and a warning is logged. It reads English and Dutch when Tesseract has the data for
-both, else the one it has.
+both, else the one it has. The pages it reads share `jobTimeoutSeconds` equally: one that takes longer
+than its part is skipped.
 
 ## Adding a tool
 

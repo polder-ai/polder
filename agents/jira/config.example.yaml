@@ -159,6 +159,7 @@ media:
   ocr_enabled: true
   tesseract_path: ""                      # "" = the one in the Polder bundle, else on PATH
   ocr_languages: ["eng"]                  # Tesseract language codes, e.g. ["eng", "deu"]
+  ocr_timeout_s: 60                       # per image; one that takes longer gets no OCR text
   # Optional second pass with an Ollama vision model for attachments where
   # Tesseract finds almost nothing. Tesseract always stays the first pass.
   # Enabling it changes full_text: bump EXTRACTION_VERSION and re-ingest.

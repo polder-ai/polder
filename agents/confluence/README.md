@@ -75,7 +75,7 @@ Key settings:
 | `api.*` | Optional REST sync (off); credentials from `POLDER_CONFLUENCE_API_USER` and `POLDER_CONFLUENCE_API_TOKEN` |
 | `deeplink.base_url` | Base URL for the page and image links built at query time |
 | `media.*` | Image harvest filters, the boilerplate filter, the image relevance floor |
-| `ocr.*` | The Tesseract program (`ocr.tesseract_path`; empty = the one in the Polder bundle, else the one on `PATH`), its languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
+| `ocr.*` | The Tesseract program (`ocr.tesseract_path`; empty = the one in the Polder bundle, else the one on `PATH`), its languages (`ocr.languages`, part of the OCR cache fingerprint), the seconds one image may take (`ocr.timeout_s`), and the optional VLM second pass over weak Tesseract results |
 | `retrieval.*` | Candidate window and the label/ancestor bonus weights |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact page titles, product codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server. `chunk_context` (on) starts every chunk with the headings above it; `chunk_diagram_max_chars` (6000): a Mermaid diagram up to this size stays in one chunk, `0` splits it like other text |

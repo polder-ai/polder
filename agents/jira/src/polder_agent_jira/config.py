@@ -191,6 +191,7 @@ class MediaConfig:
     # Tesseract language codes; install the traineddata for each one. Part of
     # the OCR cache fingerprint: changing them re-OCRs every image.
     ocr_languages: list[str] = field(default_factory=lambda: ["eng"])
+    ocr_timeout_s: int = 60  # per-image Tesseract timeout; 0 = no limit
     # Extensions accepted on the octet-stream fallback path. Older Jira
     # versions record a pasted screenshot as application/octet-stream, so the
     # mimetype cannot select those attachments; the file name narrows the

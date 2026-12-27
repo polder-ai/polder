@@ -79,7 +79,7 @@ def test_ocr_skips_a_page_whose_render_would_exceed_the_pixel_cap(tmp_path, monk
         return types.SimpleNamespace(original=object())
 
     fake_tesseract = types.ModuleType("pytesseract")
-    fake_tesseract.image_to_string = lambda _img, lang=None: "Country of origin: Germany"  # type: ignore[attr-defined]
+    fake_tesseract.image_to_string = lambda _img, **_kw: "Country of origin: Germany"  # type: ignore[attr-defined]
     fake_tesseract.pytesseract = types.SimpleNamespace()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pytesseract", fake_tesseract)
     monkeypatch.setattr(pdfplumber.page.Page, "to_image", fake_to_image)
@@ -291,7 +291,7 @@ def test_the_text_pass_stops_walking_the_page_tree_at_the_cap(tmp_path, pages_wa
 def test_the_ocr_pass_stops_walking_the_page_tree_at_the_cap(tmp_path, monkeypatch, pages_walked):
     path = _pdf(tmp_path / "ten.pdf", [f"Page {n}" for n in range(1, 11)])
     fake_tesseract = types.ModuleType("pytesseract")
-    fake_tesseract.image_to_string = lambda _img, lang=None: "text"  # type: ignore[attr-defined]
+    fake_tesseract.image_to_string = lambda _img, **_kw: "text"  # type: ignore[attr-defined]
     fake_tesseract.pytesseract = types.SimpleNamespace()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pytesseract", fake_tesseract)
     monkeypatch.setattr(
@@ -326,12 +326,14 @@ def test_a_scan_is_read_with_the_bundled_or_the_configured_tesseract(
     monkeypatch.setattr(
         tesseract.Tesseract, "languages", lambda self, _limit: frozenset({"eng", "nld", "osd"})
     )
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_JOB_TIMEOUT_SECONDS", "40")
     calls: list[tuple[str, str | None]] = []
 
-    def read(_img: object, lang: str | None) -> str:
+    def read(_img: object, lang: str | None, timeout: float) -> str:
         assert lang == "eng+nld"
-        command = fake_tesseract.pytesseract.tesseract_cmd
-        calls.append((command, os.environ.get("TESSDATA_PREFIX")))
+        assert timeout == 20  # two pages share the time of the job
+        inner = fake_tesseract.pytesseract
+        calls.append((inner.tesseract_cmd, inner.environ.get("TESSDATA_PREFIX")))
         return "Country of origin: Germany"
 
     fake_tesseract.image_to_string = read  # type: ignore[attr-defined]
@@ -342,10 +344,10 @@ def test_a_scan_is_read_with_the_bundled_or_the_configured_tesseract(
         lambda self, *a, **k: types.SimpleNamespace(original=object()),
     )
 
-    result = pdf_origin.run_pdf_origin(_pdf(tmp_path / "scan.pdf", [""]), use_ocr=True)
+    result = pdf_origin.run_pdf_origin(_pdf(tmp_path / "scan.pdf", ["", ""]), use_ocr=True)
 
     assert result["payload"]["origin_countries"] == ["DE"]
-    assert calls == [(configured, None) if configured else (str(program), str(tessdata))]
+    assert calls == [(configured, None) if configured else (str(program), str(tessdata))] * 2
     assert "TESSDATA_PREFIX" not in os.environ
 
 

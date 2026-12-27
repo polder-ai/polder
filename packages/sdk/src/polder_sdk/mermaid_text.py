@@ -43,6 +43,12 @@ def _starts_as_mermaid(text: str) -> bool:
     return _FIRST_LINE.fullmatch(head[at:].split("\n", 1)[0].rstrip()) is not None
 
 
+def fenced_block(text: str, language: str = "") -> str:
+    """``text`` in a fence that nothing in it can close: longer than any run of backticks."""
+    fence = "`" * max(3, 1 + max(map(len, _BACKTICKS.findall(text)), default=0))
+    return f"{fence}{language}\n{text}\n{fence}"
+
+
 def mermaid_block(content: str, named: bool = False) -> str | None:
     """The content of a code macro as a fenced Mermaid block; None when it is not a diagram.
 
@@ -57,6 +63,4 @@ def mermaid_block(content: str, named: bool = False) -> str | None:
         return text
     if not named and not _starts_as_mermaid(text):
         return None
-    # Longer than any run in the diagram, so nothing in it can close the block.
-    fence = "`" * max(3, 1 + max(map(len, _BACKTICKS.findall(text)), default=0))
-    return f"{fence}mermaid\n{text}\n{fence}"
+    return fenced_block(text, "mermaid")

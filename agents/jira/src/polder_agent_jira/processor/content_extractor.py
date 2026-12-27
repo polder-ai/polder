@@ -22,7 +22,7 @@ draw it (#462).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from polder_sdk.diagram_chunks import split_mermaid_blocks
 from polder_sdk.mermaid_text import mermaid_block
@@ -30,14 +30,10 @@ from polder_sdk.mermaid_text import mermaid_block
 _WIKI_HEADING = re.compile(r"^h([1-6])\.\s*", re.MULTILINE)
 _WIKI_BOLD = re.compile(r"\*([^*\n]+)\*")
 _WIKI_ITALIC = re.compile(r"_([^_\n]+)_")
-_WIKI_MONO = re.compile(r"\{\{([^}]+)\}\}")
 _WIKI_NOFORMAT = re.compile(r"\{noformat\}(.*?)\{noformat\}", re.DOTALL)
 _WIKI_QUOTE = re.compile(r"\{quote\}(.*?)\{quote\}", re.DOTALL)
-_WIKI_LINK = re.compile(r"\[([^\|\]]+)\|([^\]]+)\]")
-_WIKI_BARE_LINK = re.compile(r"\[([^\]]+)\]")
-# Never across a parked marker or diagram (NUL, see _MARKER_SENTINEL): "a < b" above one and
-# "c > d" below it are no tag, and removing them would remove what stands between.
-_HTML_TAG = re.compile(r"<[^>\x00]+>")
+# Only at the start of a run of blanks: from every place in a long run is quadratic.
+_TRAILING_BLANKS = re.compile(r"(?<![ \t])[ \t]+\n")
 # The start of a block whose body is text as typed: {code:title=x|mermaid}...{code}
 _WIKI_VERBATIM = re.compile(r"\{(code|noformat|mermaid)(?::([^{}\n]*))?\}")
 
@@ -62,6 +58,8 @@ IMAGE_MARKER_LABEL: str = "image"
 # xml_parser strips illegal XML 1.0 control bytes on read.
 _MARKER_SENTINEL = "\x00IMG{}\x00"
 _DIAGRAM_SENTINEL = "\x00MMD{}\x00"
+_PARKED_MARKER = re.compile(r"\x00IMG(\d+)\x00")
+_PARKED_DIAGRAM = re.compile(r"\x00MMD(\d+)\x00")
 
 
 def _ocr_excerpt(text: str | None) -> str:
@@ -169,6 +167,60 @@ def _unwrap_macro(text: str, macro: str) -> str:
     return "".join(parts) + text[done:]
 
 
+def _rewrite_before(text: str, closing: str, rewrite: Callable[[str], str | None]) -> str:
+    """Rewrite each stretch of ``text`` that ends at a ``closing``.
+
+    ``rewrite`` gets the stretch without its end and returns what replaces both, or None to leave
+    them. A pattern such as ``\\[[^\\]]+\\]`` reads to the end of the text again at every start that
+    is not closed; this reads each stretch once.
+    """
+    *stretches, rest = text.split(closing)
+    parts = []
+    for stretch in stretches:
+        new = rewrite(stretch)
+        parts.append(stretch + closing if new is None else new)
+    return "".join(parts) + rest
+
+
+def _mono(stretch: str) -> str | None:
+    """``{{text}}`` as its text."""
+    start = stretch.find("{{", stretch.rfind("}") + 1)
+    if start < 0 or start + 2 == len(stretch):
+        return None
+    return stretch[:start] + stretch[start + 2 :]
+
+
+def _link(stretch: str) -> str | None:
+    """``[label|target]`` as ``label (target)``."""
+    start = stretch.find("[")
+    while start >= 0:
+        bar = stretch.find("|", start)
+        if bar < 0 or bar + 1 == len(stretch):
+            return None
+        if bar > start + 1:
+            return f"{stretch[:start]}{stretch[start + 1 : bar]} ({stretch[bar + 1 :]})"
+        start = stretch.find("[", bar)
+    return None
+
+
+def _bare_link(stretch: str) -> str | None:
+    """``[text]`` as its text."""
+    start = stretch.find("[")
+    if start < 0 or start + 1 == len(stretch):
+        return None
+    return stretch[:start] + stretch[start + 1 :]
+
+
+def _html_tag(stretch: str) -> str | None:
+    """``<tag>`` as nothing.
+
+    Never across a parked marker or diagram (NUL, see _MARKER_SENTINEL): "a < b" above one and
+    "c > d" below it are no tag, and removing them would remove what stands between.
+    """
+    start = stretch.find("<", stretch.rfind("\x00") + 1)
+    return None if start < 0 or start + 1 == len(stretch) else stretch[:start]
+
+
 def jira_wiki_to_text(
     s: str | None,
     images: Mapping[str, str] | None = None,
@@ -205,20 +257,15 @@ def jira_wiki_to_text(
     out = _WIKI_HEADING.sub("", out)
     out = _WIKI_BOLD.sub(r"\1", out)
     out = _WIKI_ITALIC.sub(r"\1", out)
-    out = _WIKI_MONO.sub(r"\1", out)
-    out = _WIKI_LINK.sub(r"\1 (\2)", out)
-    out = _WIKI_BARE_LINK.sub(r"\1", out)
-    out = _HTML_TAG.sub("", out)
-    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = _rewrite_before(out, "}}", _mono)
+    out = _rewrite_before(out, "]", _link)
+    out = _rewrite_before(out, "]", _bare_link)
+    out = _rewrite_before(out, ">", _html_tag)
+    out = _TRAILING_BLANKS.sub("\n", out)
     out = re.sub(r"\n{3,}", "\n\n", out)
 
-    for i, marker in enumerate(markers):
-        out = out.replace(_MARKER_SENTINEL.format(i), marker)
-    out = out.strip()
-    for i, diagram in enumerate(diagrams):
-        out = out.replace(_DIAGRAM_SENTINEL.format(i), diagram)
-
-    return out
+    out = _PARKED_MARKER.sub(lambda match: markers[int(match[1])], out).strip()
+    return _PARKED_DIAGRAM.sub(lambda match: diagrams[int(match[1])], out)
 
 
 def compose_issue_document(

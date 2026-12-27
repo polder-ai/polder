@@ -554,8 +554,8 @@ class FakeTesseract:
         self.calls.append(
             {
                 "command": self.module.pytesseract.tesseract_cmd,
-                "tessdata": os.environ.get("TESSDATA_PREFIX"),
-                "threads": os.environ.get("OMP_THREAD_LIMIT"),
+                "tessdata": self.module.pytesseract.environ.get("TESSDATA_PREFIX"),
+                "threads": self.module.pytesseract.environ.get("OMP_THREAD_LIMIT"),
                 **extra,
             }
         )

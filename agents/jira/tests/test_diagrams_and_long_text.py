@@ -188,3 +188,28 @@ def test_many_macros_without_an_end_do_not_make_the_conversion_slow(start: str) 
 
     assert jira_wiki_to_text(text) == text
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "see [the [wiki|https://example.com/a|b] now",
+            "see the [wiki (https://example.com/a|b) now",
+        ),
+        ("[] [|x] [a|] [note]", "[] |x a| note"),
+        ("run {{ls {-l}} or {{a}b}} {{}}", "run ls {-l or {{a}b}} {{}}"),
+        ("a <b>bold</b> <> 1 < 2 [x", "a bold <> 1 < 2 [x"),
+        ("one \t \ntwo ", "one\ntwo"),
+    ],
+)
+def test_links_tags_and_monospaced_text_become_plain_text(text: str, expected: str) -> None:
+    assert jira_wiki_to_text(text) == expected
+
+
+@pytest.mark.parametrize("part", ["[", "[a|", "[|", "<", "{{", " ", "!a.png! "])
+def test_many_unclosed_links_or_tags_do_not_make_the_conversion_slow(part: str) -> None:
+    """A quadratic pattern needs minutes for this."""
+    started = time.perf_counter()
+    jira_wiki_to_text(f"a{part * 100_000}b")
+    assert time.perf_counter() - started < 5

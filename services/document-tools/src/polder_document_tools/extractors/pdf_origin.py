@@ -44,6 +44,8 @@ OCR_DPI = 220
 OCR_LANGUAGES = ("eng", "nld")
 # Tesseract lists its languages at once; one that does not answer must not hold the job.
 TESSERACT_ANSWER_TIMEOUT_S = 30
+# What OCR may take for a caller without settings: the default of ``job_timeout_seconds``.
+JOB_TIMEOUT_S = 300
 
 
 # ---------------------------
@@ -362,10 +364,12 @@ def ocr_pdf_pages_if_needed(
     max_pages: int = 5,
     max_pixels: int = MAX_PIXELS_DEFAULT,
     tesseract_path: str = "",
+    timeout_s: float = JOB_TIMEOUT_S,
 ) -> list[tuple[int, str]] | None:
     """OCR the first ``max_pages`` pages; a page whose render exceeds ``max_pixels`` is skipped
     (0 = no limit), because the render alone would be a host memory event. ``tesseract_path``
-    names another program than the one in the Polder bundle or on ``PATH``."""
+    names another program than the one in the Polder bundle or on ``PATH``. The pages share
+    ``timeout_s`` equally; one that takes longer than its part is skipped."""
     try:
         import pytesseract
     except ImportError:
@@ -390,7 +394,9 @@ def ocr_pdf_pages_if_needed(
             try:
                 img = page.to_image(resolution=OCR_DPI).original
                 with tesseract.selected(pytesseract):
-                    txt = pytesseract.image_to_string(img, lang=language)
+                    txt = pytesseract.image_to_string(
+                        img, lang=language, timeout=timeout_s / max(1, max_pages)
+                    )
                 if txt and txt.strip():
                     ocr_pages.append((i, txt))
             except Exception as exc:  # one unreadable page must not stop the others
@@ -807,6 +813,7 @@ def extract_structured(
     max_pages: int = 200,
     max_pixels: int = MAX_PIXELS_DEFAULT,
     tesseract_path: str = "",
+    timeout_s: float = JOB_TIMEOUT_S,
 ) -> dict[str, FieldValue]:
     origin_items: list[tuple[str, float, str]] = []
     multi_origin_items: list[tuple[str, float, str]] = []
@@ -826,6 +833,7 @@ def extract_structured(
             max_pages=min(5, len(pages)),
             max_pixels=max_pixels,
             tesseract_path=tesseract_path,
+            timeout_s=timeout_s,
         )
         if ocr_pages:
             for pnum, t in ocr_pages:
@@ -925,6 +933,7 @@ def run_pdf_origin(
     max_pages: int | None = None,
     max_pixels: int | None = None,
     tesseract_path: str | None = None,
+    timeout_s: float | None = None,
 ) -> dict:
     """Run the extractor and return the result as plain data.
 
@@ -932,20 +941,23 @@ def run_pdf_origin(
     sorted lists of ISO 3166-1 alpha-2 codes), ``best_confidence``, ``evidence`` (rows with
     ``page``, ``confidence``, ``snippet``), and ``extraction_version``.
 
-    ``max_pages``, ``max_pixels`` and ``tesseract_path`` default to the settings ``max_pages``,
-    ``max_render_pixels`` and ``tesseract_path``."""
+    ``max_pages``, ``max_pixels``, ``tesseract_path`` and ``timeout_s`` (for OCR) default to the
+    settings ``max_pages``, ``max_render_pixels``, ``tesseract_path`` and
+    ``job_timeout_seconds``."""
 
-    if max_pages is None or max_pixels is None or tesseract_path is None:
+    if max_pages is None or max_pixels is None or tesseract_path is None or timeout_s is None:
         settings = get_settings()
         max_pages = settings.max_pages if max_pages is None else max_pages
         max_pixels = settings.max_render_pixels if max_pixels is None else max_pixels
         tesseract_path = settings.tesseract_path if tesseract_path is None else tesseract_path
+        timeout_s = settings.job_timeout_seconds if timeout_s is None else timeout_s
     structured = extract_structured(
         pdf_path,
         use_ocr=use_ocr,
         max_pages=max_pages,
         max_pixels=max_pixels,
         tesseract_path=tesseract_path,
+        timeout_s=timeout_s,
     )
 
     def uniq(seq):

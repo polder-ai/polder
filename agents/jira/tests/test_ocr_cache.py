@@ -17,7 +17,7 @@ import io
 import os
 import random
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -338,25 +338,28 @@ def test_the_bundled_tesseract_reads_with_its_own_language_data(
     monkeypatch.setattr(zip_fetcher, "_tesseract", zip_fetcher._tesseract)
     monkeypatch.setattr(zip_fetcher, "_TESS_VERSION", None)
     monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
-    calls: list[tuple[str, str, str | None]] = []
+    monkeypatch.setattr(zip_fetcher, "_timeout_s", zip_fetcher._timeout_s)
+    calls: list[tuple[str, str, str | None, object]] = []
 
-    def record(name: str, answer: str) -> Callable[..., str]:
-        def call(*_args: object, **_kwargs: object) -> str:
-            command = pytesseract.pytesseract.tesseract_cmd
-            calls.append((name, command, os.environ.get("TESSDATA_PREFIX")))
-            return answer
+    def ask(found: tesseract.Tesseract, option: str, timeout_s: object) -> str:
+        calls.append((option, found.command, str(found.tessdata), timeout_s))
+        return "tesseract 5.5.6-12-gabc\n leptonica-1.87.0\n"
 
-        return call
+    def read(_image: object, timeout: object, **_options: object) -> str:
+        inner = pytesseract.pytesseract
+        calls.append(("read", inner.tesseract_cmd, inner.environ["TESSDATA_PREFIX"], timeout))
+        return OCR_TEXT
 
-    monkeypatch.setattr(pytesseract, "get_tesseract_version", record("version", "5.5.6"))
-    monkeypatch.setattr(pytesseract, "image_to_string", record("read", OCR_TEXT))
+    monkeypatch.setattr(tesseract.Tesseract, "_ask", ask)
+    monkeypatch.setattr(pytesseract, "image_to_string", read)
     exports = tmp_path / "exports"
     _build_backup_zip(exports)
 
-    ZipFetcher(_settings(tmp_path / "media"), db, exports_dir=exports).fetch()
+    ZipFetcher(_settings(tmp_path / "media", ocr_timeout_s=7), db, exports_dir=exports).fetch()
 
     assert calls == [
-        ("version", str(program), str(tessdata)),
-        ("read", str(program), str(tessdata)),
+        ("--version", str(program), str(tessdata), 7),
+        ("read", str(program), str(tessdata), 7),
     ]
+    assert zip_fetcher.ocr_params_fingerprint().startswith("tesseract-5.5.6|")
     assert "TESSDATA_PREFIX" not in os.environ

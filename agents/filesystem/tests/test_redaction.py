@@ -663,13 +663,163 @@ def test_ordinary_table_cells_are_not_redacted(text, cfg):
     assert redact_text(text, cfg) == (text, 0)
 
 
-def test_KNOWN_LIMIT_only_the_first_row_under_a_password_heading(cfg):
-    """DELIBERATE for now. A pattern replaces one value per match, so it reaches one row. The
-    others need a reader of whole tables in processor/redaction.py. Exclude such files with
-    sources.exclude_patterns."""
-    text = "Username | Password\nadmin | Zomertijd2026\nuser | Wintertijd2026"
-    out, _ = redact_text(text, cfg)
-    assert out == text.replace("Zomertijd2026", "******"), "behaviour changed: update the CHANGELOG"
+@pytest.mark.parametrize(
+    ("text", "secrets"),
+    [
+        (
+            "Username | Password\nadmin | Zomertijd2026\nuser | Wintertijd2026\nguest | lentelente",
+            ["Zomertijd2026", "Wintertijd2026", "lentelente"],
+        ),
+        (
+            "| Host | Password |\n|---|:--|\n| a | Zomertijd2026 |\n| b |  |\n| c | Herfst#2026 |",
+            ["Zomertijd2026", "Herfst#2026"],
+        ),
+        # The first row holds none.
+        ("Klant | Wachtwoord\nA | \nB | (zie kluis)\nC | Zomertijd2026", ["Zomertijd2026"]),
+        # Several columns, one of PINs, and headings next to each other.
+        (
+            "Naam | Wachtwoord | PIN | API key\nHal | Zomertijd | 8812 | k3y-abcdef\n"
+            "Deur | Winterweer | 0420 | k3y-uvwxyz",
+            ["Zomertijd", "8812", "k3y-abcdef", "Winterweer", "0420", "k3y-uvwxyz"],
+        ),
+        ("Naam | Pincode\nHal | 8812\nKelder | 8813", ["8812", "8813"]),
+        # A title above the header, and a cell of several lines in between.
+        (
+            "Toegang | Toegang\nKlant | Wachtwoord\nA | Zomertijd2026\nB\nb.v. | Wintertijd2026",
+            ["Zomertijd2026", "Wintertijd2026"],
+        ),
+        # A header below other rows, and one that is repeated.
+        (
+            "Router | x | y\nHost | Password | Status\na | Zomertijd2026 | ok\n"
+            "Host | Password | Status\nb | Wintertijd2026 | ok",
+            ["Zomertijd2026", "Wintertijd2026"],
+        ),
+        # A user name or a password that is a heading word.
+        (
+            "Username | Password\nbeheerder | adminpassword\nuser | Zomertijd2026",
+            ["adminpassword", "Zomertijd2026"],
+        ),
+        ("User | Password\r\na | Zomertijd2026\r\nb | Wintertijd2026", ["Zomer", "Winter"]),
+    ],
+)
+def test_every_row_under_a_password_heading_is_redacted(text, secrets, cfg):
+    out, hits = redact_text(text, cfg)
+
+    expected = text
+    for secret in secrets:
+        whole = secret if secret not in ("Zomer", "Winter") else f"{secret}tijd2026"
+        expected = expected.replace(whole, "******")
+    assert (out, hits) == (expected, len(secrets))
+    assert redact_text(out, cfg) == (out, 0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Not a value: remarks, amounts, blanks, and the other columns.
+        "Username | Password | Notes\nadministrator | (zie kluis) | Herfstvakantie\n"
+        "beheerteam | 1.250.000,00 | Zomervakantie\nsecretariaat |  | Kerstvakantie",
+        # Another table, after a blank line or with headings of its own.
+        "Username | Password\n\nArtikel | Zomertijd\nArtikel | Wintertijd",
+        "Username | Password\nNaam | Telefoon\nbeheer | 06-12345678\nhelpdesk | 06-87654321",
+        # A year or an amount next to a PIN heading.
+        "Naam | Pincode\nHal | nog niet bekend\nKelder | 12",
+        # No table at all.
+        "Kies Bestand > Wachtwoord\nZomertijd | Wintertijd\nLentetijd | Herfsttijd",
+    ],
+)
+def test_ordinary_rows_near_a_password_heading_are_not_redacted(text, cfg):
+    assert redact_text(text, cfg) == (text, 0)
+
+
+def test_a_label_halfway_a_form_hides_one_row_at_most(cfg):
+    """A category "Wachtwoord" in a form looks like the header of a second column."""
+    form = (
+        "Melding | 1234\nCategorie | Wachtwoord\nTeam | Zomertijd2026\nAfdeling | Personeelszaken"
+    )
+    assert redact_text(form, cfg) == (form.replace("Zomertijd2026", "******"), 1)
+
+
+def test_a_longer_placeholder_is_not_counted_again():
+    cfg = RedactionConfig(placeholder="[REDACTED]")
+    out, hits = redact_text("Username | Password\nadmin | Zomertijd2026", cfg)
+    assert (out, hits) == ("Username | Password\nadmin | [REDACTED]", 1)
+
+
+def test_an_xlsx_password_column_is_redacted_in_every_row(tmp_path):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    for row in (
+        ["Gebruiker", "Wachtwoord"],
+        ["a", "Zomertijd2026"],
+        ["b", None],
+        ["c", "Winter#26"],
+    ):
+        wb.active.append(row)
+    f = tmp_path / "beheer.xlsx"
+    wb.save(str(f))
+    parsers = ParsersConfig(extensions={"xlsx": ParserExtensionConfig(enabled=True)})
+
+    text = extract_text(str(f), "xlsx", parsers)
+
+    assert text.endswith("Gebruiker | Wachtwoord\na | ******\nb | \nc | ******")
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("**Password:** Zomertijd2026", "Zomertijd2026"),
+        ("**Password**: Zomertijd2026 until May", "Zomertijd2026"),
+        ("- **Wachtwoord:** welkomwelkom", "welkomwelkom"),
+        ("**Wachtwoord:** welkomwelkom (tijdelijk)", "welkomwelkom"),
+        ("**User:** admin **Password:** welkomwelkom **Host:** a", "welkomwelkom"),
+        ("__Password:__ Zomertijd2026", "Zomertijd2026"),
+        ("*API key:* k3y-abcdef", "k3y-abcdef"),
+        ("**Password:**\nZomertijd2026", "Zomertijd2026"),
+        ("**Password** = Zomertijd2026\r\nnext", "Zomertijd2026"),
+        ("**PIN:** 8812", "8812"),
+        ("**Pincode**: 8812", "8812"),
+    ],
+)
+def test_a_value_after_a_label_in_bold_is_redacted(text, secret, cfg):
+    assert redact_text(text, cfg) == (text.replace(secret, "******"), 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**Passwords:** Employees choose their own.",
+        "**Tokens:** Refreshing happens every hour.",
+        "**Wachtwoord:** Gebruikers wijzigen het elk jaar.",
+        "**Secrets**: Kubernetes stores them.",
+        "**Password:**\nEmployees choose their own.",
+        "**API key:** https://example.com/keys/2026",
+        "**Password:** ${DB_PASSWORD}",
+        "**Pincode:** vraag de receptie",
+        "**Note:** Zomertijd2026",
+    ],
+)
+def test_text_after_a_label_in_bold_is_not_redacted(text, cfg):
+    assert redact_text(text, cfg) == (text, 0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Username | Password\n" + "admin | (geen)\n" * 60_000,
+        "Username | Password\n" + " " * 100_000 + "| x",
+        "Password | " * 60_000 + "\n" + "a | " * 60_000,
+        "**Password:** " + " " * 100_000 + "x",
+        "**Password:** " + "1" * 100_000,
+        "Pincode: " + " " * 100_000 + "x",
+    ],
+    ids=["rows", "blanks", "columns", "bold blanks", "bold digits", "pin blanks"],
+)
+def test_a_large_table_or_a_long_run_does_not_make_redaction_slow(text, cfg):
+    started = time.perf_counter()
+    redact_text(text, cfg)
+    assert time.perf_counter() - started < 5
 
 
 @pytest.mark.parametrize(

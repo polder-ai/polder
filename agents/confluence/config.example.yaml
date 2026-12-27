@@ -119,6 +119,7 @@ media:
 ocr:
   tesseract_path: ""                      # "" = the one in the Polder bundle, else on PATH
   languages: ["eng"]                      # Tesseract language codes, e.g. ["eng", "deu"]
+  timeout_s: 60                           # per image; one that takes longer gets no OCR text
   vlm_enabled: false
   vlm_host: "http://localhost:11434"
   vlm_model: "qwen3-vl:8b"

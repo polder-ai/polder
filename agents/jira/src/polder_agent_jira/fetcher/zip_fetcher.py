@@ -63,6 +63,7 @@ logger = logging.getLogger("jira.fetcher.zip")
 # The Tesseract in use, see configure_tesseract().
 # A missing binary is not fatal: OCR degrades to an empty string.
 _tesseract = Tesseract(PROGRAM)
+_timeout_s: float = 60
 # Tesseract languages when media.ocr_languages is empty, and the page-segmentation
 # mode. Both are part of the OCR cache fingerprint (and therefore of full_text):
 # changing them re-OCRs every image on the next run.
@@ -204,10 +205,14 @@ def _read_member_head(zf: zipfile.ZipFile, member: str) -> bytes:
         return fh.read(_MAGIC_HEADER_BYTES)
 
 
-def configure_tesseract(path: str = "") -> None:
-    """Select the Tesseract: ``media.tesseract_path``, the one in the Polder bundle, or PATH."""
-    global _tesseract
+def configure_tesseract(path: str = "", timeout_s: float = 60) -> None:
+    """Select the Tesseract: ``media.tesseract_path``, the one in the Polder bundle, or PATH.
+
+    ``timeout_s`` is what one image may take (``media.ocr_timeout_s``); 0 = no limit.
+    """
+    global _tesseract, _timeout_s
     _tesseract = find_tesseract(path)
+    _timeout_s = timeout_s
 
 
 _TESS_VERSION: str | None = None
@@ -223,10 +228,10 @@ def _tesseract_version() -> str:
     global _TESS_VERSION
     if _TESS_VERSION is None:
         try:
-            import pytesseract
+            import pytesseract  # noqa: F401 - an optional extra: without it there is no OCR
 
-            with _tesseract.selected(pytesseract):
-                _TESS_VERSION = str(pytesseract.get_tesseract_version())
+            # Without what follows a dash ("5.3.0-46-g1569"), as pytesseract writes it.
+            _TESS_VERSION = _tesseract.version(_timeout_s).partition("-")[0]
         except Exception:  # a missing binary is not fatal
             _TESS_VERSION = "unavailable"
     return _TESS_VERSION
@@ -287,6 +292,7 @@ def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
                     image,
                     lang=lang,
                     config=f"--psm {_TESS_PSM}",
+                    timeout=_timeout_s,
                 )
         return str(text or "").strip()
     except Exception as exc:  # degrade, never fail ingestion
@@ -338,7 +344,7 @@ class ZipFetcher(BaseFetcher):
             exports_dir if exports_dir is not None else settings.pipeline.exports_dir
         )
         self._vlm: Any = None  # lazy, see _get_vlm_client()
-        configure_tesseract(settings.media.tesseract_path)
+        configure_tesseract(settings.media.tesseract_path, settings.media.ocr_timeout_s)
 
     def fetch(self) -> dict[str, int]:
         # Of an issue in several backups, the newest one is written last and stays (#532). When that

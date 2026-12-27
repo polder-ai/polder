@@ -78,7 +78,7 @@ cp agents/jira/config.example.yaml agents/jira/config.yaml
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact issue keys, error codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
 | `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server. `chunk_diagram_max_chars` (6000): a Mermaid diagram up to this size stays in one chunk; `0` splits it like other text |
 | `research.*` | Answer synthesis backend and limits |
-| `media.*` | Image harvest filters, OCR (`media.ocr_languages`), optional VLM second pass |
+| `media.*` | Image harvest filters, OCR (`media.ocr_languages`, `media.ocr_timeout_s`), optional VLM second pass |
 | `server.host`, `server.port` | Bind address (loopback) and port (default `127.0.0.1:9999`) |
 | `logging.*` | Log level, format, and rotating log file |
 
