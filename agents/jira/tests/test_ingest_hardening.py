@@ -14,11 +14,17 @@ throwaway SQLite file. No export or runtime data is touched.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import logging
+import os
 import random
+import signal
 import sqlite3
+import subprocess
+import sys
+import time
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -31,6 +37,7 @@ from polder_agent_jira.fetcher.base import DROP_REASONS, MediaCounters
 from polder_agent_jira.fetcher.zip_fetcher import ZipFetcher
 from polder_agent_jira.pipeline.orchestrator import Orchestrator
 from polder_agent_jira.storage.database import Database
+from polder_sdk.log_files import SharedRotatingFileHandler
 
 PROJECT_ID = "10000"
 ISSUE_ID = "20001"
@@ -558,14 +565,11 @@ def test_the_rebuild_runs_as_a_module_subprocess(
     """No script path: the child interpreter imports the installed package."""
     calls: list[list[str]] = []
 
-    class _Done:
-        returncode = 0
-
-    def _fake_run(cmd: list[str], **kwargs: object) -> _Done:
+    def _fake_run(cmd: list[str]) -> int:
         calls.append(cmd)
-        return _Done()
+        return 0
 
-    monkeypatch.setattr(run_pipeline.subprocess, "run", _fake_run)
+    monkeypatch.setattr(run_pipeline, "run_child", _fake_run)
     config = str(tmp_path / "config.yaml")
 
     assert run_pipeline.run_rebuild_subprocess(config, force_full=True) == 0
@@ -576,6 +580,60 @@ def test_the_rebuild_runs_as_a_module_subprocess(
         config,
         "--force-full",
     ]
+
+
+#: Stands in for the index rebuild: writes its process id next to the configuration and waits.
+_FAKE_REBUILD = """
+import os, pathlib, sys, time
+target = pathlib.Path(sys.argv[sys.argv.index("--config") + 1]).with_name("rebuild")
+target.with_suffix(".tmp").write_text(str(os.getpid()), encoding="utf-8")
+target.with_suffix(".tmp").replace(target.with_suffix(".pid"))
+time.sleep(120)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_sigterm_to_the_pipeline_alone_ends_its_rebuild(
+    tmp_path: Path, private_environ: dict[str, str]
+) -> None:
+    """The rebuild would otherwise go on without the pipeline that started it (#459)."""
+    (tmp_path / "fake_rebuild.py").write_text(_FAKE_REBUILD, encoding="utf-8")
+    config = _write_config(tmp_path, tmp_path / "jira.db")
+    code = (
+        "import sys\n"
+        "from polder_agent_jira.cli import run_pipeline\n"
+        "run_pipeline.REBUILD_MODULE = 'fake_rebuild'\n"
+        "run_pipeline.main(['--config', sys.argv[1], '--rebuild-only'])\n"
+    )
+    pipeline = subprocess.Popen(
+        [sys.executable, "-c", code, str(config)],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        process_group=0,
+    )
+    pid_file = tmp_path / "rebuild.pid"
+    try:
+        deadline = time.monotonic() + 60
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "the rebuild did not start"
+            time.sleep(0.05)
+        pipeline.terminate()  # this process only, not its group
+        assert pipeline.wait(30) == -signal.SIGTERM
+        # The group is empty once the rebuild ended too (and its new parent reaped it).
+        while _group_runs(pipeline.pid):
+            assert time.monotonic() < deadline, "the rebuild outlived the pipeline"
+            time.sleep(0.05)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pipeline.pid, signal.SIGKILL)
+        pipeline.wait()
+
+
+def _group_runs(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -598,6 +656,7 @@ def test_rebuild_index_logs_to_the_agent_log_file(
     for handler in logging.getLogger("jira").handlers:
         handler.flush()
 
+    assert any(isinstance(h, SharedRotatingFileHandler) for h in logging.getLogger("jira").handlers)
     assert log_path.is_file()
     contents = log_path.read_text(encoding="utf-8")
     assert "[plan] --force-full: 0 shards rebuilding" in contents

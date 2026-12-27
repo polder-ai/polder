@@ -30,10 +30,11 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 import argparse
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+from polder_sdk.sigterm import run_child
 
 #: Module that the rebuild subprocess runs (``python -m``).
 REBUILD_MODULE = "polder_agent_confluence.cli.rebuild_index"
@@ -208,15 +209,16 @@ def rebuild_command(config_path: str, *, force_full: bool = False) -> list[str]:
 def _run_rebuild_index(config_path: str, *, force_full: bool = False) -> None:
     """Run the index rebuild as a subprocess (embedding libraries are not fork-safe on macOS).
 
-    Exits with the subprocess's return code when it fails.
+    Exits with the subprocess's return code when it fails. A ``SIGTERM`` to this process ends the
+    rebuild too (``polder_sdk.sigterm``).
     """
     cmd = rebuild_command(config_path, force_full=force_full)
     cwd = Path(config_path).parent if config_path else None
     print(f"[rebuild] {' '.join(cmd)}")
-    result = subprocess.run(cmd, cwd=cwd, check=False)
-    if result.returncode != 0:
-        print(f"[rebuild] {REBUILD_MODULE} exited with code {result.returncode}", file=sys.stderr)
-        sys.exit(result.returncode)
+    returncode = run_child(cmd, cwd=cwd)
+    if returncode != 0:
+        print(f"[rebuild] {REBUILD_MODULE} exited with code {returncode}", file=sys.stderr)
+        sys.exit(returncode)
 
 
 if __name__ == "__main__":

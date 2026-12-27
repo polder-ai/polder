@@ -633,6 +633,51 @@ def test_end_live_trees_ends_a_group_whose_leader_was_already_reaped(tmp_path):
             os.kill(child, signal.SIGKILL)
 
 
+#: Runs a program through ``run_tree`` that reports its ids and whether it can open the terminal.
+#: With an argument this process first gets that terminal as its controlling terminal.
+_WHERE_IT_RUNS = """
+import fcntl, os, sys, termios
+from polder_sdk import libreoffice
+if len(sys.argv) > 1:
+    fcntl.ioctl(os.open(sys.argv[1], os.O_RDWR), termios.TIOCSCTTY, 0)
+program = (
+    "import os\\n"
+    "try:\\n    os.open('/dev/tty', os.O_RDWR)\\n    terminal = 'terminal'\\n"
+    "except OSError:\\n    terminal = 'none'\\n"
+    "print(os.getpgrp() == os.getpid(), os.getsid(0) == os.getppid(), terminal)\\n"
+)
+done = libreoffice.run_tree([sys.executable, "-c", program], cwd=None, env={}, timeout_s=30)
+print(done.stdout.decode().strip())
+"""
+
+
+@posix_only
+@pytest.mark.parametrize("from_a_terminal", [False, True])
+def test_a_conversion_leads_its_group_and_never_shares_a_terminal(from_a_terminal):
+    """In the caller's session (ADR 0016), unless the caller has a terminal (#459).
+
+    A program that shares the terminal could type a command into it and so leave its network block.
+    """
+    argv = [sys.executable, "-c", _WHERE_IT_RUNS]
+    fds: tuple[int, ...] = ()
+    if from_a_terminal:
+        import pty
+
+        fds = pty.openpty()
+        argv.append(os.ttyname(fds[1]))
+    try:
+        done = subprocess.run(
+            argv, start_new_session=True, capture_output=True, text=True, timeout=60, check=True
+        )
+    finally:
+        for fd in fds:
+            os.close(fd)
+    leads_group, in_callers_session, terminal = done.stdout.split()
+    assert leads_group == "True"
+    assert in_callers_session == str(not from_a_terminal)
+    assert terminal == "none"
+
+
 @posix_only
 def test_run_tree_captures_output_and_ends_the_whole_tree_on_a_timeout(tmp_path):
     result = libreoffice.run_tree(

@@ -829,3 +829,61 @@ def test_leftovers_of_a_killed_supervisor_are_stopped_and_nothing_else(tmp_path,
     assert not leftovers.find_leftovers(info)
     decoy.kill()
     decoy.wait(timeout=10)
+
+
+#: run-all under `polder start` again, whose service converts a document with a fake soffice (a
+#: shell with a child, as soffice has soffice.bin); run-all is killed during the conversion.
+CONVERSION_SERVICE = """
+import sys
+from polder_sdk import libreoffice
+soffice = 'sleep 60 & echo $! > "$1/child"; echo $$ > "$1/leader"; wait'
+libreoffice.run_tree(["/bin/sh", "-c", soffice, "soffice", sys.argv[1]], cwd=sys.argv[1],
+                     env=libreoffice.conversion_env(), timeout_s=60)
+"""
+CONVERSION_SUPERVISOR = """
+import subprocess, sys, time
+service = subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], process_group=0)
+with open(sys.argv[2] + "/service", "w", encoding="utf-8") as out:
+    out.write(f"{service.pid}\\n")
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX sessions and process groups")
+def test_libreoffice_is_found_and_stopped_after_run_all_is_killed(tmp_path, spawned):
+    """It has a group of its own, inside run-all's session (#459)."""
+    supervisor = subprocess.Popen(
+        [sys.executable, "-c", CONVERSION_SUPERVISOR, CONVERSION_SERVICE, str(tmp_path)],
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    spawned.append(supervisor.pid)
+
+    def pid(name: str) -> int:
+        file = tmp_path / name
+        text = file.read_text(encoding="utf-8") if file.exists() else ""
+        return int(text) if text.endswith("\n") else 0
+
+    started = _poll(lambda: all(pid(name) for name in ("service", "leader", "child")), 30.0)
+    spawned.extend(p for p in (pid("service"), pid("leader")) if p)
+    assert started, "the conversion did not start"
+    supervisor.kill()
+    supervisor.wait(timeout=10)
+    info = RunInfo(
+        pid=supervisor.pid,
+        port=40123,
+        token="t" * 43,
+        session=True,
+        groups=(RunGroup("filesystem", pid("service")),),
+        grace_s=5.0,
+        boot=leftovers.current_boot(),
+    )
+
+    found = leftovers.find_leftovers(info)
+    assert {g.pgid for g in found.groups} == {pid("service"), pid("leader")}
+    outcome = leftovers.stop_leftovers(found, info.grace_s)
+
+    assert outcome.survived == []
+    assert _poll(lambda: _gone(pid("leader")) and _gone(pid("child")))

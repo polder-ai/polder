@@ -52,6 +52,16 @@ per-process profile.**
   - The program starts in its own session (POSIX) or process group (Windows). On a timeout the
     whole tree is ended (`end_process_tree`: the process group on POSIX, `taskkill /T /F` on
     Windows), so a `soffice.bin` child cannot outlive the conversion.
+
+    > **Update (2026-12-27):** On macOS and Linux the program now starts in its own process group
+    > inside the agent's session, so the cleanup of
+    > [ADR 0016](0016-cleanup-after-a-supervisor-crash.md) finds it after run-all was killed
+    > ([#459](https://github.com/polder-ai/polder/issues/459)). The timeout still ends exactly
+    > that group. An agent command run from a terminal still gives LibreOffice a session of its
+    > own: a program that shares a terminal can type into it, and so start something outside the
+    > network block of [ADR 0022](0022-libreoffice-runs-without-network.md). The cleanup does not
+    > cover runs from a terminal anyway. Finding LibreOffice by a run marker instead was
+    > rejected: it needs a second way to recognize a process, next to the session.
 - **The choice is stored next to the agent's `config.yaml`,** in `libreoffice.json`, not in
   `config.yaml`. Setup recognizes an untouched agent config by its bytes
   (`tools/setup_jobs.py`), so an edit would make the documents-folder step refuse the file, and

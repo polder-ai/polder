@@ -28,16 +28,16 @@ The memory cap (``parsers.file_memory_limit_mb``, 0 for none) depends on the ope
   child processes (LibreOffice, Tesseract) when the child ends. When the job cannot be set up, the
   run logs one warning and only the time limit applies.
 
-On Linux and macOS LibreOffice runs in a session of its own (``polder_sdk.libreoffice.run_tree``),
-which a signal to the child's process group does not reach. A child is therefore stopped with
-``SIGTERM`` first: it then kills the process group of every conversion it still runs
-(``end_live_trees``) and ends; ``SIGKILL`` follows after ``_TERM_WAIT_S`` for a child that does
-not get to its handler (a C call that holds the GIL). A process that runs parse children wraps its
-work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (a project or incognito
-job that is cancelled or stopped, ``polder stop`` during a pipeline run) reaches its children
-before it ends: on Linux its end would kill them at once (``PR_SET_PDEATHSIG``), before they ended
-their conversions. Tesseract stays in the child's process group and runs with its own time limit
-(``parsers.ocr.timeout_s``).
+On Linux and macOS LibreOffice runs in a process group of its own
+(``polder_sdk.libreoffice.run_tree``), which a signal to the child's group does not reach. A child
+is therefore stopped with ``SIGTERM`` first: it then kills the process group of every conversion
+it still runs (``end_live_trees``) and ends; ``SIGKILL`` follows after ``_TERM_WAIT_S`` for a
+child that does not get to its handler (a C call that holds the GIL). A process that runs parse
+children wraps its work in :func:`children_end_first_on_sigterm`, so a ``SIGTERM`` to it (a
+project or incognito job that is cancelled or stopped, ``polder stop`` during a pipeline run)
+reaches its children before it ends: on Linux its end would kill them at once
+(``PR_SET_PDEATHSIG``), before they ended their conversions. Tesseract stays in the child's process
+group and runs with its own time limit (``parsers.ocr.timeout_s``).
 
 Every child gets a private temporary directory, made by the parent (``tempfile.mkdtemp``, so only
 this user can read it) and set as ``TMPDIR``/``TEMP``/``TMP`` and ``tempfile.tempdir`` in the
@@ -84,7 +84,6 @@ import os
 import pickle
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
@@ -97,6 +96,11 @@ from multiprocessing.context import SpawnProcess
 from typing import Any
 
 from polder_sdk import libreoffice
+
+# Re-exported: the commands of this agent import both from here.
+from polder_sdk.sigterm import TERM_WAIT_S as _TERM_WAIT_S
+from polder_sdk.sigterm import children_end_first_on_sigterm as children_end_first_on_sigterm
+from polder_sdk.sigterm import sigterm_reaches as sigterm_reaches
 
 logger = logging.getLogger("filesystem.parser")
 
@@ -121,11 +125,6 @@ _WATCH_INTERVAL_S = 0.1
 _START_TIMEOUT_S = 120.0
 #: Seconds the parent waits for a child to end (asked to, or after a kill) before it moves on.
 _EXIT_WAIT_S = 5.0
-#: Seconds a child gets after ``SIGTERM`` to end its conversions before it gets ``SIGKILL``. Below
-#: ``polder_sdk.libreoffice.TERM_GRACE_S``, the grace the server gives an ingest job.
-_TERM_WAIT_S = 1.0
-#: Seconds between two looks at a forwarded child (:func:`sigterm_reaches`) while it ends.
-_FORWARD_POLL_S = 0.02
 #: Seconds at most between two looks at the caller's ``stop`` event while children work.
 _STOP_POLL_S = 0.1
 #: Seconds a child ended by a ``SIGTERM`` from outside waits for the caller's ``stop`` event,
@@ -475,8 +474,8 @@ def _run_task(fn: Callable[[Any], Any], task: Any, watch_limit_bytes: int) -> tu
 def _end_conversions_on_sigterm() -> None:
     """POSIX: on ``SIGTERM`` kill the conversions this child runs, then end by ``SIGTERM``.
 
-    LibreOffice runs in a session of its own, so the signal that stops this child does not reach
-    it, and once this child is gone nothing would end it (module docstring).
+    LibreOffice runs in a process group of its own, so the signal that stops this child does not
+    reach it, and once this child is gone nothing would end it (module docstring).
     """
     if sys.platform == "win32":
         return  # the job object ends the child's processes with it
@@ -489,135 +488,6 @@ def _end_conversions_on_sigterm() -> None:
             os.kill(os.getpid(), signum)
 
     signal.signal(signal.SIGTERM, on_term)
-
-
-#: Other child processes (not parse children) that a ``SIGTERM`` to this process is passed on to
-#: by :func:`children_end_first_on_sigterm`, by process id. Plain dict operations only, so the
-#: signal handler can read it at any moment.
-_FORWARD_TERM: dict[int, subprocess.Popen[bytes]] = {}
-
-
-@contextlib.contextmanager
-def sigterm_reaches(process: subprocess.Popen[bytes]) -> Iterator[None]:
-    """While the block runs, :func:`children_end_first_on_sigterm` passes ``SIGTERM`` on to it.
-
-    For a child that is not a parse child, such as the index rebuild the pipeline command
-    starts: a ``SIGTERM`` to the command alone would otherwise leave it running.
-    """
-    _FORWARD_TERM[process.pid] = process
-    try:
-        yield
-    finally:
-        _FORWARD_TERM.pop(process.pid, None)
-
-
-def _watch_parent(stop: threading.Event, interval_s: float, parent: int) -> None:
-    """Send ``SIGTERM`` to this process once its parent is no longer ``parent`` (until ``stop``).
-
-    A parent that ends hands its children to another process (``init``, ``launchd`` or a
-    subreaper), so a parent process id other than ``parent`` means it is gone. The first check
-    runs at once: a parent that was gone before the watch started is caught too.
-    """
-    while os.getppid() == parent:
-        if stop.wait(interval_s):
-            return
-    if not stop.is_set():
-        os.kill(os.getpid(), signal.SIGTERM)
-
-
-def _has_ended(process: subprocess.Popen[bytes]) -> bool:
-    """True once ``process`` (a child of this one) has ended; it is not reaped here.
-
-    For a ``SIGTERM`` handler: the main thread may be inside ``process.wait()``, which holds the
-    lock that ``Popen.wait(timeout)`` and ``Popen.poll()`` need, so they would only report it as
-    running. Linux asks the kernel without reaping (``waitid`` with ``WNOWAIT``), so the id cannot
-    pass to another process before the ``SIGKILL`` that may follow. Elsewhere ``kill(pid, 0)``
-    sees an ended child that was not reaped as running: the grace runs out, and the ``SIGKILL``
-    then reaches a child that has ended (no effect).
-    """
-    if process.returncode is not None:
-        return True  # reaped: its id may be another process's now
-    try:
-        if sys.platform == "linux":
-            flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
-            return os.waitid(os.P_PID, process.pid, flags) is not None
-        os.kill(process.pid, 0)
-    except (ChildProcessError, ProcessLookupError, PermissionError):
-        return True  # reaped already, gone, or the id is another user's: never signal it
-    except OSError:
-        return False  # cannot tell: the grace runs out, then SIGKILL as for a running one
-    return False
-
-
-def _end_forwarded(others: tuple[subprocess.Popen[bytes], ...], deadline: float) -> None:
-    """Wait until ``deadline`` for ``others`` to end after ``SIGTERM``, then ``SIGKILL`` the rest.
-
-    ``Popen.kill`` sends nothing to a process it has already reaped.
-    """
-    running = [other for other in others if not _has_ended(other)]
-    while running and time.monotonic() < deadline:
-        time.sleep(_FORWARD_POLL_S)
-        running = [other for other in running if not _has_ended(other)]
-    for other in running:
-        with contextlib.suppress(OSError):
-            other.kill()
-
-
-@contextlib.contextmanager
-def children_end_first_on_sigterm(
-    wait_s: float = _TERM_WAIT_S, *, parent: int | None = None
-) -> Iterator[None]:
-    """POSIX, main thread: on ``SIGTERM`` pass it to the children, wait, then end by it.
-
-    The parse children end their conversions on ``SIGTERM``
-    (:func:`_end_conversions_on_sigterm`); the processes registered with :func:`sigterm_reaches`
-    get it too. This process waits up to ``wait_s`` for all of them before it ends: on Linux its
-    end kills the parse children at once (``PR_SET_PDEATHSIG``), which would leave their
-    conversions running. A registered process still running after ``wait_s`` gets ``SIGKILL``.
-    With ``parent`` (a process id) this process also sends itself ``SIGTERM`` once its parent is
-    not ``parent`` (checked at once, then every ``_WATCH_INTERVAL_S``): a project ingest job runs
-    in a process group of its own, which a kill of the server's group does not reach, and the
-    server's process id comes from the server, so a server that was gone before this block
-    started is noticed too. The previous handler is back when the block ends. Elsewhere
-    (Windows, another thread) it changes nothing.
-    """
-    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def on_term(signum: int, _frame: object) -> None:
-        try:
-            children = multiprocessing.active_children()
-            for child in children:
-                with contextlib.suppress(OSError, ValueError):
-                    child.terminate()
-            others = tuple(_FORWARD_TERM.values())
-            for other in others:
-                with contextlib.suppress(OSError):
-                    other.terminate()
-            deadline = time.monotonic() + wait_s
-            for child in children:
-                with contextlib.suppress(OSError, ValueError, AssertionError):
-                    child.join(max(0.0, deadline - time.monotonic()))
-            _end_forwarded(others, deadline)
-        finally:  # whatever failed above, this process still ends
-            signal.signal(signum, signal.SIG_DFL)
-            os.kill(os.getpid(), signum)
-
-    previous = signal.signal(signal.SIGTERM, on_term)
-    stop = threading.Event()
-    if parent is not None:
-        threading.Thread(
-            target=_watch_parent,
-            args=(stop, _WATCH_INTERVAL_S, parent),
-            name="polder-parent-watch",
-            daemon=True,
-        ).start()
-    try:
-        yield
-    finally:
-        stop.set()
-        signal.signal(signal.SIGTERM, previous)
 
 
 def _child_main(
