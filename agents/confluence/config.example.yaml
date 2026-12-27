@@ -22,7 +22,8 @@ pipeline:
 # --- Known spaces ---------------------------------------------------------------
 # The space key of a ZIP export is derived from its entities.xml (or the ZIP
 # file name as a fallback), so this list is documentation and a reference for
-# keyword_routing below. Replace the examples with your own spaces.
+# keyword_routing below. Replace the examples with your own spaces. The REST API
+# sync reports a space in this list that it cannot find and that has no export.
 spaces:
   known:
     - key: "HANDBOOK"

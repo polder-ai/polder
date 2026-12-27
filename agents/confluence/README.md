@@ -70,7 +70,7 @@ Key settings:
 |---|---|
 | `language` | `en` or `nl`: language of the web UI, the answer prompt, and the fixed answers |
 | `pipeline.exports_dir` | Directory with the space exports |
-| `spaces.known` | Reference list of space keys and names |
+| `spaces.known` | Reference list of space keys and names. With `--sync-api`, a space in this list that the API does not list and that has no pages from an export is reported as failed |
 | `keyword_routing` | Keywords that send a question to specific spaces; no match searches all spaces |
 | `api.*` | Optional REST sync (off); credentials from `POLDER_CONFLUENCE_API_USER` and `POLDER_CONFLUENCE_API_TOKEN` |
 | `deeplink.base_url` | Base URL for the page and image links built at query time |
@@ -78,7 +78,7 @@ Key settings:
 | `ocr.*` | The Tesseract program (`ocr.tesseract_path`; empty = the one in the Polder bundle, else the one on `PATH`), its languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
 | `retrieval.*` | Candidate window and the label/ancestor bonus weights |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact page titles, product codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
-| `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
+| `embeddings.*` | Model, chunking, shard directory, optional shared embedding server. `chunk_context` (on) starts every chunk with the headings above it; `chunk_diagram_max_chars` (6000): a Mermaid diagram up to this size stays in one chunk, `0` splits it like other text |
 | `research.*` | Inference server URL, offline fallback models, `top_k`, prompt budget |
 | `server.*` | Host (loopback only; anything else is refused) and port |
 
@@ -119,12 +119,18 @@ Exit codes of `polder-confluence-pipeline`:
 | 2 | Warning: no exports were found while the database already holds pages. Almost certainly an environment problem (exports not fetched onto this machine), not a legitimately empty run |
 
 A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP
-or an incomplete `entities.xml`) is logged and skipped: nothing is stored from it, and the other
-exports are ingested and indexed. That includes an older export of the same space, so keep one
-export per space. Every run reads every export again, so the exit
-code stays `1` until you replace or remove that file. A shard that fails to build does not stop
+or an incomplete `entities.xml`) or that holds no page is logged and skipped: nothing is stored from
+it, and the other exports are ingested and indexed. An older export of the same space is used only
+when that space has no pages yet. Every run tries a failed export again, so the exit code stays `1`
+until you replace or remove that file. A shard that fails to build does not stop
 the other shards; the log names it at the end. The next run tries it again, but after a failed
 `--force-full` repeat that option.
+
+Several exports of one space may stay in the directory: the newest one counts, by the date inside
+the ZIP, which a copy does not change. An XML export that was ingested before is not read again
+until it, the extraction version, or an image setting changes. An export from before the last
+complete REST sync of its space is skipped, and a page that the REST sync stored after the export was
+made keeps its newer text.
 
 Every run ends with one media summary line, so you can see whether a harvest filter is too
 strict:
@@ -173,7 +179,8 @@ and no page title is returned.
 - The shard rebuild does not carry a page's export URL or modification date into the chunks,
   so links are always built from `deeplink.base_url`, and hits carry no date yet.
 - The REST sync harvests no images, and re-syncing a page that a ZIP export enriched drops its
-  image markers.
+  image markers. It removes a page that Confluence no longer finds (404 or 410) only when the list
+  of changed pages still names it; other deleted pages leave with the next export.
 - Answers report `research.qa_model_path` as the model, also when the inference server
   answered.
 

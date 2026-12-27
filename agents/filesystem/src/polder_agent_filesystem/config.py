@@ -260,6 +260,82 @@ _SECRET_LABELS = (
 # From a table cell to the next one that is filled, in the same row: tables keep their empty cells
 # ("password |  | value"). Never past the end of the line, where the next row starts.
 _NEXT_CELL = r"[ \t]*\|(?:[ \t]*\|)*[ \t]*"
+# What may stand behind a label in its cell: "**Password** |", "Password (admin): |".
+_IN_BRACKETS = r"(?:[ \t]*\([^()|\n]{1,40}\))"
+_LABEL_END = r"\*{0,3}" + _IN_BRACKETS + r"?\*{0,3}(?:[ \t]*[:=])?\*{0,3}"
+# A cell that is a column heading and no secret, also next to "Password". Only words of the eight
+# characters a secret needs (min_secret_len) matter behind a label; the shorter ones tell a header
+# row from a row with values (_secret_column). All other words in a cell behind a label count as
+# its value: a password may be a word.
+_COLUMN_NAME = (
+    r"\*{0,3}(?:(?:user|account|login|log-?in|host|file|display|first|last|full)[ _-]?names?|"
+    r"names?|naam|namen|(?:gebruikers|account|inlog|host|server|bestands|voor|achter)na(?:am|men)|"
+    r"gebruikers?|users?|accounts?|logins?|e-?mail(?:[ -]?adres(?:sen)?|[ -]?address(?:es)?)?|"
+    r"(?:ip|mac)[ -]?(?:adres|address)|ip|urls?|websites?|links?|hosts?|servers?|"
+    r"syste(?:em|men|ms?)|applicaties?|applications?|apps?|databases?|apparat(?:en|uur)|"
+    r"apparaat|devices?|services?|diensten|dienst|omgeving(?:en)?|environments?|"
+    r"loca(?:tie|ties|tions?)|afdeling(?:en)?|departments?|eigena(?:ar|ren)|owners?|"
+    r"beheerders?|contact(?:persoon|person)?|telefoon(?:nummers?)?|telephone|"
+    r"phone(?:[ -]?numbers?)?|functies?|rol(?:len)?|roles?|types?|poort(?:en)?|ports?|"
+    r"versies?|versions?|status|omschrijving(?:en)?|beschrijving(?:en)?|descriptions?|"
+    r"opmerking(?:en)?|toelichting(?:en)?|comments?|remarks?|notes?|notities?|"
+    r"(?:verloop|verval|wijzigings|start|eind)?dat(?:um|a|es?)|expir(?:es|y|ation)"
+    r"(?:[ -]?date)?|expires on|(?:geldig|valid)[ -](?:tot|until)|verloopt(?: op)?|"
+    r"(?:laatst )?gewijzigd(?: op)?|(?:last )?(?:changed|modified|updated)(?: on)?|"
+    r"wachtwoord(?:en)?|passwords?|passphrases?|toegangscodes?|pin[ _-]?codes?|"
+    r"(?:snmp )?communit(?:y|ies)(?: strings?)?|credentials?|secrets?|api[ _-]?keys?|tokens?)"
+    r"\*{0,3}[ \t]*(?:\||$)"
+)
+# What makes a password in one cell ("Wachtwoord wifi | x") something else than an ordinary word:
+# a letter with a digit, or a sign of a password. Dates, web addresses and mail addresses are not.
+_SECRET_SHAPE = (
+    r"(?!https?://|[^\s|@]+@[^\s|@]+\.[a-z]{2,}[ \t]*(?:\||$))"
+    r"(?=[^\s|]*(?:\d[^\s|]*[^\W\d_]|[^\W\d_][^\s|]*\d|[!@#$%^&?+=~]))"
+    r"(?=[^\s|]+[ \t]*(?:\||$))"
+)
+# Up to three words between a label and the end of its cell, none of which says that the cell is
+# about passwords instead of holding one.
+_LABEL_WORDS = (
+    r"(?:[ \t]+(?!(?:policy|beleid|managers?|reset(?:ten)?|length|lengte|eisen|requirements?|"
+    r"rules?|regels|expir\w*|verlo\w+|vergeten|forgotten|hints?|history|protect\w*|type|"
+    r"is|wordt|and|en|or|of)\b)[^\W\d_][\w-]*){1,3}"
+)
+_YEAR = r"(?:19|20)\d\d[ \t]*(?:\||$)"
+# A year next to "Pincode" is a heading when another year follows it, or when the row below starts
+# with a code. On its own it can be the PIN.
+_YEAR_HEADING = (
+    r"(?:19|20)\d\d[ \t]*(?:\|[ \t]*" + _YEAR + r"|[^\n]{0,500}\n[ \t]*\|?[ \t]*\d{4,}[ \t]*\|)"
+)
+
+
+def _secret_column(label: str, value: str, heading: str = _COLUMN_NAME) -> str:
+    """A pattern for the value below a column heading, in the first row under the header row.
+
+    Only a pattern of the header row and that one row can say which column a value is in, and a
+    pattern replaces one value: the rows after it keep theirs. A row is a header row when nothing
+    but column headings (``heading``) follow the label, and, with the label in a later column,
+    when no cell before it holds a figure or a colon.
+    """
+    columns = range(1, 8)
+    before = after = ""
+    for n in reversed(columns):
+        first = r"[ \t]*[^\s|\d:=]" if n == 1 else ""
+        before = rf"(?:(?P<c{n}>{first}[^|\n\d:=]*\|){before})?"
+    for n in columns:
+        after += rf"(?(c{n})[^|\n]*\|)"
+    rest = r"[ \t]*(?:\||$)"
+    return (
+        r"^(?P<edge>[ \t]*\|)?"
+        + before
+        + r"[^|\n\d:=]{0,40}?"
+        + label
+        # Behind the label: a column heading; or nothing, when there is a cell before it.
+        + rf"\*{{0,3}}{_IN_BRACKETS}?\*{{0,3}}"
+        + rf"(?:{_NEXT_CELL}(?={heading})[^\n]*|(?(c1)[ \t|]*|(?!)))"
+        # The line under the header row of a Markdown table.
+        r"\n(?:[ \t]*\|?[ \t]*:?-[-:| \t]*\n)?"
+        r"(?(edge)[ \t]*\|)" + after + rf"[ \t]*(?!{_COLUMN_NAME})" + value + rf"(?={rest})"
+    )
 
 
 @dataclass
@@ -335,18 +411,33 @@ class RedactionConfig:
             # pattern: a bare space cannot go in the generic separator class
             # below without matching every sentence that mentions a password.
             # In the last cell of a row the value is not on the next line.
-            r"\bcommunity(?:(?:[ \t]+strings?)?(?:[ \t]*:)?"
+            r"\bcommunity(?:(?:[ \t]+strings?)?(?:[ \t]+(?:ro|rw|read-only|read-write)\b)?"
+            + _LABEL_END
             + _NEXT_CELL
+            + rf"(?!{_COLUMN_NAME})"
             + r"|[ \t]+|(?<!\| community)\s+)(?P<secret>[^\s|]\S{3,})",
             # key: value / key = value / table cells joined with " | ". After a
             # structural separator the value is always redacted, whatever it
             # looks like: a table cell or a config line holds data, not prose.
             # See _SECRET_LABELS for how the labels are anchored.
-            # In a table the value is in the next filled cell ("password: |  | value").
+            # In a table the value is in the next filled cell ("password: |  | value"), unless
+            # that is a heading too. With words behind the label ("password wifi | value") the
+            # cell must look like a secret.
             _SECRET_LABELS
-            + r"(?:(?:[ \t]*[:=])?"
+            + r"(?:"
+            + _LABEL_END
             + _NEXT_CELL
+            + rf"(?!{_COLUMN_NAME})|"
+            + _LABEL_WORDS
+            + _LABEL_END
+            + _NEXT_CELL
+            + _SECRET_SHAPE
             + r"|\s*[:=]\s*)(?P<secret>[^\s|]\S{3,})",
+            _secret_column(
+                r"(?:wachtwoord(?:en)?|passwords?|passwd|api[ _-]?keys?|passphrases?|"
+                r"community[ \t]+strings?|snmp[ \t]+community)",
+                r"(?![-+€$]?\d[\d.,]*[ \t]*(?:\||$))(?P<secret>[^\s|]{4,})",
+            ),
             # The prose forms of English and Dutch documents ("the password is
             # X"), because that is how such documents are actually written.
             # Only here, the lookahead spares a letters-only first word that
@@ -367,10 +458,18 @@ class RedactionConfig:
             # and separator, and the code may start on the next line. A bare
             # 'pin' ("PIN: 8812") only counts with ':' or '=', since 'pin' is
             # also an ordinary English verb. In a table the code is in the next
-            # filled cell ("Pincode | 8812").
-            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b(?:[ \t]+[\w()]+){0,4}?"
-            r"(?:[ \t]*(?::|=| is | wordt )|(?=[ \t]*\|))|\bpin\b[ \t]*[:=])"
-            r"(?:" + _NEXT_CELL + r"|[ \t]*\n?[ \t]*)(?P<pin>\d{4,}(?:[ -]\d{2,})*)\b",
+            # filled cell ("Pincode | 8812", "PIN | 8812"); in lowercase a bare
+            # 'pin' is a part there, with a price behind it.
+            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b\*{0,3}(?:[ \t]+[\w()]+){0,4}?\*{0,3}"
+            r"(?:[ \t]*(?::|=| is | wordt )\*{0,3}|(?=[ \t]*\|))|\bpin\b[ \t]*[:=]|"
+            r"(?-i:(?<!\w)PINs?\b)" + _LABEL_END + r"(?=[ \t]*\|))"
+            r"(?:" + _NEXT_CELL + r"|[ \t]*\n?[ \t]*)"
+            rf"(?!{_YEAR_HEADING})(?P<pin>\d{{4,}}(?:[ -]\d{{2,}})*)\b",
+            _secret_column(
+                r"(?:toegangscodes?|pin[ _-]?codes?|(?-i:(?<!\w)PINs?\b))",
+                r"(?P<pin>\d{4,}(?:[ -]\d{2,})*)",
+                heading=rf"(?:{_COLUMN_NAME}|{_YEAR})",
+            ),
         ]
     )
     log_hits: bool = True  # counts and pattern names only, never the match

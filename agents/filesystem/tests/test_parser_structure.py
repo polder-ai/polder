@@ -165,6 +165,31 @@ def test_an_html_cell_that_spans_is_repeated_so_columns_stay_in_place(tmp_path, 
     )
 
 
+def test_a_rowspan_of_zero_runs_to_the_end_of_its_row_group(tmp_path, parsers):
+    text = _html(
+        tmp_path,
+        "<table><tbody><tr><td rowspan='0'>Grains</td><td>Wheat</td><td>14.00</td></tr>"
+        "<tr><td>Rye</td><td>9.80</td></tr><tr><td>Oats</td><td>7.10</td></tr></tbody>"
+        "<tbody><tr><td>Oils</td><td>Olive</td><td>5.00</td></tr></tbody></table>",
+        parsers,
+    )
+
+    assert text == (
+        "Grains | Wheat | 14.00\nGrains | Rye | 9.80\nGrains | Oats | 7.10\nOils | Olive | 5.00"
+    )
+
+
+def test_a_cell_spans_no_rows_of_the_next_row_group(tmp_path, parsers):
+    text = _html(
+        tmp_path,
+        "<table><thead><tr><th rowspan=2>Item</th><th>Price</th></tr></thead>"
+        "<tr><td>Wheat</td><td>14.00</td></tr></table>",
+        parsers,
+    )
+
+    assert text == "Item | Price\nWheat | 14.00"
+
+
 def test_a_table_that_lays_out_the_page_is_read_as_its_content(tmp_path, parsers):
     text = _html(
         tmp_path,

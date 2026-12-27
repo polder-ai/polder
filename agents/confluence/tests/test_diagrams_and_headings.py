@@ -216,6 +216,16 @@ def test_switched_off_the_header_has_title_and_labels_only(config: EmbeddingsCon
     assert all(r["chunk"].startswith("### Prices\nLabels: grain\n\n") for r in records)
 
 
+def test_the_header_counts_in_the_size_of_a_packed_chunk(config: EmbeddingsConfig) -> None:
+    """Both are embedded, and packing exists to fit the window of the embedding model."""
+    config.chunk_pack_chars = 300
+    text = "## Oils\n\n" + "\n\n".join("x" * 40 for _ in range(12))
+    records = _records(config, _doc(text, labels=("a" * 60,)))
+
+    assert len(records) > 1
+    assert all(len(r["chunk"]) <= 300 for r in records)
+
+
 @pytest.mark.parametrize("source", ["attachment", "local_file", "pdf_export"])
 def test_the_text_of_a_file_has_no_headings(config: EmbeddingsConfig, source: str) -> None:
     doc = _doc("# not a heading\n\nBody.", source=source)

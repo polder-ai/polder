@@ -35,8 +35,8 @@ the same invented company as the sample corpus (Kestrelbrook Software, maker of 
 | Agent | Corpus | Documents | Questions |
 |---|---|---|---|
 | filesystem | `filesystem/corpus/`: Markdown, text, HTML, JSON and XML files | 20 | 19 |
-| jira | `jira/issues.yaml`: issues with descriptions and comments | 10 | 9 |
-| confluence | `confluence/pages.yaml`: pages in two spaces | 10 | 9 |
+| jira | `jira/issues.yaml`: issues with descriptions and comments | 11 | 10 |
+| confluence | `confluence/pages.yaml`: pages in two spaces | 11 | 10 |
 
 The Jira and Confluence agents index export ZIPs, not a live server. `tools/eval_build_exports.py`
 writes a Jira system backup and one Confluence space export per space from the YAML files, with an

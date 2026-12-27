@@ -30,7 +30,11 @@ CREATE TABLE IF NOT EXISTS spaces (
     last_synced_at  TEXT,
     source          TEXT NOT NULL DEFAULT 'zip',
     -- Above 0: pages were removed and the shard still holds their chunks (#532).
-    shard_stale     INTEGER NOT NULL DEFAULT 0
+    shard_stale     INTEGER NOT NULL DEFAULT 0,
+    -- Fingerprint of the XML export these pages came from; '' while one is being read.
+    last_export     TEXT NOT NULL DEFAULT '',
+    -- EXTRACTION_VERSION of the last complete REST sync; NULL: never, or before it was kept.
+    synced_version  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS pages (
@@ -149,6 +153,13 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _synced_after(page: sqlite3.Row, as_of: datetime | None) -> bool:
+    """Whether the REST sync stored this page after ``as_of``."""
+    if as_of is None or page["source"] != "api":
+        return False
+    return datetime.fromisoformat(page["ingested_at"]) > as_of
+
+
 class Database:
     """SQLite database wrapper for the Confluence RAG agent."""
 
@@ -196,23 +207,24 @@ class Database:
 
         conn = self._get_conn()
         conn.executescript(SCHEMA)
-        self._add_shard_stale_column(conn)
+        # Columns from after the first release, for a database from before them.
+        self._add_space_column(conn, "shard_stale", "INTEGER NOT NULL DEFAULT 0")
+        self._add_space_column(conn, "last_export", "TEXT NOT NULL DEFAULT ''")
+        self._add_space_column(conn, "synced_version", "INTEGER")
         conn.commit()
         logger.info("Database initialized: %s", self.db_path)
 
     @staticmethod
-    def _add_shard_stale_column(conn: sqlite3.Connection) -> None:
-        """Add ``spaces.shard_stale`` to a database from before the column existed (#532)."""
+    def _add_space_column(conn: sqlite3.Connection, name: str, definition: str) -> None:
+        """Add a column to ``spaces`` in a database from before the column existed (#532)."""
 
         def exists() -> bool:
-            return any(
-                row["name"] == "shard_stale" for row in conn.execute("PRAGMA table_info(spaces)")
-            )
+            return any(row["name"] == name for row in conn.execute("PRAGMA table_info(spaces)"))
 
         if exists():
             return
         try:
-            conn.execute("ALTER TABLE spaces ADD COLUMN shard_stale INTEGER NOT NULL DEFAULT 0")
+            conn.execute(f"ALTER TABLE spaces ADD COLUMN {name} {definition}")
         except sqlite3.OperationalError:
             if not exists():  # else another process added it in between
                 raise
@@ -247,18 +259,45 @@ class Database:
         )
         conn.commit()
 
-    def update_space_synced_at(self, space_key: str, synced_at: str) -> None:
+    def update_space_synced_at(
+        self, space_key: str, synced_at: str, extraction_version: int | None = None
+    ) -> None:
         """Record that everything modified before ``synced_at`` (ISO 8601) is in the database.
 
         The next sync asks for pages modified since then, so pass the time the sync *started*: a
         page edited while it ran would otherwise be skipped until its next edit.
+        ``extraction_version`` is the version all those pages were extracted with.
         """
         conn = self._get_conn()
         conn.execute(
-            "UPDATE spaces SET last_synced_at = ? WHERE space_key = ?",
-            (synced_at, space_key),
+            "UPDATE spaces SET last_synced_at = ?, synced_version = ? WHERE space_key = ?",
+            (synced_at, extraction_version, space_key),
         )
         conn.commit()
+
+    def get_space_synced_version(self, space_key: str) -> int | None:
+        """The ``extraction_version`` of the last complete REST sync, or None."""
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT synced_version FROM spaces WHERE space_key = ?", (space_key,)
+        ).fetchone()
+        return row["synced_version"] if row else None
+
+    def set_space_export(self, space_key: str, fingerprint: str) -> None:
+        """Record which XML export the pages of a space came from; "" for none, or not all yet."""
+        conn = self._get_conn()
+        conn.execute(
+            "UPDATE spaces SET last_export = ? WHERE space_key = ?", (fingerprint, space_key)
+        )
+        conn.commit()
+
+    def get_space_export(self, space_key: str) -> str:
+        """The fingerprint :meth:`set_space_export` stored, or ""."""
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT last_export FROM spaces WHERE space_key = ?", (space_key,)
+        ).fetchone()
+        return row["last_export"] if row else ""
 
     def get_space_last_synced(self, space_key: str) -> str | None:
         """Return last_synced_at for a space, or None if never synced."""
@@ -325,8 +364,11 @@ class Database:
 
         ``ancestors`` runs from root to direct parent — the order a breadcrumb
         reads in — and that order is preserved in ``depth``.
+
+        Both are in the chunks of the page, so a change marks the page for re-embedding.
         """
         conn = self._get_conn()
+        before = self._page_context(page_db_id)
         conn.execute("DELETE FROM page_labels WHERE page_id_fk = ?", (page_db_id,))
         conn.execute("DELETE FROM page_ancestors WHERE page_id_fk = ?", (page_db_id,))
 
@@ -352,6 +394,8 @@ class Database:
                 "INSERT INTO page_ancestors (page_id_fk, ancestor_title, depth) VALUES (?,?,?)",
                 (page_db_id, text, depth),
             )
+        if self._page_context(page_db_id) != before:
+            conn.execute("UPDATE pages SET embedded_text_hash = NULL WHERE id = ?", (page_db_id,))
         conn.commit()
 
     def get_context_for_page(self, space_key: str, page_id: str) -> "DocumentContext":
@@ -361,9 +405,10 @@ class Database:
             "SELECT id FROM pages WHERE space_key = ? AND page_id = ?",
             (space_key, page_id),
         ).fetchone()
-        if row is None:
-            return DocumentContext()
-        db_id = row["id"]
+        return DocumentContext() if row is None else self._page_context(row["id"])
+
+    def _page_context(self, db_id: int) -> "DocumentContext":
+        conn = self._get_conn()
         labels = [
             r["label"]
             for r in conn.execute(
@@ -380,7 +425,9 @@ class Database:
         ]
         return DocumentContext(labels=tuple(labels), ancestors=tuple(ancestors))
 
-    def prune_pages(self, space_key: str, keep_page_ids: Iterable[str]) -> int:
+    def prune_pages(
+        self, space_key: str, keep_page_ids: Iterable[str], as_of: datetime | None = None
+    ) -> int:
         """Drop pages of one space that the current export no longer holds.
 
         The ingest is an upsert, so a page that disappears from the export
@@ -396,6 +443,8 @@ class Database:
 
         The same transaction marks the space's shard stale: its index has no point delete, so
         the chunks of these pages stay findable until the shard is rebuilt.
+
+        ``as_of`` is the time of the export: a page the REST sync stored after it stays.
 
         Returns the number of pages deleted. An empty ``keep_page_ids`` is
         refused: no caller has a legitimate reason to empty a whole space, and
@@ -416,14 +465,32 @@ class Database:
         stale = [
             (row["id"], row["page_id"])
             for row in conn.execute(
-                f"SELECT id, page_id FROM pages WHERE space_key = ? "
+                f"SELECT id, page_id, source, ingested_at FROM pages WHERE space_key = ? "
                 f"AND page_id NOT IN ({placeholders})",
                 params,
             ).fetchall()
+            if not _synced_after(row, as_of)
         ]
         if not stale:
             return 0
+        self._delete_pages(space_key, stale)
+        logger.info("[%s] %d stale pages pruned", space_key, len(stale))
+        return len(stale)
 
+    def delete_page(self, space_key: str, page_id: str) -> bool:
+        """Remove one page that no longer exists in Confluence; False when it was not stored."""
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT id FROM pages WHERE space_key = ? AND page_id = ?", (space_key, page_id)
+        ).fetchone()
+        if row is None:
+            return False
+        self._delete_pages(space_key, [(row["id"], page_id)])
+        return True
+
+    def _delete_pages(self, space_key: str, stale: list[tuple[int, str]]) -> None:
+        """Delete pages, as (database id, page id), with all that hangs on them."""
+        conn = self._get_conn()
         db_ids = [s[0] for s in stale]
         page_ids = [s[1] for s in stale]
         with conn:  # all or nothing, also when a statement fails halfway
@@ -445,8 +512,73 @@ class Database:
                     pids,
                 )
                 conn.execute(f"DELETE FROM pages WHERE id IN ({marks})", ids)
-        logger.info("[%s] %d stale pages pruned", space_key, len(stale))
+
+    def prune_attachments(self, space_key: str, keep_attachment_ids: Iterable[str]) -> int:
+        """Drop the attachments of a space that the current export no longer holds.
+
+        Marks the shard stale when one of them is in it, see :meth:`prune_pages`. Returns the
+        number of attachments deleted. An empty list is a space without attachments.
+        """
+        keep = set(keep_attachment_ids)
+        conn = self._get_conn()
+        stale = [
+            row
+            for row in conn.execute(
+                "SELECT id, attachment_id, embedding_version FROM attachments WHERE space_key = ?",
+                (space_key,),
+            ).fetchall()
+            if row["attachment_id"] not in keep
+        ]
+        if not stale:
+            return 0
+        with conn:
+            if any(row["embedding_version"] is not None for row in stale):
+                conn.execute(
+                    "UPDATE spaces SET shard_stale = shard_stale + 1 WHERE space_key = ?",
+                    (space_key,),
+                )
+            conn.executemany("DELETE FROM attachments WHERE id = ?", [(r["id"],) for r in stale])
+        logger.info("[%s] %d stale attachments pruned", space_key, len(stale))
         return len(stale)
+
+    def prune_page_images(
+        self, page_db_id: int, page_id: str, keep: Iterable[tuple[str, str]], unread: Iterable[str]
+    ) -> int:
+        """Drop the image references of a page that the current export no longer holds.
+
+        Without this an image that was replaced under the same name keeps a reference to its old
+        bytes, and the answer may show those. ``keep`` holds (media id, file name) pairs, and
+        ``unread`` the names of files that the export lists without their content: these keep what
+        they had. A change marks the page for re-embedding, because its chunks name their images.
+        """
+        kept, kept_names = set(keep), set(unread)
+        conn = self._get_conn()
+        stale = [
+            (row["rowid"],)
+            for row in conn.execute(
+                "SELECT rowid, media_id, file_name FROM media_refs "
+                "WHERE ref_kind = 'page' AND ref_id = ?",
+                (page_id,),
+            ).fetchall()
+            if (row["media_id"], row["file_name"]) not in kept
+            and row["file_name"] not in kept_names
+        ]
+        if stale:
+            with conn:
+                conn.executemany("DELETE FROM media_refs WHERE rowid = ?", stale)
+                conn.execute(
+                    "UPDATE pages SET embedded_text_hash = NULL WHERE id = ?", (page_db_id,)
+                )
+        return len(stale)
+
+    def get_page_extraction_version(self, space_key: str, page_id: str) -> int | None:
+        """The version a stored page was extracted with; None when it is not stored."""
+        conn = self._get_conn()
+        row = conn.execute(
+            "SELECT extraction_version FROM pages WHERE space_key = ? AND page_id = ?",
+            (space_key, page_id),
+        ).fetchone()
+        return row["extraction_version"] if row else None
 
     def upsert_page(
         self,
@@ -458,26 +590,33 @@ class Database:
         url: str = "",
         last_modified: str = "",
         source: str = "zip",
+        as_of: datetime | None = None,
     ) -> tuple[int, bool]:
         """Upsert a page. Returns (db_id, text_changed).
 
         text_changed=True means embedded_text_hash was set to NULL (the page
-        needs re-embedding). That happens when the text changed since the last
-        embedding.
+        needs re-embedding). That happens when the text or the title, which is
+        in every chunk, changed since the last embedding.
+
+        ``as_of`` is the time of the export the page comes from: a page the REST
+        sync stored after it is newer and stays as it is.
         """
         conn = self._get_conn()
         new_hash = compute_text_hash(full_text)
         now = _now_iso()
 
         existing = conn.execute(
-            "SELECT id, embedded_text_hash FROM pages WHERE space_key = ? AND page_id = ?",
+            "SELECT id, title, embedded_text_hash, source, ingested_at FROM pages "
+            "WHERE space_key = ? AND page_id = ?",
             (space_key, page_id),
         ).fetchone()
 
+        if existing and _synced_after(existing, as_of):
+            return existing["id"], False
         if existing:
             db_id = existing["id"]
             old_hash = existing["embedded_text_hash"]
-            text_changed = old_hash != new_hash if old_hash else True
+            text_changed = not old_hash or old_hash != new_hash or existing["title"] != title
 
             # Set embedded_text_hash to NULL when text changes → triggers re-embed
             new_embed_hash = None if text_changed else old_hash
@@ -544,7 +683,7 @@ class Database:
         now = _now_iso()
 
         existing = conn.execute(
-            "SELECT id, embedded_text_hash FROM attachments "
+            "SELECT id, file_name, embedded_text_hash FROM attachments "
             "WHERE space_key = ? AND attachment_id = ?",
             (space_key, attachment_id),
         ).fetchone()
@@ -552,7 +691,9 @@ class Database:
         if existing:
             db_id = existing["id"]
             old_hash = existing["embedded_text_hash"]
-            new_embed_hash = None if old_hash != new_hash else old_hash
+            # The file name is the title in every chunk.
+            unchanged = old_hash == new_hash and existing["file_name"] == file_name
+            new_embed_hash = old_hash if unchanged else None
 
             conn.execute(
                 """
@@ -732,6 +873,11 @@ class Database:
             for row in rows:
                 counts[row["media_id"]] = int(row["n"])
         return counts
+
+    def has_media(self) -> bool:
+        """Whether any harvested image is registered."""
+        conn = self._get_conn()
+        return conn.execute("SELECT 1 FROM media LIMIT 1").fetchone() is not None
 
     def get_media_mime(self, media_id: str) -> str | None:
         """Return the stored content type for a media id, or None if unknown."""

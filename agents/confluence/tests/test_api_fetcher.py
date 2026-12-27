@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 from pytest_httpx import HTTPXMock
 
-from polder_agent_confluence.config import ApiConfig, Settings
+from polder_agent_confluence.config import ApiConfig, Settings, SpaceConfig
 from polder_agent_confluence.fetcher.api_fetcher import ApiFetcher
 from polder_agent_confluence.pipeline.orchestrator import Orchestrator
 from polder_agent_confluence.storage.database import Database
+from polder_agent_confluence.storage.versioning import EXTRACTION_VERSION
 
 BASE = "https://wiki.example.test"
 SPACES = f"{BASE}/wiki/api/v2/spaces?limit=250"
@@ -112,7 +113,7 @@ def test_a_page_that_fails_is_asked_for_again(
 ) -> None:
     earlier = "2026-11-01T00:00:00+00:00"
     db.upsert_space("HANDBOOK", source="api")
-    db.update_space_synced_at("HANDBOOK", earlier)
+    db.update_space_synced_at("HANDBOOK", earlier, EXTRACTION_VERSION)
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", "2", "3")
     _page(httpx_mock, "1")
@@ -143,7 +144,7 @@ def test_a_failure_on_the_first_of_several_list_pages_counts(
 ) -> None:
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", following="abc")
-    _page(httpx_mock, "1", status=404)
+    _page(httpx_mock, "1", status=500)
     _listing(httpx_mock, "HANDBOOK", "2")
     _page(httpx_mock, "2")
 
@@ -185,3 +186,101 @@ def test_the_run_is_partial_when_a_page_failed(
     assert result.status == "partial"
     assert result.error_message == "Sources not ingested: HANDBOOK (REST API)"
     assert result.pages_ingested == 1
+
+
+def test_all_pages_of_the_list_of_spaces_are_read(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher
+) -> None:
+    link = "/wiki/api/v2/spaces?limit=250&cursor=more%3D"
+    first = [{"id": f"id-{n}", "key": f"S{n}"} for n in range(250)]
+    httpx_mock.add_response(url=SPACES, json={"results": first, "_links": {"next": link}})
+    httpx_mock.add_response(
+        url=f"{BASE}{link}", json={"results": [{"id": "id-LAST", "key": "LAST"}]}
+    )
+    _listing(httpx_mock, "LAST", "1")
+    _page(httpx_mock, "1")
+
+    assert fetcher.fetch_space("LAST") == {"LAST": 1}
+    assert fetcher.failed_sources == []
+
+
+def test_a_named_space_that_is_not_found_is_a_failure(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    assert fetcher.fetch_space("HANDBOOKS") == {}
+    assert fetcher.failed_sources == ["HANDBOOKS (REST API)"]
+
+
+def test_a_known_space_that_the_api_does_not_list_is_a_failure(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database, settings: Settings
+) -> None:
+    """Not one whose pages come from an export: that is how a space without access is indexed."""
+    settings.spaces.known = [SpaceConfig(key=key) for key in ("HANDBOOK", "GONE", "FIN", "NEW")]
+    for key in ("GONE", "FIN"):
+        db.upsert_space(key)
+        db.upsert_page(key, f"{key}-1", "Page", "text", EXTRACTION_VERSION)
+    db.update_space_synced_at("GONE", "2026-11-01T00:00:00+00:00", EXTRACTION_VERSION)
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK")
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+    assert fetcher.failed_sources == ["GONE (REST API)", "NEW (REST API)"]
+
+
+def test_a_space_that_fails_does_not_stop_the_next(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database
+) -> None:
+    _spaces(httpx_mock, "BAD", "GOOD")
+    httpx_mock.add_response(
+        url=re.compile(rf"{BASE}/wiki/api/v2/pages\?space-id=id-BAD&.*"), status_code=403
+    )
+    _listing(httpx_mock, "GOOD", "2")
+    _page(httpx_mock, "2")
+
+    assert fetcher.fetch() == {"BAD": 0, "GOOD": 1}
+    assert fetcher.failed_sources == ["BAD (REST API)"]
+    assert db.get_space_last_synced("BAD") is None
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_page_that_no_longer_exists_is_removed_and_no_failure(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database, settings: Settings, status: int
+) -> None:
+    settings.api.max_retries = 3  # one answer is enough
+    db.upsert_space("HANDBOOK")
+    db.upsert_page("HANDBOOK", "1", "Page", "text", EXTRACTION_VERSION)
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", "2")
+    _page(httpx_mock, "1", status=status)
+    _page(httpx_mock, "2")
+
+    assert fetcher.fetch() == {"HANDBOOK": 1}
+
+    assert fetcher.failed_sources == []
+    assert db.get_space_last_synced("HANDBOOK") is not None
+    assert sorted(_stored(db, "HANDBOOK")) == ["2"]
+    assert db.get_shard_stale("HANDBOOK") == 1
+
+
+def test_one_full_sync_follows_a_new_extraction_version(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database
+) -> None:
+    synced = "2026-12-20T00:00:00+00:00"  # after the date of every page in the list
+    db.upsert_space("HANDBOOK", source="api")
+    db.upsert_page("HANDBOOK", "1", "Page", "old", EXTRACTION_VERSION - 1, source="api")
+    # Read by a run with the new version that missed another page.
+    db.upsert_page("HANDBOOK", "2", "Page", "current", EXTRACTION_VERSION, source="api")
+    db.update_space_synced_at("HANDBOOK", synced, EXTRACTION_VERSION - 1)
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", "2")
+    _page(httpx_mock, "1")
+
+    assert fetcher.fetch() == {"HANDBOOK": 1}
+    assert _stored(db, "HANDBOOK") == {"1": "Text of 1", "2": "current"}
+
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK")
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+    listings = [r for r in httpx_mock.get_requests() if r.url.path.endswith("/pages")]
+    assert ["modified-from" in r.url.params for r in listings] == [False, True]

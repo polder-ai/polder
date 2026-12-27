@@ -36,6 +36,7 @@ uv add "polder-sdk[media]"   # adds Pillow for image extraction and thumbnails
 | `polder_sdk.shard_index` | One vector shard with its keyword file: load, add, rebuild with vector reuse, save, dense and keyword rows |
 | `polder_sdk.hybrid_search` | Dense and keyword hits of the shards fused into one ranking, with places kept for exact codes |
 | `polder_sdk.diagram_chunks` | Chunking that keeps a Mermaid diagram in one chunk |
+| `polder_sdk.mermaid_text` | Finds the Mermaid diagram in a code block of a wiki and writes it as a fenced block |
 | `polder_sdk.structure_chunks` | Chunks that know the headings above them, and tables cut between their rows |
 | `polder_sdk.log_files` | A rotating log file that several processes can write to, also on Windows |
 | `polder_sdk.sigterm` | Ends child processes before the process itself on SIGTERM |

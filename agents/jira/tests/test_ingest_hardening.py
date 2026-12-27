@@ -792,3 +792,52 @@ def test_the_newest_backup_wins_whatever_its_name(tmp_path: Path, newest: str) -
 
     assert [i["summary"] for i in db.get_issues_with_text_for_project("TEST")] == ["newest"]
     db.close()
+
+
+def _backup(path: Path, summary: str, updated: str, when: int) -> None:
+    text = _ENTITIES_XML.replace("Error when saving", summary)
+    text = text.replace("2026-01-02 11:00:00.0", updated)
+    _build_backup_zip(path.parent / "build").replace(path)
+    with zipfile.ZipFile(path) as zf:
+        members = {name: zf.read(name) for name in zf.namelist()}
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in {**members, "entities.xml": text}.items():
+            zf.writestr(name, data)
+    os.utime(path, (1_800_000_000 + when,) * 2)
+
+
+def test_an_older_backup_next_to_a_broken_one_restores_no_old_text(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    db = Database(":memory:")
+    db.initialize()
+
+    def _fetch() -> ZipFetcher:
+        fetcher = ZipFetcher(_settings(tmp_path / "media"), db, exports_dir=exports)
+        fetcher.fetch()
+        return fetcher
+
+    def _summaries() -> list[str]:
+        return [i["summary"] for i in db.get_issues_with_text_for_project("TEST")]
+
+    _backup(exports / "new.zip", "new", "2026-02-01 09:00:00.0", 2)
+    _fetch()
+    assert db.get_media_for_issue("TEST-1")
+    db._get_conn().execute("DELETE FROM media_refs")
+    _backup(exports / "old.zip", "old", "2026-01-31 23:00:00.0", 1)
+    (exports / "new.zip").write_bytes(b"not a zip")
+
+    fetcher = _fetch()
+
+    assert fetcher.failed_sources == ["new.zip"]
+    assert _summaries() == ["new"]
+    assert db.get_media_for_issue("TEST-1") == []  # nor its old images
+
+    # The same state is read again (for a new extraction version), and so is a later one.
+    _backup(exports / "new.zip", "same time", "2026-02-01 09:00:00.0", 3)
+    _fetch()
+    assert _summaries() == ["same time"]
+    _backup(exports / "new.zip", "later", "2026-02-01 09:00:00.5", 4)
+    _fetch()
+    assert _summaries() == ["later"]
+    db.close()

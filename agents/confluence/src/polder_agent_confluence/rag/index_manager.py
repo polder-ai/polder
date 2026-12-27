@@ -21,6 +21,7 @@ Loading, saving, rebuilding, searching, and the keyword index next to each shard
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 # Not used here (polder_sdk.shard_index imports it inside its functions), but kept: the server
@@ -182,6 +183,27 @@ class IndexManager(ShardIndex):
             base_meta = {
                 k: v for k, v in (doc.get("metadata") or {}).items() if not str(k).startswith("_")
             }
+            # The labels go into the header of EVERY chunk, not into a chunk of
+            # their own. A chunk holding only the label line does score higher,
+            # but it hands the LLM a snippet without a single process step:
+            # winning retrieval with an empty answer is no win. Ancestors stay
+            # out of the text on purpose: in testing they diluted the labels
+            # and lowered the target page's score.
+            label_line = context.header_line()
+            context_meta = context.as_metadata()
+
+            def under_title(path: str, label_line: str = label_line) -> str:
+                section = context_lines(path) if with_context else ""
+                return "\n".join(line for line in (label_line, section) if line)
+
+            def header(
+                path: str, title: str = title, under: Callable[[str], str] = under_title
+            ) -> str:
+                return "\n".join(x for x in (f"### {title}", under(path)) if x) + "\n\n"
+
+            def header_chars(path: str, header: Callable[[str], str] = header) -> int:
+                return len(header(path))
+
             # Split, never truncate: `para[:chunk_max_chars]` used to drop the
             # tail of every long paragraph instead of making it a second chunk. A Mermaid
             # diagram stays in one chunk, and a chunk ends at a heading (#462).
@@ -194,23 +216,13 @@ class IndexManager(ShardIndex):
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
                 getattr(self.config, "chunk_diagram_max_chars", 0) or 0,
+                header_chars=header_chars,
             )
             doc_key = doc_key_for_record(base_meta)
 
-            # The labels go into the header of EVERY chunk, not into a chunk of
-            # their own. A chunk holding only the label line does score higher,
-            # but it hands the LLM a snippet without a single process step:
-            # winning retrieval with an empty answer is no win. Ancestors stay
-            # out of the text on purpose: in testing they diluted the labels
-            # and lowered the target page's score.
-            label_line = context.header_line()
-            context_meta = context.as_metadata()
-
             for i, (para, path, repeated) in enumerate(pieces):
-                section = context_lines(path) if with_context else ""
-                under_title = "\n".join(line for line in (label_line, section) if line)
-                header = f"### {title}\n{under_title}" if under_title else f"### {title}"
-                chunk_text = f"{header}\n\n{para}"
+                chunk_context = under_title(path)
+                chunk_text = header(path) + para
                 chunks.append(chunk_text)
                 meta = {
                     **base_meta,
@@ -220,8 +232,8 @@ class IndexManager(ShardIndex):
                 }
                 if doc_key:
                     meta["doc_key"] = doc_key
-                if under_title:
-                    meta[CHUNK_CONTEXT_FIELD] = under_title
+                if chunk_context:
+                    meta[CHUNK_CONTEXT_FIELD] = chunk_context
                 if repeated:
                     meta[CHUNK_REPEATED_FIELD] = repeated
                 if context_meta:

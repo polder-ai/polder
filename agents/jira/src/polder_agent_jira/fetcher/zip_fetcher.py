@@ -44,6 +44,7 @@ import tempfile
 import zipfile
 import zlib
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -318,6 +319,14 @@ def _age_key(path: Path) -> tuple[int, str]:
         return 0, path.name
 
 
+def _is_before(updated: str | None, stored: str | None) -> bool:
+    """Whether an update time lies before the stored one; False when one of them is unreadable."""
+    try:
+        return datetime.fromisoformat(updated or "") < datetime.fromisoformat(stored or "")
+    except (TypeError, ValueError):
+        return False
+
+
 class ZipFetcher(BaseFetcher):
     """Ingest Jira system XML backup ZIPs from the exports directory."""
 
@@ -332,7 +341,8 @@ class ZipFetcher(BaseFetcher):
         configure_tesseract(settings.media.tesseract_path)
 
     def fetch(self) -> dict[str, int]:
-        # Of an issue in several backups, the newest one is written last and stays (#532).
+        # Of an issue in several backups, the newest one is written last and stays (#532). When that
+        # backup is broken, an older one does not put its issues back: see _drop_older_issues().
         zips = (
             sorted(self.exports_dir.glob("*.zip"), key=_age_key)
             if self.exports_dir.exists()
@@ -402,6 +412,7 @@ class ZipFetcher(BaseFetcher):
 
                 entities_path = tmp_path / entities_member
                 snapshot = parse_entities_xml(entities_path)
+                self._drop_older_issues(snapshot, zpath.name)
 
                 ocr_by_issue: dict[str, dict[str, str]] = {}
                 if self.settings.media.enabled:
@@ -410,6 +421,22 @@ class ZipFetcher(BaseFetcher):
                     logger.info("media.enabled=false — skipping image harvest")
 
             return self._ingest_snapshot(snapshot, ocr_by_issue)
+
+    def _drop_older_issues(self, snap: JiraSnapshot, zip_name: str) -> None:
+        """Leave out the issues that the database holds in a later state than this backup."""
+        stored = self.db.get_issue_update_times()
+        older = {
+            issue_id: row["key"]
+            for issue_id, row in snap.issues.items()
+            if _is_before(row.get("updated"), stored.get(row["key"]))
+        }
+        for issue_id, issue_key in older.items():
+            del snap.issues[issue_id]
+            snap.attachments.pop(issue_key, None)  # or their images would be harvested
+        if older:
+            logger.info(
+                "%s: %d issue(s) skipped, the database holds a later state", zip_name, len(older)
+            )
 
     # --- Image harvest ---
 

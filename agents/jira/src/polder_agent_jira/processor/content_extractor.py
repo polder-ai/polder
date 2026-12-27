@@ -31,10 +31,8 @@ _WIKI_HEADING = re.compile(r"^h([1-6])\.\s*", re.MULTILINE)
 _WIKI_BOLD = re.compile(r"\*([^*\n]+)\*")
 _WIKI_ITALIC = re.compile(r"_([^_\n]+)_")
 _WIKI_MONO = re.compile(r"\{\{([^}]+)\}\}")
-_WIKI_CODE_BLOCK = re.compile(r"\{code(?::[^}]*)?\}(.*?)\{code\}", re.DOTALL)
 _WIKI_NOFORMAT = re.compile(r"\{noformat\}(.*?)\{noformat\}", re.DOTALL)
 _WIKI_QUOTE = re.compile(r"\{quote\}(.*?)\{quote\}", re.DOTALL)
-_WIKI_PANEL = re.compile(r"\{panel(?::[^}]*)?\}(.*?)\{panel\}", re.DOTALL)
 _WIKI_LINK = re.compile(r"\[([^\|\]]+)\|([^\]]+)\]")
 _WIKI_BARE_LINK = re.compile(r"\[([^\]]+)\]")
 # Never across a parked marker or diagram (NUL, see _MARKER_SENTINEL): "a < b" above one and
@@ -149,6 +147,28 @@ def _park_diagrams(text: str) -> tuple[str, list[str]]:
     return "\n".join(_park(part) if is_block else part for part, is_block in segments), diagrams
 
 
+def _unwrap_macro(text: str, macro: str) -> str:
+    """Replace every ``{macro}...{macro}`` and ``{macro:args}...{macro}`` by its body.
+
+    A search, not a pattern: a pattern looks for the end again at every start, which takes hours
+    for a text with many starts and no end.
+    """
+    opening, closing = f"{{{macro}", f"{{{macro}}}"
+    parts: list[str] = []
+    done = at = 0
+    while (start := text.find(opening, at)) >= 0:
+        at = start + len(opening)
+        if not text.startswith((":", "}"), at):
+            continue
+        brace = text.find("}", at)
+        end = text.find(closing, brace + 1) if brace >= 0 else -1
+        if end < 0:
+            break  # and there is none after a later start either
+        parts += [text[done:start], text[brace + 1 : end]]
+        done = at = end + len(closing)
+    return "".join(parts) + text[done:]
+
+
 def jira_wiki_to_text(
     s: str | None,
     images: Mapping[str, str] | None = None,
@@ -178,10 +198,10 @@ def jira_wiki_to_text(
 
     out = _WIKI_IMAGE.sub(_park, out)
 
-    out = _WIKI_CODE_BLOCK.sub(lambda m: m.group(1), out)
+    out = _unwrap_macro(out, "code")
     out = _WIKI_NOFORMAT.sub(lambda m: m.group(1), out)
     out = _WIKI_QUOTE.sub(lambda m: m.group(1), out)
-    out = _WIKI_PANEL.sub(lambda m: m.group(1), out)
+    out = _unwrap_macro(out, "panel")
     out = _WIKI_HEADING.sub("", out)
     out = _WIKI_BOLD.sub(r"\1", out)
     out = _WIKI_ITALIC.sub(r"\1", out)

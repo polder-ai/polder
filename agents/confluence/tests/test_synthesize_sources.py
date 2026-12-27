@@ -158,6 +158,13 @@ def test_prompt_labels_come_from_the_selected_language() -> None:
     assert other != english
 
 
+def test_the_header_of_a_chunk_takes_no_room_from_its_text_in_the_prompt() -> None:
+    header = "### Set up a signature\nLabels: mail\nSection: " + "x" * 160 + "\n\n"
+    prompt = _build_prompt("q?", [_chunk(chunk=header + "a" * 150 + "b" * 50)], 150, _BASE)
+    assert f"  Fragment: {'a' * 150}\n" in prompt
+    assert "Section:" not in prompt
+
+
 def test_untitled_sources_are_labeled_in_the_selected_language() -> None:
     assert _build_sources_payload([_chunk(title="")], 1500)[0]["title"] == "(untitled)"
     assert _build_sources_payload([_chunk(title="")], 1500, language="nl")[0]["title"] == (

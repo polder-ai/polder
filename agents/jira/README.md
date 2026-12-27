@@ -76,7 +76,7 @@ cp agents/jira/config.example.yaml agents/jira/config.yaml
 | `deeplink.base_url`, `deeplink.attachment_base_url` | Issue and attachment deep links, composed at query time |
 | `storage.database_path` | SQLite database |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact issue keys, error codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
-| `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server |
+| `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server. `chunk_diagram_max_chars` (6000): a Mermaid diagram up to this size stays in one chunk; `0` splits it like other text |
 | `research.*` | Answer synthesis backend and limits |
 | `media.*` | Image harvest filters, OCR (`media.ocr_languages`), optional VLM second pass |
 | `server.host`, `server.port` | Bind address (loopback) and port (default `127.0.0.1:9999`) |
@@ -155,7 +155,9 @@ Exit codes of `polder-jira-pipeline`:
 A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP,
 no `entities.xml`, or an `entities.xml` that is cut off) is logged and skipped without a change
 to the database, and the other exports are ingested and indexed. Every run reads every export
-again, so the exit code stays `1` until you replace or remove that file. A shard that fails to
+again, so the exit code stays `1` until you replace or remove that file. An issue that the database
+already holds in a later state (by its `updated` time) is left as it is, so an older backup next to a
+broken one puts nothing back. A shard that fails to
 build does not stop the other shards; the log names it at the end. The next run tries it again,
 but after a failed `--force-full` repeat that option.
 
@@ -221,10 +223,6 @@ unchanged need no bump.
 
 ## Known limitations
 
-- **Long paragraphs are truncated.** The chunker splits on blank lines and cuts any
-  paragraph longer than `embeddings.chunk_max_chars` at that length; the rest of the
-  paragraph is not embedded. Fixing it changes the chunk set, so it is deferred to the next
-  `EMBEDDING_VERSION`.
 - **No REST API sync.** Only system XML backups are ingested; the `api` section is a
   placeholder and must stay disabled.
 - **No authentication.** The agent relies on the API gateway for access control.

@@ -274,3 +274,23 @@ def test_orchestrator_ingests_a_pdf_space_from_a_snapshot(
     assert result.spaces_touched == ["FIN"]
     # The failed space was skipped, not processed and therefore not pruned.
     assert result.sources_missing is False
+
+
+def test_a_page_the_rest_sync_stored_after_the_export_stays(
+    tmp_path: Path, stub_extraction
+) -> None:
+    db = _db()
+    _run_pdf(tmp_path, db, [("10010001", "Overview"), ("10010002", "Rules")])
+    for page_id in ("10010001", "10010003"):
+        db.upsert_page("FIN", page_id, "Synced", "text from the API", 6, source="api")
+    later = "2999-01-01T00:00:00+00:00"  # than the PDF files
+    db._get_conn().execute("UPDATE pages SET ingested_at = ? WHERE source = 'api'", (later,))
+
+    _run_pdf(tmp_path, db, [("10010001", "Overview"), ("10010002", "Rules")])
+
+    rows = db._get_conn().execute("SELECT page_id, title FROM pages ORDER BY page_id")
+    assert [tuple(r) for r in rows] == [
+        ("10010001", "Synced"),
+        ("10010002", "Rules"),
+        ("10010003", "Synced"),
+    ]

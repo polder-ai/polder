@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import sqlite3
+import time
 from pathlib import Path
 
 import numpy as np
@@ -169,3 +170,21 @@ def test_the_example_configuration_has_the_setting() -> None:
     path = agent_dir() / "config.example.yaml"
     embeddings = yaml.safe_load(path.read_text(encoding="utf-8"))["embeddings"]
     assert embeddings["chunk_diagram_max_chars"] == EmbeddingsConfig().chunk_diagram_max_chars
+
+
+@pytest.mark.parametrize("macro", ["code", "panel"])
+def test_a_macro_is_replaced_by_its_body(macro: str) -> None:
+    text = f"a {{{macro}:title=x|y}}one{{{macro}}} b {{{macro}}}two\nlines{{{macro}}} c"
+    assert jira_wiki_to_text(text) == "a one b two\nlines c"
+    for unclosed in (f"{{{macro}:title=x}} a", f"{{{macro}: a", f"{{{macro}s}} a {{{macro}}}"):
+        assert jira_wiki_to_text(unclosed) == unclosed
+
+
+@pytest.mark.parametrize("start", ["{code:java}", "{code:", "{panel:title=x}"])
+def test_many_macros_without_an_end_do_not_make_the_conversion_slow(start: str) -> None:
+    """A quadratic pattern needs minutes for this."""
+    text = start * 50_000
+    started = time.perf_counter()
+
+    assert jira_wiki_to_text(text) == text
+    assert time.perf_counter() - started < 5

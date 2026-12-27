@@ -142,6 +142,12 @@ def test_the_page_follows_the_configured_language(language: str) -> None:
     assert strings["timing_total"] == messages.get("server.ui.timing_total")
 
 
+def test_the_messages_of_a_request_are_dutch_on_a_dutch_page() -> None:
+    english, dutch = message_catalog("en"), message_catalog("nl")
+    for key in ("sending", "error_request_failed", "error_no_answer", "long_wait"):
+        assert dutch.get(f"server.ui.{key}") != english.get(f"server.ui.{key}")
+
+
 def test_the_page_title_comes_from_the_configuration() -> None:
     settings = Settings()
     settings.pipeline.name = "Team wiki"

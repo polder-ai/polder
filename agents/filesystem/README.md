@@ -937,8 +937,9 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 ## Limitations
 
 - Secret redaction catches machine-shaped secrets (PEM blocks, JWTs, connection strings, labeled
-  key/value pairs). A password written in prose far from its label is not caught: exclude such
-  files with `sources.exclude_patterns`.
+  key/value pairs, the first row under a password column). A password written in prose far from its
+  label, or further down a password column, is not caught: exclude such files with
+  `sources.exclude_patterns`.
 - File permissions are not read yet: every indexed document is visible to every caller of the
   agent. Index only what all intended users may see, and keep the agent behind the gateway.
 - Classification quality depends on the taxonomy: keywords that occur inside unrelated words

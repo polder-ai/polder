@@ -1884,15 +1884,16 @@ class _HtmlTables:
         self._cells: dict[int, list[Any]] = {}
         self._row: dict[int, Any] = {}
         self._table: dict[int, Any] = {}
+        self._group: dict[int, Any] = {}
         # Text by the nearest row or cell around it, and by the nearest element that is read.
         self._text: dict[int, list[str]] = {}
         self._loose: dict[int, list[str]] = {}
 
-        # Per element: the nearest table, row, row or cell, and element that is read, and the rows
-        # and cells around it as a linked list.
-        around: dict[int, tuple[Any, Any, Any, Any, Any]] = {id(soup): (None,) * 5}
+        # Per element: the nearest table, row group, row, row or cell, and element that is read, and
+        # the rows and cells around it as a linked list.
+        around: dict[int, tuple[Any, Any, Any, Any, Any, Any]] = {id(soup): (None,) * 6}
         for node in soup.descendants:
-            table, row, holder, read, outer = around[id(node.parent)]
+            table, group, row, holder, read, outer = around[id(node.parent)]
             if not isinstance(node, Tag):
                 # The exact types: a comment is a subclass.
                 if type(node) in (NavigableString, CData):
@@ -1905,10 +1906,13 @@ class _HtmlTables:
                     self._layout.add(id(above[0]))
                     above = above[1]
             if node.name == "table":
-                table = node
+                table = group = node
+            elif node.name in ("thead", "tbody", "tfoot"):
+                group = node
             elif node.name == "tr":
                 row = holder = node
                 self._table[id(node)] = table
+                self._group[id(node)] = group
             elif node.name in ("td", "th"):
                 holder = node
                 self._cells.setdefault(id(row), []).append(node)
@@ -1917,7 +1921,7 @@ class _HtmlTables:
             if node.name == "tr" or node.name in _HTML_TEXT_TAGS:
                 read = node
             self._row[id(node)] = row
-            around[id(node)] = (table, row, holder, read, outer)
+            around[id(node)] = (table, group, row, holder, read, outer)
 
     def is_layout(self, element: Any) -> bool:
         return id(element) in self._layout
@@ -1929,6 +1933,10 @@ class _HtmlTables:
 
     def table(self, row: Any) -> Any:
         return self._table[id(row)]
+
+    def group(self, row: Any) -> Any:
+        """The ``<thead>``, ``<tbody>`` or ``<tfoot>`` of a row, else its table."""
+        return self._group[id(row)]
 
     def cells(self, row: Any) -> list[Any]:
         """The cells of a row, also inside a form or a cell that is not closed."""
@@ -1945,6 +1953,8 @@ class _HtmlTables:
 
 def _html_span(cell: Any, name: str, most: int) -> int:
     value = str(cell.get(name, "1")).strip()
+    if name == "rowspan" and value == "0":
+        return most  # to the end of the row group
     return min(max(int(value), 1), most) if value.isdecimal() and len(value) < 10 else 1
 
 
@@ -2027,6 +2037,7 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
     blocks: list[str] = []
     lines: list[str] = [f"[title] {title}"] if title else []
     table: Any = None  # the <table> whose rows are being collected
+    group: Any = None  # the row group of the last row: no cell spans rows of the next one
     table_rows: list[str] = []
     spans: dict[int, tuple[int, str]] = {}
     room = max(_MAX_HTML_REPEATS, len(text))  # for what the spanning cells repeat
@@ -2050,6 +2061,9 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
                 end_table()
                 end_text()
                 table = tables.table(el)
+            if tables.group(el) is not group:
+                group = tables.group(el)
+                spans.clear()
             cells = [
                 (
                     tables.text(cell),

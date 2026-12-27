@@ -599,3 +599,83 @@ def test_secrets_in_the_table_of_a_file_are_redacted(tmp_path, kind):
     assert "Pincode: | ****** | 2\nCommunity | ****** | 3\n" in text
     assert "Kast | 8 | 1\n" in text
     assert "Wachtwoord |  | 4\nDeur 1250 | 7 | 5" in text
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("PIN | 8812", "8812"),
+        ("| PIN (deur) | 8812 | hal", "8812"),
+        ("Pincode | 2024", "2024"),  # a PIN can be a year
+        ("Pincode | 2024\nWachtwoord | x", "2024"),
+        ("| **Pincode** | 8812 |", "8812"),
+        ("Password (admin) | Zomertijd2026", "Zomertijd2026"),
+        ("Password (admin): | welkomwelkom", "welkomwelkom"),
+        ("Wachtwoord wifi | Zomertijd2026", "Zomertijd2026"),
+        ("Wachtwoord wifi gasten | Welkom#Gast | hal", "Welkom#Gast"),
+        ("| **Password** | Zomertijd |", "Zomertijd"),
+        ("| **Password:** | Zomertijd |", "Zomertijd"),
+        ("SNMP community (RO) | privAt3R0x", "privAt3R0x"),
+        ("SNMP community read-only | privAt3R0x", "privAt3R0x"),
+        # In the row under its heading.
+        ("Username | Password\nadmin | Zomertijd2026", "Zomertijd2026"),
+        ("Username | Password |  | \nadmin | welkomwelkom |  | ", "welkomwelkom"),
+        ("| Username | Password |\n|---|---|\n| admin | Zomertijd2026 |", "Zomertijd2026"),
+        ("Wachtwoord | Gebruikersnaam\nwelkomwelkom | exampleuser", "welkomwelkom"),
+        ("Server | IP | Wachtwoord | Opmerking\nx | 192.0.2.1 | Zomertijd | y", "Zomertijd"),
+        ("SNMP community | Host\nprivAt3R0x | switch", "privAt3R0x"),
+        ("Naam | Pincode\nHal | 8812", "8812"),
+        ("Pincode | 2024\n8812 | ja", "8812"),
+    ],
+)
+def test_a_secret_in_a_table_row_is_redacted(text, secret, cfg):
+    assert redact_text(text, cfg) == (text.replace(secret, "******"), 1)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Header rows.
+        "Password | Username | Email",
+        "Wachtwoord | Gebruikersnaam | E-mailadres",
+        "| **Password** | **Username** |",
+        "Password | Description",
+        "Community | Locatie | Opmerking",
+        "Token | API keys | Secrets",
+        "Pincode | Telefoonnummer",
+        "Pincode | 2024 | 2025",
+        # Cells about passwords.
+        "Password policy | Minimum-12-characters",
+        "Wachtwoord gewijzigd | 2026-01-15",
+        "Password reset | https://example.com/reset1",
+        "Password contact | admin1@example.com",
+        "Wachtwoord wifi | Servicedesk",
+        # Rows of labels and values are no header row.
+        "Wachtwoord | \nGebruikersnaam | exampleuser",
+        "Router | Password | x\nSwitch | Beheerder | jansenjansen",
+        # What stands under a password heading without being one.
+        "Beheer | Wachtwoord\nOmzet | 1,250,000.00",
+        "Username | Password\nadmin | (zie kluis)",
+        "Kamer | Sleutel\nVoordeur | Receptiebalie",
+    ],
+)
+def test_ordinary_table_cells_are_not_redacted(text, cfg):
+    assert redact_text(text, cfg) == (text, 0)
+
+
+def test_KNOWN_LIMIT_only_the_first_row_under_a_password_heading(cfg):
+    """DELIBERATE for now. A pattern replaces one value per match, so it reaches one row. The
+    others need a reader of whole tables in processor/redaction.py. Exclude such files with
+    sources.exclude_patterns."""
+    text = "Username | Password\nadmin | Zomertijd2026\nuser | Wintertijd2026"
+    out, _ = redact_text(text, cfg)
+    assert out == text.replace("Zomertijd2026", "******"), "behaviour changed: update the CHANGELOG"
+
+
+@pytest.mark.parametrize(
+    "part", ["a | ", "password a ", "password (", "pincode | 2024 | ", "PIN ", "username | "]
+)
+def test_a_long_line_does_not_make_redaction_slow(part, cfg):
+    started = time.perf_counter()
+    redact_text(part * 30_000, cfg)
+    assert time.perf_counter() - started < 5

@@ -20,16 +20,22 @@ Two export shapes are found:
   (see fetcher/snapshot.py); the space name then comes from the manifest;
 - flat: loose ZIPs directly in exports/, the original manual layout.
 
-Several exports of one space (#532): the newest one, by modification time, is the truth.
+Several exports of one space (#532): the newest one is the truth. An export is as old as the date
+of ``entities.xml`` (or its newest page) inside the ZIP, which a copy keeps, see ``_export_time``.
 
 - ZIPs are read newest first. After an XML export of a space, which is complete, its older
   exports are skipped. HTML exports add up, on top of the newest XML export older than them.
 - When the newest export fails, the older ones are skipped too: they would put the space back to
   older content. Only a space without any page is filled from an older export. A ZIP that fails
   before its space is known may be of any space, so it holds back all older exports of spaces
-  that have pages. The run is "partial" either way.
+  that have pages. The run is "partial" either way. An export without a single page counts as
+  failed.
+- An export from before the last REST sync of its space is skipped, and an XML export that was
+  read before is not read again. A page that the REST sync stored after the export was made stays
+  as it is, also when the export does not hold it.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -37,6 +43,7 @@ import shutil
 import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from polder_agent_confluence.config import Settings
@@ -114,6 +121,7 @@ class MediaCounters:
     harvested: int = 0
     ocr_run: int = 0
     ocr_cached: int = 0
+    ocr_stored: int = 0  # results in the cache; fewer than ocr_run: some OCR failed
     dropped: dict[str, int] = field(
         default_factory=lambda: {reason: 0 for reason in DROP_REASONS},
     )
@@ -174,6 +182,9 @@ class _MediaStoreOcrCache:
             setter(self.media_id, text, params=self.params)
         except Exception as exc:
             logger.warning("OCR cache write failed | %s | %s", self.media_id, exc)
+            return
+        if self.counters is not None:
+            self.counters.ocr_stored += 1
 
 
 @dataclass
@@ -185,6 +196,7 @@ class _ZipSource:
     """
 
     path: Path
+    exported_at: datetime
     manifest_key: str = ""
     manifest_name: str = ""
     # The space this ZIP turned out to be of; "" until its content says so.
@@ -248,7 +260,10 @@ class ZipFetcher(BaseFetcher):
         self._complete: set[str] = set()  # spaces with an XML export ingested in this run
         self._failed: set[str] = set()  # spaces of which an export failed in this run
         self._unknown_failed = False  # an export failed before its space was known
-        self._newer_pages: dict[str, set[str]] = {}  # page ids from the HTML exports so far
+        # Page and attachment ids from the HTML exports so far.
+        self._newer_pages: dict[str, set[str]] = {}
+        self._newer_attachments: dict[str, set[str]] = {}
+        self._images_gone = False  # the image store was removed: only an export fills it again
         # Set when this run found no ZIP at all while the database is not
         # empty; the orchestrator turns that into a non-zero exit code.
         self.sources_missing = False
@@ -337,8 +352,10 @@ class ZipFetcher(BaseFetcher):
         logger.info("Found %d ZIP export(s) in %s", len(sources), self._searched_path())
         totals: dict[str, int] = {}
         self._had_pages = set(self.db.get_all_known_spaces())
-        self._complete, self._failed, self._newer_pages = set(), set(), {}
+        self._complete, self._failed = set(), set()
+        self._newer_pages, self._newer_attachments = {}, {}
         self._unknown_failed = False
+        self._images_gone = not self.media_dir.is_dir() and self.db.has_media()
 
         for source in sources:
             try:
@@ -357,10 +374,14 @@ class ZipFetcher(BaseFetcher):
 
         return totals
 
-    def _skip_reason(self, space_key: str) -> str | None:
-        """Why an export of ``space_key`` is not ingested after the newer ones; None to ingest."""
+    def _skip_reason(self, space_key: str, exported_at: datetime) -> str | None:
+        """Why an export of ``space_key`` is not ingested; None to ingest."""
         if space_key in self._complete:
             return "a newer export of this space was ingested"
+        synced_at = self.db.get_space_last_synced(space_key)
+        if synced_at and exported_at < _utc(datetime.fromisoformat(synced_at)):
+            self._complete.add(space_key)  # so are the exports before it
+            return "the REST sync of this space is newer"
         if space_key not in self._had_pages:
             return None
         if space_key in self._failed:
@@ -378,7 +399,10 @@ class ZipFetcher(BaseFetcher):
         "processing" it anyway would yield zero pages and prune the space away.
         """
         if self.snapshot is None:
-            return [_ZipSource(path=p) for p in _newest_first(self.exports_dir.glob("*.zip"))]
+            return [
+                _ZipSource(path=p, exported_at=_export_time(p))
+                for p in _newest_first(self.exports_dir.glob("*.zip"))
+            ]
 
         sources: list[_ZipSource] = []
         for space in self.snapshot.xml_spaces():
@@ -400,7 +424,13 @@ class ZipFetcher(BaseFetcher):
                     zips[0].name,
                 )
             sources.extend(
-                _ZipSource(path=p, manifest_key=space.key, manifest_name=space.name) for p in zips
+                _ZipSource(
+                    path=p,
+                    exported_at=_export_time(p),
+                    manifest_key=space.key,
+                    manifest_name=space.name,
+                )
+                for p in zips
             )
         return sources
 
@@ -446,25 +476,35 @@ class ZipFetcher(BaseFetcher):
             logger.info("Detected XML export (entities.xml) | %s", zip_name)
             source.space_key = _space_key_in_xml(entities_path) or ""
             space_key = source.space_key or _derive_space_key_from_filename(zip_path)
-            skipped = self._skip_reason(space_key)
+            skipped = self._skip_reason(space_key, source.exported_at)
+            fingerprint = self._export_fingerprint(zip_path, space_key)
+            if (
+                skipped is None
+                and not self._images_gone
+                and fingerprint == self.db.get_space_export(space_key)
+            ):
+                skipped = "it was ingested before"
+                self._complete.add(space_key)
             if skipped is None:
+                ocr_failed = self.counters.ocr_run - self.counters.ocr_stored
                 pages_count = self._process_xml_export(
                     entities_path,
                     unzip_dir,
                     space_key,
                     zip_name,
                     space_name=source.manifest_name,
+                    exported_at=source.exported_at,
                 )
-                # An export in which the parser recognizes no page says nothing about a space
-                # without pages: an older one may still fill it.
-                if pages_count or space_key in self._had_pages:
-                    self._complete.add(space_key)
+                self._complete.add(space_key)
+                # With a failed OCR the next run reads the export again.
+                if ocr_failed == self.counters.ocr_run - self.counters.ocr_stored:
+                    self.db.set_space_export(space_key, fingerprint)
         else:
             logger.info("Detected HTML export (no entities.xml) | %s", zip_name)
             _require_html_export(unzip_dir, zip_name)
             space_key = source.manifest_key or _derive_space_key_from_filename(zip_path)
             source.space_key = space_key
-            skipped = self._skip_reason(space_key)
+            skipped = self._skip_reason(space_key, source.exported_at)
             if skipped is None:
                 pages_count = self._process_html_export(
                     unzip_dir,
@@ -502,14 +542,22 @@ class ZipFetcher(BaseFetcher):
         space_key: str,
         zip_name: str,
         space_name: str = "",
+        exported_at: datetime | None = None,
     ) -> int:
-        """Process XML-export attachments and pages. Returns page count."""
+        """Process XML-export attachments and pages. Returns page count.
+
+        A page that the REST sync stored after ``exported_at`` stays as it is.
+        """
         export = parse_entities_xml(entities_path)
         pages_by_id = export.pages_by_id
+        if not pages_by_id:
+            # Every space has a home page, so this is an export the parser does not understand.
+            raise ValueError(f"no page recognized in {zip_name}")
         body_map = export.body_map
         page_body_ids = export.page_body_ids
         attachments = export.attachments
         self.db.upsert_space(space_key, name=space_name, source="zip")
+        self.db.set_space_export(space_key, "")  # until all of it is stored
 
         # The export is the whole truth about this space, so anything the DB
         # still holds and the export does not is stale — a deleted page, or a
@@ -518,13 +566,15 @@ class ZipFetcher(BaseFetcher):
         # would stay in the database and keep feeding the shards. Pages from a newer HTML
         # export of this run stay (their ids are paths, never one of this export's).
         newer_pages = self._newer_pages.get(space_key, set())
-        self.db.prune_pages(space_key, [*pages_by_id, *newer_pages] if pages_by_id else [])
+        self.db.prune_pages(space_key, [*pages_by_id, *newer_pages], as_of=exported_at)
 
         atts_by_page: dict[str, list[dict]] = {}
         for att in attachments:
             atts_by_page.setdefault(att.get("page_id") or "", []).append(att)
 
         files_by_base = _index_files_by_basename(unzip_dir) if attachments else {}
+        # What stays: attachments with text, and those listed without their file.
+        kept_attachments = set(self._newer_attachments.get(space_key, set()))
 
         pages_processed = 0
         for page_id, title in pages_by_id.items():
@@ -532,6 +582,7 @@ class ZipFetcher(BaseFetcher):
             # text extraction needs to place the image markers.
             image_lookup: dict[str, dict] = {}
             prepared: list[_PreparedAttachment] = []
+            missing: list[dict] = []
             for position, att in enumerate(atts_by_page.get(page_id, [])):
                 item = self._prepare_attachment(
                     att,
@@ -541,6 +592,7 @@ class ZipFetcher(BaseFetcher):
                     position,
                     image_lookup,
                     zip_name,
+                    missing,
                 )
                 if item is not None:
                     prepared.append(item)
@@ -556,6 +608,7 @@ class ZipFetcher(BaseFetcher):
                 full_text=full_text,
                 extraction_version=EXTRACTION_VERSION,
                 source="zip",
+                as_of=exported_at,
             )
             pages_processed += 1
 
@@ -567,11 +620,21 @@ class ZipFetcher(BaseFetcher):
                 ancestors=export.ancestors_by_page.get(page_id, ()),
             )
 
+            self.db.prune_page_images(
+                page_db_id,
+                page_id,
+                keep=[(e["media_id"], e["file_name"]) for e in image_lookup.values()],
+                unread=[att.get("file_name", "") for att in missing],
+            )
+
             for item in prepared:
                 self._store_attachment(item, space_key, page_db_id)
+            kept_attachments.update(item.attachment_id for item in prepared)
+            kept_attachments.update(att.get("attachment_id", "") for att in missing)
 
         # Attachments without a known page_id: no page to anchor a marker on,
         # so they are indexed as standalone documents only.
+        missing = []
         for att in atts_by_page.get("", []):
             item = self._prepare_attachment(
                 att,
@@ -581,9 +644,13 @@ class ZipFetcher(BaseFetcher):
                 None,
                 {},
                 zip_name,
+                missing,
             )
             if item is not None:
                 self._store_attachment(item, space_key, None)
+                kept_attachments.add(item.attachment_id)
+        kept_attachments.update(att.get("attachment_id", "") for att in missing)
+        self.db.prune_attachments(space_key, kept_attachments)
 
         return pages_processed
 
@@ -612,6 +679,7 @@ class ZipFetcher(BaseFetcher):
             pages_processed += 1
 
         # Attachment scan
+        attachments: set[str] = set()
         for path, fn in _iter_attachments_by_scan(unzip_dir):
             size = os.path.getsize(path)
             if size < MIN_ATTACH_SIZE_BYTES:
@@ -634,7 +702,11 @@ class ZipFetcher(BaseFetcher):
                 file_name=fn,
                 content_type="",
             )
+            attachments.add(path)
 
+        self._newer_attachments.setdefault(space_key, set()).update(attachments)
+        if not pages_processed and not attachments:
+            raise ValueError(f"no page with text in {zip_name}")
         return pages_processed
 
     def _prepare_attachment(
@@ -646,6 +718,7 @@ class ZipFetcher(BaseFetcher):
         position: int | None,
         image_lookup: dict[str, dict],
         zip_name: str,
+        missing: list[dict] | None = None,
     ) -> _PreparedAttachment | None:
         """Locate one attachment, harvest its image bytes and extract its text.
 
@@ -655,7 +728,8 @@ class ZipFetcher(BaseFetcher):
         page text extraction needs to inject the image markers.
 
         Returns the row data for the attachments table, or None when the
-        attachment has no usable text.
+        attachment has no usable text. One whose file is not in the export is
+        added to ``missing``.
         """
         aid = att.get("attachment_id", "")
         file_name = att.get("file_name", "")
@@ -664,6 +738,8 @@ class ZipFetcher(BaseFetcher):
         path = _find_attachment_file(att, files_by_base, unzip_dir)
         if not path or not os.path.isfile(path):
             logger.debug("Attachment file missing | id=%s | zip=%s", aid, zip_name)
+            if missing is not None:
+                missing.append(att)
             return None
 
         size = os.path.getsize(path)
@@ -834,6 +910,24 @@ class ZipFetcher(BaseFetcher):
             "ocr_excerpt": " ".join((ocr_text or "").split())[:MARKER_EXCERPT_CHARS],
         }
 
+    def _export_fingerprint(self, zip_path: Path, space_key: str) -> str:
+        """What the pages of a space depend on: the ZIP's content, and how it is read."""
+        media = self.settings.media
+        with zipfile.ZipFile(zip_path) as zf:
+            members = sorted((i.filename, i.CRC, i.file_size) for i in zf.infolist())
+        parts = (
+            EXTRACTION_VERSION,
+            self._ocr_params(),
+            self.settings.ocr.vlm_description_language if self.settings.ocr.vlm_enabled else "",
+            (media.min_bytes, media.max_bytes, media.max_pixels, media.min_dimensions),
+            sorted(media.allowed_ext),
+            # An XML export also removes the HTML exports that are no longer there.
+            sorted(self._newer_pages.get(space_key, ())),
+            sorted(self._newer_attachments.get(space_key, ())),
+            members,
+        )
+        return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
+
     def _extract_space_key_from_xml(self, entities_path: str, zip_path: Path) -> str:
         """The spaceKey in entities.xml, else one derived from the file name."""
         return _space_key_in_xml(entities_path) or _derive_space_key_from_filename(zip_path)
@@ -843,15 +937,44 @@ class ZipFetcher(BaseFetcher):
 
 
 def _newest_first(paths: Iterable[Path]) -> list[Path]:
-    """ZIPs by modification time, the newest first; the name decides between equal times."""
+    """ZIPs by age, the newest first: the export time, then the file's, then the name."""
 
-    def key(path: Path) -> tuple[int, str]:
+    def key(path: Path) -> tuple[datetime, int, str]:
         try:
-            return path.stat().st_mtime_ns, path.name
+            modified = path.stat().st_mtime_ns
         except OSError:  # gone or unreadable: opening it reports that
-            return 0, path.name
+            modified = 0
+        return _export_time(path), modified, path.name
 
     return sorted(paths, key=key, reverse=True)
+
+
+def _export_time(path: Path) -> datetime:
+    """When an export was made, in UTC: the date inside the ZIP, else the file's own.
+
+    A copy or a download gives the file a new date and leaves the one inside. That one has no
+    time zone and is read as local time. It can then be hours late, but an export is never made
+    after its file was written, so the earlier of the two counts.
+    """
+    try:
+        modified = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+    except OSError:
+        return datetime.fromtimestamp(0, UTC)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            members = zf.infolist()
+        dates = [i.date_time for i in members if i.filename.rsplit("/", 1)[-1] == "entities.xml"]
+        date = max(dates or [i.date_time for i in members])
+        if date[0] <= 1980:  # the first date a ZIP can hold: none was given
+            return modified
+        return min(modified, datetime(*date).astimezone(UTC))
+    except (OSError, ValueError, OverflowError, zipfile.BadZipFile):
+        return modified
+
+
+def _utc(moment: datetime) -> datetime:
+    """A time without a zone is UTC."""
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def _space_key_in_xml(entities_path: str) -> str | None:
