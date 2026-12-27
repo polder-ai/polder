@@ -13,7 +13,7 @@ from polder_sdk.log_files import SharedRotatingFileHandler
 def test_the_log_file_rotates_with_the_shared_handler(tmp_path: Path) -> None:
     """The server and an index rebuild write to one file (#525)."""
     logger = logging.getLogger("filesystem")
-    before = logger.handlers[:]
+    before, level = logger.handlers[:], logger.level
     setup_logging(LoggingConfig(file=str(tmp_path / "filesystem.log")))
     added = [h for h in logger.handlers if h not in before]
     try:
@@ -22,3 +22,4 @@ def test_the_log_file_rotates_with_the_shared_handler(tmp_path: Path) -> None:
         for handler in added:
             logger.removeHandler(handler)
             handler.close()
+        logger.setLevel(level)

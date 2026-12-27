@@ -21,7 +21,7 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
 - **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
   in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
   block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
-  chunked like other text. See `rag/diagram_chunks.py` and
+  chunked like other text. See `polder_sdk.diagram_chunks` and
   [Diagrams in answers](../../docs/diagrams.md).
 - **Metadata:** modification and creation dates, the root-relative path, and a link back to the
   file (`file://`, UNC, or drive path).

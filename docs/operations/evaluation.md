@@ -107,11 +107,13 @@ Hits are chunks. A document counts once, at the rank of its best chunk. Per ques
 The report gives the mean of each measure per agent, over all questions and per kind. The
 functions are in `tools/eval_metrics.py`, with hand-computed examples in its tests.
 
-A follow-up question is sent in one of three forms, set with `--follow-up-mode`:
+A follow-up question is sent in one of four forms, set with `--follow-up-mode`:
 
 - `as-asked` (default): the question as typed. This is what an agent gets today without rewriting.
 - `concat`: the earlier turns and the question joined. A cheap form of context.
 - `standalone`: the hand-written standalone form, the upper bound of what rewriting can reach.
+- `rewritten`: as the local answer model rewrites it, through fusion's `/rewrite`. Needs a running
+  fusion service (`--fusion-url`).
 
 ### Baselines per profile
 
