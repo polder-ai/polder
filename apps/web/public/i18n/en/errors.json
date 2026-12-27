@@ -53,7 +53,10 @@
     "incognito_storage_limit_reached": "This incognito chat cannot hold more files. Remove a file first.",
     "calculation_requires_project": "Choose a project first: a calculation reads the documents of one project.",
     "calculation_busy": "Another calculation is running. Try again when it is done.",
-    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator."
+    "calculation_unavailable": "Calculations are not available right now. Try again later or ask your administrator.",
+    "source_pick_unavailable": "There is nothing to search in the source you picked. If you picked the files of this chat, add a file first, or remove the pick.",
+    "feedback_disabled": "Feedback on answers is turned off on this server.",
+    "feedback_message_not_found": "This answer no longer exists, so it cannot be rated."
   },
   "access": {
     "no_access_role": "You no longer have access.",

@@ -8,10 +8,10 @@
 
 import { ConfigService } from '@nestjs/config';
 import { Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import type { Snippet } from '@polder-ai/shared-types';
+import type { QuestionFilter, Snippet } from '@polder-ai/shared-types';
 import { DataSource } from 'typeorm';
 
-import { type ThreadRemovalListener, ThreadsService } from './threads.service';
+import { storedAsk, type ThreadRemovalListener, ThreadsService } from './threads.service';
 import { createInMemoryDataSource } from '../persistence/test-utils';
 import { UserEntity } from '../persistence/entities/user.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
@@ -92,6 +92,56 @@ describe('ThreadsService', () => {
     await svc.remove('user-a', t.id);
     const messages = await ds.getRepository(MessageEntity).find({ where: { threadId: t.id } });
     expect(messages).toHaveLength(0);
+  });
+
+  it('returns the options of a question and the filters of its answer (#458, #479)', async () => {
+    const { svc } = buildSvc(ds);
+    const t = await svc.create('user-a');
+    const ask = { mode: 'calculate' as const, projectId: 'p-1', picks: ['jira', 'conversation'] };
+    const questionFilters: QuestionFilter[] = [
+      { source: 'filesystem', applied: true, dateFrom: null, dateTo: null, fileTypes: ['pdf'] },
+    ];
+    await svc.persistMessage({ threadId: t.id, role: 'user', content: 'q', ask });
+    await new Promise((r) => setTimeout(r, 2));
+    await svc.persistMessage({
+      threadId: t.id,
+      role: 'assistant',
+      content: 'a',
+      questionFilters,
+    });
+
+    const { messages } = await svc.detail('user-a', t.id);
+    expect(messages[0].ask).toEqual(ask);
+    expect('questionFilters' in messages[0]).toBe(false);
+    expect(messages[1].questionFilters).toEqual(questionFilters);
+    expect('ask' in messages[1]).toBe(false);
+  });
+
+  it.each(['{broken', 'null', '[]', '"text"', '{}', '{"mode":"other","projectId":7,"picks":[1]}'])(
+    'ignores the stored options and filters %s and still returns the message',
+    async (raw) => {
+      const { svc } = buildSvc(ds);
+      const t = await svc.create('user-a');
+      const row = await svc.persistMessage({ threadId: t.id, role: 'user', content: 'q' });
+      await ds
+        .getRepository(MessageEntity)
+        .update({ id: row.id }, { ask: raw, questionFilters: raw });
+
+      const [message] = (await svc.detail('user-a', t.id)).messages;
+      expect(message.content).toBe('q');
+      expect('ask' in message).toBe(false);
+      expect('questionFilters' in message).toBe(false);
+    },
+  );
+
+  it('storedAsk keeps only what differs from an ordinary question', () => {
+    expect(storedAsk({})).toBeUndefined();
+    expect(storedAsk({ mode: 'answer', picks: [] })).toBeUndefined();
+    expect(storedAsk({ mode: 'calculate', projectId: 'p-1' })).toEqual({
+      mode: 'calculate',
+      projectId: 'p-1',
+    });
+    expect(storedAsk({ picks: ['jira'] })).toEqual({ picks: ['jira'] });
   });
 
   it('auto-prunes oldest threads beyond lastN', async () => {

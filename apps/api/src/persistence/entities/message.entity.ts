@@ -48,6 +48,14 @@ export class MessageEntity {
   @Column({ type: 'integer', default: 0 })
   uncited!: number;
 
+  /** JSON-encoded StoredAsk of a user message (migration 000016). Empty string when none. */
+  @Column({ type: 'text', default: '' })
+  ask!: string;
+
+  /** JSON-encoded QuestionFilter[] of an answer (migration 000016). Empty string when none. */
+  @Column({ type: 'text', name: 'question_filters', default: '' })
+  questionFilters!: string;
+
   @Column({ type: 'integer', name: 'created_at' })
   createdAt!: number;
 }

@@ -32,17 +32,25 @@
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
-import type { AgentSource, RetrievalSource, Snippet, StreamPhase } from '@polder-ai/shared-types';
+import type {
+  AgentSource,
+  QuestionFilter,
+  RetrievalSource,
+  Snippet,
+  StreamPhase,
+} from '@polder-ai/shared-types';
 
 import { errorSummary } from '../media/error-summary';
 
 import { AGENT_CLIENTS } from './gateway.tokens';
-import type { AgentSearchClient } from './v1-agent.client';
+import type { AgentSearchClient, AgentSearchResult } from './v1-agent.client';
 
 export interface FanOutResult {
   snippets: Snippet[];
   latencies: Partial<Record<RetrievalSource, number | null>>;
   errors: Partial<Record<RetrievalSource, string>>;
+  /** The question filters the agents searched with (#479); absent when none did. */
+  questionFilters?: QuestionFilter[];
 }
 
 interface FanOutOptions {
@@ -78,13 +86,20 @@ export interface FanOutEvent {
   latencyMs?: number;
   /** Snippets returned by the agent. Present on `done`. */
   snippets?: Snippet[];
+  /** The question filter the agent searched with. Present on `done` when it read one. */
+  questionFilter?: QuestionFilter;
   /** Error reason. Present on `skipped`. */
   error?: string;
 }
 
 interface AgentTask {
   source: RetrievalSource;
-  invoke: () => Promise<Snippet[]>;
+  invoke: () => Promise<AgentSearchResult>;
+}
+
+/** A project, chat or session search as a task: snippets only, those read no question filter. */
+function snippetsOnly(search: () => Promise<Snippet[]>): () => Promise<AgentSearchResult> {
+  return () => search().then((snippets) => ({ snippets }));
 }
 
 @Injectable()
@@ -103,6 +118,7 @@ export class GatewayService {
         next: (evt) => {
           if (evt.phase.endsWith('.done')) {
             if (evt.snippets) result.snippets.push(...evt.snippets);
+            if (evt.questionFilter) (result.questionFilters ??= []).push(evt.questionFilter);
             result.latencies[evt.source] = evt.latencyMs ?? null;
           } else if (evt.phase.endsWith('.skipped')) {
             result.latencies[evt.source] = null;
@@ -144,13 +160,13 @@ export class GatewayService {
 
     const tasks: AgentTask[] = [];
     if (options.project) {
-      tasks.push({ source: 'project', invoke: options.project });
+      tasks.push({ source: 'project', invoke: snippetsOnly(options.project) });
     }
     if (options.conversation) {
-      tasks.push({ source: 'conversation', invoke: options.conversation });
+      tasks.push({ source: 'conversation', invoke: snippetsOnly(options.conversation) });
     }
     if (options.incognito) {
-      tasks.push({ source: 'incognito', invoke: options.incognito });
+      tasks.push({ source: 'incognito', invoke: snippetsOnly(options.incognito) });
     }
     for (const [source, client] of this.agents) {
       if (sourcesSet.has(source)) {
@@ -169,13 +185,14 @@ export class GatewayService {
         subject.next({ source: t.source, phase: this.phaseFor(t.source, 'fetching') });
         return t
           .invoke()
-          .then((snippets) => {
+          .then(({ snippets, questionFilter }) => {
             const latencyMs = Date.now() - (starts.get(t.source) ?? Date.now());
             subject.next({
               source: t.source,
               phase: this.phaseFor(t.source, 'done'),
               latencyMs,
               snippets,
+              ...(questionFilter && { questionFilter }),
             });
           })
           .catch((err: unknown) => {

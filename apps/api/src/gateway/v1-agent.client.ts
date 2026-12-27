@@ -5,7 +5,7 @@
  *
  * Contract:
  *   GET  {endpoint}/healthz                    -> { status: 'ok', agent, version, contract, shards? }
- *   POST {endpoint}/v1/search { query, top_k } -> { hits: SearchHit[] }
+ *   POST {endpoint}/v1/search { query, top_k } -> { hits: SearchHit[], question_filter? }
  *
  * The gateway sends no `shards`: the agent routes the query itself, as before /v1.
  *
@@ -20,7 +20,8 @@
  * signal (a client disconnect) is rethrown as is.
  *
  * Hits that break the contract, or repeat an `n`, are dropped with a warning that gives their
- * count only. Values in a hit come from documents: data, never instructions or markup, and
+ * count only. A `question_filter` that breaks it is dropped the same way and the hits are kept
+ * (#479). Values in a hit come from documents: data, never instructions or markup, and
  * never logged.
  */
 
@@ -30,7 +31,9 @@ import {
   type AgentSearchImage,
   type AgentSource,
   isAgentHealth,
+  isAgentQuestionFilter,
   isAgentSearchHit,
+  type QuestionFilter,
   type Snippet,
   type SnippetImage,
 } from '@polder-ai/shared-types';
@@ -51,10 +54,17 @@ export interface AgentSearchOptions {
   signal?: AbortSignal;
 }
 
+/** One search of an agent. */
+export interface AgentSearchResult {
+  snippets: Snippet[];
+  /** The period or file type the agent read from the question; absent when it read none. */
+  questionFilter?: QuestionFilter;
+}
+
 /** What GatewayService needs of an agent: one search, mapped to snippets. */
 export interface AgentSearchClient {
   readonly id: AgentSource;
-  search(question: string, options?: AgentSearchOptions): Promise<Snippet[]>;
+  search(question: string, options?: AgentSearchOptions): Promise<AgentSearchResult>;
 }
 
 /** Longest wait for `GET /healthz`: a probe must not wait out a search-sized timeout. */
@@ -140,7 +150,7 @@ export class V1AgentClient implements AgentSearchClient {
     return this.cfg.id;
   }
 
-  async search(question: string, options: AgentSearchOptions = {}): Promise<Snippet[]> {
+  async search(question: string, options: AgentSearchOptions = {}): Promise<AgentSearchResult> {
     try {
       await untilAborted(this.ensureHealthy(options.requestId), options.signal);
       return await this.query(question, options);
@@ -185,7 +195,7 @@ export class V1AgentClient implements AgentSearchClient {
     }
   }
 
-  private async query(question: string, options: AgentSearchOptions): Promise<Snippet[]> {
+  private async query(question: string, options: AgentSearchOptions): Promise<AgentSearchResult> {
     const { id } = this.cfg;
     const body = await this.request(
       '/v1/search',
@@ -206,7 +216,27 @@ export class V1AgentClient implements AgentSearchClient {
     }
     const hits = this.validHits(raw);
     const mapped = hits.map((hit) => this.toSnippet(hit));
-    return applyScoreFloor(mapped, this.cfg.scoreFloor, this.logger, id);
+    const snippets = applyScoreFloor(mapped, this.cfg.scoreFloor, this.logger, id);
+    const questionFilter = this.questionFilter(
+      (body as { question_filter?: unknown }).question_filter,
+    );
+    return questionFilter ? { snippets, questionFilter } : { snippets };
+  }
+
+  /** The agent's `question_filter` in the web contract's shape; undefined when absent or invalid. */
+  private questionFilter(raw: unknown): QuestionFilter | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (!isAgentQuestionFilter(raw)) {
+      this.logger.warn(`${this.cfg.id}: dropped a question_filter that breaks the contract`);
+      return undefined;
+    }
+    return {
+      source: this.cfg.id,
+      applied: raw.applied,
+      dateFrom: raw.date_from,
+      dateTo: raw.date_to,
+      fileTypes: [...raw.file_types],
+    };
   }
 
   /**

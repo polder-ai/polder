@@ -56,8 +56,8 @@ describe('IncognitoChatService', () => {
   const make = (language: 'en' | 'nl' = 'en', rewrite?: FollowupRewriteService) => {
     const gateway = new GatewayService(
       new Map([
-        ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue([]) }],
-        ['jira', { id: 'jira', search: jest.fn().mockResolvedValue([]) }],
+        ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue({ snippets: [] }) }],
+        ['jira', { id: 'jira', search: jest.fn().mockResolvedValue({ snippets: [] }) }],
         ['filesystem', { id: 'filesystem', ...filesystem }],
       ] as const),
     );
@@ -81,7 +81,7 @@ describe('IncognitoChatService', () => {
       recordTurn: jest.fn(),
       followupTurns: jest.fn().mockReturnValue([{ question: 'Who is ACME?', answer: 'A firm.' }]),
     };
-    filesystem = { search: jest.fn().mockResolvedValue([SHARED]) };
+    filesystem = { search: jest.fn().mockResolvedValue({ snippets: [SHARED] }) };
     fusionChunks = [
       { type: 'token', text: 'The answer ' },
       { type: 'token', text: '[inc-0-1].' },
@@ -170,7 +170,7 @@ describe('IncognitoChatService', () => {
 
   it('answers no_results without a thread and keeps that turn too', async () => {
     incognito.search.mockResolvedValue([]);
-    filesystem.search.mockResolvedValue([]);
+    filesystem.search.mockResolvedValue({ snippets: [] });
     const events = await collect(
       make().stream({ question: 'Anything?' }, 'req-2', {
         sessionId: SID,
@@ -182,6 +182,27 @@ describe('IncognitoChatService', () => {
     expect(done && 'thread' in done).toBe(false);
     expect(fusion.synthesizeStream).not.toHaveBeenCalled();
     expect(incognito.recordTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the question filters with an answer and with no_results (#479)', async () => {
+    const questionFilter = {
+      source: 'filesystem',
+      applied: true,
+      dateFrom: null,
+      dateTo: null,
+      fileTypes: ['pdf'],
+    };
+    for (const found of [[SHARED], []]) {
+      incognito.search.mockResolvedValue([]);
+      filesystem.search.mockResolvedValue({ snippets: found, questionFilter });
+      const events = await collect(
+        make().stream({ question: 'The PDFs?' }, 'req-6', {
+          sessionId: SID,
+          sources: ['filesystem'],
+        }),
+      );
+      expect(events.at(-1)).toMatchObject({ type: 'done', questionFilters: [questionFilter] });
+    }
   });
 
   it('keeps no history of an interrupted answer, and reports a failed session search', async () => {

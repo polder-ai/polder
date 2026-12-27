@@ -315,17 +315,19 @@ describe('POST /api/chat/stream — project questions', () => {
 
     it('does not send it for the same question under All sources', async () => {
       await boot();
-      agents.confluence.mockResolvedValue([
-        {
-          id: 'conf-1',
-          source: 'confluence',
-          title: 'Synthetic page',
-          url: 'https://wiki.example.test/synthetic',
-          score: 0.8,
-          text: SYNTHETIC_TEXT,
-          metadata: {},
-        },
-      ]);
+      agents.confluence.mockResolvedValue({
+        snippets: [
+          {
+            id: 'conf-1',
+            source: 'confluence',
+            title: 'Synthetic page',
+            url: 'https://wiki.example.test/synthetic',
+            score: 0.8,
+            text: SYNTHETIC_TEXT,
+            metadata: {},
+          },
+        ],
+      });
 
       await post({ question: OVERVIEW });
 

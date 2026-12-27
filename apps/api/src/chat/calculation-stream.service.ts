@@ -17,7 +17,8 @@
  *   3. `POST /projects/{pid}/calculate` is sent and its status awaited: the agent's 429
  *      `calculation_busy` (one calculation at a time) becomes 429 `calculation_busy`, its 409,
  *      503 or no answer 409 `calculation_unavailable`. An empty project skips the agent.
- *   4. The thread is resolved or created and the question stored, as the chat does.
+ *   4. The thread is resolved or created and the question stored, as the chat does, with its
+ *      options (`ask`: the mode and the project, #458), so a retry calculates again.
  *
  * The returned stream then emits `calculation.start`, `calculation.reading` with meta
  * `{done, total}` per `progress` line, `calculation.explaining` once every document is read,
@@ -76,7 +77,7 @@ import {
 } from '../projects/projects.client';
 import { projectError } from '../projects/projects.errors';
 import { type CalculationTarget, ProjectsService } from '../projects/projects.service';
-import { ThreadsService } from '../threads/threads.service';
+import { storedAsk, ThreadsService } from '../threads/threads.service';
 
 import { buildCalculationAnswer } from './calculation-answer';
 import { orderByPeriod, periodKey } from './calculation-order';
@@ -393,7 +394,12 @@ export class CalculationStreamService {
     } else {
       threadId = (await this.threads.create(userId, this.threads.deriveTitle(req.question))).id;
     }
-    await this.threads.persistMessage({ threadId, role: 'user', content: req.question });
+    await this.threads.persistMessage({
+      threadId,
+      role: 'user',
+      content: req.question,
+      ask: storedAsk(req),
+    });
     return threadId;
   }
 

@@ -6,14 +6,20 @@
  * cancellation.
  */
 
-import { Subject } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
-import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
+import type {
+  FusionStreamChunk,
+  QuestionFilter,
+  Snippet,
+  StreamEvent,
+} from '@polder-ai/shared-types';
 
 import { ChatStreamService } from './chat-stream.service';
 import { ThreadsService } from '../threads/threads.service';
 import type { FanOutEvent, GatewayService } from '../gateway/gateway.service';
+import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import type { FusionService } from '../fusion/fusion.service';
 import type { RerankService } from '../rerank/rerank.service';
 
@@ -582,6 +588,124 @@ describe('ChatStreamService threads integration', () => {
       expect(await h.stored()).toEqual([
         ['user', 'Which secret question?'],
         ['assistant', 'Half'],
+      ]);
+    });
+  });
+
+  describe('a setup that fails (#458)', () => {
+    function failingSetup(threads: ThreadsService, threadId: string): Promise<StreamEvent[]> {
+      const rewrite = {
+        enabled: true,
+        searchQuery: jest.fn().mockRejectedValue(new Error('rewrite broke')),
+      } as unknown as FollowupRewriteService;
+      const svc = new ChatStreamService(
+        { fanOutObservable: jest.fn() } as unknown as GatewayService,
+        { synthesizeStream: jest.fn() } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+        undefined,
+        undefined,
+        undefined,
+        rewrite,
+      );
+      const events: StreamEvent[] = [];
+      return new Promise((resolve, reject) =>
+        svc
+          .stream({ question: 'And then?', threadId, picks: ['jira'] }, 'req-s', {
+            userId: 'user-a',
+          })
+          .subscribe({
+            next: (e) => events.push(e),
+            complete: () => resolve(events),
+            error: reject,
+          }),
+      );
+    }
+
+    async function seeded(threads: ThreadsService): Promise<string> {
+      const thread = await threads.create('user-a');
+      await threads.persistMessage({ threadId: thread.id, role: 'user', content: 'First?' });
+      await new Promise((r) => setTimeout(r, 3));
+      await threads.persistMessage({ threadId: thread.id, role: 'assistant', content: 'Yes.' });
+      await new Promise((r) => setTimeout(r, 3));
+      return thread.id;
+    }
+
+    it('records stream_failed after the stored question, which keeps its options', async () => {
+      const threads = buildThreadsSvc(ds);
+      const threadId = await seeded(threads);
+
+      const events = await failingSetup(threads, threadId);
+
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'stream_failed', threadId });
+      const { messages } = await threads.detail('user-a', threadId);
+      expect(messages.slice(2)).toEqual([
+        expect.objectContaining({ role: 'user', content: 'And then?', ask: { picks: ['jira'] } }),
+        expect.objectContaining({ role: 'error', content: 'stream_failed' }),
+      ]);
+    });
+
+    it('records nothing when the question was not stored', async () => {
+      const threads = buildThreadsSvc(ds);
+      const threadId = await seeded(threads);
+      jest.spyOn(threads, 'dropFailedTurn').mockRejectedValue(new Error('locked'));
+
+      const events = await failingSetup(threads, threadId);
+
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'stream_failed' });
+      const { messages } = await threads.detail('user-a', threadId);
+      expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    });
+  });
+
+  describe('question filters (#479)', () => {
+    const questionFilter: QuestionFilter = {
+      source: 'confluence',
+      applied: true,
+      dateFrom: '2024-01-01',
+      dateTo: '2024-12-31',
+      fileTypes: ['pdf'],
+    };
+
+    it.each([
+      ['a model answer', [snippet('conf-1')], undefined],
+      ['a no_results answer', [], 'no_results'],
+    ])('sends them with done and returns them on reload: %s', async (_label, found, answerCode) => {
+      const threads = buildThreadsSvc(ds);
+      const svc = new ChatStreamService(
+        {
+          fanOutObservable: () =>
+            of<FanOutEvent>({
+              source: 'confluence',
+              phase: 'agent.confluence.done',
+              latencyMs: 1,
+              snippets: found,
+              questionFilter,
+            }),
+        } as unknown as GatewayService,
+        {
+          synthesizeStream: () =>
+            of<FusionStreamChunk[]>({ type: 'token', text: 'A.' }, { type: 'done', citations: [] }),
+        } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+      );
+      const events: StreamEvent[] = [];
+      await new Promise<void>((resolve, reject) =>
+        svc
+          .stream({ question: 'The PDFs from 2024?' }, 'req-q', { userId: 'user-a' })
+          .subscribe({ next: (e) => events.push(e), complete: resolve, error: reject }),
+      );
+
+      const done = events.at(-1);
+      if (done?.type !== 'done') throw new Error('no done event');
+      expect(done.answerCode).toBe(answerCode);
+      expect(done.questionFilters).toEqual([questionFilter]);
+      const { messages } = await threads.detail('user-a', done.thread!.threadId);
+      expect(messages.find((m) => m.role === 'assistant')?.questionFilters).toEqual([
+        questionFilter,
       ]);
     });
   });

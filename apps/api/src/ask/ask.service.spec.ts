@@ -604,3 +604,55 @@ describe('AskService failed answers (#458)', () => {
     expect(order).toEqual(['drop', 'user', 'assistant']);
   });
 });
+
+describe('AskService stored options and question filters (#458, #479)', () => {
+  const questionFilters = [
+    {
+      source: 'filesystem',
+      applied: true,
+      dateFrom: '2024-01-01',
+      dateTo: '2024-12-31',
+      fileTypes: ['pdf'],
+    },
+  ];
+
+  function setup(snippets: Snippet[]) {
+    const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+    const threads = {
+      ...noopThreads,
+      create: jest.fn().mockResolvedValue({ id: 't-new' }),
+      persistMessage,
+    } as unknown as ThreadsService;
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets, latencies: {}, errors: {}, questionFilters }),
+    } as unknown as GatewayService;
+    const fusion = {
+      synthesize: jest
+        .fn()
+        .mockResolvedValue({ response: { answer: 'A', citations: [] }, fusionLatencyMs: 1 }),
+    } as unknown as FusionService;
+    return { svc: new AskService(gateway, fusion, passthroughRerank, threads), persistMessage };
+  }
+
+  it('stores the options with the question', async () => {
+    const { svc, persistMessage } = setup([]);
+    await svc.ask({ question: 'q', picks: ['jira'] }, 'r', { userId: 'u-1' });
+    expect(persistMessage.mock.calls[0][0]).toMatchObject({
+      role: 'user',
+      ask: { picks: ['jira'] },
+    });
+  });
+
+  it.each([
+    ['a model answer', [snippet('conf-1')], undefined],
+    ['a no_results answer', [], 'no_results'],
+  ])('returns and stores the filters with %s', async (_label, snippets, answerCode) => {
+    const { svc, persistMessage } = setup(snippets);
+    const res = await svc.ask({ question: 'q' }, 'r', { userId: 'u-1' });
+    expect(res.answerCode).toBe(answerCode);
+    expect(res.questionFilters).toEqual(questionFilters);
+    expect(persistMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ role: 'assistant', questionFilters }),
+    );
+  });
+});

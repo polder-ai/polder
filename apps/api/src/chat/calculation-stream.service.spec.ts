@@ -527,6 +527,9 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
         ['user', QUESTION],
         ['error', code],
       ]);
+      // A reload knows it was a calculation, so a retry calculates again (#458).
+      const { messages } = await threads.detail(USER_A, thread.id);
+      expect(messages.map((m) => m.ask)).toEqual([{ mode: 'calculate', projectId }, undefined]);
     },
   );
 

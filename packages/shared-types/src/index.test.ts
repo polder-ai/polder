@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AGENT_QUESTION_FILTER_MAX_FILE_TYPES,
   APP_SETTING_KEYS,
   AGENT_CAPABILITIES,
   AGENT_ID_MAX_LENGTH,
@@ -50,6 +51,7 @@ import {
   isAgentId,
   isAgentTimestamp,
   isAgentHealth,
+  isAgentQuestionFilter,
   isAgentTopic,
   isAgentSearchHit,
   isSnippetId,
@@ -67,7 +69,10 @@ import {
   type IncognitoAskRequest,
   type IncognitoSessionResponse,
   type IndexStatus,
+  type CommandInfo,
+  type FeedbackExport,
   type SetupIndexRequest,
+  type ThreadMessage,
   type SetupIndexResponse,
   type DocumentTool,
   type DocumentToolResult,
@@ -1069,5 +1074,92 @@ describe('calculations over a project (#319, ADR 0023)', () => {
       },
     };
     expect(capabilities.projects?.calculate).toBe(true);
+  });
+});
+
+describe('isAgentQuestionFilter', () => {
+  const filter = {
+    applied: true,
+    date_from: '2024-01-01',
+    date_to: '2024-12-31',
+    file_types: ['pdf'],
+  };
+
+  it('accepts a period, a file type, an open end, and keys of a later version', () => {
+    expect(isAgentQuestionFilter(filter)).toBe(true);
+    expect(isAgentQuestionFilter({ ...filter, applied: false, date_to: null })).toBe(true);
+    expect(isAgentQuestionFilter({ ...filter, file_types: [] })).toBe(true);
+    expect(isAgentQuestionFilter({ ...filter, date_from: null, date_to: null })).toBe(true);
+    expect(isAgentQuestionFilter({ ...filter, authors: ['alice'] })).toBe(true);
+  });
+
+  it.each([
+    ['no object', 'pdf'],
+    ['null', null],
+    ['applied that is no boolean', { ...filter, applied: 'yes' }],
+    ['a missing key', { applied: true, date_from: null, file_types: ['pdf'] }],
+    ['a day that does not exist', { ...filter, date_from: '2024-02-30' }],
+    ['a timestamp', { ...filter, date_from: '2024-01-01T00:00:00Z' }],
+    ['a period that ends before it starts', { ...filter, date_to: '2023-12-31' }],
+    ['a file type with a dot', { ...filter, file_types: ['.pdf'] }],
+    ['a file type that is a sentence', { ...filter, file_types: ['pdf from <b>me</b>'] }],
+    ['a file type above 10 characters', { ...filter, file_types: ['a'.repeat(11)] }],
+    ['a file type that is no string', { ...filter, file_types: [1] }],
+    [
+      'too many file types',
+      {
+        ...filter,
+        file_types: Array.from({ length: AGENT_QUESTION_FILTER_MAX_FILE_TYPES + 1 }, () => 'pdf'),
+      },
+    ],
+    ['nothing it filters on', { applied: true, date_from: null, date_to: null, file_types: [] }],
+  ])('refuses %s', (_label, value) => {
+    expect(isAgentQuestionFilter(value)).toBe(false);
+  });
+});
+
+describe('commands, picks and feedback (#480, #458, #299)', () => {
+  it('has an error code for a pick without anything to search and for feedback', () => {
+    for (const code of [
+      'source_pick_unavailable',
+      'feedback_disabled',
+      'feedback_message_not_found',
+    ]) {
+      expect(API_ERROR_CODES as readonly string[]).toContain(code);
+    }
+  });
+
+  it('keeps the chat files pick apart from every agent id', () => {
+    const picks: AskRequest['picks'] = ['jira', 'conversation'];
+    expect(picks.map(isAgentId)).toEqual([true, false]);
+    const incognito: IncognitoAskRequest = { question: 'q', picks: ['conversation'] };
+    expect(incognito.picks).toEqual(['conversation']);
+  });
+
+  it('describes a stored question, a command, and an exported question set', () => {
+    const message: ThreadMessage = {
+      id: 'm1',
+      threadId: 't1',
+      role: 'user',
+      content: 'q',
+      createdAt: 1,
+      ask: { mode: 'calculate', projectId: '3f2b8c1e-4a5d-4e6f-8a7b-9c0d1e2f3a4b' },
+    };
+    expect(message.ask?.mode).toBe('calculate');
+    const command: CommandInfo = {
+      id: 'jira',
+      kind: 'source',
+      names: { en: 'jira', nl: 'jira' },
+      aliases: { en: [], nl: [] },
+      description: { en: 'Search Jira.', nl: 'Zoek in Jira.' },
+      example: { en: '@jira open issues', nl: '@jira open issues' },
+      available: false,
+      reason: 'role',
+    };
+    expect(command.reason).toBe('role');
+    const set: FeedbackExport = {
+      questions: [{ id: 'f1', question: 'q', expected: ['handbook.md'] }],
+    };
+    expect(set.questions[0].expect).toBeUndefined();
   });
 });

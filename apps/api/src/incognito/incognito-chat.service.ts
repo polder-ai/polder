@@ -10,8 +10,9 @@
  *      nothing
  *   3. rerank, `fusion.start`, then either the `no_results` answer or the fusion stream, with
  *      the session's in-memory history as the thread summary
- *   4. a `done` without `thread`: nothing is stored, and a finished answer is kept only in the
- *      session's memory for the next question (IncognitoService.recordTurn)
+ *   4. a `done` with the question filters the agents searched with (#479) and without `thread`:
+ *      nothing is stored, and a finished answer is kept only in the session's memory for the
+ *      next question (IncognitoService.recordTurn)
  *
  * It injects neither ThreadsService nor ProjectsService: no code path from here can store a
  * thread, a message or a snippet. Cancellation works as in ChatStreamService: unsubscribing
@@ -27,6 +28,7 @@ import type {
   DoneEvent,
   FusionFinishReason,
   IncognitoAskRequest,
+  QuestionFilter,
   RetrievalSource,
   Snippet,
   StreamEvent,
@@ -83,6 +85,7 @@ export class IncognitoChatService {
       const latencies: Partial<Record<RetrievalSource, number | null>> = {};
       const errors: Partial<Record<RetrievalSource, string>> = {};
       const snippets: Snippet[] = [];
+      const questionFilters: QuestionFilter[] = [];
       const answer: string[] = [];
       let cancelled = false;
       let fusionSub: { unsubscribe(): void } | null = null;
@@ -141,6 +144,7 @@ export class IncognitoChatService {
                 snippets.push(...evt.snippets);
                 m['snippetCount'] = evt.snippets.length;
               }
+              if (evt.questionFilter) questionFilters.push(evt.questionFilter);
               if (typeof evt.latencyMs === 'number') {
                 latencies[evt.source] = evt.latencyMs;
                 m['latencyMs'] = evt.latencyMs;
@@ -200,6 +204,7 @@ export class IncognitoChatService {
             snippets: [],
             meta: meta(0),
             answerCode: NO_RESULTS_ANSWER_CODE,
+            ...(questionFilters.length > 0 && { questionFilters }),
           });
           subscriber.complete();
           return;
@@ -242,6 +247,7 @@ export class IncognitoChatService {
           if (invalidCitations && invalidCitations.length > 0) {
             done.invalidCitations = invalidCitations;
           }
+          if (questionFilters.length > 0) done.questionFilters = questionFilters;
           if (interrupted) done.interrupted = true;
           else {
             if (uncited) done.uncited = true;

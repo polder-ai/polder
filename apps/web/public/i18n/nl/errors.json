@@ -53,7 +53,10 @@
     "incognito_storage_limit_reached": "Dit incognitogesprek kan geen bestanden meer bevatten. Verwijder eerst een bestand.",
     "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
     "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
-    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder.",
+    "source_pick_unavailable": "In de bron die je hebt gekozen is niets te doorzoeken. Koos je de bestanden van dit gesprek? Voeg dan eerst een bestand toe, of haal de keuze weg.",
+    "feedback_disabled": "Feedback op antwoorden staat uit op deze server.",
+    "feedback_message_not_found": "Dit antwoord bestaat niet meer en kan dus niet worden beoordeeld."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",

@@ -3,7 +3,7 @@
  *
  *   1. resolve or create a thread (when threadId is set, ownership is enforced;
  *      when absent, a new thread is auto-created from the question).
- *   2. persist the user message immediately
+ *   2. persist the user message immediately, with the options it was asked with (#458)
  *   2a. if the question asks who the assistant is ("what is your name?", see
  *      common/assistant-intent.ts), answer with the configured name
  *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
@@ -32,6 +32,8 @@
  *      chat stream does (#389, #458), and then still thrown; asking the same question again
  *      in that thread replaces the failed turn (ThreadsService.dropFailedTurn) instead of
  *      storing the question twice
+ *   6b. the question filters the agents searched with (#479) go into the response and the
+ *      stored answer, also on a `no_results` answer
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source and
  *      `declined: true` when the answer only says the sources do not have it
@@ -67,7 +69,7 @@ import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
-import { ThreadsService } from '../threads/threads.service';
+import { storedAsk, ThreadsService } from '../threads/threads.service';
 
 import {
   projectCoverageNote,
@@ -145,6 +147,7 @@ export class AskService {
         threadId,
         role: 'user',
         content: req.question,
+        ask: storedAsk(req),
       });
     }
 
@@ -199,6 +202,8 @@ export class AskService {
             }),
     });
 
+    const { questionFilters } = fan;
+
     if (fan.snippets.length === 0) {
       const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
       if (threadId) {
@@ -206,6 +211,7 @@ export class AskService {
           threadId,
           role: 'assistant',
           content: noResults,
+          questionFilters,
         });
       }
       return {
@@ -220,6 +226,7 @@ export class AskService {
           Date.now() - start,
         ),
         answerCode: NO_RESULTS_ANSWER_CODE,
+        ...(questionFilters && { questionFilters }),
       };
     }
 
@@ -273,6 +280,7 @@ export class AskService {
           citations: fusionRes.citations,
           snippets,
           uncited,
+          questionFilters,
         });
       await (this.projects && ctx.userId
         ? this.projects.persistLiveSnippets(ctx.userId, read, persist)
@@ -289,7 +297,12 @@ export class AskService {
       requestId,
       Date.now() - start,
     );
-    return { ...res, ...(uncited && { uncited: true }), ...(declined && { declined: true }) };
+    return {
+      ...res,
+      ...(uncited && { uncited: true }),
+      ...(declined && { declined: true }),
+      ...(questionFilters && { questionFilters }),
+    };
   }
 
   /** Records in the thread that the answer failed (#389, #458): a role `error` row; never throws. */
