@@ -68,6 +68,7 @@ describe('app routes', () => {
       ['audit', 'shell.titles.adminAudit'],
       ['settings', 'shell.titles.adminSettings'],
       ['indexing', 'shell.titles.adminIndexing'],
+      ['feedback', 'shell.titles.adminFeedback'],
     ]);
   });
 

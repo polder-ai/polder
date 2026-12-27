@@ -153,6 +153,20 @@ def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, 
     return response.status, body
 
 
+def _status_once_running(info: dict[str, Any], timeout_s: float = 10.0):
+    """`GET /status`, once every service runs: the channel opens before the first one starts.
+
+    Returns the last answer after `timeout_s`, so a service that never runs fails the test.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        code, status = _call(info, "GET", "/status")
+        running = all(s["state"] == "running" for s in status.get("services", []))
+        if running or time.monotonic() > deadline:
+            return code, status
+        time.sleep(0.02)
+
+
 def _in_background(
     fn, on_error: Callable[[], None] | None = None
 ) -> tuple[threading.Thread, dict[str, Any]]:
@@ -227,7 +241,7 @@ def test_a_stop_through_the_channel_asks_in_reverse_order_and_cleans_up(
         profile="cpu-16gb", gateway_url="http://127.0.0.1:3000/", step_s=0.2, run_file=run_file
     )
     thread, result = _in_background(
-        _stop_when_ready(run_file, also=lambda info: _call(info, "GET", "/status"))
+        _stop_when_ready(run_file, also=_status_once_running)
     )
 
     rc = run_all.run(
