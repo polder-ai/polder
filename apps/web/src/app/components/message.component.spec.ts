@@ -84,6 +84,48 @@ describe('MessageComponent', () => {
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
   });
 
+  it('names the picked sources of a question, and none for an ordinary one (#480)', () => {
+    fixture.componentRef.setInput(
+      'message',
+      makeMsg({ role: 'user', content: 'hi', ask: { picks: ['jira', 'filesystem'] } }),
+    );
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    const picks = () => el.querySelector('[data-testid="msg-picks"]')?.textContent?.trim();
+    expect(picks()).toBe('Picked sources: Jira and Documents');
+    fixture.componentRef.setInput('message', makeMsg({ role: 'user', content: 'hi' }));
+    fixture.detectChanges();
+    expect(picks()).toBeUndefined();
+  });
+
+  it.each([undefined, 'no_results' as const])(
+    'shows the filter of the question under the answer (#479), answer code %s',
+    (answerCode) => {
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({
+          role: 'assistant',
+          content: 'x',
+          ...(answerCode ? { answerCode } : {}),
+          questionFilters: [
+            {
+              source: 'filesystem',
+              applied: true,
+              dateFrom: '2024-01-01',
+              dateTo: '2024-12-31',
+              fileTypes: ['pdf'],
+            },
+          ],
+        }),
+      );
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+      expect(el.querySelector('[data-testid="msg-filter"]')?.textContent).toBe(
+        'Documents: only PDF files from 2024',
+      );
+    },
+  );
+
   describe('configured names', () => {
     const authorSelector = '[data-testid="msg-author"]';
 

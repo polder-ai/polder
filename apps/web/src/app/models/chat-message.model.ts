@@ -11,7 +11,9 @@ import type {
   Citation,
   DocumentToolResult,
   DocumentToolResultField,
+  QuestionFilter,
   Snippet,
+  StoredAsk,
 } from '@polder-ai/shared-types';
 
 export type ChatMessageRole = 'user' | 'assistant';
@@ -23,9 +25,16 @@ export interface ChatMessage {
   content: string;
   /** Epoch millis. */
   createdAt: number;
+  /**
+   * On a question: the options it was asked with (a calculation, its project, picked sources),
+   * so that a retry asks the same thing (#458). Absent for an ordinary question.
+   */
+  ask?: StoredAsk;
   /** Arrive with the terminal `done` event. */
   citations?: Citation[];
   snippets?: Snippet[];
+  /** The periods and file types the sources read from the question (#479), one per source. */
+  questionFilters?: QuestionFilter[];
   /** True while tokens are still arriving. */
   streaming?: boolean;
   /** The user stopped the answer; `content` holds what arrived until then. */

@@ -33,6 +33,52 @@
     "chatFileInput": "Kies een bestand om aan dit gesprek toe te voegen",
     "dropOverlayChat": "Sleep een bestand hierheen om het bij dit gesprek te bewaren tot het gesprek wordt verwijderd"
   },
+  "commands": {
+    "sources": "Zoek alleen in",
+    "actions": "Acties",
+    "picked": "Zoek alleen in deze bronnen",
+    "remove": "{{ name }} weghalen",
+    "keep": "Aanhouden voor dit gesprek",
+    "added": "{{ names }} toegevoegd. De volgende vraag zoekt alleen in de bronnen die je hebt gekozen.",
+    "removed": "{{ name }} weggehaald.",
+    "countOne": "1 optie",
+    "count": "{{ count }} opties",
+    "loading": "Opties laden…",
+    "loadFailedMenu": "De opties konden niet worden geladen.",
+    "loadFailed": "Je vraag is niet verstuurd: de @-bronnen en /-acties konden niet worden geladen. Probeer het opnieuw.",
+    "noMatch": "Niets heet {{ name }}. Het blijft deel van je vraag.",
+    "blocked": "Niet verstuurd. {{ name }}: {{ reason }}",
+    "oneAction": "Niet verstuurd. Gebruik één /-actie tegelijk.",
+    "reason": {
+      "role": "Je rol geeft hier geen toegang toe. Vraag een beheerder om toegang.",
+      "agent_unavailable": "Deze dienst reageert nu niet. Je kunt het wel proberen.",
+      "model_unavailable": "Het antwoordmodel draait nu niet. Je kunt het wel proberen.",
+      "projects_off": "Projecten en bestanden in gesprekken zijn niet beschikbaar op deze server.",
+      "calculation_off": "Berekeningen zijn niet beschikbaar op deze server.",
+      "incognito_off": "Incognitogesprekken zijn niet beschikbaar op deze server.",
+      "single_user_only": "Dit werkt alleen op een server zonder aanmelden. Gebruik in plaats daarvan “polder index --retry-failed”.",
+      "other": "Dit kan nu niet worden gebruikt.",
+      "project_chosen": "Onder het invoervak is een project gekozen. Kies daar eerst “Alle bronnen”.",
+      "no_files": "Dit gesprek heeft nog geen bestanden. Voeg er een toe met +.",
+      "incognito_sources": "In een incognitogesprek kun je alleen de eigen bestanden kiezen.",
+      "incognito_calculate": "Dit werkt niet in een incognitogesprek."
+    },
+    "help": {
+      "title": "Bronnen en acties",
+      "intro": "Typ @ of / aan het begin van je vraag. Engelse en Nederlandse namen werken allebei.",
+      "source": {
+        "title": "@ kiest waar wordt gezocht",
+        "text": "Je kunt er meer dan één kiezen. Alleen wat je kiest, wordt doorzocht."
+      },
+      "action": {
+        "title": "/ start een actie",
+        "text": "Gebruik er één tegelijk."
+      },
+      "also": "ook {{ names }}",
+      "example": "Voorbeeld:",
+      "unavailable": "Niet beschikbaar:"
+    }
+  },
   "filePill": {
     "group": "Bijgevoegd bestand",
     "remove": "Bestand verwijderen",
@@ -207,7 +253,20 @@
     "imageStrip": "Afbeeldingen uit geciteerde bronnen",
     "cancelled": "Geannuleerd",
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
-    "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt."
+    "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt.",
+    "picked": "Gekozen bronnen: {{ sources }}"
+  },
+  "filter": {
+    "documents": "Documenten",
+    "applied": "{{ source }}: alleen {{ what }}",
+    "nothingMatched": "{{ source }}: niets gevonden voor {{ what }}, dus alles is doorzocht",
+    "filesFrom": "{{ files }} {{ period }}",
+    "types": "{{ types }}bestanden",
+    "anyType": "bestanden",
+    "in": "uit {{ period }}",
+    "between": "van {{ from }} tot en met {{ to }}",
+    "since": "vanaf {{ from }}",
+    "until": "tot en met {{ to }}"
   },
   "diagram": {
     "label": "Diagram",

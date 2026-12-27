@@ -5,3 +5,7 @@
   an incognito session. The gateway searches exactly those, and the files of the chat only when
   they are picked. It refuses a pick it cannot honor, never searches the other sources instead, and
   stores nothing (#480).
+- In the question box, `@` opens a menu of the sources to search and `/` one of actions
+  (`/calculate`, `/incognito`, `/retry-failed`, `/help`), in English and Dutch. A picked source
+  shows as a chip, for one question or for the whole chat. See
+  [Pick sources and start actions](docs/chat-commands.md) (#480).

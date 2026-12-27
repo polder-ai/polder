@@ -33,6 +33,52 @@
     "chatFileInput": "Choose a file to add to this chat",
     "dropOverlayChat": "Drop a file to keep it with this chat until the chat is deleted"
   },
+  "commands": {
+    "sources": "Search only in",
+    "actions": "Actions",
+    "picked": "Search only in these sources",
+    "remove": "Remove {{ name }}",
+    "keep": "Keep for this chat",
+    "added": "{{ names }} added. The next question searches only the sources you picked.",
+    "removed": "{{ name }} removed.",
+    "countOne": "1 option",
+    "count": "{{ count }} options",
+    "loading": "Loading the options…",
+    "loadFailedMenu": "The options could not be loaded.",
+    "loadFailed": "Your question was not sent: the @ sources and / actions could not be loaded. Try again.",
+    "noMatch": "Nothing is called {{ name }}. It stays part of your question.",
+    "blocked": "Not sent. {{ name }}: {{ reason }}",
+    "oneAction": "Not sent. Use one / action at a time.",
+    "reason": {
+      "role": "Your role does not give access to this. Ask an administrator for access.",
+      "agent_unavailable": "This service does not answer right now. You can still try.",
+      "model_unavailable": "The answer model is not running right now. You can still try.",
+      "projects_off": "Projects and files in chats are not available on this server.",
+      "calculation_off": "Calculations are not available on this server.",
+      "incognito_off": "Incognito chats are not available on this server.",
+      "single_user_only": "This only works on a server without sign-in. Use “polder index --retry-failed” instead.",
+      "other": "This cannot be used right now.",
+      "project_chosen": "A project is chosen under the box. Choose “All sources” there first.",
+      "no_files": "There are no files in this chat yet. Add one with +.",
+      "incognito_sources": "An incognito chat can only pick its own files.",
+      "incognito_calculate": "This does not work in an incognito chat."
+    },
+    "help": {
+      "title": "Sources and actions",
+      "intro": "Type @ or / at the start of your question. English and Dutch names both work.",
+      "source": {
+        "title": "@ chooses where to search",
+        "text": "You can pick more than one. Only what you pick is searched."
+      },
+      "action": {
+        "title": "/ starts an action",
+        "text": "Use one at a time."
+      },
+      "also": "also {{ names }}",
+      "example": "Example:",
+      "unavailable": "Not available:"
+    }
+  },
   "filePill": {
     "group": "Attached file",
     "remove": "Remove file",
@@ -207,7 +253,20 @@
     "imageStrip": "Images from cited sources",
     "cancelled": "Cancelled",
     "interrupted": "Answer incomplete — generation stopped early. The sources below are complete.",
-    "uncited": "This answer could not be linked to a source. Check it before you rely on it."
+    "uncited": "This answer could not be linked to a source. Check it before you rely on it.",
+    "picked": "Picked sources: {{ sources }}"
+  },
+  "filter": {
+    "documents": "Documents",
+    "applied": "{{ source }}: only {{ what }}",
+    "nothingMatched": "{{ source }}: no match for {{ what }}, so everything was searched",
+    "filesFrom": "{{ files }} {{ period }}",
+    "types": "{{ types }} files",
+    "anyType": "files",
+    "in": "from {{ period }}",
+    "between": "from {{ from }} to {{ to }}",
+    "since": "from {{ from }} or later",
+    "until": "from {{ to }} or earlier"
   },
   "diagram": {
     "label": "Diagram",

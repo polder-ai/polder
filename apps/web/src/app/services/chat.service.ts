@@ -53,12 +53,20 @@
  * `mode: 'calculate'` (it needs the selected project; the gateway refuses it
  * without one) and the page language, which the calculation's texts and
  * numbers follow while no answer language is saved. `progress` holds the `{done, total}` of the latest
- * `calculation.reading` phase for the thinking indicator ("7 of 13 read"), and
- * a retry repeats the mode of the question it repeats.
+ * `calculation.reading` phase for the thinking indicator ("7 of 13 read").
+ *
+ * Picked sources (#480, ADR 0030): `submit` with `picks` searches exactly those. A pick the
+ * gateway cannot search (an empty chat, a source that has gone) is refused before anything is
+ * stored: the question leaves the surface and goes back into the composer with its picks, and
+ * `accessNotice` says why. It is never asked again without the picks.
+ *
+ * Retry (#458): each question on the surface keeps the options it was asked with
+ * (`ChatMessage.ask`, stored by the gateway), and `retryLast` asks with those, whatever the
+ * composer says now. A project that has gone since then is an error, not a wider search.
  *
  * Incognito (#252, ADR 0020): between `enterIncognito(sid)` and `leaveIncognito()`
  * a question goes to the incognito session's own stream route with the question
- * only (no thread, project, sources or mode), so nothing is saved as a thread and
+ * and its picks only (no thread, project, sources or mode), so nothing is saved as a thread and
  * the thread list does not change. Nothing of such a conversation is written to
  * the console. When the gateway no longer knows the session, the `onEnded`
  * callback runs (the page then leaves the session and says it ended).
@@ -88,6 +96,8 @@ import type {
   AskMode,
   AskRequest,
   ErrorEvent,
+  SourcePick,
+  StoredAsk,
   StreamErrorCode,
   StreamEvent,
   StreamPhase,
@@ -118,7 +128,13 @@ import { ThreadsService } from './threads.service';
 export interface ComposerText {
   tick: number;
   value: string;
+  /** With `value`, the question's own picks and mode; absent leaves those of the composer. */
+  picks?: readonly SourcePick[];
+  mode?: AskMode;
 }
+
+/** The gateway's code for a pick it cannot search (409), and here for any refused pick. */
+const PICK_REFUSED = 'source_pick_unavailable';
 
 let composerTick = 0;
 
@@ -162,10 +178,10 @@ function readingProgress(
     : null;
 }
 
-/** A policy 403 on a question, shown inline above the composer. */
+/** A policy 403 or a refused pick, shown inline above the composer. */
 export interface AccessNotice {
-  code: AccessDeniedCode;
-  /** What to tell the user (`accessDeniedText`). */
+  code: AccessDeniedCode | typeof PICK_REFUSED;
+  /** What to tell the user. */
   text: I18nText;
 }
 
@@ -259,7 +275,7 @@ export class ChatService {
   /** A question waits for the chat's files (SubmitGate). */
   private readonly _waitingForFiles = signal<boolean>(false);
   /** The question that waits for the chat's files, so Stop can give it back. */
-  private waitingTurn: { question: string; turn: Turn } | null = null;
+  private waitingTurn: Turn | null = null;
   /** The gate of the chat's files while one is on its way (ChatConversationFiles). */
   private filesGate: (() => SubmitGate | undefined) | null = null;
 
@@ -317,7 +333,7 @@ export class ChatService {
   readonly accessNotice = this._accessNotice.asReadonly();
 
   /**
-   * A question to put back in the composer: the one a policy 403 refused.
+   * A question to put back in the composer: the one a policy 403 or a pick refused.
    * Only ever moves on to a newer one, so the composer is never reset to an
    * older text.
    */
@@ -327,28 +343,45 @@ export class ChatService {
   private currentAbort: AbortController | null = null;
   private currentSub: Subscription | null = null;
   private currentAssistantId: string | null = null;
-  /** The mode of the last question, for retryLast. */
-  private lastMode: AskMode = 'answer';
 
   /**
    * Submit a user question; `calculate` asks for a calculation over the
-   * selected project's documents. If a stream is in flight, abort it and start
-   * a new one (abort-and-replace; we never queue). With a `gate` the question is
-   * shown at once and sent once the gate lets it through (see SubmitGate).
+   * selected project's documents, and `picks` searches only those sources. If a stream is in
+   * flight, abort it and start a new one (abort-and-replace; we never queue). With a `gate` the
+   * question is shown at once and sent once the gate lets it through (see SubmitGate).
    */
-  submit(question: string, mode: AskMode = 'answer', gate?: SubmitGate): void {
+  submit(
+    question: string,
+    mode: AskMode = 'answer',
+    gate?: SubmitGate,
+    picks: readonly SourcePick[] = [],
+  ): void {
+    const projectId = this.projectId();
+    this.start(
+      question,
+      {
+        ...(mode === 'calculate' ? { mode } : {}),
+        ...(projectId ? { projectId } : {}),
+        // An empty list is a 400: no picks is no field.
+        ...(picks.length > 0 ? { picks: [...picks] } : {}),
+      },
+      gate,
+    );
+  }
+
+  /** Asks `question` with the options `ask`, whatever the composer says now. */
+  private start(question: string, ask: StoredAsk, gate?: SubmitGate): void {
     const trimmed = question.trim();
     if (!trimmed || this.askBlocked() || this._incognitoPending()) {
       return;
     }
-    this.lastMode = mode;
-    const turn = this.beginTurn(trimmed);
+    const turn = this.beginTurn(trimmed, ask);
     if (!gate) {
-      this.sendTurn(trimmed, mode, turn);
+      this.sendTurn(turn);
       return;
     }
     this._waitingForFiles.set(true);
-    this.waitingTurn = { question: trimmed, turn };
+    this.waitingTurn = turn;
     const settle = (ok: boolean): void => {
       // Stopped, or replaced by another conversation or question: nothing more to do.
       if (turn.abort.signal.aborted || this.currentAbort !== turn.abort) {
@@ -357,9 +390,9 @@ export class ChatService {
       this.waitingTurn = null;
       this._waitingForFiles.set(false);
       if (ok) {
-        this.sendTurn(trimmed, mode, turn);
+        this.sendTurn(turn);
       } else {
-        this.giveBack(trimmed, turn);
+        this.giveBack(turn);
       }
     };
     gate(turn.abort.signal).then(settle, () => settle(false));
@@ -425,7 +458,7 @@ export class ChatService {
     if (this._incognitoSid() === null) {
       return;
     }
-    this._composerRestore.set({ tick: nextComposerTick(), value: '' });
+    this._composerRestore.set({ tick: nextComposerTick(), value: '', picks: [] });
     this.clearForNewChat();
     this._incognitoSid.set(null);
     this.incognitoEnded = null;
@@ -455,7 +488,7 @@ export class ChatService {
     }
     const waiting = this.waitingTurn;
     if (waiting) {
-      this.giveBack(waiting.question, waiting.turn);
+      this.giveBack(waiting);
       return;
     }
     this.abortInternal({ markCancelled: true });
@@ -479,15 +512,18 @@ export class ChatService {
     this._nonFatalAgents.set(new Set());
   }
 
-  /** Retry the last user message. */
+  /** Asks the last question again, with the options it was asked with. */
   retryLast(): void {
     const lastUser = [...this._messages()].reverse().find((m) => m.role === 'user');
     if (!lastUser) {
       return;
     }
     this.clearError();
-    const gate = this.lastMode === 'answer' && !this.incognito() ? this.filesGate?.() : undefined;
-    this.submit(lastUser.content, this.lastMode, gate);
+    const ask = lastUser.ask ?? {};
+    const searchesFiles =
+      ask.mode !== 'calculate' && (!ask.picks || ask.picks.includes('conversation'));
+    const gate = searchesFiles && !this.incognito() ? this.filesGate?.() : undefined;
+    this.start(lastUser.content, ask, gate);
   }
 
   /**
@@ -529,7 +565,7 @@ export class ChatService {
     this._surface.update((n) => n + 1);
   }
 
-  /** Closes the inline policy-403 notice. */
+  /** Closes the inline notice of a refused question. */
   dismissAccessNotice(): void {
     this._accessNotice.set(null);
   }
@@ -593,14 +629,14 @@ export class ChatService {
    * Shows the question with the answer's placeholder and makes it the turn in flight (a turn
    * still in flight is cancelled). Nothing is sent yet: see sendTurn.
    */
-  private beginTurn(question: string): Turn {
+  private beginTurn(question: string, ask: StoredAsk): Turn {
     if (this._streaming()) {
       this.abortInternal({ markCancelled: true });
     }
     // A question that waited for files is replaced (abort-and-replace), not given back.
     this.waitingTurn = null;
     this._waitingForFiles.set(false);
-    const userMsg = this.makeUserMsg(question);
+    const userMsg = this.makeUserMsg(question, ask);
     const assistantMsg = this.makeAssistantPlaceholder();
     this.currentAssistantId = assistantMsg.id;
     this._messages.update((m) => [...m, userMsg, assistantMsg]);
@@ -614,17 +650,27 @@ export class ChatService {
     this._progress.set(null);
     const abort = new AbortController();
     this.currentAbort = abort;
-    return { userMsg, assistantMsg, abort };
+    return { question, ask, userMsg, assistantMsg, abort };
   }
 
   /**
-   * The files a question waited for did not get ready: the question and its placeholder leave
-   * the surface and the question goes back into the composer (the file's chip says why).
+   * The question was not asked: the files it waited for did not get ready (the file's chip says
+   * why), or the gateway refused it before it started (`notice` says why), so nothing was
+   * answered or saved. The question and its placeholder leave the surface, and the question goes
+   * back into the composer with its picks and mode.
    */
-  private giveBack(question: string, turn: Turn): void {
+  private giveBack(turn: Turn, notice: AccessNotice | null = null): void {
     const ids = [turn.userMsg.id, turn.assistantMsg.id];
     this._messages.update((msgs) => msgs.filter((m) => !ids.includes(m.id)));
-    this._composerRestore.set({ tick: nextComposerTick(), value: question });
+    if (notice) {
+      this._accessNotice.set(notice);
+    }
+    this._composerRestore.set({
+      tick: nextComposerTick(),
+      value: turn.question,
+      picks: turn.ask.picks ?? [],
+      mode: turn.ask.mode ?? 'answer',
+    });
     this.abortInternal({ markCancelled: false });
     this.finalizeStream();
   }
@@ -636,23 +682,25 @@ export class ChatService {
   }
 
   /** Sends the turn's question and streams the answer into its placeholder. */
-  private sendTurn(question: string, mode: AskMode, turn: Turn): void {
-    const { userMsg, assistantMsg } = turn;
+  private sendTurn(turn: Turn): void {
+    const { question } = turn;
+    const { mode, projectId, picks } = turn.ask;
     const incognitoSid = this._incognitoSid();
     const activeThread = this.threads.activeThreadId();
-    const projectId = this.projectId();
+    const picked = picks?.length ? { picks } : {};
     // `projectId` and `sources` exclude each other; this composer sends no `sources`.
     const req: AskRequest = {
       question,
       ...(activeThread ? { threadId: activeThread } : {}),
       ...(projectId ? { projectId } : {}),
+      ...picked,
       ...(mode === 'calculate' ? { mode, language: this.pageLanguage() } : {}),
     };
     const ac = turn.abort;
 
-    // Incognito: the question only, to the session's route (nothing is saved).
+    // Incognito: the question and its picks only, to the session's route (nothing is saved).
     const events = incognitoSid
-      ? this.api.streamIncognitoChat(incognitoSid, { question }, ac.signal)
+      ? this.api.streamIncognitoChat(incognitoSid, { question, ...picked }, ac.signal)
       : this.api.streamChat(req, ac.signal);
     this.currentSub = events
       .pipe(
@@ -665,10 +713,20 @@ export class ChatService {
             this.handleFatal(errorText(err), 'incognito session ended');
             this.incognitoEnded?.();
           } else if (err instanceof AccessDeniedError) {
-            this.handleAccessDenied(err, question, [userMsg.id, assistantMsg.id]);
+            // The capabilities load again (ApiService reported the denial).
+            this.giveBack(turn, {
+              code: err.body.code,
+              text: accessDeniedText(err.body, this.agents()),
+            });
+          } else if (picks?.length && isPickRefusal(err)) {
+            this.giveBack(turn, {
+              code: PICK_REFUSED,
+              text: i18nText(`errors.api.${PICK_REFUSED}`),
+            });
           } else {
             if (
               projectId &&
+              projectId === this._selectedProjectId() &&
               err instanceof StreamHttpError &&
               bodyCode(err.body) === 'project_not_found'
             ) {
@@ -709,6 +767,7 @@ export class ChatService {
           interrupted: evt.interrupted === true,
           answerCode: evt.answerCode,
           uncited: evt.uncited === true,
+          questionFilters: evt.questionFilters,
         });
         if (evt.thread && !this.incognito()) {
           // Persist-side effect: align active thread + refresh sidebar list.
@@ -774,6 +833,7 @@ export class ChatService {
     interrupted?: boolean;
     answerCode?: ChatMessage['answerCode'];
     uncited?: boolean;
+    questionFilters?: ChatMessage['questionFilters'];
   }): void {
     const id = this.currentAssistantId;
     if (!id) {
@@ -790,6 +850,7 @@ export class ChatService {
               ...(payload.interrupted ? { interrupted: true } : {}),
               ...(payload.answerCode ? { answerCode: payload.answerCode } : {}),
               ...(payload.uncited ? { uncited: true } : {}),
+              ...(payload.questionFilters ? { questionFilters: payload.questionFilters } : {}),
             }
           : m,
       ),
@@ -900,24 +961,6 @@ export class ChatService {
     this.finalizeStream();
   }
 
-  /**
-   * A policy 403: the gateway refused the question before it started, so nothing was answered or saved. The question and its
-   * placeholder leave the surface again, the notice says why, and the
-   * question goes back into the composer, so the user keeps it while the UI
-   * adapts to the capabilities that load again (ApiService reported the
-   * denial).
-   */
-  private handleAccessDenied(err: AccessDeniedError, question: string, ids: string[]): void {
-    this._messages.update((msgs) => msgs.filter((m) => !ids.includes(m.id)));
-    this._accessNotice.set({
-      code: err.body.code,
-      text: accessDeniedText(err.body, this.agents()),
-    });
-    this._composerRestore.set({ tick: nextComposerTick(), value: question });
-    this.abortInternal({ markCancelled: false });
-    this.finalizeStream();
-  }
-
   private handleFatal(text: I18nText, message: string): void {
     // Drop the in-flight assistant placeholder and show only the inline error
     // block, keeping prior conversation history intact: an error bubble would
@@ -983,12 +1026,13 @@ export class ChatService {
     return 'Unknown error';
   }
 
-  private makeUserMsg(content: string): ChatMessage {
+  private makeUserMsg(content: string, ask: StoredAsk): ChatMessage {
     return {
       id: this.newId(),
       role: 'user',
       content,
       createdAt: Date.now(),
+      ...(Object.keys(ask).length > 0 ? { ask } : {}),
     };
   }
 
@@ -1005,9 +1049,26 @@ export class ChatService {
 
 /** A question on screen with its answer's placeholder, and the handle that stops it. */
 interface Turn {
+  question: string;
+  /** The options it is asked with. */
+  ask: StoredAsk;
   userMsg: ChatMessage;
   assistantMsg: ChatMessage;
   abort: AbortController;
+}
+
+/**
+ * True when the gateway refused the picks themselves: nothing to search in them (409), or a
+ * source that no longer exists (400 with `field` `picks`).
+ */
+function isPickRefusal(err: unknown): boolean {
+  if (!(err instanceof StreamHttpError)) {
+    return false;
+  }
+  return (
+    bodyCode(err.body) === PICK_REFUSED ||
+    (err.status === 400 && (err.body as { field?: unknown } | null)?.field === 'picks')
+  );
 }
 
 /**
@@ -1068,5 +1129,7 @@ function threadMessageToChatMessage(m: ThreadMessage & { role: ChatMessageRole }
     snippets: m.snippets,
     ...(m.interrupted ? { interrupted: true } : {}),
     ...(m.uncited ? { uncited: true } : {}),
+    ...(m.ask ? { ask: m.ask } : {}),
+    ...(m.questionFilters ? { questionFilters: m.questionFilters } : {}),
   };
 }

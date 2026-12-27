@@ -18,6 +18,11 @@
  * shows the gateway's text, which already carries it. A failed answer is not a
  * message: the chat's inline error block shows it (ChatService.errorState).
  *
+ * A question that was asked of picked sources only (#480) names them under its
+ * bubble: without that, the answer looks as if everything was searched. Above
+ * the sources of an answer, one line per source says which period or file type
+ * it read from the question (`questionFilters`, #479).
+ *
  * Once the assistant's name is known, assistant messages carry it as a small
  * label above the answer. User messages have no label.
  *
@@ -68,10 +73,13 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { answerCodeKey } from '../i18n/error-texts';
+import { type I18nText, i18nText, isI18nText } from '../i18n/i18n-text';
+import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage } from '../models/chat-message.model';
-import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import { AGENT_REGISTRY, CURRENT_ACCESS, sourceGranted } from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
+import { questionFilterText, searchedSourceName } from '../services/question-filter.util';
 import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
 import {
   type CitationMarker,
@@ -119,12 +127,21 @@ const MAX_STRIP_IMAGES = 6;
 
 @Component({
   selector: 'pl-message',
-  imports: [MarkdownComponent, DocumentToolResultComponent, SourcesListComponent, TranslocoPipe],
+  imports: [
+    MarkdownComponent,
+    DocumentToolResultComponent,
+    SourcesListComponent,
+    TranslocoPipe,
+    I18nTextPipe,
+  ],
   template: `
     @switch (message().role) {
       @case ('user') {
         <article class="msg msg-user" data-testid="msg-user">
           <div class="bubble user-bubble">{{ message().content }}</div>
+          @if (pickedText(); as picked) {
+            <p class="picked" data-testid="msg-picks">{{ picked | plText }}</p>
+          }
         </article>
       }
       @default {
@@ -152,6 +169,9 @@ const MAX_STRIP_IMAGES = 6;
                   {{ message().content }}
                 }
               </p>
+              @for (filter of filterTexts(); track $index) {
+                <p class="filter-line" data-testid="msg-filter">{{ filter | plText }}</p>
+              }
             } @else {
               <markdown [data]="throttledRendered()" (ready)="onMarkdownReady($event)" />
               @if (showUncitedNote()) {
@@ -191,6 +211,9 @@ const MAX_STRIP_IMAGES = 6;
                   }
                 </div>
               }
+              @for (filter of filterTexts(); track $index) {
+                <p class="filter-line" data-testid="msg-filter">{{ filter | plText }}</p>
+              }
               @if (showSources()) {
                 <pl-sources-list
                   [snippets]="message().snippets!"
@@ -221,7 +244,8 @@ const MAX_STRIP_IMAGES = 6;
         margin-bottom: 18px;
       }
       .msg-user {
-        justify-content: flex-end;
+        flex-direction: column;
+        align-items: flex-end;
       }
       .msg-assistant {
         justify-content: flex-start;
@@ -273,6 +297,24 @@ const MAX_STRIP_IMAGES = 6;
         color: var(--pl-fg-muted);
         font-size: 0.8rem;
         line-height: 1.5;
+      }
+
+      .picked {
+        max-width: min(720px, 80%);
+        margin: 4px 4px 0;
+        color: var(--pl-fg-muted);
+        font-size: 0.8rem;
+        line-height: 1.4;
+        text-align: right;
+      }
+      .filter-line {
+        margin: 10px 0 0;
+        color: var(--pl-fg-muted);
+        font-size: 0.82rem;
+        line-height: 1.5;
+      }
+      .filter-line + .filter-line {
+        margin-top: 2px;
       }
 
       .cancelled-footer {
@@ -369,6 +411,7 @@ export class MessageComponent {
   protected readonly assistantName = inject(ASSISTANT_NAME);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
+  private readonly agents = inject(AGENT_REGISTRY);
 
   readonly message = input.required<ChatMessage>();
   readonly citationClick = output<CitationRef>();
@@ -532,6 +575,30 @@ export class MessageComponent {
       !m.answerCode &&
       !m.cancelled &&
       !m.interrupted
+    );
+  });
+
+  /** The sources a question was asked of, when the user picked them (#480). */
+  protected readonly pickedText = computed<I18nText | null>(() => {
+    const picks = this.message().ask?.picks;
+    if (!picks?.length) {
+      return null;
+    }
+    const lang = this.language.lang();
+    const names = picks.map((id) => {
+      const name = searchedSourceName(id, this.agents());
+      return isI18nText(name) ? this.i18n.translate<string>(name.key) : String(name);
+    });
+    return i18nText('chat.message.picked', {
+      sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
+    });
+  });
+
+  /** What each source read from the question and filtered on (#479). */
+  protected readonly filterTexts = computed<I18nText[]>(() => {
+    const lang = this.language.lang();
+    return (this.message().questionFilters ?? []).map((filter) =>
+      questionFilterText(filter, lang, this.agents()),
     );
   });
 

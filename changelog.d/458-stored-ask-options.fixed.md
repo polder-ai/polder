@@ -3,3 +3,6 @@
   (#458).
 - A chat question that fails right after it was stored, before the search starts, now leaves its
   failure in the chat like every other failed answer (#458).
+- **Try again** under a failed answer repeats the question with the options it was asked with (a
+  calculation, its project, or picked sources), also after a reload. Before, a reloaded calculation
+  was asked again as an ordinary question (#458).
