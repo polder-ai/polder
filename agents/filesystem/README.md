@@ -18,6 +18,9 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   text; PDF text is split into `[page N]` blocks.
 - **Headings and tables:** they keep their shape in the document text, see
   [Headings and tables](#headings-and-tables).
+- **Where a chunk stands:** every chunk starts with its file name, the path of headings above it
+  (`Section: Prices › Grains`), and the file's modification date, so a question finds a passage by a
+  word that only its heading has (#297). `embeddings.chunk_context: false` leaves the file name only.
 - **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
   in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
   block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
@@ -99,7 +102,8 @@ no table:
 - A row that does not fit, for example with merged cells or two numbers in one cell, keeps its plain
   line. A table whose columns are not certain is not written as a table at all.
 - The table replaces the plain text only when two readers (pypdf and pdfplumber) see exactly the same
-  characters and numbers.
+  characters and numbers, in the same order, and no other table on the page could be meant.
+- A page with more than 10,000 crossings of ruling lines, such as graph paper, is read without them.
 
 Tables that a scan shows are not found: OCR gives plain lines.
 
@@ -133,6 +137,7 @@ Key settings:
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
+| `embeddings.chunk_context` | The headings above a chunk and the date of its file in the chunk's header (on by default); `false` keeps the file name only. A change needs `polder-filesystem-rebuild-index --force-full`, which embeds nearly every chunk again |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched. Chunks with an exact code from the question get at most `exact_code_places` (default 3, 0 is off) places at the top; `exact_code_min_digits` (default 3) and `exact_number_min_digits` (default 6) say what a code is; `keep_first_dense` (default `true`) keeps the best dense hit in the result. `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
 | `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
@@ -511,8 +516,8 @@ the hit's text after the final ranking (small-to-big, #435).
 - **Context budget.** The fusion service budgets every snippet by tokens and cuts the end of one
   that is too long (#318, #381), so a longer text never pushes out another hit. Keep
   `chunk_max_chars` plus `max_extra_chars` within fusion's `token_budget_per_source`, about four
-  characters per token, so the hit itself is not cut. The agent's own `/v1/ask` cuts each snippet at
-  `research.chunk_char_limit`.
+  characters per token, so the hit itself is not cut. The agent's own `/v1/ask` cuts the text of each
+  snippet at `research.chunk_char_limit`; the header above it does not count.
 - **Off.** `window: 0`, the default until the retrieval evaluation (#282) has measured it.
 
 ## Endpoints

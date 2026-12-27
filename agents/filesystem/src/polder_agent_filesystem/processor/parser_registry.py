@@ -181,6 +181,9 @@ _MIN_GRID_FILL = 0.2
 _MAX_HTML_COLUMNS = 200
 # The most rows a cell can span in a browser.
 _MAX_HTML_ROWSPAN = 65_534
+# Characters that spanning cells may repeat in one file, or as many as the file itself has: a
+# few hundred KB of rows under one wide cell would otherwise become gigabytes of text.
+_MAX_HTML_REPEATS = 1_000_000
 
 # --- OOXML zip-bomb guard ----------------------------------------------------
 
@@ -1240,7 +1243,8 @@ def _parse_pdf_with_pdfium(
     pypdf returns "" for pages using fonts without a proper ToUnicode CMap
     (common in PDFs from legacy/technical print drivers), even though the
     page has real, non-scanned text. pdfium handles a broader range of
-    font encodings. Returns (page blocks, looks_scanned) where looks_scanned
+    font encodings. A page pdfium cannot load is skipped. Returns (page blocks,
+    looks_scanned) where looks_scanned
     is only True when no page yielded text AND a page draws an image
     (i.e. image-only pages, not an encoding gap).
     """
@@ -1252,16 +1256,19 @@ def _parse_pdf_with_pdfium(
         pdf = _open_pdfium(path)
         try:
             for i in range(min(len(pdf), cfg.max_pages)):
-                page = pdf[i]
                 try:
-                    text = _pdfium_text(page)
-                    if text:
-                        blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
-                    elif not any_images:
-                        images = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE])
-                        any_images = next(iter(images), None) is not None
-                finally:
-                    page.close()
+                    page = pdf[i]
+                    try:
+                        text = _pdfium_text(page)
+                        if text:
+                            blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
+                        elif not any_images:
+                            images = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE])
+                            any_images = next(iter(images), None) is not None
+                    finally:
+                        page.close()
+                except Exception as e:  # one damaged page must not cost the others
+                    logger.debug("pdfium cannot read page %d of %s: %s", i + 1, path, e)
         finally:
             pdf.close()
         return blocks, (not blocks and any_images)
@@ -1281,8 +1288,9 @@ def _ocr_pdf(
     Pages whose embedded image was already OCR'd during the media harvest are
     reused from ``pre_ocr_by_page`` — for a scanned PDF that is literally the
     same bitmap, and re-rendering it at 300 dpi would double the OCR bill of
-    the slowest step in the pipeline. Once the parse is out of time the pages
-    read so far are the result.
+    the slowest step in the pipeline. A page that cannot be rendered or read is
+    skipped, and once the parse is out of time the pages read so far are the
+    result.
     """
     engine = get_ocr_engine(ocr_cfg)
     if engine is None or not engine.available():
@@ -1290,6 +1298,7 @@ def _ocr_pdf(
 
     pre_ocr = pre_ocr_by_page or {}
     blocks: list[tuple[int, str]] = []
+    unread: list[int] = []
     try:
         pdf = _open_pdfium(path)
         try:
@@ -1306,15 +1315,25 @@ def _ocr_pdf(
                         )
                         break
                     # Hybrid pass; this path is uncached, so cache_ok is moot.
-                    data = _render_page_png(pdf, page_no, ocr_cfg.dpi)
-                    text, _ = hybrid_image_bytes_to_text(engine, ocr_cfg, data)
+                    try:
+                        data = _render_page_png(pdf, page_no, ocr_cfg.dpi)
+                        text, _ = hybrid_image_bytes_to_text(engine, ocr_cfg, data)
+                    except Exception as e:
+                        unread.append(page_no)
+                        logger.debug("OCR failed for page %d of %s: %s", page_no, path, e)
                 if text:
                     blocks.append((page_no, f"[page {page_no} (OCR)]\n{text}"))
         finally:
             pdf.close()
     except Exception as e:
         logger.warning("OCR failed for %s: %s", path, e)
-        return []
+    if unread:
+        logger.warning(
+            "OCR skipped %d page(s) of %s that cannot be read: pages %s",
+            len(unread),
+            path,
+            unread[:_MAX_LOGGED_PAGES],
+        )
     total = sum(len(b) for _, b in blocks) + max(0, 2 * (len(blocks) - 1))
     return blocks if total >= ocr_cfg.min_chars else []
 
@@ -1844,17 +1863,83 @@ def _html_text(element: Any) -> str:
     return " ".join(element.get_text(" ", strip=True).split())
 
 
-def _html_loose_text(cell: Any) -> str:
-    """The text of a cell that is in none of the elements inside it that are read on their own."""
-    from bs4.element import NavigableString
+def _words(strings: list[str]) -> str:
+    return " ".join(" ".join(strings).split())
 
-    loose = [
-        str(string)
-        for string in cell.find_all(string=True)
-        # The exact type: a comment is a subclass.
-        if type(string) is NavigableString and string.find_parent([*_HTML_TEXT_TAGS, "tr"]) is cell
-    ]
-    return " ".join(" ".join(loose).split())
+
+class _HtmlTables:
+    """The rows and cells of an HTML document, and the text that belongs to each.
+
+    Read in one pass over the document. A row or cell without its end tag lies around everything
+    after it, so asking each one for its own content would take quadratic time, and its whole
+    content would repeat the text of the others.
+    """
+
+    def __init__(self, soup: Any) -> None:
+        from bs4.element import CData, NavigableString, Tag
+
+        #: Rows and cells (by id) that hold headings or another table: page layout, not data.
+        self._layout: set[int] = set()
+        self._cells: dict[int, list[Any]] = {}
+        self._row: dict[int, Any] = {}
+        self._table: dict[int, Any] = {}
+        # Text by the nearest row or cell around it, and by the nearest element that is read.
+        self._text: dict[int, list[str]] = {}
+        self._loose: dict[int, list[str]] = {}
+
+        # Per element: the nearest table, row, row or cell, and element that is read, and the rows
+        # and cells around it as a linked list.
+        around: dict[int, tuple[Any, Any, Any, Any, Any]] = {id(soup): (None,) * 5}
+        for node in soup.descendants:
+            table, row, holder, read, outer = around[id(node.parent)]
+            if not isinstance(node, Tag):
+                # The exact types: a comment is a subclass.
+                if type(node) in (NavigableString, CData):
+                    self._text.setdefault(id(holder), []).append(str(node))
+                    self._loose.setdefault(id(read), []).append(str(node))
+                continue
+            if node.name == "table" or node.name in _HTML_HEADINGS:
+                above = outer
+                while above is not None and id(above[0]) not in self._layout:
+                    self._layout.add(id(above[0]))
+                    above = above[1]
+            if node.name == "table":
+                table = node
+            elif node.name == "tr":
+                row = holder = node
+                self._table[id(node)] = table
+            elif node.name in ("td", "th"):
+                holder = node
+                self._cells.setdefault(id(row), []).append(node)
+            if holder is node:
+                outer = (node, outer)
+            if node.name == "tr" or node.name in _HTML_TEXT_TAGS:
+                read = node
+            self._row[id(node)] = row
+            around[id(node)] = (table, row, holder, read, outer)
+
+    def is_layout(self, element: Any) -> bool:
+        return id(element) in self._layout
+
+    def in_data_row(self, element: Any) -> bool:
+        """Whether the element's text is written with the row it stands in."""
+        row = self._row[id(element)]
+        return row is not None and not self.is_layout(row)
+
+    def table(self, row: Any) -> Any:
+        return self._table[id(row)]
+
+    def cells(self, row: Any) -> list[Any]:
+        """The cells of a row, also inside a form or a cell that is not closed."""
+        return self._cells.get(id(row), [])
+
+    def text(self, holder: Any) -> str:
+        """The text of a cell, or the text of a row that is in none of its cells."""
+        return _words(self._text.get(id(holder), []))
+
+    def loose_text(self, holder: Any) -> str:
+        """The text of a row or cell that is in none of the elements that are read themselves."""
+        return _words(self._loose.get(id(holder), []))
 
 
 def _html_span(cell: Any, name: str, most: int) -> int:
@@ -1862,41 +1947,43 @@ def _html_span(cell: Any, name: str, most: int) -> int:
     return min(max(int(value), 1), most) if value.isdecimal() and len(value) < 10 else 1
 
 
-def _is_layout_row(row: Any) -> bool:
-    """A table row that holds headings or another table: page layout, not data."""
-    return row.find(["table", *_HTML_HEADINGS]) is not None
-
-
-def _html_row(row: Any, spans: dict[int, tuple[int, str]]) -> str:
-    """One ``<tr>`` as an ``a | b`` line; "" when every cell is empty.
+def _html_row(
+    cells: list[tuple[str, int, int]], spans: dict[int, tuple[int, str]]
+) -> tuple[dict[int, str], int, list[str]]:
+    """The texts of one ``<tr>`` by column, from its cells as (text, colspan, rowspan).
 
     Like in a Word table, a cell that spans columns or rows is repeated in each of them, so the
     values below and next to it stay in their columns. ``spans`` carries the cells that run on
-    into the next rows: column -> (rows left, text).
+    into the next rows: column -> (rows left, text). Also returns how many characters are such
+    repeats, and the texts beyond the last column that is written.
     """
-    cells: dict[int, str] = {}
+    row: dict[int, str] = {}
     for column, (left, text) in list(spans.items()):
-        cells[column] = text
+        row[column] = text
         if left > 1:
             spans[column] = (left - 1, text)
         else:
             del spans[column]
+    if not cells:  # what spans it is written in the rows that have cells
+        return {}, 0, []
+    separator = len(" | ")
+    repeated = sum(len(text) + separator for text in row.values())
+    beyond: list[str] = []
     column = 0
-    for cell in row.find_all(["td", "th"], recursive=False):
-        text = _html_text(cell)
-        rows = _html_span(cell, "rowspan", _MAX_HTML_ROWSPAN)
-        while column in cells:
+    for text, width, height in cells:
+        while column in row:
             column += 1
-        for _ in range(_html_span(cell, "colspan", _MAX_HTML_COLUMNS)):
-            if column >= _MAX_HTML_COLUMNS:
-                break
-            cells[column] = text
-            if rows > 1:
-                spans[column] = (rows - 1, text)
-            column += 1
-    if not any(cells.values()):
-        return ""
-    return " | ".join(cells.get(n, "") for n in range(max(cells) + 1))
+        if column >= _MAX_HTML_COLUMNS:
+            beyond.append(text)
+            continue
+        end = min(column + width, _MAX_HTML_COLUMNS)
+        repeated += (end - column - 1) * (len(text) + separator)
+        for n in range(column, end):
+            row[n] = text
+            if height > 1:
+                spans[n] = (height - 1, text)
+        column = end
+    return row, repeated, beyond
 
 
 def _pack_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -1920,7 +2007,8 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
 
     Every ``[h1]`` to ``[h4]`` starts a new block. A table is a block of its own with one
     ``a | b`` line per ``<tr>``, whatever its size; a table that only lays out the page (it holds
-    headings or tables) is read as the text in it.
+    headings or tables) is read as the text in it. Text in a row but in none of its cells follows
+    the table as plain text.
     """
     from bs4 import BeautifulSoup
 
@@ -1934,17 +2022,20 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
     for tag in soup(["script", "style", "noscript", "head", "meta", "link"]):
         tag.decompose()
 
+    tables = _HtmlTables(soup)
     blocks: list[str] = []
     lines: list[str] = [f"[title] {title}"] if title else []
     table: Any = None  # the <table> whose rows are being collected
     table_rows: list[str] = []
     spans: dict[int, tuple[int, str]] = {}
+    room = max(_MAX_HTML_REPEATS, len(text))  # for what the spanning cells repeat
+    is_flat = False  # out of room: the rest of the table has no columns
 
     def end_table() -> None:
-        nonlocal table
+        nonlocal table, is_flat
         if table_rows:
             blocks.append("\n".join(table_rows))
-        table = None
+        table, is_flat = None, False
         table_rows.clear()
         spans.clear()
 
@@ -1952,28 +2043,38 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
         blocks.extend(_pack_lines(lines, cfg.block_max_chars))
         lines.clear()
 
-    data_rows: set[int] = set()
     for el in soup.find_all([*_HTML_TEXT_TAGS, "tr"]):
-        if el.name == "tr":
-            if _is_layout_row(el):
-                continue
-            data_rows.add(id(el))
-            parent = el.find_parent("table")
-            if parent is not table:
+        if el.name == "tr" and not tables.is_layout(el):
+            if tables.table(el) is not table:
                 end_table()
                 end_text()
-                table = parent
-            row = _html_row(el, spans)
-            if row:
-                table_rows.append(row)
+                table = tables.table(el)
+            cells = [
+                (
+                    tables.text(cell),
+                    _html_span(cell, "colspan", _MAX_HTML_COLUMNS),
+                    _html_span(cell, "rowspan", _MAX_HTML_ROWSPAN),
+                )
+                for cell in tables.cells(el)
+            ]
+            row, repeated, beyond = _html_row(cells, spans)
+            is_flat = is_flat or repeated > room
+            if is_flat:
+                spans.clear()
+                if any(t for t, _, _ in cells):
+                    table_rows.append(" ".join(t for t, _, _ in cells if t))
+            else:
+                room -= repeated
+                if any(row.values()):
+                    table_rows.append(" | ".join(row.get(n, "") for n in range(max(row) + 1)))
+                lines.extend(t for t in beyond if t)
+            if t := tables.text(el):
+                lines.append(t)
             continue
-        if any(id(above) in data_rows for above in el.find_parents("tr")):
-            continue  # already in its row
-        if el.name in ("td", "th") and _is_layout_row(el):
-            # Its headings, paragraphs and tables follow by themselves: only its loose text here.
-            t = _html_loose_text(el)
-        else:
-            t = _html_text(el)
+        if el.name != "tr" and tables.in_data_row(el):
+            continue  # written with its row
+        # The headings, paragraphs and tables of a layout cell follow by themselves.
+        t = tables.loose_text(el) if tables.is_layout(el) else _html_text(el)
         if not t:
             continue
         end_table()

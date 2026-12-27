@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 
 import pytest
+import yaml
 
 from polder_agent_filesystem.config import (
     EmbeddingsConfig,
     ParserExtensionConfig,
     ParsersConfig,
     Settings,
+    agent_dir,
+    load_config,
 )
 from polder_agent_filesystem.processor.parser_registry import extract_text
 from polder_agent_filesystem.projects.ingest import ingest_project
@@ -104,6 +107,33 @@ def test_switched_off_the_header_is_the_file_name_alone(settings, embedder):
 
     assert _stored(mgr)[2] == f"### {TITLE}\n\nBarley costs nine."
     assert not any("chunk_context" in record for record in mgr._metadata)
+
+
+@pytest.mark.parametrize(
+    ("value", "context"), [("", f"Section: Zeewolde \u203a Grains\nDate: {DATE}\n"), ("false", "")]
+)
+def test_the_configuration_file_switches_the_header(tmp_path, embedder, value, context):
+    config = tmp_path / "config.yaml"
+    setting = f"chunk_context: {value}" if value else "chunk_max_chars: 400"
+    config.write_text(f"embeddings:\n  {setting}\n", encoding="utf-8")
+
+    stored = _stored(_build(load_config(config), embedder, _doc()))
+
+    assert f"### {TITLE}\n{context}\nBarley costs nine." in stored
+
+
+def test_the_example_configuration_explains_the_switch():
+    path = agent_dir() / "config.example.yaml"
+
+    assert yaml.safe_load(path.read_text(encoding="utf-8"))["embeddings"]["chunk_context"] is True
+
+
+def test_a_switch_that_is_not_true_or_false_is_refused(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text('embeddings:\n  chunk_context: "false"\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=r"embeddings\.chunk_context"):
+        load_config(config)
 
 
 def test_an_unchanged_document_reuses_every_vector(settings, embedder):
@@ -216,6 +246,34 @@ def test_the_answer_prompt_shows_the_section_as_text(settings, embedder):
 
     assert f"{GRAINS}Barley costs nine." in prompt
     assert "&gt;" not in prompt
+
+
+def test_the_header_takes_no_room_from_the_text_of_a_source(settings, embedder):
+    body = "# Zeewolde\n\n## Grains\n\n" + "barley " * 150
+    settings.embeddings.chunk_max_chars = 2000
+    _build(settings, embedder, _doc(body))
+    hits = _search(settings, "barley")
+
+    prompt = build_prompt("What does barley cost?", hits, 700)
+    (source,) = build_sources_payload(hits)
+
+    assert f"{GRAINS}{body[:700]}\n\n" in prompt
+    assert body[:701] not in prompt
+    assert source["snippet"] == f"{GRAINS}{body[:300]}"
+
+
+def test_a_very_long_header_is_cut(settings):
+    hit = {"chunk": f"### {'x' * 5000}\nDate: {DATE}\n\n{'y' * 1000}"}
+    (source,) = build_sources_payload([hit])
+
+    assert source["snippet"] == f"### {'x' * 496}\n\n{'y' * 300}"
+
+
+@pytest.mark.parametrize("chunk", ["z" * 1000, f"### {'x' * 1000}", f"Section: a\n\n{'z' * 1000}"])
+def test_a_chunk_without_a_header_is_cut_as_a_whole(chunk):
+    (source,) = build_sources_payload([{"chunk": chunk}])
+
+    assert source["snippet"] == chunk[:300]
 
 
 PID = "0b6f3f5e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"

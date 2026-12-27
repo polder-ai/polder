@@ -23,8 +23,10 @@ to be guessed:
   ton") refuses the table.
 
 The table then replaces lines of pypdf's text only where both readers saw the same thing: a run
-of whole lines with exactly the same characters and the same numbers. All other text of the page
-stays as pypdf wrote it. When anything differs, the page keeps pypdf's text.
+of whole lines with exactly the same characters and the same numbers, in the order of the table's
+rows or of its columns. When that run could also be another table of the page, no table is written
+there. All other text of the page stays as pypdf wrote it. When anything differs, the page keeps
+pypdf's text.
 
 The numbers below are properties of this method, not settings: a looser value would let a wrong
 column through. The text is document content: it is never logged.
@@ -35,7 +37,6 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -74,6 +75,11 @@ _RULE_SLACK = 1.5
 #: Above these a page is a drawing or a data dump: too slow to analyze for what it can give.
 _MAX_PAGE_CHARS = 30_000
 _MAX_PAGE_SHAPES = 4_000
+#: Horizontal times vertical ruling lines: the time pdfplumber needs grows faster than this
+#: number, to minutes for a page of graph paper. A table of 400 rows and 20 columns fits.
+_MAX_RULE_CROSSINGS = 10_000
+#: How far apart the pieces of one ruling line may be; the defaults of pdfplumber's find_tables.
+_RULE_TOLERANCE = 3
 
 _NUMBER = re.compile(r"\d+(?:[.,'\u2019]\d+)*")
 #: One written number: groups of three digits or none, then decimals. Not ``500.63668.43``, two
@@ -130,11 +136,19 @@ _Row = tuple[str, ...] | str
 @dataclass(frozen=True)
 class _Table:
     rows: tuple[_Row, ...]
-    #: Every word the rows were made of, to find the same text in pypdf's lines.
-    source: str
+    #: The words the rows were made of, to find the same text in pypdf's lines: per row the ways
+    #: to read them, line by line and (when that differs) cell by cell.
+    source: tuple[tuple[str, ...], ...]
 
     def render(self) -> str:
         return "\n".join(row if isinstance(row, str) else " | ".join(row) for row in self.rows)
+
+    def by_column(self) -> str | None:
+        """The words read column by column, or None when a row has no columns."""
+        placed = [row for row in self.rows if not isinstance(row, str)]
+        if len(placed) < len(self.rows):
+            return None
+        return " ".join(cell for column in zip(*placed, strict=True) for cell in column if cell)
 
 
 def _center(low: float, high: float) -> float:
@@ -278,7 +292,11 @@ def _doubled(row: Sequence[str], columns: Sequence[int], *, ruled: bool) -> list
 
 
 def _table(
-    header: tuple[str, ...], body: Sequence[tuple[_Row, str]], source: str, *, ruled: bool
+    header: tuple[str, ...],
+    body: Sequence[tuple[_Row, str]],
+    source: Sequence[tuple[str, ...]],
+    *,
+    ruled: bool,
 ) -> _Table | None:
     """The rows as a table, or None when they do not make one.
 
@@ -288,7 +306,7 @@ def _table(
     second such cell, the table is refused.
     """
     # A "|" of the document's own would add a column.
-    if "|" in source or "\t" in source:
+    if any("|" in text or "\t" in text for texts in source for text in texts):
         return None
     placed = [row for row, _ in body if not isinstance(row, str)]
     columns = _numeric_columns(placed)
@@ -308,7 +326,7 @@ def _table(
             return None
         rows.append(plain if doubled else row)
         data_rows += not doubled and _filled(row) > 1 and any(_is_number(cell) for cell in row)
-    return _Table(tuple(rows), source) if data_rows >= MIN_DATA_ROWS else None
+    return _Table(tuple(rows), tuple(source)) if data_rows >= MIN_DATA_ROWS else None
 
 
 # --- tables without ruling lines ------------------------------------------------------------
@@ -456,7 +474,7 @@ def _aligned_table(lines: Sequence[_Line], start: int) -> tuple[_Table, int] | N
         (line.text if row is None or n in apart else _texts(row), line.text)
         for n, (line, row) in enumerate(placed)
     ]
-    source = " ".join(line.text for line in lines[start:stop])
+    source = [(line.text,) for line in lines[start:stop]]
     table = _table(tuple(labels), body, source, ruled=False)
     return None if table is None else (table, stop)
 
@@ -508,6 +526,11 @@ def _ruled_row(boxes: Sequence[Any], words: Sequence[_Word]) -> tuple[str, ...] 
     return None if any(_is_crowded(text) for text in row) else row
 
 
+def _plain(words: Sequence[_Word]) -> str:
+    """The words line by line."""
+    return " ".join(line.text for line in _lines(words))
+
+
 def _is_title(boxes: Sequence[Any], table_box: Sequence[float]) -> bool:
     """One cell across the whole table."""
     cells = [box for box in boxes if box is not None]
@@ -544,34 +567,51 @@ def _ruled_table(found: Any, words: Sequence[_Word]) -> tuple[_Table, list[_Word
         return None
 
     used = list(by_row[start])
+    source: list[tuple[str, ...]] = [(_plain(by_row[start]), " ".join(header))]
     body: list[tuple[_Row, str]] = []
     for boxes, row_words in zip(grid[start + 1 :], by_row[start + 1 :], strict=True):
         if not row_words:
             continue
         lines = _lines(row_words)
-        plain = " ".join(line.text for line in lines)
+        plain = _plain(row_words)
         row = _ruled_row(boxes, row_words) if len(boxes) == width else None
         if row is None and not _has_figures(plain, [c for line in lines for c in line.cells]):
             break
         body.append((plain if row is None else row, plain))
+        source.append((plain,) if row is None else (plain, " ".join(row)))
         used.extend(row_words)
-    table = _table(header, body, " ".join(word.text for word in used), ruled=True)
+    table = _table(header, body, source, ruled=True)
     return None if table is None else (table, used)
 
 
-def _page_tables(page: Any) -> list[_Table]:
+def _has_too_many_rules(page: Any) -> bool:
+    """Whether finding the cells between the page's ruling lines would take too long."""
+    from pdfplumber.table import merge_edges
+
+    if len(page.rects) + len(page.lines) + len(page.curves) > _MAX_PAGE_SHAPES:
+        return True
+    edges = [edge for edge in page.edges if edge["orientation"] in ("h", "v")]
+    # Merged first, as pdfplumber does: every cell of a table may be drawn as a box of its own.
+    rules = merge_edges(edges, *[_RULE_TOLERANCE] * 4)
+    horizontal = sum(rule["orientation"] == "h" for rule in rules)
+    return horizontal * (len(rules) - horizontal) > _MAX_RULE_CROSSINGS
+
+
+def _page_tables(page: Any) -> tuple[list[_Table], list[str]]:
+    """The tables of a pdfplumber page, and all its text as lines."""
     words = _page_words(page)
     if not words:
-        return []
+        return [], []
+    text = [line.text for line in _lines(words)]
     tables: list[_Table] = []
-    if len(page.rects) + len(page.lines) + len(page.curves) <= _MAX_PAGE_SHAPES:
+    if not _has_too_many_rules(page):
         for found in page.find_tables():
             ruled = _ruled_table(found, words)
             if ruled is not None:
                 tables.append(ruled[0])
                 used = {id(word) for word in ruled[1]}
                 words = [word for word in words if id(word) not in used]
-    return tables + _aligned_tables(_lines(words))
+    return tables + _aligned_tables(_lines(words)), text
 
 
 # --- into the page's text -------------------------------------------------------------------
@@ -582,48 +622,68 @@ def _characters(text: str) -> str:
     return "".join(unicodedata.normalize("NFKC", text).split())
 
 
-def _numbers(text: str) -> Counter[str]:
-    return Counter(_NUMBER.findall(text))
+def _reads_alike(lines: Sequence[str], table: _Table) -> bool:
+    """Whether ``lines`` hold the table's characters and numbers, row by row or column by column."""
+    text = "".join(map(_characters, lines))
+    numbers = _NUMBER.findall(" ".join(lines))
+    by_column = table.by_column()
+    if by_column is not None and _characters(by_column) == text:
+        return _NUMBER.findall(by_column) == numbers
+    rows: list[str] = []
+    at = 0
+    for readings in table.source:
+        reading = next((r for r in readings if text.startswith(_characters(r), at)), None)
+        if reading is None:
+            return False
+        rows.append(reading)
+        at += len(_characters(reading))
+    return at == len(text) and _NUMBER.findall(" ".join(rows)) == numbers
 
 
-def _find_run(lines: Sequence[str], source: str) -> tuple[int, int] | None:
-    """The whole lines that hold exactly the characters and the numbers of ``source``.
-
-    The order may differ: a page can draw its cells column by column.
-    """
-    wanted = _characters(source)
-    counted, numbers = Counter(wanted), _numbers(source)
-    plain = [_characters(line) for line in lines]
-    for start, first in enumerate(plain):
+def _find_runs(lines: Sequence[str], table: _Table) -> list[tuple[int, int]]:
+    """Every run of whole lines, as (first, end), that reads like ``table``."""
+    wanted = sum(len(_characters(readings[0])) for readings in table.source)
+    lengths = [len(_characters(line)) for line in lines]
+    runs: list[tuple[int, int]] = []
+    for start, first in enumerate(lengths):
         if not first:
             continue
         length = 0
-        for end in range(start, len(plain)):
-            length += len(plain[end])
-            if length >= len(wanted):
+        for end in range(start, len(lengths)):
+            length += lengths[end]
+            if length >= wanted:
                 break
-        else:
-            return None  # the rest of the page is shorter than the table
-        if length != len(wanted) or Counter("".join(plain[start : end + 1])) != counted:
-            continue
-        if _numbers(" ".join(lines[start : end + 1])) == numbers:
-            return start, end + 1
-    return None
+        if length == wanted and _reads_alike(lines[start : end + 1], table):
+            runs.append((start, end + 1))
+    return runs
 
 
-def _with_tables(text: str, tables: Sequence[_Table]) -> str:
-    """``text`` with the lines of every table that both readers read alike replaced by it."""
-    blocks: list[str] = [text]
-    for table in tables:
-        for index, block in enumerate(blocks):
-            if index % 2:  # a table that is already in place
-                continue
-            lines = block.split("\n")
-            run = _find_run(lines, table.source)
-            if run is not None:
-                before, after = "\n".join(lines[: run[0]]), "\n".join(lines[run[1] :])
-                blocks[index : index + 1] = [before, table.render(), after]
-                break
+def _with_tables(text: str, tables: Sequence[_Table], seen: Sequence[str]) -> str:
+    """``text`` with the lines of every table that both readers read alike replaced by it.
+
+    Two tables can read alike while a figure stands in another column. So a table is placed only
+    when nothing else can be meant: as many runs as tables that could go there, all of them
+    written the same, and no more such places in ``seen``, the lines pdfplumber read.
+    """
+    lines = text.split("\n")
+    runs = [_find_runs(lines, table) for table in tables]
+    places: dict[tuple[int, int], str] = {}
+    for table, own in zip(tables, runs, strict=True):
+        rivals = [t for t, others in zip(tables, runs, strict=True) if {*own} & {*others}]
+        if (
+            len(own) == len(rivals)
+            and all(other.rows == table.rows for other in rivals)
+            and len(_find_runs(seen, table)) <= len(rivals)
+        ):
+            places.update(dict.fromkeys(own, table.render()))
+    blocks: list[str] = []
+    at = 0
+    for (start, end), rows in sorted(places.items()):
+        if start < at:  # two tables that share lines
+            return text
+        blocks += ["\n".join(lines[at:start]), rows]
+        at = end
+    blocks.append("\n".join(lines[at:]))
     return "\n\n".join(stripped for block in blocks if (stripped := block.strip("\n")))
 
 
@@ -649,10 +709,10 @@ def add_tables(
                     logger.info("PDF tables: out of time, the other pages keep their plain text")
                     break
                 try:
-                    tables = _page_tables(page)
+                    tables, seen = _page_tables(page)
                     if tables:
                         number = int(page.page_number)
-                        result[number] = _with_tables(pages[number], tables)
+                        result[number] = _with_tables(pages[number], tables, seen)
                 finally:
                     page.close()
     except Exception as e:  # also MemoryError: the text without tables is still there

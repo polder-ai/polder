@@ -15,6 +15,7 @@ that coverage from regressing.
 """
 
 import json
+import time
 
 import pytest
 
@@ -518,3 +519,83 @@ def test_an_xlsx_secret_two_columns_from_its_label_is_redacted(tmp_path):
 
     assert "Wachtwoord |  | ******" in text
     assert "Zomertijd2026" not in text
+
+
+@pytest.mark.parametrize(
+    ("line", "secret"),
+    [
+        ("Pincode: | 8812", "8812"),
+        ("| Pincode van de kluis |  | 8812 | hal |", "8812"),
+        ("Toegangscode | 8812", "8812"),
+        ("PIN: |  | 8812", "8812"),
+        ("Community | privAt3R0x", "privAt3R0x"),
+        ("SNMP community: |  | privAt3R0x | ro", "privAt3R0x"),
+        ("Community string | privAt3R0x", "privAt3R0x"),
+    ],
+)
+def test_a_pin_or_community_string_in_the_next_filled_cell_is_redacted(line, secret, cfg):
+    assert redact_text(line, cfg) == (line.replace(secret, "******"), 1)
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "Wachtwoord | \n1.250.000,00 | omzet",
+        "Wachtwoord: |  | \n1.250.000,00 | omzet | x",
+        "Beheer | Wachtwoord\n | 1.250.000,00",
+        "Pincode: | \n8812 | omzet",
+        "Community | \nswitch0001 | x",
+        "Host | Community\nswitch0001 | x",
+        # A bare "pin" is also a part in a price list.
+        "Pin | 1500 | 0.35",
+    ],
+)
+def test_an_empty_secret_cell_does_not_hide_the_first_cell_of_the_next_row(rows, cfg):
+    assert redact_text(rows, cfg) == (rows, 0)
+
+
+@pytest.mark.parametrize(
+    "text", ["Pincode:\n8812", "Community\nprivAt3R0x", "Password:\nSummer26!x"]
+)
+def test_a_secret_on_the_line_after_its_label_stays_redacted(text, cfg):
+    label = text.partition("\n")[0]
+    assert redact_text(text, cfg) == (f"{label}\n******", 1)
+
+
+@pytest.mark.parametrize("label", ["password", "community", "pincode"])
+def test_long_runs_of_blanks_do_not_make_redaction_slow(label, cfg):
+    """Quadratic patterns need many seconds for this."""
+    text = label + " \t" * 50_000
+    started = time.perf_counter()
+
+    assert redact_text(text, cfg) == (text, 0)
+    assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize("kind", ["html", "pdf"])
+def test_secrets_in_the_table_of_a_file_are_redacted(tmp_path, kind):
+    rows = [
+        ["Object", "Waarde", "Aantal"],
+        ["Kast", "8", "1"],
+        ["Pincode:", "8812", "2"],
+        ["Community", "privAt3R0x", "3"],
+        ["Wachtwoord", "", "4"],
+        ["Deur 1250", "7", "5"],
+    ]
+    f = tmp_path / f"beheer.{kind}"
+    if kind == "html":
+        cells = ("".join(f"<td>{cell}</td>" for cell in row) for row in rows)
+        table = "".join(f"<tr>{row}</tr>" for row in cells)
+        f.write_text(f"<table>{table}</table>", encoding="utf-8")
+    else:
+        from reportlab.platypus import SimpleDocTemplate, Table
+
+        grid = [("GRID", (0, 0), (-1, -1), 0.5, "black")]
+        SimpleDocTemplate(str(f)).build([Table(rows, style=grid)])
+    parsers = ParsersConfig(extensions={kind: ParserExtensionConfig(enabled=True)})
+
+    text = extract_text(str(f), kind, parsers)
+
+    assert "Pincode: | ****** | 2\nCommunity | ****** | 3\n" in text
+    assert "Kast | 8 | 1\n" in text
+    assert "Wachtwoord |  | 4\nDeur 1250 | 7 | 5" in text

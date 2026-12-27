@@ -201,6 +201,40 @@ def test_a_heading_style_is_known_by_its_built_in_name_or_the_style_it_is_based_
     ]
 
 
+def test_a_long_chain_of_styles_is_walked_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asking every style for all the styles below it takes minutes for a file of 100 KB."""
+    d = docx.Document()
+    before = len(d.styles.element)
+    _add_style(d, "s0", "heading 2")
+    for n in range(1, 300):
+        _add_style(d, f"s{n}", f"s{n}", based_on=f"s{n - 1}")
+    _append(d, _paragraph("Last", '<w:pStyle w:val="s299"/>'))
+    asked: list[object] = []
+    outline_level = docx_text._outline_level
+    monkeypatch.setattr(
+        docx_text, "_outline_level", lambda p_pr: asked.append(p_pr) or outline_level(p_pr)
+    )
+
+    assert docx_text.document_blocks(d, headings=True) == ["## Last"]
+    assert len(asked) <= before + 301
+
+
+@pytest.mark.parametrize("error", [AttributeError, KeyError, ValueError])
+def test_a_document_without_readable_styles_keeps_its_text(error: type[Exception]) -> None:
+    d = docx.Document()
+    d.add_heading("Prices", level=1)
+    _append(d, _paragraph("Direct", '<w:outlineLvl w:val="1"/>'))
+
+    class Damaged:
+        element, part = d.element, d.part
+
+        @property
+        def styles(self) -> None:
+            raise error("styles")
+
+    assert docx_text.document_blocks(Damaged(), headings=True) == ["Prices", "## Direct"]
+
+
 def test_an_outline_level_wins_from_the_style_and_can_say_body_text() -> None:
     d = docx.Document()
     _add_style(d, "TocTitle", "TOC Heading", '<w:outlineLvl w:val="9"/>', based_on="Heading1")
@@ -209,6 +243,7 @@ def test_an_outline_level_wins_from_the_style_and_can_say_body_text() -> None:
     _append(d, _paragraph("Body", '<w:pStyle w:val="Heading1"/><w:outlineLvl w:val="9"/>'))
     _append(d, _paragraph("Deep", '<w:outlineLvl w:val="8"/>'))
     _append(d, _paragraph("Odd", '<w:outlineLvl w:val="x"/>'))
+    _append(d, _paragraph("Long", f'<w:outlineLvl w:val="{"9" * 5000}"/>'))
 
     assert docx_text.document_blocks(d, headings=True) == [
         "Contents",
@@ -216,6 +251,7 @@ def test_an_outline_level_wins_from_the_style_and_can_say_body_text() -> None:
         "Body",
         "###### Deep",
         "Odd",
+        "Long",
     ]
 
 

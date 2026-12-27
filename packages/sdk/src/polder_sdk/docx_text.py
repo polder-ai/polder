@@ -185,37 +185,50 @@ def _child_value(el: Any, tag: str) -> str | None:
 def _outline_level(p_pr: Any) -> int | None:
     """The outline level a ``w:pPr`` sets (0 to 9), or None when it sets none."""
     value = _child_value(p_pr, _OUTLINE_LEVEL)
-    if value is None or not value.isdecimal() or int(value) > _BODY_TEXT:
+    if value is None or re.fullmatch(r"0*[0-9]", value) is None:
         return None
     return int(value)
+
+
+def _style_level(style: Any) -> int | None:
+    """The outline level a ``w:style`` has by itself: the one it sets, or that of its name."""
+    level = _outline_level(style.find(_P_PR))
+    if level is not None:
+        return level
+    named = _HEADING_NAME.fullmatch((_child_value(style, _NAME) or "").strip())
+    return int(named.group(1)) - 1 if named else None
 
 
 def _style_levels(document: Any) -> dict[str, int]:
     """The outline level of every paragraph style that has one, by style id.
 
-    A style's own outline level wins, then its built-in name, then the style it is based on.
+    A style's own outline level wins, then its built-in name, then the style it is based on. A
+    document whose styles python-docx cannot reach (a styles part of another content type, or two
+    of them) has none: Word opens it, and its text must not be lost over its headings.
     """
-    styles = {
-        style.get(_STYLE_ID): style
-        for style in document.styles.element.iter(_STYLE)
-        if style.get(_STYLE_ID)
-    }
-    levels: dict[str, int] = {}
+    try:
+        root = document.styles.element
+    except Exception as e:  # AttributeError, KeyError, ValueError: it depends on the damage
+        logger.debug("Unreadable styles (%s); no headings by style", type(e).__name__)
+        return {}
+    styles = {style.get(_STYLE_ID): style for style in root.iter(_STYLE) if style.get(_STYLE_ID)}
+    levels: dict[str, int | None] = {}
     for style_id in styles:
-        seen: set[str] = set()
+        chain: list[str] = []
         current: str | None = style_id
-        while current is not None and current in styles and current not in seen:
-            seen.add(current)
-            style = styles[current]
-            level = _outline_level(style.find(_P_PR))
-            if level is None:
-                named = _HEADING_NAME.fullmatch((_child_value(style, _NAME) or "").strip())
-                level = int(named.group(1)) - 1 if named else None
-            if level is not None:
-                levels[style_id] = level
+        level: int | None = None
+        # Up to a style with a level, or one seen before: also this chain's own, in a circle.
+        while level is None and current is not None:
+            if current not in styles or current in levels:
                 break
-            current = _child_value(style, _BASED_ON)
-    return levels
+            levels[current] = None
+            chain.append(current)
+            level = _style_level(styles[current])
+            current = _child_value(styles[current], _BASED_ON)
+        if level is None and current is not None:
+            level = levels.get(current)
+        levels.update(dict.fromkeys(chain, level))
+    return {style_id: level for style_id, level in levels.items() if level is not None}
 
 
 def _as_heading(p: Any, text: str, levels: Mapping[str, int]) -> str:

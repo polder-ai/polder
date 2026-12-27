@@ -81,6 +81,34 @@ def _ruled(path: Path, rows: Sequence[Sequence[str]], *style: tuple) -> str:
     return str(path)
 
 
+def _two_tables(
+    path: Path,
+    first: Sequence[Sequence[str]],
+    second: Sequence[Sequence[str]],
+    *,
+    first_widths: Sequence[float] = (90, 90, 90),
+) -> str:
+    """A page with a table without ruling lines under "North" and a ruled one under "South"."""
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+
+    normal = getSampleStyleSheet()["Normal"]
+    grid = TableStyle([("GRID", (0, 0), (-1, -1), 0.5, "black")])
+    SimpleDocTemplate(str(path)).build(
+        [
+            Paragraph("North", normal),
+            Table(first, colWidths=first_widths),
+            Paragraph("South", normal),
+            Table(second, colWidths=(80, 60, 60), style=grid),
+        ]
+    )
+    return str(path)
+
+
+def _flat(rows: Sequence[Sequence[str]]) -> str:
+    return "\n".join(" ".join(filter(None, row)) for row in rows)
+
+
 def _price(text: str, item: str, measure: str = "price") -> str | None:
     """The figure a calculation reads for ``item``, None when it leaves the document out."""
     found = RowMatcher(item, measure, max_matches=5).extract_text(text)
@@ -284,6 +312,113 @@ def test_a_bar_in_the_text_gives_no_table(tmp_path, parsers):
 
     assert "Example | grain A 100001 14.00 350.00" in text
     assert "Example grain B 100002" in text
+
+
+# --- two tables with the same figures -----------------------------------------------------------
+
+BUDGET = ["Item", "Budget", "Stock"]
+NORTH = [BUDGET, ["Wheat", "14.00", "15.00"], ["Rye", "10.00", "11.00"], ["Oats", "12.00", "13.00"]]
+SWAPPED = [BUDGET, ["Wheat", "15.00", "14.00"], *NORTH[2:]]
+
+
+def test_two_tables_with_swapped_figures_keep_their_own(tmp_path, parsers):
+    text = extract_text(_two_tables(tmp_path / "a.pdf", NORTH, SWAPPED), "pdf", parsers)
+
+    assert text == f"[page 1]\nNorth\n\n{_lines(NORTH)}\n\nSouth\n\n{_lines(SWAPPED)}"
+
+
+def test_a_table_does_not_replace_another_that_was_not_accepted(tmp_path, parsers):
+    """The columns of the first are too narrow to tell apart; the second has the same figures the
+    other way around, and must not be written in its place."""
+    south = [BUDGET, *([item, stock, budget] for item, budget, stock in NORTH[1:])]
+    path = _two_tables(tmp_path / "a.pdf", NORTH, south, first_widths=(25, 29, 29))
+    north, _, rest = extract_text(path, "pdf", parsers).partition("South")
+
+    assert " | " not in north
+    assert "14.00 15.00" in north
+    assert rest == f"\n\n{_lines(south)}"
+
+
+def test_two_tables_that_read_alike_with_other_columns_keep_their_text(tmp_path, parsers):
+    """ "Barley 5.00" is a budget in one table and a stock in the other; nothing in the plain
+    lines says which is which."""
+    north, south = [*NORTH, ["Barley", "5.00", ""]], [*NORTH, ["Barley", "", "5.00"]]
+    text = extract_text(_two_tables(tmp_path / "a.pdf", north, south), "pdf", parsers)
+
+    assert " | " not in text
+    assert text.count("Barley 5.00") == 2
+
+
+def test_the_same_table_twice_is_written_twice(tmp_path, parsers):
+    text = extract_text(_two_tables(tmp_path / "a.pdf", NORTH, NORTH), "pdf", parsers)
+
+    assert text == f"[page 1]\nNorth\n\n{_lines(NORTH)}\n\nSouth\n\n{_lines(NORTH)}"
+
+
+@pytest.mark.parametrize("damaged", [0, 1])
+def test_a_table_whose_own_lines_differ_does_not_take_those_of_another(tmp_path, damaged):
+    """pypdf read one of the two tables differently: only the lines of the other one are left."""
+    path = Path(_two_tables(tmp_path / "a.pdf", NORTH, SWAPPED))
+    plain, written = [_flat(NORTH), _flat(SWAPPED)], [_lines(NORTH), _lines(SWAPPED)]
+    plain[damaged] = written[damaged] = plain[damaged].replace("Oats", "Oat")
+
+    result = pdf_tables.add_tables(path, {1: "\n".join(plain)})
+
+    assert result[1].split() == " ".join(written).split()
+
+
+def test_lines_that_may_belong_to_a_table_that_was_not_accepted_keep_their_text(tmp_path):
+    """The lines of the second table are damaged. Those of the first read like it, but have the
+    figure in another column; pdfplumber saw both places."""
+    north, south = [*NORTH, ["Barley", "5.00", ""]], [*NORTH, ["Barley", "", "5.00"]]
+    path = Path(_two_tables(tmp_path / "a.pdf", north, south, first_widths=(38, 32, 32)))
+    text = f"{_flat(north)}\n{_flat(south).replace('Oats', 'Oat')}"
+
+    assert pdf_tables.add_tables(path, {1: text}) == {1: text}
+
+
+# --- ruling lines -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ruling_lines", [101, 99])
+def test_graph_paper_is_not_searched_for_tables(tmp_path, monkeypatch, ruling_lines):
+    """The cells between 200 by 200 lines take pdfplumber most of a minute."""
+    from pdfplumber.page import Page
+    from reportlab.pdfgen import canvas
+
+    searched: list[object] = []
+    monkeypatch.setattr(Page, "find_tables", lambda page: searched.append(page) or [])
+    c = canvas.Canvas(str(tmp_path / "a.pdf"), pagesize=(800, 800))
+    for n in range(ruling_lines):
+        c.line(20, 20 + 7 * n, 20 + 7 * ruling_lines, 20 + 7 * n)
+        c.line(20 + 7 * n, 20, 20 + 7 * n, 20 + 7 * ruling_lines)
+    for n, row in enumerate([HEADER, *ROWS]):
+        for x, cell in zip(LEFT, row, strict=True):
+            c.drawString(x, 700 - 18 * n, cell)
+    c.save()
+
+    result = pdf_tables.add_tables(tmp_path / "a.pdf", {1: _flat([HEADER, *ROWS])})
+
+    assert len(searched) == (ruling_lines < 100)
+    assert result == {1: _lines([HEADER, *ROWS])}  # its columns still stand apart
+
+
+def test_a_table_drawn_with_a_box_per_cell_is_searched(tmp_path, parsers):
+    """120 boxes have 240 by 240 edges, but make 31 by 5 lines."""
+    from reportlab.pdfgen import canvas
+
+    # The wide text would leave a table without ruling lines out.
+    rows = [HEADER, *([f"Grain {n}", str(100000 + n), f"{n}.50", f"{n}5.00"] for n in range(29))]
+    rows[5][0] = "Grain with a long description"
+    c = canvas.Canvas(str(tmp_path / "a.pdf"))
+    c.setFont("Helvetica", 10)
+    for n, row in enumerate(rows):
+        for column, cell in enumerate(row):
+            c.rect(60 + 132 * column, 780 - 20 * n, 132, 20)
+            c.drawString(61 + 132 * column, 786 - 20 * n, cell)
+    c.save()
+
+    assert extract_text(str(tmp_path / "a.pdf"), "pdf", parsers) == f"[page 1]\n{_lines(rows)}"
 
 
 # --- the rest of the page -----------------------------------------------------------------------

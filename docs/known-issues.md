@@ -86,8 +86,8 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
   OCR in the bundle is planned ([#472](https://github.com/polder-ai/polder/issues/472)).
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
-  `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
-  section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
+  `chunk_overlap_chars`, `chunk_pack_chars`, `chunk_diagram_max_chars`, or `chunk_context` in the
+  `embeddings` section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
   `POLDER_PROFILE` set. That embeds every chunk of every shard again, which can take long on a CPU.
 - **A changed embedding model does not start a rebuild on its own.** After you change
   `embeddings.model`, run the `rebuild-index` command of each agent with `--force-full`, for example

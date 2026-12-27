@@ -380,6 +380,66 @@ def test_a_page_is_rendered_for_ocr_in_gray_within_the_pixel_cap(
         assert picture.size == pytest.approx(pixels, abs=1)
 
 
+def _with_a_damaged_page(path: Path) -> None:
+    """Replace the second page of a PDF by nothing: a page no program can load."""
+    from pypdf import PdfWriter
+    from pypdf.generic import NullObject
+
+    writer = PdfWriter(clone_from=str(path))
+    kids = writer._root_object["/Pages"].get_object()["/Kids"]
+    kids[1] = writer._add_object(NullObject())
+    writer.write(str(path))
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_page_that_cannot_be_rendered_costs_only_itself(tmp_path, parsers, monkeypatch):
+    f = tmp_path / "scan.pdf"
+    _make_page(f, 200, 200, pages=3)
+    _with_a_damaged_page(f)
+    fake = FakeOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert text == f"[page 1 (OCR)]\n{fake.text}\n\n[page 3 (OCR)]\n{fake.text}"
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_ocr_that_fails_on_a_page_keeps_the_other_pages(tmp_path, parsers, monkeypatch):
+    f = tmp_path / "scan.pdf"
+    _make_page(f, 200, 200, pages=3)
+
+    def fail_on_the_second() -> None:
+        if len(fake.images) == 2:
+            raise MemoryError
+
+    fake = RecordingOcr(on_call=fail_on_the_second)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert text == f"[page 1 (OCR)]\n{fake.text}\n\n[page 3 (OCR)]\n{fake.text}"
+
+
+def test_pdfium_reads_the_pages_around_a_damaged_one(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    f = tmp_path / "a.pdf"
+    c = canvas.Canvas(str(f))
+    for n in range(1, 4):
+        c.drawString(72, 700, f"Text of page {n}")
+        c.showPage()
+    c.save()
+    _with_a_damaged_page(f)
+
+    blocks, looks_scanned = parser_registry._parse_pdf_with_pdfium(
+        f, ParserExtensionConfig(enabled=True)
+    )
+
+    assert blocks == [(1, "[page 1]\nText of page 1"), (3, "[page 3]\nText of page 3")]
+    assert not looks_scanned
+
+
 @pytest.mark.usefixtures("no_fitz")
 def test_ocr_reads_at_most_max_pages(tmp_path, parsers, monkeypatch):
     parsers.ocr.max_pages = 2

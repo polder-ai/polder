@@ -254,6 +254,9 @@ _SECRET_LABELS = (
     r"tokens?|credentials?|connectionstring|private[ _-]?key|passphrase|"
     r"toegangscodes?|pin[ _-]?codes?|\bpwd|\bpw|\bww)\b"
 )
+# From a table cell to the next one that is filled, in the same row: tables keep their empty cells
+# ("password |  | value"). Never past the end of the line, where the next row starts.
+_NEXT_CELL = r"[ \t]*\|(?:[ \t]*\|)*[ \t]*"
 
 
 @dataclass
@@ -328,14 +331,19 @@ class RedactionConfig:
             # ("snmp-server community <value>"), so they need their own
             # pattern: a bare space cannot go in the generic separator class
             # below without matching every sentence that mentions a password.
-            r"\bcommunity\s+(?P<secret>\S{4,})",
+            # In the last cell of a row the value is not on the next line.
+            r"\bcommunity(?:(?:[ \t]+strings?)?(?:[ \t]*:)?"
+            + _NEXT_CELL
+            + r"|[ \t]+|(?<!\| community)\s+)(?P<secret>[^\s|]\S{3,})",
             # key: value / key = value / table cells joined with " | ". After a
             # structural separator the value is always redacted, whatever it
             # looks like: a table cell or a config line holds data, not prose.
             # See _SECRET_LABELS for how the labels are anchored.
-            # Table rows keep their empty cells ("password |  | value", also "password: | value"):
-            # those are skipped, but only up to the end of the row.
-            _SECRET_LABELS + r"\s*(?::|=|\|)(?:\s*|(?:[ \t]*\|)+[ \t]*)(?P<secret>\S{4,})",
+            # In a table the value is in the next filled cell ("password: |  | value").
+            _SECRET_LABELS
+            + r"(?:(?:[ \t]*[:=])?"
+            + _NEXT_CELL
+            + r"|\s*[:=]\s*)(?P<secret>[^\s|]\S{3,})",
             # The prose forms of English and Dutch documents ("the password is
             # X"), because that is how such documents are actually written.
             # Only here, the lookahead spares a letters-only first word that
@@ -355,10 +363,11 @@ class RedactionConfig:
             # four words (digits and parentheses allowed) may sit between label
             # and separator, and the code may start on the next line. A bare
             # 'pin' ("PIN: 8812") only counts with ':' or '=', since 'pin' is
-            # also an ordinary English verb.
-            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b(?:[ \t]+[\w()]+){0,4}?[ \t]*"
-            r"(?::|=| is | wordt )|\bpin\b[ \t]*[:=])"
-            r"[ \t]*\n?[ \t]*(?P<pin>\d{4,}(?:[ -]\d{2,})*)\b",
+            # also an ordinary English verb. In a table the code is in the next
+            # filled cell ("Pincode | 8812").
+            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b(?:[ \t]+[\w()]+){0,4}?"
+            r"(?:[ \t]*(?::|=| is | wordt )|(?=[ \t]*\|))|\bpin\b[ \t]*[:=])"
+            r"(?:" + _NEXT_CELL + r"|[ \t]*\n?[ \t]*)(?P<pin>\d{4,}(?:[ -]\d{2,})*)\b",
         ]
     )
     log_hits: bool = True  # counts and pattern names only, never the match
@@ -465,6 +474,10 @@ class EmbeddingsConfig:
     # whole. 6000 characters fits fusion's token_budget_per_source (2000 tokens) with a margin.
     # See polder_sdk.diagram_chunks; changing it re-embeds the affected documents.
     chunk_diagram_max_chars: int = 6000
+    # Put the headings above a chunk and the file's date in its header, under the file name
+    # (#297), so a question finds a passage by a word that only its heading has. See
+    # polder_sdk.structure_chunks; changing it re-embeds nearly every chunk.
+    chunk_context: bool = True
     index_dir: str = "data"
     index_prefix: str = "fsdocs"
     embed_in_pipeline: bool = False
@@ -1084,6 +1097,14 @@ def _build_question_filters(data: Any) -> QuestionFiltersConfig:
     return filters
 
 
+def _build_embeddings(data: Any) -> EmbeddingsConfig:
+    """Validate ``embeddings``: ``chunk_context`` is true or false."""
+    embeddings: EmbeddingsConfig = _build_dataclass(EmbeddingsConfig, data)
+    if not isinstance(embeddings.chunk_context, bool):
+        raise ValueError("embeddings.chunk_context must be true or false")
+    return embeddings
+
+
 def _build_neighbors(data: Any) -> NeighborsConfig:
     """Validate ``search.neighbors``: ``window`` and ``max_extra_chars`` are 0 or more."""
     neighbors = _build_dataclass(NeighborsConfig, data)
@@ -1236,7 +1257,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     # Anchoring index_dir matters most: a rebuild started from another working
     # directory would otherwise miss the existing shards, re-embed the whole
     # corpus, and write a stray data/ tree wherever the command happened to run.
-    embeddings = _build_dataclass(EmbeddingsConfig, raw.get("embeddings"))
+    embeddings = _build_embeddings(raw.get("embeddings"))
     embeddings.index_dir = state(embeddings.index_dir)
 
     storage = _build_dataclass(StorageConfig, raw.get("storage"))

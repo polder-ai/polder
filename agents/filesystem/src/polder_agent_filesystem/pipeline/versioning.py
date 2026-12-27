@@ -172,6 +172,24 @@ _DOCX_LETTERHEAD_OCR_BUMP = (
     "parsers.doc.method is 'libreoffice'; the built-in .doc reader's output is unchanged."
 )
 
+# Shared text of the 0.2.0 round: like _LABELED_REDACTION_BUMP this change sits at the extract_text
+# choke point, so every extension re-parses. The extensions whose parser changed in that round too
+# have it in the entry of that change: one bump per extension.
+_TABLE_REDACTION = (
+    "secret redaction reads table rows (issue #297): a password, an access code, a PIN or an SNMP "
+    "community string is also replaced in the next filled cell of its row ('Pincode |  | 8812'), "
+    "and an empty cell after such a label no longer hides the first cell of the next row. "
+    "Operator note: as with the labeled forms of 2026-11-13, the old full_text moves into "
+    "file_versions; 'polder-filesystem-purge-full-text --yes' removes it."
+)
+_TABLE_REDACTION_BUMP = "2026-12-27 — " + _TABLE_REDACTION
+
+_XLS_TABLE_BUMP = _TABLE_REDACTION_BUMP + (
+    " Also in this bump: with parsers.xls.method 'libreoffice', and for an .xls that is really an "
+    ".xlsx, a row has a cell for every column its sheet uses, as in version 7 of xlsx; the "
+    "built-in reader's rows are unchanged."
+)
+
 # Shared start of the entries of the 0.2.0 round (issues #297, #352, #472): one bump per extension.
 _STRUCTURE = "2026-12-27 — headings and tables keep their shape in full_text (issue #297): "
 
@@ -182,7 +200,8 @@ _PDF_STRUCTURE_BUMP = _STRUCTURE + (
     "finds the price in a row with several numbers (issue #352); a table whose columns are not "
     "certain keeps its plain lines. Also in this bump (issue #472): pages are rendered for OCR, "
     "and pages pypdf cannot decode are read, with pdfium instead of PyMuPDF, so scans need no "
-    "AGPL extra; rendered page images get new ids and are read with OCR once more."
+    "AGPL extra; rendered page images get new ids and are read with OCR once more. And "
+    + _TABLE_REDACTION
 )
 
 # .doc reaches parse_docx on the same two routes as in _DOCX_BODY_ORDER_BUMP.
@@ -190,20 +209,19 @@ _DOCX_STRUCTURE_BUMP = _STRUCTURE + (
     "a heading of the body is a '#' to '######' line, by its outline level or its style (also "
     "through the styles it is based on), never by its looks. A .doc changes only when it is "
     "really a .docx or parsers.doc.method is 'libreoffice'; the built-in reader's output is "
-    "unchanged."
+    "unchanged. Also in this bump: " + _TABLE_REDACTION
 )
 
 _XLSX_STRUCTURE_BUMP = _STRUCTURE + (
     "a row has a cell for every column its sheet uses, empty ones included, so a value stays in "
-    "its column. A sheet with fewer than one in five cells filled is written as before. An .xls "
-    "that is really an .xlsx gets the new format when it is read again; .xls is not bumped for "
-    "that rare case."
+    "its column. A sheet with fewer than one in five cells filled is written as before. Also in "
+    "this bump: " + _TABLE_REDACTION
 )
 
 _HTML_STRUCTURE_BUMP = _STRUCTURE + (
     "every '[h1]' to '[h4]' starts a new block, and a table is a block of its own with one "
     "'a | b' line per row (a cell that spans columns or rows is repeated) instead of one line "
-    "per cell."
+    "per cell. Also in this bump: " + _TABLE_REDACTION
 )
 
 # Version per file extension: bump the single extension whose parser changed.
@@ -212,15 +230,15 @@ PARSER_VERSIONS: dict[str, int] = {
     "docx": 10,
     "xlsx": 7,
     "doc": 10,
-    "xls": 6,
-    "json": 3,
-    "xml": 3,
-    "xsl": 3,
-    "xslt": 3,
+    "xls": 7,
+    "json": 4,
+    "xml": 4,
+    "xsl": 4,
+    "xslt": 4,
     "html": 4,
     "htm": 4,
-    "txt": 2,
-    "md": 2,
+    "txt": 3,
+    "md": 3,
 }
 
 PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
@@ -273,6 +291,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         4: _LABELED_REDACTION_BUMP,
         5: _NEUTRAL_MARKERS_BUMP,
         6: _NATIVE_LEGACY_BUMP,
+        7: _XLS_TABLE_BUMP,
     },
     "json": {
         1: "2026-07-15 — initial structure-aware flattener (structured.py): shape "
@@ -280,6 +299,7 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         "fallback, JSONL fallback, blocks packed under block_max_chars",
         2: _LABELED_REDACTION_BUMP,
         3: _NEUTRAL_MARKERS_BUMP,
+        4: _TABLE_REDACTION_BUMP,
     },
     "xml": {
         1: "2026-07-15 — initial structure-aware flattener via defusedxml (XML "
@@ -287,16 +307,19 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         "siblings as lists); refuses remote-desktop connection-manager credential stores",
         2: _LABELED_REDACTION_BUMP,
         3: _NEUTRAL_MARKERS_BUMP,
+        4: _TABLE_REDACTION_BUMP,
     },
     "xsl": {
         1: "2026-07-15 — same parser as xml (XSL is XML)",
         2: _LABELED_REDACTION_BUMP,
         3: _NEUTRAL_MARKERS_BUMP,
+        4: _TABLE_REDACTION_BUMP,
     },
     "xslt": {
         1: "2026-07-15 — same parser as xml (XSLT is XML)",
         2: _LABELED_REDACTION_BUMP,
         3: _NEUTRAL_MARKERS_BUMP,
+        4: _TABLE_REDACTION_BUMP,
     },
     "html": {
         1: "2026-07-15 — initial BeautifulSoup text extractor (script/style "
@@ -315,10 +338,12 @@ PARSER_VERSION_HISTORY: dict[str, dict[int, str]] = {
         1: "2026-11-13 — initial plain-text reader (UTF-8/UTF-16 BOM/cp1252, line "
         "endings normalized, NUL-byte files reported as not text)",
         2: _LABELED_REDACTION_BUMP,
+        3: _TABLE_REDACTION_BUMP,
     },
     "md": {
         1: "2026-11-13 — same reader as txt; Markdown is kept as written, not rendered",
         2: _LABELED_REDACTION_BUMP,
+        3: _TABLE_REDACTION_BUMP,
     },
 }
 

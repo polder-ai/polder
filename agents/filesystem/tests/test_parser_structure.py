@@ -182,6 +182,72 @@ def test_a_huge_colspan_does_not_blow_up_a_row(tmp_path, parsers):
     assert text.count("x") == 200
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        "<tr><form><td>Item</td><td>Price</td></form></tr>"
+        "<tr><form><td>Wheat</td><td>14.00</td></form></tr>",
+        "<tr><td>Item<td>Price<tr><td>Wheat<td>14.00",
+        "<tr><td>Item</td><td>Price</td><tr><td><p>Wheat</p></td><td>14.00</td>",
+    ],
+    ids=["a form in the row", "nothing closed", "rows not closed"],
+)
+def test_cells_are_found_in_a_row_that_is_not_well_formed(tmp_path, parsers, rows):
+    text = _html(tmp_path, f"<h1>Prices</h1><table>{rows}</table>", parsers)
+
+    assert text == "[h1] Prices\n\nItem | Price\nWheat | 14.00"
+
+
+def test_text_in_a_row_but_in_no_cell_follows_the_table(tmp_path, parsers):
+    text = _html(
+        tmp_path,
+        "<table><tr><p>Prices of <b>May</b></p><td>Wheat</td><td>14.00</td><!-- no --></tr>"
+        "<tr><td>Rye</td> per kg <td>9.80</td></tr></table>"
+        "<table><tr>Loose<td><h2>Title</h2></td></tr></table>",
+        parsers,
+    )
+
+    assert text == "Wheat | 14.00\nRye | 9.80\n\nPrices of May\nper kg\nLoose\n\n[h2] Title"
+
+
+def test_cells_beyond_the_last_column_keep_their_text(tmp_path, parsers):
+    text = _html(tmp_path, "<table><tr><td colspan=200>x</td><td>14.00</td></tr></table>", parsers)
+
+    assert text.count("x") == 200
+    assert text.endswith("\n\n14.00")
+
+
+def test_rows_without_cells_repeat_no_spanning_cell(tmp_path, parsers):
+    text = _html(
+        tmp_path,
+        "<table><tr><td rowspan=4>Grains</td><td>Wheat</td></tr><tr></tr><tr> </tr>"
+        "<tr><td>Rye</td></tr><tr><td>Oils</td><td>Olive</td></tr></table>",
+        parsers,
+    )
+
+    assert text == "Grains | Wheat\nGrains | Rye\nOils | Olive"
+
+
+def test_spanning_cells_cannot_make_a_small_file_huge(tmp_path, parsers):
+    """180 KB of rows under one wide cell gave 800 MB of text. Past the limit a row is a plain
+    line: without the repeated cells its values would stand in other columns."""
+    label = "x" * 200
+    rows = "".join(f"<tr><td>a{n}</td><td>{n}</td></tr>" for n in range(5000))
+    text = _html(
+        tmp_path,
+        f"<table><tr><td colspan=100 rowspan=65534>{label}</td><td>b</td><td>c</td></tr>{rows}"
+        "</table><table><tr><td colspan=2>Total</td><td>5</td></tr></table>",
+        parsers,
+    )
+    lines = text.split("\n")
+
+    assert len(text) < 1_500_000
+    assert lines[1] == " | ".join([label] * 100 + ["a0", "0"])
+    assert "a4999 4999" in lines
+    assert not any(line.startswith("a") and " | " in line for line in lines)
+    assert lines[-1] == "Total | Total | 5"  # the next table has its columns again
+
+
 # --- Word ---------------------------------------------------------------------------------------
 
 
@@ -212,3 +278,33 @@ def test_word_headings_are_heading_lines_and_a_calculation_still_reads_them(tmp_
         "EUR",
         "kg",
     )
+
+
+@pytest.mark.parametrize("damage", ["content type", "two styles parts"])
+def test_a_word_file_with_unusable_styles_keeps_its_text(tmp_path, parsers, damage):
+    import zipfile
+
+    import docx
+
+    d = docx.Document()
+    d.add_heading("Prices", level=1)
+    d.add_paragraph("Wheat costs 14.00.")
+    d.save(str(tmp_path / "good.docx"))
+    f = tmp_path / "a.docx"
+    styles = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+    with zipfile.ZipFile(tmp_path / "good.docx") as source, zipfile.ZipFile(f, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if damage == "content type" and name == "[Content_Types].xml":
+                data = data.replace(
+                    b"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+                    b"application/xml",
+                )
+            elif damage == "two styles parts" and name == "word/_rels/document.xml.rels":
+                second = b'<Relationship Id="rId99" Type="%s" Target="other.xml"/>' % styles
+                data = data.replace(b"</Relationships>", second + b"</Relationships>")
+            target.writestr(name, data)
+        if damage == "two styles parts":
+            target.writestr("word/other.xml", b"<a/>")
+
+    assert extract_text(str(f), "docx", parsers) == "Prices\n\nWheat costs 14.00."
