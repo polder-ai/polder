@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -218,6 +219,33 @@ def test_only_the_files_ocr_can_help_are_read_again_and_only_once(env, ocr):
     assert result.files_resumed == 3
     assert db.get_state("ocr") == "on"
     assert _to_read(settings, db) == set()
+
+
+def test_a_picture_read_without_ocr_is_read_again_when_ocr_is_back(env, ocr):
+    """On, off, on. The text of the picture is known from before, but this file never got it."""
+    settings, db = env
+    root = Path(settings.sources.roots[0].path)
+    ocr.available = True
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    db._execute("UPDATE media SET ocr_text = 'words'")
+
+    ocr.available = False
+    shutil.copy(root / "letter.docx", root / "copy.docx")
+    for _ in range(2):  # the second run without OCR does not move the moment it went off
+        PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert db.get_media_for_file(str(root / "copy.docx"))[0]["ocr_text"] == "words"
+
+    ocr.available = True
+    # Not letter.docx: it was read with OCR.
+    assert _to_read(settings, db) == {"scan.pdf", "empty.docx", "copy.docx"}
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert _to_read(settings, db) == set()
+
+    # Off and on again without a new file: the copy is not read a third time.
+    ocr.available = False
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    ocr.available = True
+    assert _to_read(settings, db) == {"scan.pdf", "empty.docx"}
 
 
 def test_a_dry_run_after_the_switch_stores_nothing(env, ocr):

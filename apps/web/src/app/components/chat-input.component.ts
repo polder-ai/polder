@@ -111,7 +111,7 @@ export interface PickedQuestion {
 }
 
 /** The text can start with a command: the command bar decides (command-prefix.util.ts). */
-const PREFIX_START = /^\s*[@/]/;
+const PREFIX_START = /^[\s\p{Cf}]*[@/]/u;
 
 const MAX_ROWS = 8;
 const LINE_HEIGHT_PX = 24;
@@ -547,6 +547,11 @@ export class ChatInputComponent {
    * ("projectUpload") adds the file to the incognito session instead.
    */
   readonly incognito = input<boolean>(false);
+  /**
+   * Changes with what a question goes to (the chat on screen, the project). A question that waits
+   * for the command bar is not sent when it changed meanwhile.
+   */
+  readonly destination = input<string>('');
   readonly submitQuestion = output<string>();
   /** Fires instead of `submitQuestion` for the question sent with the "Calculate" chip. */
   readonly submitCalculation = output<string>();
@@ -1060,9 +1065,12 @@ export class ChatInputComponent {
   /** The command bar takes the prefixes out and checks the picks before anything is sent. */
   private async submitWithBar(): Promise<void> {
     const text = this.value();
+    const destination = this.destination();
     const bar = this.bar() ?? (await this.loadBar());
     if (!bar) {
       this.notice.set({ kind: 'error', text: i18nText('chat.commands.loadFailed') });
+    } else if (this.destination() !== destination) {
+      this.notice.set({ kind: 'error', text: i18nText('chat.commands.moved') });
     } else if (this.value() === text && !this.streaming() && !this.disabled()) {
       await bar.submit();
     }

@@ -302,6 +302,36 @@ describe('commands in the chat box', () => {
       expect(sent).toEqual(['@bob what did he say?']);
     });
 
+    it.each(['@jir what is open?', '@jira @documnts what is open?'])(
+      'keeps %j, which is nearly a source, and asks what was meant',
+      async (text) => {
+        await build();
+        await send(text);
+        nothingSent();
+        expect(field().value).toBe(text);
+        expect(chips()).toEqual([]);
+        expect(notice()).toMatch(/^Not sent\. .*Did you mean @(jira|documents)\?/);
+      },
+    );
+
+    it('says in the menu that a name is nearly one', async () => {
+      await build();
+      await type('@jirra');
+      expect(q('command-announcer')!.textContent).toContain('Did you mean @jira?');
+      await type('@bob');
+      expect(q('command-announcer')!.textContent).toContain('It stays part of your question.');
+    });
+
+    it.each(['@jira,what is open?', '\u200b@jira what is open?'])(
+      'sends %j to the source it names',
+      async (text) => {
+        await build();
+        await send(text);
+        expect(picked).toEqual([{ question: 'what is open?', picks: ['jira'] }]);
+        expect(sent).toEqual([]);
+      },
+    );
+
     it.each<[string, CommandInfo[], () => void, string]>([
       ['role', without(JIRA, 'role'), () => undefined, 'Your role does not give access'],
       ['project', ALL, () => chat.projectId.set('p1'), 'A project is chosen under the box.'],
@@ -364,6 +394,39 @@ describe('commands in the chat box', () => {
       nothingSent();
     });
 
+    it.each<[string, () => void]>([
+      ['chat', () => chat.surface.update((n) => n + 1)],
+      ['project', () => chat.projectId.set('p1')],
+    ])('does not send a waiting question to another %s', async (_name, move) => {
+      const pending = new Subject<CommandsResponse>();
+      await build();
+      getCommands.mockReturnValue(pending);
+      await send('@bob what is open?');
+      move();
+      await settle();
+      pending.next({ commands: ALL });
+      pending.complete();
+      await settle();
+      nothingSent();
+      expect(field().value).toBe('@bob what is open?');
+      expect(notice()).toContain('Not sent: you opened another chat');
+      // A second Enter asks it here.
+      await press('Enter');
+      expect(sent).toEqual(['@bob what is open?']);
+    });
+
+    it('does not send to another chat after waiting for its own chunk', async () => {
+      await build(ALL, { destination: '1' });
+      field().value = '@bob what is open?';
+      field().dispatchEvent(new Event('input'));
+      fixture.componentInstance.onSubmit(new Event('submit'));
+      fixture.componentRef.setInput('destination', '2');
+      await settle();
+      nothingSent();
+      expect(field().value).toBe('@bob what is open?');
+      expect(notice()).toContain('Not sent: you opened another chat');
+    });
+
     it('keeps the text when the list does not load', async () => {
       await build();
       getCommands.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 503 })));
@@ -388,6 +451,22 @@ describe('commands in the chat box', () => {
       expect(sent).toEqual(['@jira what is open?']);
       expect(picked).toEqual([]);
     });
+  });
+
+  it('never sends picks to a gateway without commands (404): it would ignore them', async () => {
+    await build();
+    getCommands.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 404 })));
+    fixture.componentRef.setInput('preset', { tick: 1, value: 'what?', picks: ['jira'] });
+    await settle();
+    await press('Enter');
+    nothingSent();
+    expect(field().value).toBe('what?');
+    expect(chips()).toEqual(['@jira']);
+    expect(notice()).toContain('Not sent: this server cannot search only in the sources');
+    root().querySelector<HTMLButtonElement>('.chip-remove')!.click();
+    await settle();
+    await press('Enter');
+    expect(sent).toEqual(['what?']);
   });
 
   describe('chips', () => {
@@ -421,7 +500,21 @@ describe('commands in the chat box', () => {
       expect(document.activeElement).toBe(field());
     });
 
-    it('"Keep for this chat" keeps them until another chat is on screen', async () => {
+    it('stay with a question that is still in the box when another chat opens', async () => {
+      await build();
+      await pickJira();
+      q('keep-picks')!.click();
+      await type('what is open?');
+      chat.surface.update((n) => n + 1);
+      await settle();
+      expect(chips()).toEqual(['@jira']);
+      expect(q('keep-picks')!.getAttribute('aria-pressed')).toBe('false');
+      await press('Enter');
+      expect(picked).toEqual([{ question: 'what is open?', picks: ['jira'] }]);
+      expect(chips()).toEqual([]);
+    });
+
+    it('"Remember for this chat" keeps them until another chat is on screen', async () => {
       await build();
       await pickJira();
       const keep = () => q('keep-picks')!;

@@ -415,13 +415,18 @@ class Database:
         return cur.rowcount
 
     def files_to_read_with_ocr(
-        self, extensions: Iterable[str], messages: Iterable[str]
+        self, extensions: Iterable[str], messages: Iterable[str], off_since: str | None = None
     ) -> set[int]:
         """Ids of the files that OCR may read better than the last run without OCR did.
 
         Files of ``extensions`` that failed with one of ``messages`` (a scan, or no text found),
         and files with an image that has no text yet. A missing file with such an image counts
         too: it is read again when it is back.
+
+        ``off_since`` is when OCR was switched off after it had been on. A file with an image that
+        was parsed since then counts too, whatever ``media`` holds: that text can come from
+        another file or an earlier reading, and this file then has at most the first characters
+        of it (the image marker), not the text itself.
         """
         exts, texts = tuple(extensions), tuple(messages)
         rows = self._query(
@@ -431,8 +436,8 @@ class Database:
             "UNION SELECT f.id FROM files f "
             "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
             "JOIN media m ON m.media_id = r.media_id "
-            "WHERE f.status IN ('active', 'missing') AND m.ocr_text = ''",
-            (*exts, *texts),
+            "WHERE f.status IN ('active', 'missing') AND (m.ocr_text = '' OR f.parsed_at >= ?)",
+            (*exts, *texts, off_since),
         )
         return {int(r["id"]) for r in rows}
 

@@ -460,6 +460,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [preset]="presetQuestion()"
             [disabled]="docToolRunning() || chat.askBlocked() !== null || incognito.starting()"
             [streaming]="chat.streaming()"
+            [destination]="chat.surface() + ' ' + (chat.projectId() ?? '')"
             [incognito]="incognito.active()"
             [attachEnabled]="documentsAllowed() && !incognito.active()"
             [chatFilesEnabled]="chatFilesOffered()"

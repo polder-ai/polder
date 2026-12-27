@@ -86,7 +86,9 @@ the chat exists.
 
 - **One refused pick refuses the question**, also next to picks that are allowed.
 - **The gateway never reads a prefix from the question.** A question that starts with `@jira` and
-  has no `picks` is searched as typed. The web app removes the prefix before it sends the question.
+  has no `picks` is searched as typed. The web app removes the prefix before it sends the question,
+  and does not send one that starts with a name that is nearly a command (`@jir`): as text it would
+  search every source.
 - **The list is a hint.** The gateway does not trust it: the question routes and the action's own
   route check each request again.
 - **Picks are stored with the question** ([#458](https://github.com/polder-ai/polder/issues/458)),
@@ -105,7 +107,7 @@ the command is `single_user_only` for everyone.
 - A new agent gets a command without a change in the gateway or the web app.
 - A client that sends `picks` to a gateway from before this ADR gets an answer from every source,
   because that gateway ignores the field. The web app therefore sends picks only when
-  `GET /api/commands` exists.
+  `GET /api/commands` exists, and else refuses a question that still has them.
 - A question that names a source without the menu, such as "what does Jira say", is not a pick.
   Routing by meaning is [#302](https://github.com/polder-ai/polder/issues/302).
 - The answer still gets the earlier turns of the chat as context, whatever sources those came from.

@@ -49,6 +49,7 @@ import threading
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -424,9 +425,10 @@ class PipelineOrchestrator:
 
         Whether the last run had OCR is remembered (``agent_state``, key ``ocr``); a database
         that remembers nothing counts as read without it. From off to on, the parser version is
-        forgotten of the files that failed as a scan or without text, and of the files with an
-        image that has no text. From on to off nothing is read again, so text that OCR read
-        stays (see also :meth:`_keep_ocr_text`).
+        forgotten of the files that failed as a scan or without text, of the files with an image
+        that has no text, and of the files with an image that were parsed while OCR was off (key
+        ``ocr_off_since``). From on to off nothing is read again, so text that OCR read stays (see
+        also :meth:`_keep_ocr_text`).
 
         The languages OCR read with are remembered too (key ``ocr_languages``). When they differ
         now, the files with text from OCR are read again as well: a Dutch letter read as English
@@ -439,11 +441,14 @@ class PipelineOrchestrator:
         languages = ocr_languages(parsers.ocr) if available else None
         before = self.db.get_state("ocr_languages") if languages else None
         changed = before is not None and languages != before
-        if available and (changed or self.db.get_state("ocr") != "on"):
+        was_on = self.db.get_state("ocr") == "on"
+        if available and (changed or not was_on):
             converted = [e for e in LEGACY_OFFICE_EXTENSIONS if e in parsers.extensions]
             converted = [e for e in converted if legacy_route(parsers, e) == "libreoffice"]
             ids = self.db.files_to_read_with_ocr(
-                (*_OCR_EXTENSIONS, *converted), (SCANNED_MESSAGE, EMPTY_MESSAGE)
+                (*_OCR_EXTENSIONS, *converted),
+                (SCANNED_MESSAGE, EMPTY_MESSAGE),
+                None if was_on else self.db.get_state("ocr_off_since"),
             )
             if changed:
                 ids |= self.db.files_read_with_ocr()
@@ -461,6 +466,8 @@ class PipelineOrchestrator:
             if not dry_run:
                 self.db.forget_parser_versions_of(ids)
         if not dry_run:
+            if not available and (was_on or self.db.get_state("ocr_off_since") is None):
+                self.db.set_state("ocr_off_since", datetime.now(UTC).isoformat())
             self.db.set_state("ocr", "on" if available else "off")
             if languages:
                 self.db.set_state("ocr_languages", languages)
@@ -823,7 +830,10 @@ class PipelineOrchestrator:
         progress.update("classify", 0, len(to_classify), result.files_failed)
         if to_classify:
             classifier = self._get_classifier()
-            classifier.stop = stop or threading.Event()  # ends a wait for a busy server
+            # Ends a wait for a busy server. An event of its own, set before the pool is waited for
+            # (finally below): Ctrl-C and a failure set no ``stop``, and the wait takes minutes.
+            ending = threading.Event()
+            classifier.stop = ending
             max_workers = max(1, self.settings.classifier.max_concurrent_classify)
             total_cls = len(to_classify)
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
@@ -841,7 +851,7 @@ class PipelineOrchestrator:
                 # Set by the parse phase or the resume path for every item here.
                 assert item.file_id is not None
                 assert item.full_text is not None
-                if stop is not None and stop.is_set():
+                if ending.is_set() or (stop is not None and stop.is_set()):
                     return item, None  # never stored: the loop below stops first
                 args = (item.file_id, sf.relpath, Path(sf.abspath).name, item.full_text)
                 if server_down.is_set():
@@ -862,13 +872,11 @@ class PipelineOrchestrator:
                 future: Future[tuple[_WorkItem, ClassificationResult | None]],
             ) -> tuple[_WorkItem, ClassificationResult | None]:
                 _stop_now()
-                timeout = None if stop is None else _STOP_POLL_S
-                while not wait((future,), timeout=timeout).done:
+                # With a timeout also without ``stop``: on Windows, Ctrl-C does not end a wait
+                # without one.
+                while not wait((future,), timeout=_STOP_POLL_S).done:
                     _stop_now()
-                item, cls = future.result()
-                if cls is not None and cls.busy:
-                    _stop_now()  # the stop ended the wait for the server: no outcome
-                return item, cls
+                return future.result()
 
             announced = False
             pool = ThreadPoolExecutor(max_workers=max_workers)
@@ -947,8 +955,10 @@ class PipelineOrchestrator:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
                     progress.update("classify", i, total_cls, result.files_failed)
             finally:
-                # After a stop or a failure the calls not started yet are dropped; the ones
-                # under way are waited for (a classifier call cannot be interrupted).
+                # After a stop, Ctrl-C or a failure the calls not started yet are dropped, and so
+                # are the waits for a busy server; a call under way is waited for (it cannot be
+                # interrupted).
+                ending.set()
                 pool.shutdown(wait=True, cancel_futures=True)
 
             # How much repairing _resolve_key had to do on the keys this model

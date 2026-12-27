@@ -2,7 +2,13 @@
 
 import type { CommandInfo, CommandKind } from '@polder-ai/shared-types';
 
-import { matchCommands, openPrefix, parsePrefixes, startsWithPrefix } from './command-prefix.util';
+import {
+  matchCommands,
+  nearMiss,
+  openPrefix,
+  parsePrefixes,
+  startsWithPrefix,
+} from './command-prefix.util';
 
 function command(
   id: string,
@@ -43,6 +49,13 @@ describe('parsePrefixes', () => {
     ['/bereken the total', ['calculate'], 'the total'],
     ['@jira', ['jira'], ''],
     ['@jira @bob said what?', ['jira'], '@bob said what?'],
+    ['@jira,what', ['jira'], 'what'],
+    ['@jira,@files:what', ['jira', 'filesystem'], 'what'],
+    ['@jira? what', ['jira'], 'what'],
+    ['@jira?', ['jira'], ''],
+    ['@jira... what', ['jira'], 'what'],
+    ['\u200b@jira\u200b what', ['jira'], 'what'],
+    ['@\u200bji\u200bra \u200b', ['jira'], ''],
   ])('takes the commands off %j', (text, ids, rest) => {
     expect(parsed(text)).toEqual([ids, rest]);
   });
@@ -51,6 +64,8 @@ describe('parsePrefixes', () => {
     'what does @jira say?',
     '@bob what?',
     "@jira's issues",
+    '@jira.example.com',
+    '@jir what?',
     '/etc/hosts what is it?',
     '/calculate/total',
     '/jira what?',
@@ -65,6 +80,34 @@ describe('parsePrefixes', () => {
     expect(startsWithPrefix(' @bob hi')).toBe(true);
     expect(startsWithPrefix('/etc/hosts')).toBe(false);
     expect(startsWithPrefix('hi @jira')).toBe(false);
+  });
+});
+
+describe('nearMiss', () => {
+  it.each([
+    ['@jir what?', '@jir', 'jira'],
+    ['@JIAR,what?', '@jiar', 'jira'],
+    ['@jirra', '@jirra', 'jira'],
+    ['@document what?', '@document', 'filesystem'],
+    ['@documnten what?', '@documnten', 'filesystem'],
+    ['/calcualte the total', '/calcualte', 'calculate'],
+  ])('finds the command in %j', (text, typed, id) => {
+    const near = nearMiss(text, COMMANDS);
+    expect([near?.typed, near?.command.id]).toEqual([typed, id]);
+  });
+
+  it.each([
+    '@bob what?',
+    '@jan what?',
+    '@j what?',
+    '@documentation what?',
+    '@jira what?',
+    '/jir what?',
+    '/etc/hosts',
+    "@jir's",
+    'hi @jir',
+  ])('finds nothing in %j', (text) => {
+    expect(nearMiss(text, COMMANDS)).toBeNull();
   });
 });
 

@@ -125,11 +125,14 @@ fusion:
   # sooner, both write slower. Measure before you raise it (see profiles/README.md).
   maxConcurrentAnswers: 1
   # How many more questions may wait for their turn. The next one is told that the model is busy
-  # (429 with Retry-After). 0: nobody waits.
+  # (429 with Retry-After). 0: nobody waits. Rewriting a follow-up question
+  # (threads.followupRewrite) takes a place and a turn too.
   maxQueuedAnswers: 8
   # Longest wait for a turn in seconds, and never more than half of the question's own time.
   queueTimeoutS: 300
-  # Most time one question may take in seconds, waiting included. A caller can ask for less.
+  # Most time one question may take in seconds, waiting included. A caller can ask for less. An
+  # answer that is still being written is cut then too: for longer answers, raise this together
+  # with api.services.fusion.streamTimeoutMs.
   requestDeadlineS: 600
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
@@ -169,9 +172,11 @@ rerank:
   # minSnippetsKept: 1
   # Read by the API gateway (#531): after rerank, drop a snippet whose text and title (without
   # file extension) equal those of a better-ranked one, so the next best snippet takes its place,
-  # for example the same passage in a Word file and its PDF. Case and white space are ignored;
-  # any other difference keeps both. A project's snippets, a chat's own files and incognito
-  # uploads are never dropped. Off until measured (see docs/operations/evaluation.md).
+  # for example the same passage in a Word file and its PDF. White space and the case of the title
+  # are ignored. Any other difference keeps both, also in the date, in a number in the folder path
+  # (2025 and 2026), or an image that only the lower-ranked one has. A project's snippets, a
+  # chat's own files and incognito uploads are never dropped. Off until measured (see
+  # docs/operations/evaluation.md).
   # dropRepeatedSnippets: false
   # Maximum tokens per (query, document) pair; lower it to cut latency on CPU.
   maxLength: 512
@@ -241,7 +246,8 @@ api:
     fusion:
       # One synchronous answer, in milliseconds.
       timeoutMs: 120000
-      # One streamed answer including queueing and prompt prefill, in milliseconds.
+      # One streamed answer including queueing and prompt prefill, in milliseconds. Fusion cuts
+      # it at fusion.requestDeadlineS, whichever comes first.
       streamTimeoutMs: 600000
       # Longest silence between two streamed chunks, in milliseconds.
       streamIdleTimeoutMs: 30000

@@ -3,7 +3,8 @@
 Some settings can be changed in the web app, under **Administration > Settings**, without a restart:
 the product name, the logo, the four brand colors, whether the cow is shown, the assistant's name
 and gender, the language of the answers the gateway writes itself and of the instructions for the
-answer model, and the largest file people can add to a project. This page explains who may change
+answer model, and the largest file people can add to a project. Ratings of answers have
+[a page of their own](#answer-feedback) next to it. This page explains who may change
 them, where the admin token of a single-user installation lives, and how to lock the settings.
 
 ## Where a value comes from
@@ -11,8 +12,8 @@ them, where the admin token of a single-user installation lives, and how to lock
 Each setting has three sources. The first one that has a value wins:
 
 1. a value saved in the web app (stored in the gateway's database, `data/threads.db` by default);
-2. `polder.yaml`: the `branding` section, the `assistant` section, the top-level `language`, and
-   `projects.maxFileSizeMb`;
+2. `polder.yaml`: the `branding` section, the `assistant` section, the top-level `language`,
+   `projects.maxFileSizeMb`, and `feedback.enabled`;
 3. the built-in default (product name "Polder AI", assistant "Berta").
 
 Saving a field in the web app overrides the file for that field only. The gateway uses a saved
@@ -151,6 +152,15 @@ files with it.
 `PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
 `invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.
 
+## Answer feedback
+
+**Administration > Answer feedback** lets users rate answers. It is off by default
+(`feedback.enabled` in `polder.yaml`), and a change applies at once. Turning it off keeps the ratings
+that exist. The page also lists the ratings that users chose to share, and exports them as questions
+for the [citation check](evaluation.md#questions-from-your-own-users). With `settings.locked` the
+switch is read-only; the list and the export keep working. What a user shares and what you never see
+is in [Ratings of answers](../security.md#ratings-of-answers).
+
 ## Scanned documents (OCR)
 
 **Administration > Settings > Read scanned documents (OCR)** turns text recognition off and on. It is
@@ -158,13 +168,15 @@ on by default. OCR makes indexing slower, so turn it off when you have no scans.
 where it stops is in [Scanned PDFs](../projects.md#scanned-pdfs).
 
 - **Turned on:** the next indexing run also reads the files that OCR can add text to: scans and files
-  that failed for lack of text, and files with a picture without text. Scans in a project must be
-  added again.
+  that failed for lack of text, files with a picture without text, and files with a picture that
+  were read while OCR was off. Scans in a project must be added again.
 - **Turned off:** nothing is read again, and text that was already read stays, also after an update
   that reads all files of that type again. It goes when the file itself changes.
 - The section shows the state that the documents agent reports: **On**, **On** but without a usable
-  Tesseract (possible in a source checkout; restart Polder after you install one), or **Off**. `parsers.ocr.enabled: false` in the agent's
-  `config.yaml` always wins: the section then says so and has no switch.
+  Tesseract (possible in a source checkout), or **Off**. The agent looks for Tesseract once, when it
+  starts: restart Polder after you install one, and the next indexing run reads the earlier scans.
+  `parsers.ocr.enabled: false` in the agent's `config.yaml` always wins: the section then says so and
+  has no switch.
 
 The switch runs a setup job through the gateway: `POST /api/setup/ocr` with `{"enabled": true}` or
 `{"enabled": false}`. The job stores the choice in `ocr.json` next to the agent's `config.yaml` and

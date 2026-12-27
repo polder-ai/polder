@@ -10,12 +10,13 @@
  *     Tab choose, Escape closes it until another prefix is typed. A source becomes a chip; an
  *     action runs at once. Commands the user's role does not grant are only in `/help`.
  *   - Sending: prefixes at the start of the text work without the menu. They become picks or an
- *     action and never reach the question. A command that is known but cannot be used keeps the
- *     text and says why: a question is never sent to more sources than it names. While the list
- *     of commands loads the question waits; when it does not load the text stays. A gateway
- *     without commands gets the text as typed.
- *   - Chips count for one question. "Keep for this chat" keeps them until another chat is on
- *     screen; that lives in memory only.
+ *     action and never reach the question. A command that is known but cannot be used, or a name
+ *     that is nearly one, keeps the text and says why: a question is never sent to more sources
+ *     than it names. While the list of commands loads the question waits; when it does not load,
+ *     or another chat or project is chosen meanwhile, the text stays. A gateway without commands
+ *     gets the text as typed, and no question with chips: it would ignore the picks.
+ *   - Chips count for one question. "Remember for this chat" keeps them until another chat is on
+ *     screen; that lives in memory only. A question that is still in the box keeps its chips.
  *
  * Every check here is for the user's benefit. The gateway checks each question and action again.
  */
@@ -43,6 +44,7 @@ import { ChatService } from '../../services/chat.service';
 import {
   PREFIX_OF,
   matchCommands,
+  nearMiss,
   openPrefix,
   parsePrefixes,
   startsWithPrefix,
@@ -281,7 +283,7 @@ export class CommandBarComponent {
    * from the list itself or its state, or loading it could ask for loading it again.
    */
   private readonly needsList = computed<boolean>(
-    () => this.composer().picks().length > 0 || /^\s*[@/]/.test(this.composer().text()),
+    () => this.composer().picks().length > 0 || /^[\s\p{Cf}]*[@/]/u.test(this.composer().text()),
   );
 
   /** The menu's commands: what can be used first, then the rest with the reason. */
@@ -327,7 +329,8 @@ export class CommandBarComponent {
         // A name that exists and is not in the menu is one the role does not grant.
         return matchCommands(this.commands(), menu.kind, menu.query).length > 0
           ? reason('role')
-          : i18nText('chat.commands.noMatch', { name: PREFIX_OF[menu.kind] + menu.query });
+          : (this.didYouMean('nearMatch', PREFIX_OF[menu.kind] + menu.query) ??
+              i18nText('chat.commands.noMatch', { name: PREFIX_OF[menu.kind] + menu.query }));
       case 'failed':
         return i18nText('chat.commands.loadFailedMenu');
       default:
@@ -376,7 +379,8 @@ export class CommandBarComponent {
         this.keep.set(false);
       }
     });
-    // Another chat on screen: kept picks belonged to the previous one.
+    // Another chat on screen: kept picks belonged to the previous one. The picks of a question that
+    // is still in the box stay with it, or it would search every source.
     let surface = this.chat.surface();
     effect(() => {
       const now = this.chat.surface();
@@ -386,9 +390,10 @@ export class CommandBarComponent {
       surface = now;
       untracked(() => {
         const composer = this.composer();
-        if (this.keep() || composer.text().trim() === '') {
+        if (composer.text().trim() === '') {
           composer.picks.set([]);
         }
+        this.keep.set(false);
         composer.notice.set(null);
       });
     });
@@ -481,20 +486,29 @@ export class CommandBarComponent {
     }
     const text = composer.text();
     let commands: readonly CommandInfo[] = [];
-    if (startsWithPrefix(text)) {
+    if (startsWithPrefix(text) || composer.picks().length > 0) {
+      const destination = this.destination();
       if (this.registry.state().status !== 'ready') {
         composer.notice.set({ kind: 'info', text: i18nText('chat.commands.loading') });
       }
       this.waiting = true;
       const state = await this.registry.settled();
       this.waiting = false;
+      composer.notice.set(null);
       if (composer.text() !== text || composer.locked()) {
         // Changed meanwhile: the user sends it again when it is ready.
         return;
       }
-      composer.notice.set(null);
+      if (this.destination() !== destination) {
+        this.refuse(i18nText('chat.commands.moved'));
+        return;
+      }
       if (state.status === 'failed') {
         this.refuse(i18nText('chat.commands.loadFailed'));
+        return;
+      }
+      if (state.status === 'absent' && composer.picks().length > 0) {
+        this.refuse(i18nText('chat.commands.absent'));
         return;
       }
       commands = state.commands;
@@ -502,6 +516,11 @@ export class CommandBarComponent {
     const parsed = parsePrefixes(text, commands);
     if (parsed.commands.length === 0 && this.active()) {
       // Enter came before the menu did, on half a name: the menu is there now.
+      return;
+    }
+    const almost = this.didYouMean('nearMiss', parsed.rest);
+    if (almost) {
+      this.refuse(almost);
       return;
     }
     const actions = parsed.commands.filter((c) => c.kind === 'action');
@@ -550,6 +569,23 @@ export class CommandBarComponent {
       );
       this.said.set(this.i18n.translate('chat.commands.added', { names }));
     }
+  }
+
+  /** What a question that is sent now goes to: the chat on screen and the chosen project. */
+  private destination(): string {
+    return `${this.chat.surface()} ${this.chat.projectId() ?? ''}`;
+  }
+
+  /** The text `chat.commands.<key>` when `text` starts with what is nearly a name, else null. */
+  private didYouMean(key: 'nearMatch' | 'nearMiss', text: string): I18nText | null {
+    const near = nearMiss(text, this.commands());
+    return (
+      near &&
+      i18nText(`chat.commands.${key}`, {
+        typed: near.typed,
+        name: typedName(near.command, this.lang()),
+      })
+    );
   }
 
   private refuse(text: I18nText): void {

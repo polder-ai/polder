@@ -448,6 +448,25 @@ on the 4B model (finding 27). Paste the Overall table and the coherence line int
 pull request, and compare them with the previous release. The step is part of
 [Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
 
+### Questions from your own users
+
+The sets above ask about a fictional corpus. With [answer feedback](settings.md#answer-feedback) on,
+an administrator can also test with questions that users asked and chose to share:
+
+1. Under **Administration > Answer feedback**, choose the ratings to use.
+2. Say for each what a good answer does: cite certain documents, or say that nothing was found. A
+   helpful answer proposes the titles it cited. Check them: they are the user's opinion.
+3. Choose **Export**. The browser saves `polder-feedback-<date>.json`.
+4. Run the check against the same installation:
+
+    ```bash
+    uv run python tools/eval_citations.py --questions polder-feedback-2026-12-27.json --runs 5
+    ```
+
+The file and the report hold real questions, which can name people. Keep them on the machine, never
+add them to a repository or an issue, and delete them when you are done. A few ratings are examples,
+not a measurement: users rate what stood out, not a sample of what they asked.
+
 ## Compare two versions of the prompt
 
 The prompt text (`locales/*/fusion.yaml` in the fusion service) is part of the code, so there is no

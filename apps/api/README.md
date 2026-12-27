@@ -86,6 +86,8 @@ code default:
 | `branding.mascot`                                 | `branding.mascot`, on             | `true` or `false`            |
 | `assistant.name`, `assistant.gender`              | the `assistant` section           | as in the section            |
 | `language`                                        | top-level `language`              | `en` or `nl`                 |
+| `projects.maxFileSizeMb`                          | `projects.maxFileSizeMb`, 25      | a whole number, 1 to 100     |
+| `feedback.enabled`                                | `feedback.enabled`, off           | `true` or `false`            |
 
 - The gateway reads the effective language and assistant per request, so the identity answer, the
   fixed answers and fusion's `persona` follow a change at once. While a language is saved, the
@@ -147,6 +149,21 @@ A question with `picks` searches exactly those sources:
 - A pick the gateway cannot honor refuses the question, before the stream starts and before anything
   is stored. It never searches the other sources instead.
 - The gateway does not read a prefix from the question: `@jira` in the text is only text.
+
+### Feedback on answers
+
+With `feedback.enabled` (a runtime setting, off by default) users can rate the answers in their saved
+chats ([ADR 0031](../../docs/adr/0031-answer-feedback.md)). While it is off, every route below
+answers 404 `feedback_disabled`.
+
+- `PUT /api/threads/:threadId/messages/:messageId/feedback` stores the rating of the chat's owner:
+  `{ "rating": "down", "reason": "wrong_source", "shared": false }`. `shared` is required, and
+  `reason` goes with `down` only. `DELETE` removes it. Another user gets the 404 of an answer that
+  does not exist.
+- `shared: true` is a 400 for an answer that cannot be shared, such as one from a project.
+- `GET /api/feedback` lists the shared ratings for an admin, without the user, the chat, or the
+  answer. `POST /api/feedback/export` turns the chosen ones into a question set for
+  `tools/eval_citations.py`, and `DELETE /api/feedback/:id` takes one off the list.
 
 ### Admin in single-user mode
 
@@ -243,6 +260,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | 400                    | `project_sources_conflict`                               | `picks` or `sources` next to a project           |
 | 403                    | `source_not_granted`                                     | The role does not grant a picked source          |
 | 409                    | `source_pick_unavailable`                                | The chat has no files to search                  |
+| 404                    | `feedback_disabled`, `feedback_message_not_found`        | Ratings are off, or there is no such answer      |
 | 400, 409               | `invalid` (with `fieldErrors`), `locked`                 | `PUT /api/settings` refused                      |
 | 429                    | `rate_limited`                                           | Too many requests; honor `Retry-After`           |
 | 429                    | `fusion_busy`                                            | The answer model is busy; honor `Retry-After`    |
@@ -263,6 +281,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `GET`                            | `/api/commands`               | Commands of the chat box, per user                       |
 | `GET`                            | `/api/branding`               | Product name, colors, assistant name, mascot (public)    |
 | `GET`, `PUT`                     | `/api/settings`               | Runtime settings (admins only)                           |
+| `GET`, `POST`, `DELETE`          | `/api/feedback/*`             | Shared ratings and their export (admins only)            |
 | `GET`                            | `/api/index/status`           | Indexing progress and indexed folders (admins only)      |
 | `GET`                            | `/admin/claim?code=…`         | Single-user admin sign-in: sets `polder_admin`           |
 | `POST`                           | `/admin/logout`               | Single-user admin sign-out: ends every admin session     |

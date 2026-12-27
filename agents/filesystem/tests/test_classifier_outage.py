@@ -36,6 +36,7 @@ from polder_agent_filesystem.config import (
     SourceRootConfig,
     SourcesConfig,
 )
+from polder_agent_filesystem.pipeline import orchestrator as orchestrator_module
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
 from polder_agent_filesystem.storage.database import Database
@@ -304,6 +305,41 @@ def test_a_stop_ends_the_wait_for_a_busy_server(env, server: FakeServer) -> None
     assert results[0].status == "interrupted"
     assert len(server.questions) == 1
     assert _rows(db)["a.txt"]["classification_version"] is None
+
+
+def test_ctrl_c_ends_the_wait_for_a_busy_server(
+    env, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pipeline command runs without a stop event; Ctrl-C raises in its main thread."""
+    settings, db, root = env
+    (root / "contract.txt").write_text("A lease between two parties.", encoding="utf-8")
+    server.busy = httpx.Response(503, headers={"Retry-After": "60"}, text="busy")
+    asked = threading.Event()
+    server.before = lambda _question: asked.set()
+
+    def interrupted(*_args: Any, **_kwargs: Any) -> None:
+        assert asked.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(orchestrator_module, "wait", interrupted)
+    pipeline = PipelineOrchestrator(settings, db)
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            pipeline.run()
+        except KeyboardInterrupt as e:
+            raised.append(e)
+
+    running = threading.Thread(target=run, daemon=True)
+    running.start()
+    running.join(10)
+    ended = not running.is_alive()
+    pipeline._get_classifier().stop.set()  # a run that hangs ends here, not after its waits
+    running.join(10)
+
+    assert ended
+    assert len(raised) == 1
 
 
 def test_a_deliberate_fallback_answer_is_final(env, server: FakeServer) -> None:

@@ -383,6 +383,19 @@ describe('ChatPageComponent — files of a chat (#413)', () => {
     });
   });
 
+  it('tells the composer when a question would go to another chat, not when a file is added', async () => {
+    await render();
+    const input = fixture.debugElement.query(By.directive(ChatInputComponent))
+      .componentInstance as ChatInputComponent;
+    const before = input.destination();
+    await addInNewChat();
+    await nextPoll([doc({ status: 'ready' })]);
+    expect(input.destination()).toBe(before);
+    fixture.componentInstance.chat.clearForNewChat();
+    await flush();
+    expect(input.destination()).not.toBe(before);
+  });
+
   it('Stop ends the wait: the question goes back into the composer and is never sent', async () => {
     await render();
     await addInNewChat();

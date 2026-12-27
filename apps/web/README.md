@@ -74,7 +74,8 @@ The lazy limits are the measured size times 1.2 (warning) and 1.4 (error), round
 The `chat-routes` limits are the exception: the chunk grew from 240 kB to 306 kB (marked 69 kB,
 highlight.js 50 kB with five languages, the rest the chat components), so its warning was raised
 to 320 kB and its error stays at 340 kB (#398). The start screen brought it to 327 kB and the
-warning to 330 kB; the cow has a chunk of her own. Lower the warning again when the chunk shrinks.
+warning to 330 kB; the cow has a chunk of her own. In 0.2.0 it is 311 kB: the `@` and `/` menu and
+`/help` are chunks of their own. Lower the warning again when the chunk shrinks further.
 The `anyScript` limits were 430 kB and 500 kB until Mermaid diagrams (#362). Mermaid, DOMPurify,
 and the libraries Mermaid uses are lazy chunks of their own that load only when an answer holds a
 closed Mermaid block, and none is in `chat-routes` (which grew by 3.7 kB). The largest, Mermaid's
@@ -98,13 +99,15 @@ pnpm --filter @polder-ai/web build
 node tools/web-bundle-sizes.mjs apps/web/dist/web
 ```
 
-Baseline, measured on 2026-12-02 with Angular 22:
+The baseline of the budgets, measured on 2026-12-02 with Angular 22, and 0.2.0, measured on
+2026-12-27:
 
-| Output                      | Raw (kB) | Brotli (kB) |
-| --------------------------- | -------: | ----------: |
-| Initial (`main` + `styles`) |    357.2 |        97.5 |
-| `chat-routes` (lazy)        |    240.0 |        58.6 |
-| `admin-routes` (lazy)       |    121.1 |        28.6 |
+| Output                         | Baseline raw (kB) | Brotli (kB) | 0.2.0 raw (kB) | Brotli (kB) |
+| ------------------------------ | ----------------: | ----------: | -------------: | ----------: |
+| Initial (`main` + `styles`)    |             357.2 |        97.5 |          373.3 |       100.9 |
+| `chat-routes` (lazy)           |             240.0 |        58.6 |          311.2 |        74.1 |
+| `admin-routes` (lazy)          |             121.1 |        28.6 |          139.6 |        32.4 |
+| `command-bar-component` (lazy) |                 - |           - |           20.3 |         6.6 |
 
 ## For contributors new to Angular
 
