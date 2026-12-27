@@ -28,6 +28,10 @@
  * chat's project as `options.conversation`: one more retrieval of source
  * `conversation`, with `agent.conversation.*` events, next to the agents or
  * next to `options.project` when that replaces them.
+ *
+ * Every retrieval passes the guards (#284, ADR 0028) before its `done` event, so what follows
+ * (rerank, the model, the source panel, the stored thread) only ever holds the guarded snippets.
+ * When the redaction of personal data fails, the source is skipped like one that did not answer.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -40,6 +44,7 @@ import type {
   StreamPhase,
 } from '@polder-ai/shared-types';
 
+import { GuardsService } from '../guards/guards.service';
 import { errorSummary } from '../media/error-summary';
 
 import { AGENT_CLIENTS } from './gateway.tokens';
@@ -109,6 +114,8 @@ export class GatewayService {
   constructor(
     @Inject(AGENT_CLIENTS)
     private readonly agents: ReadonlyMap<AgentSource, AgentSearchClient>,
+    /** The default (the default guards) serves hand-built specs. */
+    @Inject(GuardsService) private readonly guards: GuardsService = new GuardsService(),
   ) {}
 
   async fanOut(question: string, options: FanOutOptions = {}): Promise<FanOutResult> {
@@ -185,7 +192,8 @@ export class GatewayService {
         subject.next({ source: t.source, phase: this.phaseFor(t.source, 'fetching') });
         return t
           .invoke()
-          .then(({ snippets, questionFilter }) => {
+          .then(({ snippets: retrieved, questionFilter }) => {
+            const snippets = this.guards.apply(retrieved, { requestId: options.requestId });
             const latencyMs = Date.now() - (starts.get(t.source) ?? Date.now());
             subject.next({
               source: t.source,

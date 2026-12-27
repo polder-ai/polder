@@ -4,8 +4,8 @@
  *
  * - The file is found like the Python SDK finds it (see platform-config.ts).
  * - The API owns these top-level sections: `api`, `agents`, `threads`, `identity`, `rateLimit`,
- *   `observability`, `persistence`, `media`, `access`, `projects` and `incognito`. In them an
- *   unknown key or an
+ *   `observability`, `persistence`, `media`, `access`, `projects`, `incognito` and `guards`. In
+ *   them an unknown key or an
  *   invalid value stops the boot, so a typo never leaves a setting silently at its default.
  * - It also reads a few keys of sections other components own: `web` (the web app's port, for
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
@@ -73,6 +73,13 @@ import {
   normalizeHexColor,
   normalizeProductName,
 } from '../common/branding';
+import {
+  DEFAULT_GUARDS,
+  type GuardsConfig,
+  INJECTION_MODES,
+  PII_KINDS,
+  type PiiKind,
+} from '../guards/guards.config';
 
 import {
   type AgentDiscovery,
@@ -568,6 +575,8 @@ export interface PolderConfig {
   access: AccessConfig;
   projects: ProjectsConfig;
   incognito: IncognitoConfig;
+  /** Checks on every retrieved snippet (ADR 0028), see guards/guards.config.ts. */
+  guards: GuardsConfig;
 }
 
 /* ---- schema: the keys the API knows, for unknown-key checks and env overrides ---------- */
@@ -684,6 +693,11 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     maxSessions: 'number',
     heartbeatSeconds: 'number',
     heartbeatGraceSeconds: 'number',
+  },
+  guards: {
+    injection: { mode: 'string' },
+    stripHiddenText: 'boolean',
+    pii: { redact: 'strings' },
   },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
@@ -1757,6 +1771,7 @@ export function validate(
   // ---- projects (stored by the agent that declares `projects`, the filesystem agent) ----
   const projects = validateProjects(new Section('projects', cfg['projects']));
   const incognito = validateIncognito(new Section('incognito', cfg['incognito']));
+  const guards = validateGuards(new Section('guards', cfg['guards']));
 
   return {
     mode,
@@ -1782,7 +1797,39 @@ export function validate(
     access: validateAccess(cfg['access']),
     projects,
     incognito,
+    guards,
   };
+}
+
+/** The `guards` section (ADR 0028): every key has a default, and `pii.redact` may be empty. */
+function validateGuards(g: Section): GuardsConfig {
+  const injection = g.sub('injection');
+  const mode = injection.str('mode', DEFAULT_GUARDS.injection.mode);
+  if (!isOneOf(INJECTION_MODES, mode)) {
+    return injection.fail(
+      'mode',
+      `must be one of ${INJECTION_MODES.join(', ')}, got ${JSON.stringify(mode)}`,
+    );
+  }
+  const pii = g.sub('pii');
+  const listed = pii.raw['redact'];
+  const empty = Array.isArray(listed) && listed.length === 0;
+  const redact = empty ? [] : pii.strs('redact', DEFAULT_GUARDS.pii.redact);
+  if (!redact.every((kind): kind is PiiKind => isOneOf(PII_KINDS, kind))) {
+    return pii.fail(
+      'redact',
+      `must list only ${PII_KINDS.join(', ')}, got ${JSON.stringify(redact)}`,
+    );
+  }
+  return {
+    injection: { mode },
+    stripHiddenText: g.bool('stripHiddenText', DEFAULT_GUARDS.stripHiddenText),
+    pii: { redact },
+  };
+}
+
+function isOneOf<T extends string>(values: readonly T[], value: string): value is T {
+  return (values as readonly string[]).includes(value);
 }
 
 /** Default of incognito.maxBytes: 100 MiB. */

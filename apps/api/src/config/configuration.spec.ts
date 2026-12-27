@@ -396,6 +396,43 @@ describe('validate()', () => {
     });
   });
 
+  describe('guards (ADR 0028)', () => {
+    const guards = (section: unknown) => validate({ ...MINIMAL, guards: section }, 'dev', ROOT);
+
+    it('logs and strips hidden text by default, and redacts nothing', () => {
+      const defaults = {
+        injection: { mode: 'log' },
+        stripHiddenText: true,
+        pii: { redact: [] },
+      };
+      expect(validate(MINIMAL, 'dev', ROOT).guards).toEqual(defaults);
+      expect(guards(defaults).guards).toEqual(defaults);
+    });
+
+    it('reads every key, and the override variables', () => {
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, {
+        POLDER_GUARDS_INJECTION_MODE: 'off',
+        POLDER_GUARDS_STRIP_HIDDEN_TEXT: 'false',
+        POLDER_GUARDS_PII_REDACT: '["bsn", "iban"]',
+      });
+      expect(guards(raw['guards']).guards).toEqual({
+        injection: { mode: 'off' },
+        stripHiddenText: false,
+        pii: { redact: ['bsn', 'iban'] },
+      });
+    });
+
+    it.each([
+      [{ injection: { mode: 'block' } }, 'guards.injection.mode must be one of log, off'],
+      [{ pii: { redact: ['name'] } }, 'guards.pii.redact must list only bsn, iban, email, phone'],
+      [{ pii: { redact: 'bsn' } }, 'guards.pii.redact must be a non-empty array'],
+      [{ pii: { redacted: ['bsn'] } }, 'guards.pii.redacted is not a known key'],
+    ])('refuses %j', (section, message) => {
+      expect(() => guards(section)).toThrow(message);
+    });
+  });
+
   describe('incognito (ADR 0020)', () => {
     it('defaults: on, 30 idle minutes, 100 MiB, 20 sessions, a 30 s heartbeat with 3 min grace', () => {
       expect(validate(MINIMAL, 'dev', ROOT).incognito).toEqual({
@@ -1722,7 +1759,7 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(18);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(19);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {
@@ -1820,8 +1857,9 @@ describe('loadConfig()', () => {
     expect(cfg.api.webRoot).toBe(join(repoRoot, 'apps', 'web', 'dist', 'web', 'browser'));
     expect(cfg.language).toBe('en');
     expect(cfg.assistant).toEqual({ name: 'Berta', gender: 'female' });
-    // The example documents the projects section with the defaults.
+    // The example documents the projects and guards sections with the defaults.
     expect(cfg.projects).toEqual(validate(MINIMAL, 'dev', ROOT).projects);
+    expect(cfg.guards).toEqual(validate(MINIMAL, 'dev', ROOT).guards);
   });
 
   it('reads the assistant section; POLDER_ASSISTANT_* win; an invalid name names the file', () => {

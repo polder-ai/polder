@@ -452,6 +452,23 @@ projects:
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2
 
+# --- API gateway: guards on retrieved text ------------------------------------------------
+# Rule-based checks on everything the sources return, before rerank, the model, the source panel
+# and the stored chat (ADR 0028). Local: no model and no network. See docs/security.md.
+guards:
+  injection:
+    # log: a warning in the log (the snippet's id and the rule, never text) for a snippet that
+    # seems to give the model orders. It changes no answer. off: no check.
+    mode: log
+  # Remove Unicode tag characters: no font shows them, but a model can read them. Flags stay.
+  stripHiddenText: true
+  pii:
+    # Kinds of personal data to replace with a placeholder such as IBAN-REMOVED: any of bsn
+    # (Dutch citizen service number), iban, email, phone. Then no answer can give them. This is
+    # not anonymization: names stay, a value can be missed, and the documents, the index and
+    # images are unchanged.
+    redact: []
+
 incognito:
   # Offer incognito sessions (ADR 0020): questions and files that are deleted from Polder when
   # the session ends. They need projects; projects.enabled: false turns them off too.

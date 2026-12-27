@@ -6,6 +6,9 @@
 
 import type { AgentSource, QuestionFilter, Snippet } from '@polder-ai/shared-types';
 
+import { DEFAULT_GUARDS } from '../guards/guards.config';
+import { GuardsService } from '../guards/guards.service';
+
 import { type FanOutEvent, GatewayService } from './gateway.service';
 import type { AgentSearchClient } from './v1-agent.client';
 
@@ -317,5 +320,82 @@ describe('GatewayService — the `conversation` option (the files of a chat, #41
     expect(result.snippets.map((s) => s.id)).toEqual(['conf-1']);
     expect(result.latencies['conversation']).toBeNull();
     expect(result.errors).toEqual({ conversation: 'project_agent_unavailable' });
+  });
+});
+
+describe('GatewayService: guards on every retrieval (#284)', () => {
+  const personal = (id: string, source: Snippet['source']): Snippet => ({
+    ...snippet(id, source),
+    text: 'Mail jan@example.com',
+  });
+
+  function guarded(guards: GuardsService): Promise<{
+    snippets: Snippet[];
+    errors: Partial<Record<string, string>>;
+    originals: Snippet[];
+  }> {
+    const originals = [
+      personal('prj-0-0', 'project'),
+      personal('cnv-0-0', 'conversation'),
+      personal('inc-0-0', 'incognito'),
+    ];
+    const agent = personal('jira-1-0', 'jira');
+    const byProject = new GatewayService(clients({}), guards).fanOut('q', {
+      project: async () => [originals[0]],
+      conversation: async () => [originals[1]],
+    });
+    const byAgent = new GatewayService(
+      clients({ jira: jest.fn().mockResolvedValue({ snippets: [agent] }) }),
+      guards,
+    ).fanOut('q', { incognito: async () => [originals[2]] });
+    return Promise.all([byProject, byAgent]).then(([a, b]) => ({
+      snippets: [...a.snippets, ...b.snippets],
+      errors: { ...a.errors, ...b.errors },
+      originals: [...originals, agent],
+    }));
+  }
+
+  it('redacts the snippets of a project, a chat file, an incognito file and an agent', async () => {
+    const out = await guarded(new GuardsService({ ...DEFAULT_GUARDS, pii: { redact: ['email'] } }));
+    expect(out.snippets.map((s) => s.source).sort()).toEqual([
+      'conversation',
+      'incognito',
+      'jira',
+      'project',
+    ]);
+    expect(new Set(out.snippets.map((s) => s.text))).toEqual(new Set(['Mail EMAIL-REMOVED']));
+    expect(out.errors).toEqual({});
+  });
+
+  it('hands on the same objects with the default guards', async () => {
+    const out = await guarded(new GuardsService());
+    for (const original of out.originals) {
+      expect(out.snippets.find((s) => s.id === original.id)).toBe(original);
+    }
+  });
+
+  it('skips a source whose redaction fails, and only that source', async () => {
+    const svc = new GatewayService(
+      clients({
+        jira: jest.fn().mockResolvedValue({ snippets: [snippet('jira-1-0', 'jira')] }),
+        confluence: jest.fn().mockResolvedValue({ snippets: [personal('c-1', 'confluence')] }),
+      }),
+      new GuardsService(DEFAULT_GUARDS, [
+        {
+          name: 'broken',
+          onError: 'reject',
+          apply: (s) => {
+            if (s.source === 'confluence') throw new Error(s.text);
+            return s;
+          },
+        },
+      ]),
+    );
+    const out = await svc.fanOut('q');
+    expect(out.snippets.map((s) => s.id)).toEqual(['jira-1-0']);
+    expect(out.latencies['confluence']).toBeNull();
+    expect(out.errors).toEqual({
+      confluence: 'the results could not be checked for personal data',
+    });
   });
 });
