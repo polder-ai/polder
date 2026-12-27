@@ -22,6 +22,8 @@
  *      `conversation`, `agent.conversation.*` phases. Rerank orders its hits
  *      but never cuts them; the other sources keep their cut
  *      (`rerank.topKAfterRerank`, none for a project question)
+ *      With `picks` (#480) exactly the picked sources are searched, and the chat's
+ *      files only when `conversation` is among them.
  *      In a thread with earlier turns, and with `threads.followupRewrite.enabled`, the
  *      setup asks FollowupRewriteService for a standalone search query (#433) once the
  *      question is stored; the searches and rerank use it, or the question as typed when it
@@ -114,6 +116,7 @@ import {
   GATEWAY_LANGUAGE,
   type Language,
 } from '../common/answer-texts';
+import { pickedAgents, searchesConversation } from '../commands/source-picks';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
@@ -135,8 +138,8 @@ export interface ChatStreamContext {
   /**
    * The agents the fan-out queries: the controller's
    * AccessPolicyService.resolveSources() result (roles and permissions).
-   * Takes precedence over `req.sources`, which is only the fallback of the
-   * legacy / test path.
+   * Takes precedence over `req.picks` and `req.sources`, which are only the
+   * fallback of the legacy / test path.
    */
   sources?: AgentSource[];
   /**
@@ -283,7 +286,7 @@ export class ChatStreamService {
           if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
             earlierTurns = await this.threads.followupTurns(resolvedThreadId, REWRITE_MAX_TURNS);
           }
-          if (this.projects?.enabled && ctx.documents === true) {
+          if (this.projects?.enabled && ctx.documents === true && searchesConversation(req.picks)) {
             conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
           }
           // A thread made before its first question (to hold a file) is named by that question.
@@ -344,7 +347,7 @@ export class ChatStreamService {
         // 2) Fan out across the granted agents, or search only the project.
         const fanOutSub = this.gateway
           .fanOutObservable(searchQuery, {
-            sources: ctx.sources ?? req.sources,
+            sources: ctx.sources ?? (req.picks ? pickedAgents(req.picks) : req.sources),
             topK: req.topK,
             requestId,
             signal: controller.signal,

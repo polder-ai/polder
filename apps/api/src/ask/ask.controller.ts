@@ -13,6 +13,10 @@
  * explicitly. With access.enabled false the policy grants everything, so
  * the checks are no-ops.
  *
+ * Picked sources (`picks`, #480, ADR 0030) pass the same check and are then
+ * the only sources searched. This route does not search the files of a chat,
+ * so the pick `conversation` is a 400.
+ *
  * A question about a project (`projectId`, ADR 0017) skips the source
  * resolution: it searches only the user's own project, whatever sources the
  * role grants. Instead it needs the `documents` feature and a project of the
@@ -101,7 +105,7 @@ export class AskController {
     if (parsed.projectId !== undefined) {
       await assertProjectAccess(this.projects, this.policy, access, req, parsed.projectId);
     } else {
-      sources = this.policy.resolveSources(access, parsed.sources, req);
+      sources = this.policy.resolveSources(access, parsed.picks ?? parsed.sources, req);
     }
 
     const requestId = requestIdFromHeaders(req);

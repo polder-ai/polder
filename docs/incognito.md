@@ -45,7 +45,8 @@ A session ends, and Polder deletes its questions, answers, and files, when:
   built-in readers always read them, also when
   [LibreOffice](operations/settings.md#older-office-files-an-installed-libreoffice) is switched on.
 - **A question** searches the shared sources the user may read, read-only, plus the session's own
-  files.
+  files. When the user picks the session's files for a question, no shared source is searched. That
+  is the only pick in an incognito session; without files in the session, Polder refuses it.
 - **The logs** carry session ids, sizes, and checksums, never a question or a file name.
 
 ## What Polder cannot promise

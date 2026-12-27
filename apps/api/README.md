@@ -124,6 +124,30 @@ what each agent with the `topics` capability says its shards are about (`GET /v1
 - A label that is not one printable line of at most 60 characters, or holds `{{` or `}}`, is
   dropped. The log gets the number, never the label.
 
+### Commands and picked sources
+
+`GET /api/commands` lists the `@` sources and `/` actions of the chat box for the current user, with
+their English and Dutch names, an example, and why a command cannot be used now ([ADR
+0030](../../docs/adr/0030-chat-commands.md)).
+
+- It is a hint for the menu. The question routes check every pick again.
+- The health of an agent and of the answer model is cached per service (15 seconds, 5 after a
+  failure). `agent_unavailable` and `model_unavailable` are warnings; every other reason blocks.
+- An agent whose id is a name of a built-in source, such as `files`, is typed as `@agent-files`. The
+  gateway logs a warning about it at startup.
+
+A question with `picks` searches exactly those sources:
+
+```json
+{ "question": "What did we decide on the release date?", "picks": ["jira", "confluence"] }
+```
+
+- A pick is the `id` of a source in the list: an agent id, or `conversation` for the files of the
+  chat (`POST /api/chat/stream`) or of the incognito session.
+- A pick the gateway cannot honor refuses the question, before the stream starts and before anything
+  is stored. It never searches the other sources instead.
+- The gateway does not read a prefix from the question: `@jira` in the text is only text.
+
 ### Admin in single-user mode
 
 With sign-in off there is no admin group, so the gateway makes its own proof: a per-installation
@@ -215,6 +239,10 @@ can read the token is the admin, of these settings and of roles and permissions 
 | 403                    | `group_required`, `admin_not_configured`                 | Signed in, but no access                         |
 | 403                    | `admin_required`                                         | Single-user mode without the admin cookie        |
 | 403                    | `untrusted_request`                                      | Settings route with a foreign `Host` or `Origin` |
+| 400                    | `invalid_request` (`field` `picks`)                      | A pick that is unknown, or next to `sources`     |
+| 400                    | `project_sources_conflict`                               | `picks` or `sources` next to a project           |
+| 403                    | `source_not_granted`                                     | The role does not grant a picked source          |
+| 409                    | `source_pick_unavailable`                                | The chat has no files to search                  |
 | 400, 409               | `invalid` (with `fieldErrors`), `locked`                 | `PUT /api/settings` refused                      |
 | 429                    | `rate_limited`                                           | Too many requests; honor `Retry-After`           |
 
@@ -230,6 +258,7 @@ can read the token is the admin, of these settings and of roles and permissions 
 | `GET`                            | `/api/media/:source/:mediaId` | Images referenced by hits, proxied from the owning agent |
 | `GET`                            | `/api/config/capabilities`    | The assistant's name and the current user's access       |
 | `GET`                            | `/api/suggestions`            | Topics for the example questions, per user               |
+| `GET`                            | `/api/commands`               | Commands of the chat box, per user                       |
 | `GET`                            | `/api/branding`               | Product name, colors, assistant name, mascot (public)    |
 | `GET`, `PUT`                     | `/api/settings`               | Runtime settings (admins only)                           |
 | `GET`                            | `/api/index/status`           | Indexing progress and indexed folders (admins only)      |

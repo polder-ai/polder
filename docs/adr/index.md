@@ -34,5 +34,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0025](0025-agent-contract-v1-and-registry.md) | Agent contract v1 and registry | Proposed |
 | [0026](0026-api-key-of-the-installed-inference-tiers.md) | An API key for the installed inference tiers | Proposed |
 | [0027](0027-plan-once-execute-in-code.md) | The model plans once, the code executes | Proposed |
+| [0030](0030-chat-commands.md) | Commands in the chat box | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

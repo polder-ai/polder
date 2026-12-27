@@ -84,6 +84,7 @@ nav:
       - adr/0025-agent-contract-v1-and-registry.md
       - adr/0026-api-key-of-the-installed-inference-tiers.md
       - adr/0027-plan-once-execute-in-code.md
+      - adr/0030-chat-commands.md
 
 markdown_extensions:
   - admonition

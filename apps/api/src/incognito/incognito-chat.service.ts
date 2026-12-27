@@ -7,7 +7,7 @@
  *      (`agent.incognito.*`, source `incognito`); a follow-up, with
  *      `threads.followupRewrite.enabled`, is searched (and reranked) as the standalone query
  *      FollowupRewriteService makes from the session's in-memory turns (#433), which stores
- *      nothing
+ *      nothing. With `picks`, which can only be the session's files here (#480), no agent is asked
  *   3. rerank, `fusion.start`, then either the `no_results` answer or the fusion stream, with
  *      the session's in-memory history as the thread summary
  *   4. a `done` with the question filters the agents searched with (#479) and without `thread`:
@@ -124,7 +124,8 @@ export class IncognitoChatService {
           switchMap((query) => {
             searchQuery = query;
             return this.gateway.fanOutObservable(query, {
-              sources: ctx.sources,
+              // The only pick of an incognito question is the session's files: no shared source.
+              sources: req.picks === undefined ? ctx.sources : [],
               topK: req.topK,
               requestId,
               signal: controller.signal,

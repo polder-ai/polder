@@ -60,13 +60,31 @@ while the question waits for the file.
 ## Ask a question
 
 Every question in the chat searches the chat's files, in addition to the sources it would search
-anyway. This also holds when you have chosen a project under "Answer from": the answer then comes
-from that project and from the chat's files.
+anyway, unless you [pick sources](#search-only-the-sources-you-pick) for it. This also holds when
+you have chosen a project under "Answer from": the answer then comes from that project and from the
+chat's files.
 
 Rerank orders the passages from the chat's files but never drops them. A passage from a shared
 source with a higher score cannot push your file out of the answer. As with every answer, check
 what matters: a small local model can be wrong. See
 [Known issues](known-issues.md#answers-and-sources).
+
+### Search only the sources you pick
+
+A question can name the sources to search. Polder then searches those and nothing else:
+
+- With only the chat's files picked, no shared source is searched.
+- With another source picked, the chat's files are left out, unless you pick them too.
+
+Polder refuses a pick that it cannot search, and never searches other sources instead. In a chat
+without files it says that there is nothing to search. A source that your role does not grant is
+refused too. The refused question is not stored in the chat.
+
+A pick cannot be combined with a project under "Answer from".
+
+For scripts, the pick is the field `picks` of `POST /api/chat/stream`, and the chat's files are
+`conversation`. `GET /api/commands` lists what you can pick. See
+[ADR 0030](adr/0030-chat-commands.md) for the names and the error codes.
 
 ## Analyze a PDF instead
 

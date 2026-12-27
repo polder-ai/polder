@@ -125,6 +125,19 @@ describe('IncognitoChatService', () => {
     );
   });
 
+  it('searches only the session’s files when they are picked (#480)', async () => {
+    const events = await collect(
+      make().stream({ question: 'What did I add?', picks: ['conversation'] }, 'req-1', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    expect(filesystem.search).not.toHaveBeenCalled();
+    const done = events.at(-1);
+    if (done?.type !== 'done') throw new Error('no done');
+    expect(done.snippets.map((s) => s.source)).toEqual(['incognito']);
+  });
+
   it('searches a follow-up as its standalone query and keeps only the question (#433)', async () => {
     const rewrite = {
       enabled: true,
