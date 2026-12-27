@@ -59,8 +59,14 @@ describe('OcrSwitchComponent', () => {
   let ocr: ReturnType<typeof vi.fn>;
   let readJob: ReturnType<typeof vi.fn>;
 
-  async function settle(ms = 40): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, ms));
+  /** Waits until the component neither changes the setting nor asks for the state any more. */
+  async function settle(): Promise<void> {
+    // Not a fixed time: a timer of 1 ms takes up to 16 ms on Windows, and longer under load.
+    const { busy, loading } = fixture.componentInstance as unknown as {
+      busy: () => boolean;
+      loading: () => boolean;
+    };
+    await vi.waitFor(() => expect([busy(), loading()]).toEqual([false, false]), 5000);
     fixture.detectChanges();
     await fixture.whenStable();
   }
@@ -175,7 +181,6 @@ describe('OcrSwitchComponent', () => {
 
   it('stops asking after a while when the agent does not answer, and offers to check again', async () => {
     await open(UNAVAILABLE);
-    await settle(REFRESH_TRIES * 10);
     expect(status).toHaveBeenCalledTimes(REFRESH_TRIES);
     expect(text('ocr-state')).toContain('is not known');
 
