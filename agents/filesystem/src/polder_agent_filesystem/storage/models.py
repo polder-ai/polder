@@ -150,7 +150,7 @@ class PipelineRunResult:
     unsupported_reasons: dict[str, int] = field(default_factory=dict)
     # Files left without a classification this run because the classifier was unreachable, busy
     # or failed. They keep their earlier domain (a new file: the fallback domain) and are classified
-    # again on the next run. In-memory only, like files_unsupported.
+    # again on the next run. Stored in pipeline_runs when the run ends.
     files_unclassified: int = 0
     domains_touched: list[str] = field(default_factory=list)
     error_message: str = ""

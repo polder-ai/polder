@@ -50,7 +50,7 @@ from typing import Any
 import yaml
 
 from polder_agent_filesystem.uploads.names import is_reserved_device_name
-from polder_sdk import libreoffice, paths
+from polder_sdk import libreoffice, ocr_choice, paths
 from polder_sdk.env import resolve_env_refs
 from polder_sdk.hybrid_search import HybridSearchConfig, validate_hybrid_config
 from polder_sdk.locale import Catalog, load_catalog
@@ -166,6 +166,9 @@ class OcrConfig:
     """
 
     enabled: bool = False
+    # Set by apply_ocr_choice: config.yaml itself says `enabled: false`, so the administrator's
+    # switch cannot turn OCR on.
+    off_in_config: bool = False
     engine: str = "tesseract"  # currently only "tesseract"
     tesseract_path: str = ""  # "" = the one in the Polder bundle, else through PATH
     languages: list[str] = field(default_factory=lambda: ["eng", "nld"])
@@ -881,6 +884,25 @@ def apply_libreoffice_choice(parsers: ParsersConfig, config_path: Path) -> None:
             cfg.method = "libreoffice" if choice.enabled else "native"
 
 
+def apply_ocr_choice(ocr: OcrConfig, data: dict[str, Any] | None, config_path: Path) -> None:
+    """Apply the administrator's OCR switch (``ocr.json`` next to the config).
+
+    ``enabled: false`` in ``config.yaml`` (``data``) always wins. Otherwise the switch decides,
+    and without one ``config.yaml`` does. A damaged file is ignored with a warning. See
+    :mod:`polder_sdk.ocr_choice`.
+    """
+    ocr.off_in_config = "enabled" in (data or {}) and not ocr.enabled
+    if ocr.off_in_config:
+        return
+    try:
+        choice = ocr_choice.read_choice(ocr_choice.choice_file(config_path))
+    except ocr_choice.OcrChoiceError as exc:
+        logger.warning("Ignoring the OCR switch: %s", exc)
+        return
+    if choice is not None:
+        ocr.enabled = choice
+
+
 def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionConfig:
     """One ``parsers.extensions.<ext>`` entry, with ``method`` checked and normalized."""
     cfg: ParserExtensionConfig = _build_dataclass(ParserExtensionConfig, data)
@@ -1233,6 +1255,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         redaction=_build_dataclass(RedactionConfig, parsers_data.get("redaction")),
     )
     apply_libreoffice_choice(parsers, path)
+    apply_ocr_choice(parsers.ocr, parsers_data.get("ocr"), path)
 
     # The media store is written by pipeline workers and read by the server: two
     # entrypoints that may run with different working directories.

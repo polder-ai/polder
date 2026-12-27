@@ -41,6 +41,7 @@ __all__ = [
     "CONTRACT_VERSION",
     "ERROR_FIELDS",
     "HEALTH_FIELDS",
+    "INDEX_OCR_SWITCH_STATES",
     "INDEX_ROOT_FIELDS",
     "INDEX_RUN_FIELDS",
     "INDEX_RUN_PHASES",
@@ -101,6 +102,7 @@ TOPIC_FIELDS = ("shard", "name", "documents", "latest")
 ERROR_FIELDS = ("detail",)
 INDEX_RUN_STATES = ("running", "finished", "failed", "interrupted")
 INDEX_RUN_PHASES = ("scan", "parse", "classify", "embed")
+INDEX_OCR_SWITCH_STATES = ("on", "off", "config_off")
 _ADMIN_STATUSES = ("started", "already-running")
 #: The optional keys of ``SearchImage``: strings or null, and sizes (integers >= 1) or null.
 _IMAGE_OPTIONAL_STRINGS = ("file_name", "mime", "caption", "source_url")
@@ -328,6 +330,8 @@ def _validate_run(value: object, where: str) -> None:
     _optional_int(run["files_total"], f"{where}.files_total", minimum=0)
     if not _is_int(run["files_failed"]) or run["files_failed"] < 0:
         raise _fail(f"{where}.files_failed", "must be an integer >= 0")
+    if "files_unclassified" in run:
+        _count(run["files_unclassified"], f"{where}.files_unclassified")
     _string(run["started_at"], f"{where}.started_at")
     _optional_string(run["ended_at"], f"{where}.ended_at")
     _optional_string(run["error"], f"{where}.error")
@@ -356,6 +360,11 @@ def validate_status_response(body: object) -> Mapping[str, Any]:
         _count(index["files_to_retry"], "status.index.files_to_retry")
     if "files_unclassified" in index:
         _count(index["files_unclassified"], "status.index.files_unclassified")
+    if "ocr_available" in index and not isinstance(index["ocr_available"], bool):
+        raise _fail("status.index.ocr_available", "must be true or false")
+    if "ocr_switch" in index and index["ocr_switch"] not in INDEX_OCR_SWITCH_STATES:
+        states = ", ".join(INDEX_OCR_SWITCH_STATES)
+        raise _fail("status.index.ocr_switch", f"must be one of {states}")
     return index
 
 

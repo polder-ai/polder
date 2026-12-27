@@ -580,6 +580,9 @@ function restartedServices(job: SetupJob): string[] {
               <p class="muted" data-testid="folder-office">
                 {{ 'setup.steps.folder.office' | transloco: params() }}
               </p>
+              <p class="muted" data-testid="folder-ocr">
+                {{ 'setup.steps.folder.ocr' | transloco: params() }}
+              </p>
               @if (status()?.folder?.state === 'set' && !jobRunning()) {
                 <div class="actions">
                   <button

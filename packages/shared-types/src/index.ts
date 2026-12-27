@@ -3351,6 +3351,7 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'find-packs',
   'find-libreoffice',
   'libreoffice',
+  'ocr',
   'start-menu-shortcut',
   'benchmark',
 ];

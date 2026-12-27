@@ -24,6 +24,7 @@ import {
   type SetupJobRef,
   type SetupLibreOfficeRequest,
   type SetupModelsDownloadRequest,
+  type SetupOcrRequest,
   type SetupStatus,
 } from '@polder-ai/shared-types';
 
@@ -123,6 +124,11 @@ export class SetupApiService {
    */
   libreOffice(request: SetupLibreOfficeRequest, signal?: AbortSignal): Promise<SetupJobRef> {
     return this.json<SetupJobRef>('POST', '/libreoffice', request, signal);
+  }
+
+  /** Switches reading scanned documents (OCR) on or off; the job restarts the documents agent. */
+  ocr(request: SetupOcrRequest, signal?: AbortSignal): Promise<SetupJobRef> {
+    return this.json<SetupJobRef>('POST', '/ocr', request, signal);
   }
 
   /** Adds Polder to the Windows Start menu (#234); run-all offers it for a Windows bundle only. */

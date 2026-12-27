@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     files_skipped INTEGER DEFAULT 0,
     files_missing INTEGER DEFAULT 0,
     files_failed INTEGER DEFAULT 0,
+    files_unclassified INTEGER, -- left for the classifier; NULL while running and in old rows
     error_message TEXT,
     -- Live progress, readable by any process (WAL): see pipeline/progress.py.
     phase TEXT,                -- scan | parse | classify | embed; NULL once ended
@@ -157,6 +158,7 @@ _PIPELINE_RUN_COLUMNS = (
     ("files_total", "INTEGER"),
     ("pid", "INTEGER"),
     ("rebuild_status", "TEXT"),
+    ("files_unclassified", "INTEGER"),
 )
 
 #: ``PRAGMA user_version`` once the data migrations below have run. A database opened at a lower
@@ -411,6 +413,38 @@ class Database:
             (extension,),
         )
         return cur.rowcount
+
+    def files_to_read_with_ocr(
+        self, extensions: Iterable[str], messages: Iterable[str]
+    ) -> set[int]:
+        """Ids of the files that OCR may read better than the last run without OCR did.
+
+        Files of ``extensions`` that failed with one of ``messages`` (a scan, or no text found),
+        and files with an image that has no text yet. A missing file with such an image counts
+        too: it is read again when it is back.
+        """
+        exts, texts = tuple(extensions), tuple(messages)
+        rows = self._query(
+            "SELECT id FROM files WHERE status = 'error' "
+            f"AND extension IN ({', '.join('?' * len(exts))}) "
+            f"AND error_message IN ({', '.join('?' * len(texts))}) "
+            "UNION SELECT f.id FROM files f "
+            "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
+            "JOIN media m ON m.media_id = r.media_id "
+            "WHERE f.status IN ('active', 'missing') AND m.ocr_text = ''",
+            (*exts, *texts),
+        )
+        return {int(r["id"]) for r in rows}
+
+    def forget_parser_versions_of(self, file_ids: Iterable[int]) -> None:
+        """As :meth:`forget_parser_versions`, for the files with these ids (the OCR switch)."""
+        with self._lock:
+            conn = self._connection
+            conn.executemany(
+                "UPDATE files SET parser_version = NULL WHERE id = ?",
+                [(file_id,) for file_id in file_ids],
+            )
+            conn.commit()
 
     def reactivate_files(self, files: list[tuple[int, str, str]], *, activate: bool = True) -> None:
         """Re-home 'missing' rows whose file is present again, and set them 'active'.
@@ -1230,8 +1264,8 @@ class Database:
         self._execute(
             "UPDATE pipeline_runs SET finished_at = ?, status = ?, files_scanned = ?, "
             "files_new = ?, files_changed = ?, files_resumed = ?, files_skipped = ?, "
-            "files_missing = ?, files_failed = ?, error_message = ?, phase = ?, "
-            "rebuild_status = ? WHERE id = ?",
+            "files_missing = ?, files_failed = ?, files_unclassified = ?, error_message = ?, "
+            "phase = ?, rebuild_status = ? WHERE id = ?",
             (
                 _now_iso(),
                 result.status,
@@ -1242,6 +1276,7 @@ class Database:
                 result.files_skipped,
                 result.files_missing,
                 result.files_failed,
+                result.files_unclassified,
                 _short_error(result.error_message),
                 "embed" if pending else None,
                 "pending" if pending else None,

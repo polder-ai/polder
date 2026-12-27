@@ -88,6 +88,8 @@ def test_no_runs_yet_gives_the_roots_and_no_run(db, settings, tmp_path):
         "run": None,
         "files_to_retry": 0,
         "files_unclassified": 0,
+        "ocr_available": False,
+        "ocr_switch": "off",
     }
 
 
@@ -144,6 +146,20 @@ def test_the_block_counts_the_files_waiting_for_the_classifier(db, settings):
     db.mark_error(failed, "parse failed", 6, 321, 2000.0, "hash-1")
 
     assert index_status(db, settings, NOBODY)["files_unclassified"] == 2
+
+
+def test_a_finished_run_says_how_many_files_it_left_for_the_classifier(db, settings):
+    """``run.files_unclassified`` (issue #401); a run of an earlier release does not say."""
+    run_id = _run(db)
+    assert "files_unclassified" not in index_status(db, settings, _alive(PIPELINE_PID))["run"]
+
+    result = _done()
+    result.files_unclassified = 3
+    db.finish_run(run_id, result)
+    assert index_status(db, settings, NOBODY)["run"]["files_unclassified"] == 3
+
+    db._execute("UPDATE pipeline_runs SET files_unclassified = NULL")
+    assert "files_unclassified" not in index_status(db, settings, NOBODY)["run"]
 
 
 def test_a_running_run_with_a_live_process_reports_its_phase_and_counters(db, settings):

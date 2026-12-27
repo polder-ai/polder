@@ -168,6 +168,43 @@ describe('IndexStatusService', () => {
       }
     });
 
+    it('passes on what a run left for the classifier, when the agent says so', async () => {
+      answer(agentStatus({ roots: ROOTS, run: run({ files_unclassified: 2 }) }));
+      expect((await service.status()).status?.lastRun).toHaveProperty('filesUnclassified', 2);
+
+      answer(agentStatus({ roots: ROOTS, run: run() }));
+      expect((await service.status()).status?.lastRun).not.toHaveProperty('filesUnclassified');
+
+      answer(agentStatus({ roots: ROOTS, run: run({ files_unclassified: -1 }) }));
+      expect(await service.status()).toStrictEqual({ agent: 'error', status: null });
+    });
+
+    it('passes on whether scans are read (#486), and leaves it out when absent', async () => {
+      for (const [available, state] of [
+        [true, 'on'],
+        [false, 'on'],
+        [false, 'off'],
+        [false, 'config_off'],
+      ]) {
+        const index = { roots: ROOTS, run: null, ocr_available: available, ocr_switch: state };
+        answer(agentStatus(index));
+        expect((await service.status()).status).toMatchObject({
+          ocrAvailable: available,
+          ocrSwitch: state,
+        });
+      }
+
+      answer(agentStatus({ roots: ROOTS, run: null }));
+      const { status } = await service.status();
+      expect(status).not.toHaveProperty('ocrAvailable');
+      expect(status).not.toHaveProperty('ocrSwitch');
+
+      for (const bad of [{ ocr_available: 'yes' }, { ocr_switch: 'maybe' }, { ocr_switch: null }]) {
+        answer(agentStatus({ roots: ROOTS, run: null, ...bad }));
+        expect(await service.status()).toStrictEqual({ agent: 'error', status: null });
+      }
+    });
+
     it('keeps null counters of a phase without them (embed)', async () => {
       answer(
         agentStatus({

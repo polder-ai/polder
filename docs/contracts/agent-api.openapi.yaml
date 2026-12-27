@@ -584,6 +584,12 @@ components:
         files_failed:
           type: integer
           minimum: 0
+        files_unclassified:
+          description: >-
+            Files this run could not classify, which the next run classifies. Absent while the
+            run is going, and from an agent that does not record it.
+          type: integer
+          minimum: 0
         started_at:
           type: string
         ended_at:
@@ -622,6 +628,18 @@ components:
             classifies them. Absent from an agent that does not classify.
           type: integer
           minimum: 0
+        ocr_available:
+          description: >-
+            Whether the agent can read scans now: OCR is on and its program runs. Absent from an
+            agent that does not say.
+          type: boolean
+        ocr_switch:
+          description: >-
+            Whether OCR is switched on. `config_off`: the agent's configuration turns it off, and
+            the administrator's switch cannot turn it on. `on` with `ocr_available` false means
+            that no usable OCR program was found. Absent from an agent that does not say.
+          type: string
+          enum: ["on", "off", config_off]
     StatusResponse:
       type: object
       required: [index]

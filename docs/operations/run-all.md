@@ -676,10 +676,11 @@ invalid arguments get 400.
 | `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder; in running mode it then restarts the agent (step `restart`) |
 | `find-libreoffice` | none | lists the installed LibreOffice programs in the standard places of the operating system, each checked with `soffice --version` (`{"installations": [{"path", "version", "error"}], "current": ...}`), and the stored choice; read-only |
 | `libreoffice` | `enabled` (true or false), and with `true` the `path` (absolute, a file named `soffice`, `soffice.exe`, or `soffice.bin`, not on a network share) | checks the program, runs `soffice --version` once, and stores the choice next to the filesystem agent's `config.yaml` (`libreoffice.json`); it then restarts the agent. See [ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) |
+| `ocr` | `enabled` (true or false) | stores whether the filesystem agent reads scans, next to its `config.yaml` (`ocr.json`), and then restarts the agent. See [Settings](settings.md#scanned-documents-ocr) |
 
 `download-models` and `import-pack` change the installation, so run-all accepts them only in
 setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
-`hardware`, `filesystem-root`, `find-packs`, `find-libreoffice`, and `libreoffice` work in both modes. The profile must be a file in
+`hardware`, `filesystem-root`, `find-packs`, `find-libreoffice`, `libreoffice`, and `ocr` work in both modes. The profile must be a file in
 `profiles/` whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
 tools/setup.py").
 

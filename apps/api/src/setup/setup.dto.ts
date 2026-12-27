@@ -29,6 +29,7 @@ import {
   type SetupFolderRequest,
   type SetupIndexRequest,
   type SetupLibreOfficeRequest,
+  type SetupOcrRequest,
   type SetupModelsDownloadRequest,
   type SetupModelsImportRequest,
 } from '@polder-ai/shared-types';
@@ -166,6 +167,15 @@ export function parseLibreOfficeRequest(body: unknown): SetupLibreOfficeRequest 
   }
   if (Object.keys(errors).length > 0) throw SetupException.invalid(errors);
   return enabled === true ? { enabled: true, path: record['path'] as string } : { enabled: false };
+}
+
+/** Body of POST /api/setup/ocr: `{enabled}` with a boolean, nothing else. */
+export function parseOcrRequest(body: unknown): SetupOcrRequest {
+  const enabled = objectBody(body, ['enabled'])['enabled'];
+  if (typeof enabled !== 'boolean') {
+    throw SetupException.invalid({ enabled: 'must be true or false' });
+  }
+  return { enabled };
 }
 
 /**

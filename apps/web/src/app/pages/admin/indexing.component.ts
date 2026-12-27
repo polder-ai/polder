@@ -6,7 +6,8 @@
  *
  * "Retry failed files" (issue #402) starts a run that also parses the files whose last parse
  * failed, for example after OCR or LibreOffice was set up: the same as `polder index
- * --retry-failed`, without a terminal. It shows only when the agent reports files to retry
+ * --retry-failed`, without a terminal. While the agent cannot read scans the hint leaves OCR out
+ * (issue #486): turning it on reads those files again by itself. It shows only when the agent reports files to retry
  * (`filesToRetry` > 0), names how many, and is disabled while a run is going. It uses
  * `POST /api/setup/index` with `{retryFailed: true}`, which the gateway answers to an admin in
  * single-user mode only: with sign-in on, the page says to use the command instead.
@@ -43,7 +44,7 @@ interface RetryError {
 
       @if (retryCount() > 0) {
         <section class="retry" data-testid="retry-section">
-          <p id="retry-hint" class="hint">{{ 'admin.indexing.retryHint' | transloco }}</p>
+          <p id="retry-hint" class="hint">{{ retryHint() | transloco }}</p>
           <button
             type="button"
             class="pl-btn"
@@ -131,6 +132,11 @@ export class IndexingPageComponent {
 
   /** Files whose last parse failed; 0 when the agent does not say. */
   protected readonly retryCount = computed(() => this.latest()?.status?.filesToRetry ?? 0);
+  protected readonly retryHint = computed(() =>
+    this.latest()?.status?.ocrAvailable === false
+      ? 'admin.indexing.retryHintNoOcr'
+      : 'admin.indexing.retryHint',
+  );
   protected readonly running = computed(() => this.latest()?.status?.lastRun?.state === 'running');
 
   protected async retry(): Promise<void> {

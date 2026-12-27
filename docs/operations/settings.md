@@ -151,6 +151,28 @@ files with it.
 `PUT /api/settings` takes the value as a string of digits, like every other key, and answers 400
 `invalid` with `must be a whole number of megabytes from 1 to 100` for anything else.
 
+## Scanned documents (OCR)
+
+**Administration > Settings > Read scanned documents (OCR)** turns text recognition off and on. It is
+on by default. OCR makes indexing slower, so turn it off when you have no scans. What it reads and
+where it stops is in [Scanned PDFs](../projects.md#scanned-pdfs).
+
+- **Turned on:** the next indexing run also reads the files that OCR can add text to: scans and files
+  that failed for lack of text, and files with a picture without text. Scans in a project must be
+  added again.
+- **Turned off:** nothing is read again, and text that was already read stays. It goes when the file
+  is read again without OCR: after the file changed, or after an update that reads all files of that
+  type again.
+- The section shows the state that the documents agent reports: **On**, **On** but without a usable
+  Tesseract (possible in a source checkout; restart Polder after you install one), or **Off**. `parsers.ocr.enabled: false` in the agent's
+  `config.yaml` always wins: the section then says so and has no switch.
+
+The switch runs a setup job through the gateway: `POST /api/setup/ocr` with `{"enabled": true}` or
+`{"enabled": false}`. The job stores the choice in `ocr.json` next to the agent's `config.yaml` and
+restarts the agent. As with the section below, it exists in **single-user mode only**. With sign-in,
+the operator sets `parsers.ocr.enabled` in `config.yaml` instead. An `ocr.json` left from
+single-user mode still counts: delete it, or run `tools/setup_jobs.py ocr --on` with Polder's Python.
+
 ## Older Office files: an installed LibreOffice
 
 Polder reads `.doc` and `.xls` files with its own readers, which extract text and numbers. An

@@ -562,6 +562,14 @@ describe('SettingsPageComponent', () => {
     expect(q(el, 'office').textContent).toContain('Older Office files');
   });
 
+  it('shows the OCR switch only to the single-user admin (#472)', async () => {
+    expect(q((await setup()).el, 'ocr')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const { el } = await setup(undefined, undefined, true);
+    expect(q(el, 'ocr').textContent).toContain('Read scanned documents (OCR)');
+  });
+
   describe('the contrast gate', () => {
     it('lists each colour’s checks with ratios; the default palette passes', async () => {
       const { el } = await setup();

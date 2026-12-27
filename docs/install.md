@@ -580,6 +580,18 @@ Indexing after an update to 0.1.1:
   again. Text that did not change is not classified or embedded again. Without OCR, as in the
   release bundle, the result is the same as before.
 
+Indexing after an update to 0.2.0:
+
+- **Scans are read.** The bundle now has OCR, and it is on. The next indexing run reads the scans that
+  failed before, so it takes longer. An administrator can turn OCR off under **Administration >
+  Settings > Read scanned documents (OCR)**. Scans in a project must be added again.
+- **Add Dutch before that run.** The documents agent's configuration of 0.1 names only English for
+  OCR, and an update keeps it. Choose your documents folder once more under **Administration >
+  Documents folder**: that writes the new configuration, with Dutch and English. If you edited the
+  configuration by hand, set `parsers.ocr.languages: ["eng", "nld"]` in it and restart Polder. A scan
+  that was already read with English only is not read again until the file changes. If your
+  configuration says `parsers.ocr.enabled: false`, OCR stays off.
+
 A CI job checks this for every change that touches the data folder: the previous release writes a
 data folder, and the new version must open it with the thread, the settings, and the index intact
 ([#471](https://github.com/polder-ai/polder/issues/471)).

@@ -157,6 +157,8 @@ def test_status_is_the_index_block(tmp_path):
         "run": None,
         "files_to_retry": 0,
         "files_unclassified": 0,
+        "ocr_available": False,
+        "ocr_switch": "off",
         "uploads_folder": None,
     }
 

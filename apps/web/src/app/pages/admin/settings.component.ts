@@ -28,8 +28,8 @@
  * choice, not a text: with a stored override it has an extra option that resets it the same way. With `settings.locked` in
  * polder.yaml every field is read-only and a note says why.
  *
- * In single-user mode (the capabilities say `admin`) the page also shows "Older Office files"
- * (OfficeFilesComponent, #239: an installed LibreOffice for .doc and .xls, switched on or off by
+ * In single-user mode (the capabilities say `admin`) the page also shows "Read scanned documents
+ * (OCR)" (OcrSwitchComponent, #472, a setup job as well) and "Older Office files" (OfficeFilesComponent, #239: an installed LibreOffice for .doc and .xls, switched on or off by
  * setup jobs, apart from Save; the setup routes exist only in that mode) and offers "Sign out": POST
  * /admin/logout ends every admin session on the gateway and clears this browser's cookie;
  * then the app returns to the chat.
@@ -76,6 +76,7 @@ import {
   nearestPassingTone,
 } from '../../services/palette.util';
 import { LogoUploadComponent } from './logo-upload.component';
+import { OcrSwitchComponent } from './ocr-switch.component';
 import { OfficeFilesComponent } from './office-files.component';
 import { PalettePreviewComponent } from './palette-preview.component';
 
@@ -205,6 +206,7 @@ export function changedSettings(
     TranslocoPipe,
     I18nTextPipe,
     LogoUploadComponent,
+    OcrSwitchComponent,
     OfficeFilesComponent,
     PalettePreviewComponent,
   ],
@@ -481,6 +483,7 @@ export function changedSettings(
       }
 
       @if (localAdmin()) {
+        <pl-ocr-switch />
         <pl-office-files />
         <div class="sign-out">
           <button type="button" class="pl-btn" data-testid="settings-sign-out" (click)="signOut()">

@@ -316,6 +316,7 @@
     "title": "Indexeren",
     "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering.",
     "retryHint": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je OCR of LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
+    "retryHintNoOcr": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
     "retryButton": "Mislukte bestanden opnieuw proberen ({{ count }})",
     "retryRunning": "Het indexeren loopt. Je kunt de mislukte bestanden opnieuw proberen als het klaar is.",
     "retryStarted": "Het indexeren is gestart: de mislukte bestanden worden opnieuw gelezen.",
@@ -347,9 +348,31 @@
     "files": "{{ done }} bestanden",
     "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
     "unclassifiedFiles": "Bestanden die nog niet zijn ingedeeld: {{ count }}. De volgende indexering deelt ze in.",
-    "noOcr": "Deze versie van Polder leest geen scans: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
+    "noOcr": "Scans worden niet gelezen: tekstherkenning (OCR) staat uit of is hier niet beschikbaar, dus tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
+    "noOcrSwitchedOff": "Het lezen van scans (OCR) staat uit: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Je kunt het aanzetten onder Beheer > Instellingen.",
     "folders": "Mappen in de index",
     "noFolders": "Er is geen map ingesteld."
+  },
+  "ocr": {
+    "title": "Gescande documenten lezen (OCR)",
+    "intro": "{{ product }} leest de tekst in gescande pdf's en in afbeeldingen in Word- en Excel-bestanden. Het indexeren duurt daardoor langer.",
+    "after": "Zet je het aan, dan leest de volgende indexeerronde ook de scans die eerder geen tekst gaven, maar scans in een project moet je opnieuw toevoegen; zet je het uit, dan blijft tekst die al gelezen is staan tot het bestand opnieuw wordt gelezen.",
+    "stateLoading": "De huidige instelling wordt opgezocht…",
+    "stateUnknown": "De huidige instelling is niet bekend, omdat de documentenagent niet antwoordt.",
+    "stateOn": "Aan. Scans worden gelezen tijdens het indexeren.",
+    "stateNoProgram": "Aan, maar scans worden niet gelezen: op deze computer is geen Tesseract met een van de ingestelde talen gevonden.",
+    "stateOff": "Uit. Scans worden niet gelezen.",
+    "stateConfigOff": "Uit in de configuratie van de documentenagent (parsers.ocr.enabled: false). Wil je deze schakelaar gebruiken, wijzig dan eerst die regel en start {{ product }} opnieuw.",
+    "check": "Opnieuw controleren",
+    "turnOn": "Aanzetten",
+    "turnOff": "Uitzetten",
+    "outcome": {
+      "onRestarted": "Scans lezen staat aan. De documentenagent is opnieuw gestart; de wijziging geldt vanaf de volgende indexeerronde.",
+      "onLater": "Scans lezen staat aan. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
+      "offRestarted": "Scans lezen staat uit. De documentenagent is opnieuw gestart; de wijziging geldt vanaf de volgende indexeerronde.",
+      "offLater": "Scans lezen staat uit. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
+      "restartFailed": "De instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw om de instelling toe te passen."
+    }
   },
   "libreoffice": {
     "title": "Oudere Office-bestanden",

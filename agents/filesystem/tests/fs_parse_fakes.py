@@ -257,3 +257,13 @@ def upload_in_unsupported_format(task: tuple[str, str], **kwargs: Any) -> Any:
         task,
         kwargs,
     )
+
+
+def parse_worker_without_fitz(*args: Any, **kwargs: Any) -> Any:
+    """The real parse worker, as in the bundle: PyMuPDF is not installed."""
+    import sys
+
+    from polder_agent_filesystem.pipeline.parse_worker import parse_worker
+
+    sys.modules["fitz"] = None  # type: ignore[assignment]
+    return parse_worker(*args, **kwargs)

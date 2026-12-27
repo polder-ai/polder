@@ -70,6 +70,8 @@ readers, and that an installed LibreOffice can be switched on for them later und
 **Administration > Settings > Older Office files**
 ([Settings](settings.md#older-office-files-an-installed-libreoffice)), on macOS and on Linux with
 bubblewrap, not on Windows. The wizard itself neither searches for LibreOffice nor switches it on.
+A second line says that Polder can read scans, that this makes indexing slower, and where to turn it
+off ([Settings](settings.md#scanned-documents-ocr)).
 
 #### Why there is no Browse button
 
@@ -133,8 +135,9 @@ administrator group. From a terminal, `polder status` shows whether the run is s
 ### Retrying failed files (#402)
 
 Polder skips a file whose last parse failed (an error, no text, or a parse that was stopped at
-`parsers.file_timeout_s` or `parsers.file_memory_limit_mb`) until the file changes. After you set
-up OCR or LibreOffice, or raised a limit, read those files again:
+`parsers.file_timeout_s` or `parsers.file_memory_limit_mb`) until the file changes. After you
+turn on OCR or LibreOffice, the next indexing run reads the files it can help again by itself. After
+you raised a limit, or installed Tesseract languages, read the failed files again:
 
 - **Administration > Indexing** shows **Retry failed files (N)** while N files wait for it, and
   nothing when none do. N counts the files in that state now, not only the last run's failures.

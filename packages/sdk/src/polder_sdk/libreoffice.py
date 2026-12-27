@@ -1054,13 +1054,19 @@ def read_choice(file: Path) -> Choice | None:
 
 
 def write_choice(file: Path, choice: Choice) -> None:
-    """Store ``choice`` atomically (temporary file in the same folder, ``fsync``, rename).
+    """Store ``choice`` (:func:`write_private_json`)."""
+    write_private_json(file, choice.to_dict())
 
-    The file is readable by this user only (mode 0o600).
+
+def write_private_json(file: Path, content: Mapping[str, Any]) -> None:
+    """Write ``content`` atomically (temporary file in the same folder, ``fsync``, rename).
+
+    The file is readable by this user only (mode 0o600). Also used for the OCR switch
+    (:mod:`polder_sdk.ocr_choice`), which lies next to this one.
     """
     if not file.parent.exists():
         paths.ensure_private_dir(file.parent)
-    data = (json.dumps(choice.to_dict(), indent=2) + "\n").encode("utf-8")
+    data = (json.dumps(content, indent=2) + "\n").encode("utf-8")
     descriptor, name = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as handle:

@@ -147,6 +147,7 @@ describe('setup HTTP API', () => {
       ['post', '/api/setup/folder', { path: ABSOLUTE }],
       ['post', '/api/setup/libreoffice/find', undefined],
       ['post', '/api/setup/libreoffice', { enabled: false }],
+      ['post', '/api/setup/ocr', { enabled: false }],
       ['post', '/api/setup/benchmark', undefined],
       ['get', '/api/setup/jobs/j1', undefined],
       ['post', '/api/setup/jobs/j1/cancel', undefined],
@@ -373,6 +374,9 @@ describe('setup HTTP API', () => {
       ['libreoffice', '/api/setup/libreoffice', { enabled: false, path: SOFFICE }, 'path'],
       ['libreoffice', '/api/setup/libreoffice', { enabled: false, extra: 1 }, 'extra'],
       ['libreoffice', '/api/setup/libreoffice', [SOFFICE], 'body'],
+      ['ocr', '/api/setup/ocr', {}, 'enabled'],
+      ['ocr', '/api/setup/ocr', { enabled: 'no' }, 'enabled'],
+      ['ocr', '/api/setup/ocr', { enabled: true, path: SOFFICE }, 'path'],
     ])('%s refuses a bad body (%#) with 400 naming %s', async (_kind, path, body, field) => {
       await start();
       const res = await asAdmin(request(server()).post(path)).send(body as object);
@@ -1248,6 +1252,41 @@ describe('setup HTTP API', () => {
       await start();
       const res = await asAdmin(request(server()).get('/api/setup/jobs/lo-5'));
       expect(res.body.result).toBeNull();
+    });
+  });
+
+  describe('POST /api/setup/ocr', () => {
+    it('asks run-all to switch OCR, and answers its job (202)', async () => {
+      channel.routes.set('POST /jobs', () => ({
+        status: 202,
+        body: { id: 'o1', kind: 'ocr', state: 'running' },
+      }));
+      await start();
+      for (const enabled of [false, true]) {
+        const res = await asAdmin(request(server()).post('/api/setup/ocr')).send({ enabled });
+        expect(res.status).toBe(202);
+        expect(res.body).toEqual({ id: 'o1', kind: 'ocr', state: 'running' });
+      }
+      expect(authorized(channel).map((r) => r.body)).toEqual([
+        { kind: 'ocr', args: { enabled: false } },
+        { kind: 'ocr', args: { enabled: true } },
+      ]);
+    });
+
+    it.each([
+      [
+        { enabled: false, restarted: ['filesystem-agent', 7], config: '/data' },
+        { enabled: false, restarted: ['filesystem-agent'] },
+      ],
+      [{ enabled: 'no' }, null],
+    ])('cuts the result of the job down to the contract (%#)', async (result, expected) => {
+      channel.routes.set('GET /jobs/*', () => ({
+        status: 200,
+        body: { id: 'o1', kind: 'ocr', state: 'succeeded', result },
+      }));
+      await start();
+      const res = await asAdmin(request(server()).get('/api/setup/jobs/o1'));
+      expect(res.body.result).toEqual(expected);
     });
   });
 

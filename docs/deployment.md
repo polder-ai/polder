@@ -69,9 +69,10 @@ Optional extras (`--extra`): `classifier` (Ollama client for the filesystem agen
 (Tesseract bindings; also install the Tesseract binary), `local-models` and `local-embeddings`
 (torch and sentence-transformers for in-process models), and `model` (the rerank service's
 cross-encoder). The `pdf-fallback-agpl` extra installs PyMuPDF, which is AGPL-3.0 licensed, so it
-is never added for you. The file-share agent needs it for OCR of scanned PDFs and for images inside
-PDFs; without it, only the text layer of a PDF is indexed, even with the `ocr` extra and Tesseract
-installed.
+is never added for you. The file-share agent needs it only to harvest the images inside PDFs. OCR of
+scanned PDFs works without it. The release bundle contains the `ocr` extra and Tesseract with Dutch
+and English; an administrator can switch OCR off, because it makes indexing slower
+([Settings](operations/settings.md#scanned-documents-ocr)).
 
 The `model`, `local-models`, and `local-embeddings` extras pull in PyTorch and the packages that
 go with it (transformers, sentence-transformers). On Linux, `torch` also brings the NVIDIA CUDA

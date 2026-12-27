@@ -39,8 +39,10 @@ package that starts the program (`pytesseract`) adds less than 0.1 MB.
 ## Decision
 
 **There is one download per operating system, and it contains OCR. An administrator can switch OCR
-on and off.** The switch in Administration is separate work under #472. The setting behind it,
-`parsers.ocr.enabled`, exists already.
+on and off.** The switch is in **Administration > Settings**. It is stored next to the agent's
+`config.yaml` (`ocr.json`), as the LibreOffice choice is
+([ADR 0021](0021-installed-libreoffice-opt-in.md)). Unlike that choice it never overrules the
+config: `parsers.ocr.enabled: false` keeps OCR off.
 
 - **Compiled by the bundle build.** `tools/build-bundle.py` compiles zlib, libpng, Leptonica, and
   Tesseract with CMake and the compiler of the build machine. The result is one program with these

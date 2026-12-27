@@ -220,7 +220,7 @@ describe('ProjectDetailPageComponent', () => {
     await load(project({ documentCount: 1 }), [failed(1, 'scanned')]);
     const text = q('[data-testid="document-error"]').textContent;
     expect(text).toContain('Scanned document');
-    expect(text).toContain('does not read scans (no OCR)');
+    expect(text).toContain('text recognition (OCR) is off or not available here');
   });
 
   it('says so when the project has no documents yet', async () => {

@@ -316,6 +316,7 @@
     "title": "Indexing",
     "intro": "How far indexing is, and which folders the shared index covers. This page follows the run that is going on.",
     "retryHint": "Some files could not be read the last time. They are skipped until they change. After you set up OCR or LibreOffice, or raised a limit, read them again.",
+    "retryHintNoOcr": "Some files could not be read the last time. They are skipped until they change. After you set up LibreOffice or raised a limit, read them again.",
     "retryButton": "Retry failed files ({{ count }})",
     "retryRunning": "Indexing is running. You can retry the failed files when it is done.",
     "retryStarted": "Indexing started: the failed files are read again.",
@@ -347,9 +348,31 @@
     "files": "{{ done }} files",
     "failedFiles": "Files that could not be processed: {{ count }}",
     "unclassifiedFiles": "Files not yet sorted: {{ count }}. The next indexing run sorts them.",
-    "noOcr": "This version of Polder does not read scans: text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that could not be processed.",
+    "noOcr": "Scans are not read: text recognition (OCR) is off or not available here, so text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that could not be processed.",
+    "noOcrSwitchedOff": "Reading scans (OCR) is switched off: text in scanned pages and in pictures is not indexed. You can turn it on under Administration > Settings.",
     "folders": "Folders in the index",
     "noFolders": "No folder is set up."
+  },
+  "ocr": {
+    "title": "Read scanned documents (OCR)",
+    "intro": "{{ product }} reads the text in scanned PDFs, and in pictures in Word and Excel files. This makes indexing slower.",
+    "after": "When you turn it on, the next indexing run also reads the scans that gave no text before, but scans in a project must be added again; when you turn it off, text that was already read stays until the file is read again.",
+    "stateLoading": "Looking for the current setting…",
+    "stateUnknown": "The current setting is not known, because the documents agent does not answer.",
+    "stateOn": "On. Scans are read while indexing.",
+    "stateNoProgram": "On, but scans are not read: no Tesseract with one of the configured languages was found on this computer.",
+    "stateOff": "Off. Scans are not read.",
+    "stateConfigOff": "Off in the configuration of the documents agent (parsers.ocr.enabled: false). To use this switch, change that line first and restart {{ product }}.",
+    "check": "Check again",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off",
+    "outcome": {
+      "onRestarted": "Reading scans is on. The documents agent restarted; the change applies from the next indexing run.",
+      "onLater": "Reading scans is on. The documents agent reads the setting when it next starts; restart {{ product }} to apply it now.",
+      "offRestarted": "Reading scans is off. The documents agent restarted; the change applies from the next indexing run.",
+      "offLater": "Reading scans is off. The documents agent reads the setting when it next starts; restart {{ product }} to apply it now.",
+      "restartFailed": "The setting is saved, but the documents agent did not restart. Restart {{ product }} to apply it."
+    }
   },
   "libreoffice": {
     "title": "Older Office files",

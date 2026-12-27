@@ -76,6 +76,12 @@ ships, else the one on `PATH`. Of the languages in `parsers.ocr.languages` (defa
 `nld`) the installed ones are used, and one warning names the others. Images whose text was read
 without a language are read again after you install it, when their file is parsed again.
 
+An administrator can switch OCR off and on in the web app (**Administration > Settings**). The choice
+is `ocr.json` next to `config.yaml`; `parsers.ocr.enabled: false` in `config.yaml` always wins. When
+OCR becomes available, the next run reads the files again that failed as a scan or without text, and
+the files with an image that has no text. When it goes, text that was already read stays until the
+file is parsed again.
+
 Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
 the `local-embeddings` extra. [Ollama](https://ollama.com) is optional. You need it for
@@ -551,7 +557,10 @@ The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
           "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
   "uploads_folder": "/srv/docs/Polder uploads",
-  "files_to_retry": 3
+  "files_to_retry": 3,
+  "files_unclassified": 0,
+  "ocr_available": true,
+  "ocr_switch": "on"
 }
 ```
 
@@ -574,6 +583,11 @@ The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent
 - `files_to_retry`: how many files failed their last parse, and so are parsed again by a run that
   retries failed files (below). It is a count of the files in that state now, not of the last
   run's failures.
+- `files_unclassified`: how many files with text wait for the classifier now. A run that has ended
+  also has the number it left itself (`run.files_unclassified`).
+- `ocr_available`: whether scans are read: OCR is on, Tesseract runs, and it has at least one of the
+  configured languages. Tesseract is started once for this, at the first request.
+- `ocr_switch`: `on`, `off`, or `config_off` (`config.yaml` says `enabled: false`).
 
 ### Topics
 

@@ -19,6 +19,9 @@
  * Below the state it counts the files that could not be processed and, while nothing runs, the
  * files that wait for the classifier (`filesUnclassified`, issue #401).
  *
+ * When the agent says it cannot read scans (`ocrAvailable` false, issue #486) a note says so; an
+ * agent that does not say gets no note.
+ *
  * Accessibility: the sentence about the state sits in a polite live region; the moving counter
  * and the progress bar stay outside it, so a screen reader does not read them out every 2 s.
  * Every text from the server (a failure's reason, a folder path) is shown with interpolation,
@@ -102,7 +105,11 @@ function sentenceOf(key: string, params: Record<string, string | number>): Sente
               {{ KEY + 'unclassifiedFiles' | transloco: { count: unclassified() } }}
             </p>
           }
-          <p class="muted" data-testid="index-no-ocr">{{ KEY + 'noOcr' | transloco }}</p>
+          @if (st.ocrAvailable === false) {
+            <p class="muted" data-testid="index-no-ocr">
+              {{ KEY + (st.ocrSwitch === 'off' ? 'noOcrSwitchedOff' : 'noOcr') | transloco }}
+            </p>
+          }
           <div class="folders" data-testid="index-roots">
             <p class="label">{{ KEY + 'folders' | transloco }}</p>
             @if (roots().length > 0) {

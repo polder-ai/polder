@@ -224,6 +224,23 @@ def test_the_files_unclassified_are_a_count_in_status() -> None:
             validate_status_response({"index": {"run": None, "files_unclassified": bad}})
 
 
+def test_a_run_may_say_how_many_files_it_left_unclassified() -> None:
+    validate_status_response({"index": {"run": _run(files_unclassified=2)}})
+    for bad in (-1, "3", None):
+        with pytest.raises(ContractViolation, match=r"run\.files_unclassified"):
+            validate_status_response({"index": {"run": _run(files_unclassified=bad)}})
+
+
+def test_the_ocr_fields_are_a_flag_and_a_known_state() -> None:
+    for state in contract.INDEX_OCR_SWITCH_STATES:
+        validate_status_response(
+            {"index": {"run": None, "ocr_available": False, "ocr_switch": state}}
+        )
+    for field, bad in (("ocr_available", "yes"), ("ocr_available", None), ("ocr_switch", True)):
+        with pytest.raises(ContractViolation, match=field):
+            validate_status_response({"index": {"run": None, field: bad}})
+
+
 def _topic(**overrides: Any) -> dict[str, Any]:
     value: dict[str, Any] = {
         "shard": "HR",
@@ -589,6 +606,8 @@ def test_bounds_and_enums_match_the_description(spec: dict[str, Any]) -> None:
     run = _schema(spec, "IndexRun")["properties"]
     assert tuple(run["state"]["enum"]) == contract.INDEX_RUN_STATES
     assert tuple(p for p in run["phase"]["enum"] if p is not None) == contract.INDEX_RUN_PHASES
+    switch = _schema(spec, "IndexStatus")["properties"]["ocr_switch"]
+    assert tuple(switch["enum"]) == contract.INDEX_OCR_SWITCH_STATES
     assert _schema(spec, "TopicName")["maxLength"] == contract.TOPIC_NAME_MAX
     assert _schema(spec, "Topic")["properties"]["documents"]["minimum"] == 1
     agent = _schema(spec, "Health")["properties"]["agent"]

@@ -38,6 +38,10 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``{enabled: false}`` switches it off; the choice is a file next to the
                         filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
                         the runner's restart hook then makes the agent re-read
+  ``ocr``               ``{enabled: true|false}`` stores whether the filesystem agent reads scans
+                        (``polder_sdk.ocr_choice``, issue #472): a file next to the agent's
+                        config, which the restart hook then makes the agent re-read. It never
+                        overrules ``parsers.ocr.enabled: false`` in that config
   ``start-menu-shortcut`` add Polder to the user's own Start menu (``polder_launcher.shortcut``,
                         #234); takes no arguments, so no path reaches it from the request. Only a
                         Windows bundle offers it (``setup_status``'s ``start_menu_shortcut``)
@@ -59,10 +63,10 @@ it as one-off child processes under its own supervision. This module holds both 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
   and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
   ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice``,
-  ``libreoffice`` (:mod:`polder_sdk.libreoffice`) and ``start-menu-shortcut``. Planning only
-  reads the request's text; what a path leads to (links and junctions followed, a share or not,
-  whether it exists) is checked by the job's own step, so a path on an unreachable host cannot
-  block the control channel.
+  ``libreoffice`` (:mod:`polder_sdk.libreoffice`), ``ocr`` (:mod:`polder_sdk.ocr_choice`) and
+  ``start-menu-shortcut``. Planning only reads the request's text; what a path leads to (links
+  and junctions followed, a share or not, whether it exists) is checked by the job's own step,
+  so a path on an unreachable host cannot block the control channel.
 
 * **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
   the configs exist, and where the filesystem agent looks. Nothing of it is stored.
@@ -101,7 +105,7 @@ from typing import Any
 import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
-from polder_sdk import libreoffice, paths
+from polder_sdk import libreoffice, ocr_choice, paths
 from polder_sdk.bundle import detect_bundle
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
@@ -116,6 +120,7 @@ KINDS = (
     "find-packs",
     "find-libreoffice",
     "libreoffice",
+    "ocr",
     "start-menu-shortcut",
     "benchmark",
 )
@@ -161,6 +166,12 @@ RELOAD_FAILED = (
 LIBREOFFICE_RESTART_FAILED = (
     "The LibreOffice setting is saved, but the documents agent did not restart: restart Polder."
 )
+OCR_RESTART_FAILED = (
+    "The setting for scanned documents is saved, but the documents agent did not restart: "
+    "restart Polder."
+)
+#: Seconds the ``ocr`` step may run: it writes one small file.
+SET_OCR_TIMEOUT_S = 30.0
 #: Seconds the LibreOffice steps may run: ``find-libreoffice`` starts ``soffice --version`` once
 #: per installation found (at most FIND_LIBREOFFICE_MAX of them, each limited by
 #: ``polder_sdk.libreoffice.VERSION_TIMEOUT_S``), ``libreoffice`` once.
@@ -645,6 +656,23 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             restart_services_for=FILESYSTEM_CONFIG.as_posix(),
             restart_failed=LIBREOFFICE_RESTART_FAILED,
             restart_failed_code="libreoffice_restart_failed",
+        )
+    if kind == "ocr":
+        enabled = _args(args, {"enabled"}, {"enabled"})["enabled"]
+        if not isinstance(enabled, bool):
+            raise JobError("`enabled` must be true or false")
+        step = Step(
+            "ocr",
+            (*py, jobs_script, "ocr", "--on" if enabled else "--off"),
+            timeout_s=SET_OCR_TIMEOUT_S,
+            timeout_error="the setting could not be saved in time",
+        )
+        return JobPlan(
+            kind,
+            (step,),
+            restart_services_for=FILESYSTEM_CONFIG.as_posix(),
+            restart_failed=OCR_RESTART_FAILED,
+            restart_failed_code="ocr_restart_failed",
         )
     if kind in ("download-models", "import-pack"):
         allowed = (
@@ -1977,6 +2005,14 @@ def _step_libreoffice(root: Path, on: str | None) -> int:
     return 0
 
 
+def _step_ocr(root: Path, enabled: bool) -> int:
+    """Store the OCR switch next to the filesystem agent's config, where the agent reads it."""
+    config = libreoffice.agent_config_path(dict(os.environ), root)
+    ocr_choice.write_choice(ocr_choice.choice_file(config), enabled)
+    _emit("result", {"enabled": enabled})
+    return 0
+
+
 def _step_filesystem_root(root: Path, folder: str) -> int:
     warnings = folder_warnings(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
@@ -2101,6 +2137,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     switch = office.add_mutually_exclusive_group(required=True)
     switch.add_argument("--on", metavar="PATH", default=None)
     switch.add_argument("--off", action="store_true")
+    scans = steps.add_parser("ocr", help="switch reading scanned documents (OCR) on or off")
+    scans_switch = scans.add_mutually_exclusive_group(required=True)
+    scans_switch.add_argument("--on", action="store_true")
+    scans_switch.add_argument("--off", action="store_true")
     steps.add_parser("start-menu-shortcut", help="add Polder to the user's Start menu (Windows)")
     bench = steps.add_parser("benchmark", help="test this computer's inference speed (#313)")
     bench.add_argument("--profile", default=None)
@@ -2116,6 +2156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_find_libreoffice(ROOT)
         if args.step == "libreoffice":
             return _step_libreoffice(ROOT, None if args.off else args.on)
+        if args.step == "ocr":
+            return _step_ocr(ROOT, args.on)
         if args.step == "start-menu-shortcut":
             return _step_start_menu_shortcut(ROOT)
         if args.step == "benchmark":
