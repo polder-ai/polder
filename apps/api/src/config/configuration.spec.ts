@@ -207,6 +207,8 @@ describe('validate()', () => {
         maxScoreGap: null,
         minSnippetScore: null,
         minSnippetsKept: 1,
+        // Dropping repeated snippets (#531) is off until measured.
+        dropRepeatedSnippets: false,
       });
       expect(cfg.documentTools).toEqual({
         endpoint: 'http://127.0.0.1:8007',
@@ -634,6 +636,17 @@ describe('validate()', () => {
       const raw: Record<string, unknown> = {};
       applyEnvOverrides(raw, { POLDER_RERANK_MAX_SCORE_GAP: '3.5' });
       expect(raw).toEqual({ rerank: { maxScoreGap: 3.5 } });
+    });
+
+    it('reads rerank.dropRepeatedSnippets and its override (#531)', () => {
+      const on = { ...MINIMAL, rerank: { dropRepeatedSnippets: true } };
+      expect(validate(on, 'dev', ROOT).rerank.dropRepeatedSnippets).toBe(true);
+      expect(() =>
+        validate({ ...MINIMAL, rerank: { dropRepeatedSnippets: 'yes' } }, 'dev', ROOT),
+      ).toThrow('rerank.dropRepeatedSnippets must be true or false, got "yes"');
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, { POLDER_RERANK_DROP_REPEATED_SNIPPETS: 'true' });
+      expect(raw).toEqual({ rerank: { dropRepeatedSnippets: true } });
     });
 
     it('still checks the type of the keys it reads', () => {

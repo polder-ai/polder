@@ -526,6 +526,59 @@ def test_an_unusable_match_is_refused(entry, message):
         ec.parse_questions({"questions": [entry]})
 
 
+# --- Repeated snippets (#531) --------------------------------------------------------------------
+
+
+def _passage(
+    sid: str, title: str, text: str = "One month notice.", source: str = "filesystem"
+) -> dict[str, Any]:
+    return {**_snippet(sid, title), "text": text, "source": source}
+
+
+def test_repeated_snippets_follow_the_gateway_rule():
+    first = _passage("a", "Leave policy.pdf")
+    assert ec.repeated_snippets([first, _passage("b", "leave  POLICY.docx", "ONE month\n notice.")])
+    assert ec.repeated_snippets([first] * 3) == 2
+    for other in (
+        _passage("b", "Leave policy.pdf", "Two months notice."),
+        _passage("b", "Leave policy BE.pdf"),
+        _passage("b", "Leave policy.pdf", source="incognito"),
+    ):
+        assert ec.repeated_snippets([first, other]) == 0
+    numbered = [_passage("a", "Release 1.2"), _passage("b", "Release 1.3")]
+    assert ec.repeated_snippets(numbered) == 0
+
+
+def test_the_report_gives_the_share_with_repeated_snippets(serve, tmp_path, capsys):
+    secret = "Vault 7319 opens at noon."
+
+    def respond(body, n):
+        snippets = [_passage("fs-1-0", "a.pdf", secret), _passage("fs-2-0", "b.md", secret)]
+        if body["question"] == "A?" and n == 1:
+            snippets.append(_passage("fs-3-0", "a.docx", secret))
+        return 201, _answer(SECRET_ANSWER, snippets, ["fs-1-0"])
+
+    base_url, _ = serve(respond)
+    path = tmp_path / "set.json"
+    questions = [{"id": "a", "question": "A?"}, {"id": "b", "question": "B?"}]
+    path.write_text(json.dumps({"questions": questions}), encoding="utf-8")
+    out = tmp_path / "r.json"
+    args = ["--base-url", base_url, "--runs", "2", "--questions", str(path), "--json", str(out)]
+
+    assert ec.main(args) == 0
+
+    raw = out.read_text(encoding="utf-8")
+    overall = json.loads(raw)["overall"]
+    assert (overall["repeat_runs"], overall["repeated_snippets"]) == (1, 1)
+    assert (overall["repeat_rate"], overall["repeat_question_rate"]) == (0.25, 0.5)
+    printed = capsys.readouterr().out
+    assert (
+        "Repeated snippets: 25% of runs and 50% of questions read a snippet with the text and "
+        "title of an earlier one (1 in all)." in printed
+    )
+    assert "noon" not in raw + printed
+
+
 # --- Diagram questions (#519) --------------------------------------------------------------------
 
 

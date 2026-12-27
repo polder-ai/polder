@@ -517,6 +517,43 @@ profile:
    level. The fusion evaluation (`services/fusion/eval/`) sends fixed snippets straight to fusion,
    past the gateway, so the cut does not change it.
 
+## Repeated snippets
+
+`rerank.dropRepeatedSnippets`
+([#531](https://github.com/polder-ai/polder/issues/531)) lets the gateway drop a snippet that
+repeats a better-ranked one, so the next best snippet takes its place. A snippet counts as a
+repeat when its full text and its title without the file extension equal those of the other,
+ignoring case, white space and the Unicode form. There is no comparison of near-identical text. A
+project's snippets, a chat's own files and incognito uploads are never dropped, and nothing is
+dropped when rerank fell back to the fan-out order. The answer does not name the other places
+where the text was found. It ships off; no numbers are recorded yet.
+
+Measure how often it happens before you switch it on, with the setting off:
+
+1. Ask the questions of the release set and of the large set through the gateway. The citation
+   check reads both, and its report has a **Repeated snippets** line: the share of runs and of
+   questions whose snippets held a repeat, and how many places those repeats took. Retrieval
+   hardly changes between runs, so one run is enough for this count. Index the corpus of the set
+   you ask: the sample corpus for the release set, [the large set](#the-large-set) for the other.
+
+    ```bash
+    uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+      --runs 1 --markdown "${TMPDIR:-/tmp}/repeats-release.md"
+    uv run python tools/eval_citations.py --questions eval/retrieval/large/filesystem/questions.yaml \
+      --runs 1 --markdown "${TMPDIR:-/tmp}/repeats-large.md"
+    ```
+
+2. Neither corpus holds real copies. For a corpus with copies, copy the sample corpus to a new
+   folder outside the checkout, put a second copy of a few of its files in a subfolder there,
+   index that folder, and run the release set again.
+3. If the share matters, switch the setting on and compare on the same profile: the line reads 0%,
+   and multi-source coherence, the expected-source rate and the abstain rate must not drop. The
+   gateway logs `rerank dropped N repeated snippets of M` at info level, never their text.
+
+The line counts the snippets the model read, so a repeat that fusion left out for its context
+budget is not in it. `tools/eval_retrieval.py` asks `/search` without a reranker and cannot see
+this setting.
+
 ## Known gaps
 
 - **No context precision or recall yet.** The share of snippets that reach fusion and are relevant,

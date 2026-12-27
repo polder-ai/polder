@@ -167,6 +167,12 @@ rerank:
   # maxScoreGap: null
   # minSnippetScore: null
   # minSnippetsKept: 1
+  # Read by the API gateway (#531): after rerank, drop a snippet whose text and title (without
+  # file extension) equal those of a better-ranked one, so the next best snippet takes its place,
+  # for example the same passage in a Word file and its PDF. Case and white space are ignored;
+  # any other difference keeps both. A project's snippets, a chat's own files and incognito
+  # uploads are never dropped. Off until measured (see docs/operations/evaluation.md).
+  # dropRepeatedSnippets: false
   # Maximum tokens per (query, document) pair; lower it to cut latency on CPU.
   maxLength: 512
   # Torch intra-op threads for scoring; 0 = auto (1 on macOS, half the logical cores elsewhere).

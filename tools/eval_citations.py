@@ -20,6 +20,11 @@ expected-source hit counts only when the answer cites each document, and its ret
 when snippets of each were retrieved. Over those questions the report gives the multi-source
 coherence rate: the share of runs whose cited answer draws on every expected source.
 
+The report also gives the share of answered runs, and of questions, in which the snippets the
+model read held a repeat: two with the same text and the same title without its file extension,
+ignoring case and white space. That is the rule of the gateway's ``rerank.dropRepeatedSnippets``
+(#531), so measure with it off. ``--runs 1`` is enough for this count.
+
 For questions with ``form: diagram`` the report also says how often the answer held a complete
 Mermaid diagram, how often that answer was cited, and how often its only citations stood inside a
 code block, where fusion counts none (#513, #519).
@@ -69,6 +74,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -323,6 +329,31 @@ def snippet_matches(snippet: dict[str, Any], expected: str) -> bool:
     return False
 
 
+# The rule of apps/api/src/rerank/repeats.ts (#531); keep the two in step.
+_UNCOMPARED_SOURCES = frozenset({"project", "conversation", "incognito"})
+_EXTENSION_RE = re.compile(r"\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,10}\Z")
+
+
+def _same_text_key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).lower().split())
+
+
+def repeated_snippets(snippets: Sequence[dict[str, Any]]) -> int:
+    """How many snippets repeat an earlier one: equal full text and title without extension.
+
+    The user's own files (project, chat, incognito upload) are not compared.
+    """
+    keys = [
+        (
+            _EXTENSION_RE.sub("", _same_text_key(str(s.get("title") or ""))),
+            _same_text_key(str(s.get("text") or "")),
+        )
+        for s in snippets
+        if s.get("source") not in _UNCOMPARED_SOURCES
+    ]
+    return len(keys) - len(set(keys))
+
+
 # A fenced code block, up to its closing fence or, without one, the end of the answer. Local and
 # simpler than fusion's scanner, so the tool keeps running with plain ``python3``.
 _CODE_BLOCK_RE = re.compile(
@@ -365,6 +396,7 @@ class RunResult:
     cited_documents: list[str] = field(default_factory=list)
     expected_hit: bool | None = None
     expected_retrieved: bool | None = None
+    repeated_snippets: int = 0
     answer_code: str | None = None
     # For a ``form: diagram`` question: a complete diagram, and citations only inside code.
     diagram: bool | None = None
@@ -421,6 +453,7 @@ def score_response(
         valid_citations=len(valid_ids),
         cited_documents=list(dict.fromkeys(_label(s) for s in cited)),
         answer_code=answer_code,
+        repeated_snippets=repeated_snippets(snippets),
         answer=answer if show_answers else None,
     )
     if question.expected:
@@ -517,6 +550,7 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
     coherence = [r for r in answered if r.question_id in multi_source]
     correct = sum(_is_correct(r, expect_abstain) for r in answered)
     latencies = [r.latency_ms for r in answered]
+    repeats = [r for r in answered if r.repeated_snippets]
     diagrams = [r for r in answered if r.diagram is not None]
     diagram_summary = {
         "diagram_runs": len(diagrams),
@@ -552,6 +586,12 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
         "multi_source_coherence_rate": _rate(
             sum(bool(r.expected_hit) for r in coherence), len(coherence)
         ),
+        "repeat_runs": len(repeats),
+        "repeat_rate": _rate(len(repeats), len(answered)),
+        "repeat_question_rate": _rate(
+            len({r.question_id for r in repeats}), len({r.question_id for r in answered})
+        ),
+        "repeated_snippets": sum(r.repeated_snippets for r in repeats),
         "latency_ms_p50": percentile(latencies, 50),
         "latency_ms_p95": percentile(latencies, 95),
         **(diagram_summary if any(q.diagram for q in questions) else {}),
@@ -620,6 +660,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"Multi-source coherence: {_pct(o['multi_source_coherence_rate'])} of "
             f"{o['multi_source_runs']} runs cite every expected source.",
         ]
+    lines += [
+        "",
+        f"Repeated snippets: {_pct(o['repeat_rate'])} of runs and "
+        f"{_pct(o['repeat_question_rate'])} of questions read a snippet with the text and title "
+        f"of an earlier one ({o['repeated_snippets']} in all).",
+    ]
     if o.get("diagram_runs"):
         lines += [
             "",

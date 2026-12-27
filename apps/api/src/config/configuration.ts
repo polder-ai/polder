@@ -170,6 +170,12 @@ export interface RerankConfig {
   minSnippetScore: number | null;
   /** The best this many snippets always pass the two cuts above (default 1). */
   minSnippetsKept: number;
+  /**
+   * After rerank, drop a snippet with the same text and title as a better-ranked one (#531), so
+   * the next best one takes its place; false (the default, also when absent) until measured. A
+   * project's snippets, the chat's own files and incognito uploads are never dropped.
+   */
+  dropRepeatedSnippets?: boolean;
 }
 
 export interface ThreadsConfig {
@@ -709,6 +715,7 @@ export const SHARED_READS: Readonly<Record<string, Branch>> = {
     maxScoreGap: 'number',
     minSnippetScore: 'number',
     minSnippetsKept: 'number',
+    dropRepeatedSnippets: 'boolean',
   },
   documentTools: {
     host: 'string',
@@ -1533,6 +1540,7 @@ export function validate(
       : null,
     minSnippetScore: rerankRaw.has('minSnippetScore') ? rerankRaw.num('minSnippetScore', 0) : null,
     minSnippetsKept: rerankRaw.num('minSnippetsKept', 1, POSITIVE_INT),
+    dropRepeatedSnippets: rerankRaw.bool('dropRepeatedSnippets', false),
   };
 
   const docRaw = new Section('documentTools', cfg['documentTools']);
