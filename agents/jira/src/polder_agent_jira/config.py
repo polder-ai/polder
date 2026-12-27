@@ -125,6 +125,11 @@ class EmbeddingsConfig:
     batch_size: int = 32
     chunk_max_chars: int = 2000
     chunk_overlap_chars: int = 200
+    # A Mermaid diagram up to this many characters stays in one chunk, whatever chunk_max_chars
+    # says, so a question about the diagram retrieves all of it (#462). A longer one is chunked
+    # like other text; 0 = never keep whole. 6000 characters fits fusion's token_budget_per_source
+    # (2000 tokens) with a margin. Changing it re-embeds the affected documents.
+    chunk_diagram_max_chars: int = 6000
     index_dir: str = "data"
     index_prefix: str = "jira"
     embed_in_pipeline: bool = False

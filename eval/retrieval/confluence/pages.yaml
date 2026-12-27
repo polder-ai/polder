@@ -5,8 +5,10 @@
 # is invented; the company and product are those of examples/corpus.
 #
 # Body text: blank lines separate blocks; "## " starts a heading, lines starting with "- " form
-# a list. The agent's /search returns only the first research.chunk_char_limit characters of a
-# chunk, so the anchor phrases of a multi-chunk question open a long paragraph of their own.
+# a list. Lines between ``` fences become a code macro as they are, with the word after the opening
+# fence as its language. The agent's /search returns only the first research.chunk_char_limit
+# characters of a chunk, so the anchor phrases of a multi-chunk question open a long paragraph of
+# their own.
 spaces:
   - key: HANDBOOK
     name: Employee handbook
@@ -152,3 +154,29 @@ pages:
       When a migration fails halfway, stop the deployment, do not run it again, and call the
       release manager. The pipeline keeps the database in maintenance mode until the migration is
       rolled back with its down step.
+
+  - id: "920006"
+    space: ENG
+    title: Data model of the scheduler
+    body: |
+      The tables that the scheduler reads and writes.
+
+      ## Tables and relations
+
+      ```mermaid
+      erDiagram
+          WORKSPACE ||--o{ LOCATION : has
+          LOCATION ||--o{ SHIFT : plans
+          EMPLOYEE ||--o{ SHIFT_ASSIGNMENT : works
+
+          SHIFT ||--o{ SHIFT_ASSIGNMENT : "is staffed by"
+          SHIFT_ASSIGNMENT {
+              int shift_id
+              int employee_id
+              string swap_state
+          }
+      ```
+
+      ## Retention
+
+      Assignments older than seven years are removed every night.

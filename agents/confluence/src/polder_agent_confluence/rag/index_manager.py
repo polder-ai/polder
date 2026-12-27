@@ -11,6 +11,10 @@ straight back out of the existing shard and only embeds the chunks of documents 
 actually changed. Every record carries an explicit `doc_key` (space + page, or space + page +
 file name for attachments), so attribution is a lookup instead of an assumption.
 
+A chunk starts with a short header, which is embedded and stored with it: the page title, a
+``Labels:`` line, and a ``Section:`` line with the headings above the chunk (#462).
+``embeddings.chunk_context: false`` leaves the last one out.
+
 Loading, saving, rebuilding, searching, and the keyword index next to each shard
 (``{prefix}_kw_{space_key}.sqlite``, #478) are shared with the other agents: see
 :mod:`polder_sdk.shard_index`.
@@ -26,14 +30,22 @@ import faiss  # noqa: F401
 from polder_agent_confluence.config import EmbeddingsConfig
 from polder_agent_confluence.processor.content_extractor import IMAGE_MARKER_RE, marker_key
 from polder_agent_confluence.rag.embedder import get_corpus_embedder
-from polder_sdk.chunking import chunk_paragraphs
 from polder_sdk.document_context import CONTEXT_FIELD, DocumentContext
 from polder_sdk.shard_index import ShardIndex, shard_paths
+from polder_sdk.structure_chunks import (
+    CHUNK_CONTEXT_FIELD,
+    CHUNK_REPEATED_FIELD,
+    chunk_with_paths,
+    context_lines,
+)
 
 logger = logging.getLogger("confluence.rag.index")
 
 # Contract C2 default; overridden per IndexManager from config media.max_per_source.
 DEFAULT_MAX_IMAGES_PER_CHUNK: int = 4
+
+# Sources whose text is not Markdown: a "#" in the text of a PDF is no heading.
+_PLAIN_TEXT_SOURCES = frozenset({"attachment", "local_file", "pdf_export"})
 
 
 def doc_key_for_record(record: dict) -> str | None:
@@ -157,6 +169,7 @@ class IndexManager(ShardIndex):
         The three lists stay index-aligned so vectors and metadata can never
         drift apart.
         """
+        with_context = getattr(self.config, "chunk_context", True)
         chunks: list[str] = []
         chunk_meta: list[dict] = []
         doc_keys: list[str | None] = []
@@ -170,12 +183,17 @@ class IndexManager(ShardIndex):
                 k: v for k, v in (doc.get("metadata") or {}).items() if not str(k).startswith("_")
             }
             # Split, never truncate: `para[:chunk_max_chars]` used to drop the
-            # tail of every long paragraph instead of making it a second chunk.
-            paragraphs = chunk_paragraphs(
-                text,
+            # tail of every long paragraph instead of making it a second chunk. A Mermaid
+            # diagram stays in one chunk, and a chunk ends at a heading (#462).
+            markdown = base_meta.get("source") not in _PLAIN_TEXT_SOURCES
+            pieces = chunk_with_paths(
+                # The blank line: a page that starts with a horizontal rule has no front matter.
+                f"\n{text}" if markdown else text,
+                "md" if markdown else "",
                 self.config.chunk_max_chars,
                 getattr(self.config, "chunk_overlap_chars", 0) or 0,
                 getattr(self.config, "chunk_pack_chars", 0) or 0,
+                getattr(self.config, "chunk_diagram_max_chars", 0) or 0,
             )
             doc_key = doc_key_for_record(base_meta)
 
@@ -185,13 +203,13 @@ class IndexManager(ShardIndex):
             # winning retrieval with an empty answer is no win. Ancestors stay
             # out of the text on purpose: in testing they diluted the labels
             # and lowered the target page's score.
-            header = f"### {title}"
             label_line = context.header_line()
-            if label_line:
-                header = f"{header}\n{label_line}"
             context_meta = context.as_metadata()
 
-            for i, para in enumerate(paragraphs):
+            for i, (para, path, repeated) in enumerate(pieces):
+                section = context_lines(path) if with_context else ""
+                under_title = "\n".join(line for line in (label_line, section) if line)
+                header = f"### {title}\n{under_title}" if under_title else f"### {title}"
                 chunk_text = f"{header}\n\n{para}"
                 chunks.append(chunk_text)
                 meta = {
@@ -202,6 +220,10 @@ class IndexManager(ShardIndex):
                 }
                 if doc_key:
                     meta["doc_key"] = doc_key
+                if under_title:
+                    meta[CHUNK_CONTEXT_FIELD] = under_title
+                if repeated:
+                    meta[CHUNK_REPEATED_FIELD] = repeated
                 if context_meta:
                     meta[CONTEXT_FIELD] = context_meta
                 images = images_for_chunk(

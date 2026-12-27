@@ -6,7 +6,7 @@ Two independent version numbers allow granular reprocessing:
   in a way that alters full_text. Effect: every page is extracted again and
   embedded_text_hash is set to NULL.
 
-- EMBEDDING_VERSION: bump when the chunking strategy (polder_sdk.chunking),
+- EMBEDDING_VERSION: bump when the chunking strategy (polder_sdk.structure_chunks),
   the embedding model, or embeddings.chunk_max_chars changes. Effect: the next
   ordinary rebuild builds every FAISS shard again, reusing the vectors of
   chunks whose text did not change.
@@ -17,8 +17,8 @@ leave full_text unchanged.
 Every bump MUST add a dated entry to the matching history below.
 """
 
-EXTRACTION_VERSION: int = 5
-EMBEDDING_VERSION: int = 3
+EXTRACTION_VERSION: int = 6
+EMBEDDING_VERSION: int = 4
 
 EXTRACTION_VERSION_HISTORY: dict[int, str] = {
     1: (
@@ -68,6 +68,15 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
         "(' | ' between every cell), the same format the filesystem agent "
         "writes. (2026-12-21)"
     ),
+    6: (
+        "A Mermaid diagram in a macro (issue #462) becomes a fenced ```mermaid "
+        "block, byte for byte, when the macro or its language is named mermaid "
+        "or the code starts as one. The conversion to Markdown joined its lines "
+        "and escaped it. The title of such a macro stays, as a paragraph above "
+        "the diagram. A CDATA section that a space export ends with ']] >' no "
+        "longer swallows the rest of the page on newer Python versions. "
+        "(2026-12-27)"
+    ),
 }
 
 EMBEDDING_VERSION_HISTORY: dict[int, str] = {
@@ -95,5 +104,17 @@ EMBEDDING_VERSION_HISTORY: dict[int, str] = {
         "that actually hold an oversized paragraph change text, so the rebuild "
         "reuses every other vector. A coverage fix, not a ranking fix. "
         "(2026-08-14)"
+    ),
+    4: (
+        "Chunks of a page say where they stand (issue #462): a 'Section: …' "
+        "line in the header with the headings above the chunk "
+        "(embeddings.chunk_context). A chunk ends at a heading, a long table "
+        "is cut between its rows with the header row repeated "
+        "(polder_sdk.structure_chunks), and a Mermaid diagram of at most "
+        "embeddings.chunk_diagram_max_chars stays in one chunk. Attachments "
+        "and PDF pages have no headings and keep their chunks, as do pages "
+        "without headings, long tables, or diagrams: the rebuild reuses those "
+        "vectors. Rebuilding every shard also drops the chunks of removed "
+        "pages that 0.1.1 and older left behind (issue #532). (2026-12-27)"
     ),
 }

@@ -38,7 +38,7 @@ def test_the_jira_backup_parses_with_the_jira_parser(built, tmp_path):
     issues = {issue["issue_key"]: issue for issue in iter_issues(snapshot)}
 
     assert set(issues) == er.corpus_ids(CORPUS, "jira")
-    assert len(issues) == 10
+    assert len(issues) == 11
     assert {i["project_key"] for i in issues.values()} == {"ROTA", "OPS", "HR"}
     assert issues["OPS-201"]["issue_type"] == "Incident"
     perf = issues["ROTA-105"]
@@ -96,6 +96,55 @@ def test_storage_format_blocks():
     assert be.storage_format(text) == (
         "<h2>Head &amp; tail</h2><ul><li>one</li><li>two &lt;b&gt;</li></ul><p>A line wrapped.</p>"
     )
+
+
+def test_storage_format_writes_a_code_macro():
+    text = "Before.\n\n```mermaid\nflowchart TD\n\n  A --> B\n```\n\n```\nx\n```\n\nAfter."
+    macro = '<ac:structured-macro ac:name="code">{}<ac:plain-text-body><![CDATA[{}]] >'
+    end = "</ac:plain-text-body></ac:structured-macro>"
+    language = '<ac:parameter ac:name="language">mermaid</ac:parameter>'
+    assert be.storage_format(text) == (
+        f"<p>Before.</p>{macro.format(language, 'flowchart TD' + chr(10) * 2 + '  A --> B')}{end}"
+        f"{macro.format('', 'x')}{end}<p>After.</p>"
+    )
+
+
+def _chunks_with_a_diagram(records):
+    return [r["chunk"].split("\n\n", 1)[1] for r in records if "```mermaid" in r["chunk"]]
+
+
+def test_the_diagram_of_each_corpus_is_one_chunk_as_written(built, tmp_path):
+    """From the YAML through the export and the agent's own reader and chunker, byte for byte."""
+    from polder_agent_confluence.config import EmbeddingsConfig as ConfluenceEmbeddings
+    from polder_agent_confluence.processor.content_extractor import extract_page_text
+    from polder_agent_confluence.processor.xml_parser import parse_entities_xml as read_pages
+    from polder_agent_confluence.rag.index_manager import IndexManager as ConfluenceIndex
+    from polder_agent_jira.config import EmbeddingsConfig as JiraEmbeddings
+    from polder_agent_jira.processor.content_extractor import compose_issue_document
+    from polder_agent_jira.processor.xml_parser import iter_issues
+    from polder_agent_jira.processor.xml_parser import parse_entities_xml as read_issues
+    from polder_agent_jira.rag.index_manager import IndexManager as JiraIndex
+
+    pages = yaml.safe_load((CORPUS / "confluence" / "pages.yaml").read_text(encoding="utf-8"))
+    (body,) = [p["body"] for p in pages["pages"] if "```mermaid" in p["body"]]
+    export = read_pages(
+        _unzip_entities(built / "confluence" / "Confluence-space-export-ENG.zip", tmp_path / "c")
+    )
+    html = "".join(export.body_map[b] for b in export.page_body_ids["920006"])
+    page = {"title": "t", "text": extract_page_text(html), "metadata": {"page_id": "920006"}}
+    _, records, _ = ConfluenceIndex(ConfluenceEmbeddings(), "ENG")._build_chunks([page])
+    (chunk,) = _chunks_with_a_diagram(records)
+    diagram = body[body.index("```mermaid") : body.rindex("```") + 3]
+    assert chunk == f"Tables and relations\n--------------------\n\n{diagram}"
+
+    backlog = yaml.safe_load((CORPUS / "jira" / "issues.yaml").read_text(encoding="utf-8"))
+    (text,) = [i["description"] for i in backlog["issues"] if "{code:" in i["description"]]
+    snapshot = read_issues(_unzip_entities(built / "jira" / be.JIRA_ZIP, tmp_path / "j"))
+    (issue,) = [i for i in iter_issues(snapshot) if i["issue_key"] == "ROTA-106"]
+    doc = {"issue_key": "ROTA-106", "text": compose_issue_document(issue), "metadata": {}}
+    _, records, _ = JiraIndex(JiraEmbeddings(), "ROTA")._build_chunks([doc])
+    (chunk,) = _chunks_with_a_diagram(records)
+    assert chunk == f"```mermaid{text.split('{code:mermaid}')[1].split('{code}')[0]}```"
 
 
 @pytest.mark.parametrize(

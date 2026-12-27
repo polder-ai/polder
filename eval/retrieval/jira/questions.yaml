@@ -19,6 +19,12 @@ questions:
     relevant:
       OPS-203: 3
 
+  # The whole diagram is one chunk of the issue (#462); the answer is only in its boxes and arrows.
+  - id: jira-diagram-shift-swap
+    question: Show the flow of a shift swap, from the request to the published schedule.
+    relevant:
+      ROTA-106: 3
+
   - id: jira-code-rw4417
     kinds: [exact-term]
     question: Is there an issue about RW-4417 showing up for a shift below the maximum?

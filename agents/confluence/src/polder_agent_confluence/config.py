@@ -117,6 +117,15 @@ class EmbeddingsConfig:
     # Merge consecutive short paragraphs up to this many characters (0 = off). See
     # polder_sdk.chunking.pack_chunks; changing it re-embeds the affected documents.
     chunk_pack_chars: int = 0
+    # A Mermaid diagram up to this many characters stays in one chunk, whatever chunk_max_chars
+    # says, so a question about the diagram retrieves all of it (#462). A longer one is chunked
+    # like other text; 0 = never keep whole. 6000 characters fits fusion's token_budget_per_source
+    # (2000 tokens) with a margin. Changing it re-embeds the affected documents.
+    chunk_diagram_max_chars: int = 6000
+    # Put the headings above a chunk in its header, under the page title (#462), so a question
+    # finds a passage by a word that only its heading has. See polder_sdk.structure_chunks;
+    # changing it re-embeds the chunks of every page with headings.
+    chunk_context: bool = True
     index_dir: str = "data"
     index_prefix: str = "confluence"
     embed_in_pipeline: bool = False
@@ -470,6 +479,14 @@ def _build_topics(data: Any) -> TopicsConfig:
     return topics
 
 
+def _build_embeddings(data: Any) -> EmbeddingsConfig:
+    """Validate ``embeddings``: ``chunk_context`` is true or false."""
+    embeddings: EmbeddingsConfig = _build_dataclass(EmbeddingsConfig, data)
+    if not isinstance(embeddings.chunk_context, bool):
+        raise ValueError("embeddings.chunk_context must be true or false")
+    return embeddings
+
+
 def _build_search(data: Any) -> SearchConfig:
     """The ``search`` section, with ``search.hybrid`` checked key by key."""
     section = {} if data is None else data
@@ -548,7 +565,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     # Anchoring index_dir matters most: a rebuild started from another working
     # directory would otherwise miss the existing shards, re-embed the whole
     # corpus, and write a stray data/ tree wherever the command happened to run.
-    embeddings = _build_dataclass(EmbeddingsConfig, raw.get("embeddings"))
+    embeddings = _build_embeddings(raw.get("embeddings"))
     embeddings.index_dir = state(embeddings.index_dir)
 
     # The media store is written by the pipeline and read by the server: two

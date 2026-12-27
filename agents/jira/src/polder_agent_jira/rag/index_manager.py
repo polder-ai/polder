@@ -166,6 +166,7 @@ class IndexManager(ShardIndex):
                 text=text,
                 max_chars=self.config.chunk_max_chars,
                 overlap_chars=self.config.chunk_overlap_chars,
+                diagram_max_chars=self.config.chunk_diagram_max_chars,
             )
             doc_key = doc_key_for_record({"issue_key": issue_key})
             for i, ch in enumerate(doc_chunks):

@@ -289,6 +289,24 @@ def test_an_unchanged_shard_gets_its_keyword_index_without_embedding(
     assert _planned(db, settings) == []
 
 
+def test_a_space_0_1_1_left_with_removed_pages_is_repaired(
+    db: Database, settings: Settings
+) -> None:
+    """0.1.1 (embedding version 3) removed pages without a trace, so their chunks stayed (#462)."""
+    _ordinary_run(db, settings)
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE pages SET embedding_version = 3")
+    conn.execute("DELETE FROM pages WHERE page_id = '2'")
+    conn.commit()
+    conn.close()
+    assert ("2", "text of page 2") in _indexed(settings)
+
+    _ordinary_run(db, settings)
+
+    assert _indexed(settings) == [("0", "text of page 0"), ("1", "text of page 1")]
+    assert _planned(db, settings) == []
+
+
 # --- point 3: removed pages -----------------------------------------------------------------------
 
 

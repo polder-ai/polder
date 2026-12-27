@@ -1,7 +1,8 @@
 """Content extraction for Confluence pages and attachments.
 
 Supports:
-- HTML/Confluence storage format → markdown text (via markdownify)
+- HTML/Confluence storage format → markdown text (via markdownify); a Mermaid diagram in a
+  code macro becomes a ```mermaid block, copied as it is
 - PDF → plain text (pypdf)
 - DOCX → plain text in reading order (python-docx, polder_sdk.docx_text)
 - SVG → text elements (xml.etree)
@@ -10,6 +11,7 @@ Supports:
   image never goes through Tesseract twice.
 """
 
+import html
 import logging
 import os
 import re
@@ -21,6 +23,7 @@ from pathlib import Path
 from typing import Protocol
 
 from polder_sdk import docx_text, imageguard
+from polder_sdk.mermaid_text import mermaid_block
 from polder_sdk.tesseract import PROGRAM, Tesseract, find_tesseract
 from polder_sdk.vlm_ocr import VlmOcrError
 
@@ -179,6 +182,98 @@ def build_image_marker(file_name: str, ocr_text: str = "") -> str:
     return f"[image: {file_name}]"
 
 
+# --- Mermaid diagrams in macros ---
+#
+# <ac:structured-macro ac:name="code"><ac:parameter ac:name="language">mermaid</ac:parameter>
+#   <ac:plain-text-body><![CDATA[flowchart TD ...]]></ac:plain-text-body></ac:structured-macro>
+#
+# Read with patterns, before any HTML parser: markdownify joins the lines of the body and escapes
+# it, and html.parser ends the CDATA in different places in different Python versions.
+_MACRO_START = re.compile(
+    r"<ac:(?:structured-macro|macro)\b(?P<attrs>[^<>]*)>"
+    r"(?P<params>(?:\s*<ac:parameter\b[^<>]*>[^<]*</ac:parameter>)*)"
+    r"\s*<ac:plain-text-body>"
+)
+_MACRO_BODY_END = "</ac:plain-text-body>"
+_MACRO_END = re.compile(r"\s*</ac:(?:structured-macro|macro)>")
+_MACRO_NAME = re.compile(r"""\bac:name=["']([^"']*)["']""")
+_MACRO_PARAMETER = re.compile(r"<ac:parameter\b([^<>]*)>([^<]*)</ac:parameter>")
+_CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
+# A space export writes the end of a CDATA section inside entities.xml as "]] >". Newer Python
+# versions no longer read that as the end, and the rest of the page would become part of the code.
+_EXPORTED_CDATA_END = re.compile(r"\]\]\s+>(?=\s*</ac:plain-text-body>)")
+
+
+def _macro_name(attributes: str) -> str:
+    match = _MACRO_NAME.search(attributes)
+    return match[1].strip().lower() if match else ""
+
+
+def _park_diagrams(html_body: str) -> tuple[str, dict[str, str]]:
+    """Replace each macro that holds a Mermaid diagram by a word of its own.
+
+    Returns the new body and ``{word: fenced block}``. The title of the macro stays, as a
+    paragraph before the diagram.
+    """
+    word = "PolderDiagram"
+    while word in html_body:
+        word += "X"
+    diagrams: dict[str, str] = {}
+    parts: list[str] = []
+    done = 0
+    while (start := _MACRO_START.search(html_body, done)) is not None:
+        body_end = html_body.find(_MACRO_BODY_END, start.end())
+        if body_end < 0:
+            break
+        raw = html_body[start.end() : body_end]
+        parameters = {
+            _macro_name(attributes): value.strip()
+            for attributes, value in _MACRO_PARAMETER.findall(start["params"])
+        }
+        language = parameters.get("language") or parameters.get("") or ""
+        block = mermaid_block(
+            "".join(_CDATA.findall(raw)) if "<![CDATA[" in raw else html.unescape(raw),
+            named="mermaid" in _macro_name(start["attrs"]) or language.lower() == "mermaid",
+        )
+        end = body_end + len(_MACRO_BODY_END)
+        if block is None:
+            parts.append(html_body[done:end])
+            done = end
+            continue
+        if (macro_end := _MACRO_END.match(html_body, end)) is not None:
+            end = macro_end.end()
+        key = f"{word}N{len(diagrams)}N"
+        diagrams[key] = block
+        title = f"<p>{parameters['title']}</p>" if parameters.get("title") else ""
+        parts.append(f"{html_body[done : start.start()]}{title}<p>{key}</p>")
+        done = end
+    return "".join(parts) + html_body[done:], diagrams
+
+
+def _restore_diagrams(text: str, diagrams: dict[str, str]) -> str:
+    """Put the diagrams back, each on lines of its own, where a fence is a fence.
+
+    One inside a table row or a quote moves below that table or quote, which stays whole.
+    """
+    if not diagrams:
+        return text
+    word = re.compile("|".join(diagrams))
+    lines: list[str] = []
+    waiting: list[str] = []
+    for line in [*text.split("\n"), ""]:
+        found = word.findall(line)
+        if found and line.strip() == found[0]:
+            lines += ["", diagrams[found[0]], ""]
+            continue
+        if waiting and not line.strip():
+            for key in waiting:
+                lines += ["", diagrams[key]]
+            waiting = []
+        lines.append(word.sub("", line) if found else line)
+        waiting += found
+    return "\n".join(lines).strip("\n")
+
+
 def extract_page_text(
     html_body: str,
     image_lookup: dict[str, dict] | None = None,
@@ -192,15 +287,19 @@ def extract_page_text(
             in the lookup are replaced by an image marker before the markdown
             conversion; unknown images are left untouched (markdownify drops
             ``<ac:image>`` and keeps ``<img>`` exactly as it did before).
+
+    A Mermaid diagram in a macro becomes a fenced block (:mod:`polder_sdk.mermaid_text`), byte
+    for byte, so the index keeps it in one chunk and the chat can draw it (#462).
     """
     if not html_body or not html_body.strip():
         return ""
     try:
         from markdownify import markdownify as md
 
+        html_body, diagrams = _park_diagrams(_EXPORTED_CDATA_END.sub("]]>", html_body))
         if image_lookup:
             html_body = inject_image_markers(html_body, image_lookup)
-        return md(html_body)
+        return _restore_diagrams(md(html_body), diagrams)
     except Exception as exc:
         logger.warning("HTML→markdown conversion failed: %s", exc)
         return ""

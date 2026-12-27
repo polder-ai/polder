@@ -13,12 +13,19 @@ Inline image tokens (`!screenshot.png!`, `!screenshot.png|thumbnail!`) are
 rewritten to the shared image marker `[{IMAGE_MARKER_LABEL}: {file_name} — {excerpt}]`
 so the OCR text of the attachment is embedded at its original position in
 the issue text.
+
+A Mermaid diagram in a `{code}`, `{noformat}`, or `{mermaid}` block, or in a Markdown fence, becomes
+a ```mermaid block and is copied as it is, so the index keeps it in one chunk and the chat can
+draw it (#462).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+
+from polder_sdk.diagram_chunks import split_mermaid_blocks
+from polder_sdk.mermaid_text import mermaid_block
 
 _WIKI_HEADING = re.compile(r"^h([1-6])\.\s*", re.MULTILINE)
 _WIKI_BOLD = re.compile(r"\*([^*\n]+)\*")
@@ -30,7 +37,11 @@ _WIKI_QUOTE = re.compile(r"\{quote\}(.*?)\{quote\}", re.DOTALL)
 _WIKI_PANEL = re.compile(r"\{panel(?::[^}]*)?\}(.*?)\{panel\}", re.DOTALL)
 _WIKI_LINK = re.compile(r"\[([^\|\]]+)\|([^\]]+)\]")
 _WIKI_BARE_LINK = re.compile(r"\[([^\]]+)\]")
-_HTML_TAG = re.compile(r"<[^>]+>")
+# Never across a parked marker or diagram (NUL, see _MARKER_SENTINEL): "a < b" above one and
+# "c > d" below it are no tag, and removing them would remove what stands between.
+_HTML_TAG = re.compile(r"<[^>\x00]+>")
+# The start of a block whose body is text as typed: {code:title=x|mermaid}...{code}
+_WIKI_VERBATIM = re.compile(r"\{(code|noformat|mermaid)(?::([^{}\n]*))?\}")
 
 # Jira wiki inline image: !name.png! or !name.png|thumbnail,width=200!
 _WIKI_IMAGE = re.compile(
@@ -52,6 +63,7 @@ IMAGE_MARKER_LABEL: str = "image"
 # the brackets by the bare-link rule). NUL can never occur in the source:
 # xml_parser strips illegal XML 1.0 control bytes on read.
 _MARKER_SENTINEL = "\x00IMG{}\x00"
+_DIAGRAM_SENTINEL = "\x00MMD{}\x00"
 
 
 def _ocr_excerpt(text: str | None) -> str:
@@ -105,6 +117,38 @@ def rewrite_image_tokens(
     return _WIKI_IMAGE.sub(_sub, text)
 
 
+def _park_diagrams(text: str) -> tuple[str, list[str]]:
+    """Replace every Mermaid diagram by a sentinel in a paragraph of its own."""
+    diagrams: list[str] = []
+
+    def _park(block: str) -> str:
+        diagrams.append(block)
+        return "\n\n" + _DIAGRAM_SENTINEL.format(len(diagrams) - 1) + "\n\n"
+
+    text = text.replace("\r\n", "\n")
+    parts: list[str] = []
+    unclosed: set[str] = set()  # looked for once: a text can hold thousands of starts
+    done = 0
+    while (start := _WIKI_VERBATIM.search(text, done)) is not None:
+        macro, args = start[1], (start[2] or "").lower()
+        end = -1 if macro in unclosed else text.find(f"{{{macro}}}", start.end())
+        if end < 0:
+            unclosed.add(macro)
+            parts.append(text[done : start.end()])
+            done = start.end()
+            continue
+        named = macro == "mermaid" or any(
+            arg.strip() in ("mermaid", "language=mermaid", "lang=mermaid")
+            for arg in args.split("|")
+        )
+        block = mermaid_block(text[start.end() : end], named)
+        end += len(macro) + 2
+        parts.append(text[done:end] if block is None else text[done : start.start()] + _park(block))
+        done = end
+    segments = split_mermaid_blocks("".join(parts) + text[done:])
+    return "\n".join(_park(part) if is_block else part for part, is_block in segments), diagrams
+
+
 def jira_wiki_to_text(
     s: str | None,
     images: Mapping[str, str] | None = None,
@@ -118,9 +162,10 @@ def jira_wiki_to_text(
     """
     if not s:
         return ""
-    out = s
+    # Diagrams before anything else: every rewrite below would change them.
+    out, diagrams = _park_diagrams(s)
 
-    # Image tokens go first (before italic/bare-link mangle file names and
+    # Image tokens go next (before italic/bare-link mangle file names and
     # brackets) and are parked behind a sentinel until all other rewrites
     # are done.
     markers: list[str] = []
@@ -149,8 +194,11 @@ def jira_wiki_to_text(
 
     for i, marker in enumerate(markers):
         out = out.replace(_MARKER_SENTINEL.format(i), marker)
+    out = out.strip()
+    for i, diagram in enumerate(diagrams):
+        out = out.replace(_DIAGRAM_SENTINEL.format(i), diagram)
 
-    return out.strip()
+    return out
 
 
 def compose_issue_document(
@@ -208,7 +256,9 @@ def compose_issue_document(
             who = c.get("author") or "?"
             when = (c.get("created") or "")[:10]
             body = jira_wiki_to_text(c.get("body"), images)
-            lines.append(f"[{when} {who}] {body}".strip())
+            # A fence counts at the start of a line only.
+            joint = "\n" if split_mermaid_blocks(body)[0][1] else " "
+            lines.append(f"[{when} {who}]{joint}{body}".strip())
         parts.append("\nCOMMENTS:\n" + "\n".join(lines))
 
     atts = issue.get("attachments") or []

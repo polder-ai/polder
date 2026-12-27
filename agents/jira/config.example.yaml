@@ -92,6 +92,7 @@ embeddings:
   batch_size: 32
   chunk_max_chars: 2000
   chunk_overlap_chars: 200
+  chunk_diagram_max_chars: 6000     # a Mermaid diagram up to this size stays in one chunk; 0 = split as text
   # Shards: data/jira_<PROJECT>.faiss + data/jira_meta_<PROJECT>.json
   index_dir: "data"
   index_prefix: "jira"

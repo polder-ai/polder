@@ -192,13 +192,35 @@ def build_jira(corpus: Path, out: Path) -> Path:
 # --- Confluence ------------------------------------------------------------------------------
 
 
+_CODE_BLOCK = re.compile(r"^```(\w*)\n(.*?)\n```$", re.DOTALL | re.MULTILINE)
+
+
+def _code_macro(language: str, code: str) -> str:
+    """A Confluence code macro, its CDATA section closed as a real space export writes it."""
+    parameter = f'<ac:parameter ac:name="language">{language}</ac:parameter>' if language else ""
+    return (
+        f'<ac:structured-macro ac:name="code">{parameter}<ac:plain-text-body>'
+        f"<![CDATA[{code}]] ></ac:plain-text-body></ac:structured-macro>"
+    )
+
+
 def storage_format(text: str) -> str:
     """Plain corpus text as Confluence storage format (XHTML).
 
     Blank lines separate blocks; a block starting with ``## `` is a heading, a block whose lines
-    all start with ``- `` is a list, anything else is a paragraph.
+    all start with ``- `` is a list, anything else is a paragraph. Lines between two fences of
+    three backticks become a code macro, copied as they are.
     """
-    blocks = [b.strip() for b in str(text).split("\n\n") if b.strip()]
+    # Text and code take turns: text, language, code, text, ...
+    parts = _CODE_BLOCK.split(str(text))
+    out = [_text_blocks(parts[0])]
+    for language, code, after in zip(parts[1::3], parts[2::3], parts[3::3], strict=True):
+        out += [_code_macro(language, code), _text_blocks(after)]
+    return "".join(out)
+
+
+def _text_blocks(text: str) -> str:
+    blocks = [b.strip() for b in text.split("\n\n") if b.strip()]
     out = []
     for block in blocks:
         lines = [line.strip() for line in block.splitlines()]

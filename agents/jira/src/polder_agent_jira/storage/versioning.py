@@ -17,8 +17,8 @@ Do NOT bump for: UI, server, logging, retry tweaks, server-only refactors
 that leave the composed issue text unchanged.
 """
 
-EXTRACTION_VERSION: int = 4
-EMBEDDING_VERSION: int = 1
+EXTRACTION_VERSION: int = 5
+EMBEDDING_VERSION: int = 2
 
 EXTRACTION_VERSION_HISTORY: dict[int, str] = {
     1: (
@@ -52,11 +52,28 @@ EXTRACTION_VERSION_HISTORY: dict[int, str] = {
         "Dutch set); the language set is part of the OCR cache fingerprint, so "
         "every image is OCR'd again once. (2026-11-29)"
     ),
+    5: (
+        "A Mermaid diagram in the description or a comment (issue #462) "
+        "becomes a fenced ```mermaid block, byte for byte, when it stands in "
+        "a {mermaid} block, a {code} block with that language, a {code} or "
+        "{noformat} block that starts as one, or a Markdown fence. The wiki "
+        "rewrites removed its brackets and underscores. Text between a '<' "
+        "above and a '>' below an image marker is no longer removed as if it "
+        "were a tag. (2026-12-27)"
+    ),
 }
 
 EMBEDDING_VERSION_HISTORY: dict[int, str] = {
     1: (
         "Initial Jira agent. BAAI/bge-m3, chunk_max_chars=2000, "
         "paragraph split + issue-key prefix. Per-project sharding. (2026-04-28)"
+    ),
+    2: (
+        "Chunking splits oversized paragraphs instead of truncating them "
+        "(polder_sdk.chunking; the pieces share chunk_overlap_chars), and a "
+        "Mermaid diagram of at most embeddings.chunk_diagram_max_chars stays "
+        "in one chunk (issue #462). Only issues that hold a long paragraph or "
+        "a diagram change text, so the rebuild reuses every other vector. "
+        "(2026-12-27)"
     ),
 }
