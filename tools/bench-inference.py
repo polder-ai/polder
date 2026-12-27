@@ -1556,7 +1556,10 @@ def rewrite_turns(run_id: str, index: int) -> list[dict[str, str]]:
 def measure_rewrite(
     fusion: FusionServer, requests: int, timeout_ms: int, run_id: str
 ) -> RewriteResult:
-    """``requests`` follow-up questions to /rewrite, one after the other."""
+    """``requests`` follow-up questions to /rewrite, one after the other.
+
+    An answer after ``timeout_ms`` counts as a timeout: the gateway has stopped waiting by then.
+    """
     counts = {"rewritten": 0, "no query": 0, "timeout": 0, "busy": 0}
     errors: list[str] = []
     waits: list[float] = []
@@ -1572,6 +1575,8 @@ def measure_rewrite(
                 continue
             outcome = "timeout" if exc.status == 504 else "busy"
         waited = time.perf_counter() - started
+        if outcome != "busy" and waited * 1000 > timeout_ms:
+            outcome = "timeout"
         counts[outcome] += 1
         if outcome != "busy":
             waits.append(waited)

@@ -55,13 +55,13 @@ from polder_agent_jira.storage.database import Database
 from polder_agent_jira.storage.versioning import EXTRACTION_VERSION
 from polder_sdk.imageguard import probe_pixels
 from polder_sdk.mediastore import MediaStore
+from polder_sdk.tesseract import PROGRAM, Tesseract, find_tesseract
 
 logger = logging.getLogger("jira.fetcher.zip")
 
-# Tesseract binary when media.tesseract_path is empty: looked up on PATH.
+# The Tesseract in use, see configure_tesseract().
 # A missing binary is not fatal: OCR degrades to an empty string.
-_DEFAULT_TESSERACT = "tesseract"
-_tesseract_cmd = _DEFAULT_TESSERACT
+_tesseract = Tesseract(PROGRAM)
 # Tesseract languages when media.ocr_languages is empty, and the page-segmentation
 # mode. Both are part of the OCR cache fingerprint (and therefore of full_text):
 # changing them re-OCRs every image on the next run.
@@ -204,9 +204,9 @@ def _read_member_head(zf: zipfile.ZipFile, member: str) -> bytes:
 
 
 def configure_tesseract(path: str = "") -> None:
-    """Select the Tesseract binary: ``media.tesseract_path``, or ``tesseract`` on PATH."""
-    global _tesseract_cmd
-    _tesseract_cmd = path.strip() or _DEFAULT_TESSERACT
+    """Select the Tesseract: ``media.tesseract_path``, the one in the Polder bundle, or PATH."""
+    global _tesseract
+    _tesseract = find_tesseract(path)
 
 
 _TESS_VERSION: str | None = None
@@ -224,8 +224,8 @@ def _tesseract_version() -> str:
         try:
             import pytesseract
 
-            pytesseract.pytesseract.tesseract_cmd = _tesseract_cmd
-            _TESS_VERSION = str(pytesseract.get_tesseract_version())
+            with _tesseract.selected(pytesseract):
+                _TESS_VERSION = str(pytesseract.get_tesseract_version())
         except Exception:  # a missing binary is not fatal
             _TESS_VERSION = "unavailable"
     return _TESS_VERSION
@@ -271,8 +271,6 @@ def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
         import pytesseract
         from PIL import Image
 
-        pytesseract.pytesseract.tesseract_cmd = _tesseract_cmd
-
         with Image.open(io.BytesIO(data)) as source:
             image: Any = source
             if image.mode in ("RGBA", "LA") or ("transparency" in image.info):
@@ -283,11 +281,12 @@ def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
                 image = Image.alpha_composite(background, image).convert("RGB")
             else:
                 image = image.convert("RGB")
-            text = pytesseract.image_to_string(
-                image,
-                lang=lang,
-                config=f"--psm {_TESS_PSM}",
-            )
+            with _tesseract.selected(pytesseract):
+                text = pytesseract.image_to_string(
+                    image,
+                    lang=lang,
+                    config=f"--psm {_TESS_PSM}",
+                )
         return str(text or "").strip()
     except Exception as exc:  # degrade, never fail ingestion
         logger.warning("OCR failed (%s) — continuing without OCR text", exc)

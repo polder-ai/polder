@@ -24,6 +24,7 @@ from polder_agent_filesystem.config import (
 from polder_agent_filesystem.processor import ocr, parser_registry
 from polder_agent_filesystem.processor.ocr import get_ocr_engine, reset_ocr_engine
 from polder_agent_filesystem.processor.parser_registry import EmptyContentError, extract_text
+from polder_sdk import tesseract as tesseract_module
 from polder_sdk.bundle import Bundle
 
 
@@ -593,7 +594,7 @@ def _bundle_with_tesseract(root: Path) -> Bundle:
 def test_the_bundled_tesseract_reads_with_its_own_language_data(tmp_path, monkeypatch):
     tesseract = FakeTesseract(monkeypatch)
     bundle = _bundle_with_tesseract(tmp_path / "Polder bundle")
-    monkeypatch.setattr(ocr, "current_bundle", lambda: bundle)
+    monkeypatch.setattr(tesseract_module, "current_bundle", lambda: bundle)
     config = OcrConfig(enabled=True)
 
     assert ocr.ocr_available(config) is True
@@ -607,7 +608,8 @@ def test_the_bundled_tesseract_reads_with_its_own_language_data(tmp_path, monkey
 
 def test_a_configured_tesseract_wins_from_the_bundled_one(tmp_path, monkeypatch):
     tesseract = FakeTesseract(monkeypatch)
-    monkeypatch.setattr(ocr, "current_bundle", lambda: _bundle_with_tesseract(tmp_path))
+    bundle = _bundle_with_tesseract(tmp_path)
+    monkeypatch.setattr(tesseract_module, "current_bundle", lambda: bundle)
 
     assert ocr.ocr_available(OcrConfig(enabled=True, tesseract_path="/opt/own/tesseract"))
     assert tesseract.calls[0]["command"] == "/opt/own/tesseract"

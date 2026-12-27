@@ -13,7 +13,11 @@ import logging
 import os
 import sys
 import time
+from collections.abc import Iterator
 from logging.handlers import RotatingFileHandler
+
+if sys.platform != "win32":
+    import fcntl
 
 #: Seconds until the next attempt after a rotation that failed. Internal timing, not
 #: configuration: it only bounds how often the file is closed and opened again for nothing.
@@ -23,7 +27,7 @@ PENDING_SUFFIX = ".rotating"
 
 
 class SharedRotatingFileHandler(RotatingFileHandler):
-    """A ``RotatingFileHandler`` that loses no line and no backup when a rename fails.
+    """A ``RotatingFileHandler`` that keeps every line and backup when a rename fails.
 
     The full file first gets a temporary name (:data:`PENDING_SUFFIX`); only when that worked do
     the backups move up. When a rename fails, lines go on to the current file, which then grows
@@ -31,6 +35,11 @@ class SharedRotatingFileHandler(RotatingFileHandler):
     temporary name (a backup was locked, or the process ended) becomes ``.1`` at the next attempt,
     before anything else is renamed. ``namer`` and ``rotator`` are not used. With ``backupCount``
     0 the file never rotates.
+
+    One process rotates at a time (POSIX): it holds a lock on the folder, and one that finds the
+    lock taken, or the file already rotated, only opens the new file. Where that lock is missing
+    (Windows, some network drives) two that rotate at the very same moment can still leave a
+    short backup or lose one.
     """
 
     #: ``time.monotonic()`` before which no rotation is tried.
@@ -44,15 +53,54 @@ class SharedRotatingFileHandler(RotatingFileHandler):
         return bool(super().shouldRollover(record))
 
     def doRollover(self) -> None:
-        self._close_stream()  # Windows does not rename a file this process has open either
+        with self._alone() as alone:
+            # Another process may have rotated since shouldRollover() looked.
+            rotate = alone and not self._replaced_by_another_process()
+            self._close_stream()  # Windows does not rename a file this process has open either
+            if rotate:
+                self._rotate()
+        if not self.delay:
+            self.stream = self._open()
+
+    @contextlib.contextmanager
+    def _alone(self) -> Iterator[bool]:
+        """Keep other processes from rotating during the block; False when one already is.
+
+        The lock is on the folder, because the log file itself gets another name meanwhile. It
+        never waits, so a process that hangs cannot hang the others.
+        """
+        if sys.platform == "win32":
+            yield True
+            return
+        try:
+            folder = os.open(os.path.dirname(self.baseFilename), os.O_RDONLY)
+        except OSError:
+            yield True
+            return
+        try:
+            alone = True
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                alone = False
+            except OSError:
+                pass  # a file system without locks: rotate as before
+            yield alone
+        finally:
+            with contextlib.suppress(OSError):  # not only close(): a fork may share the lock
+                fcntl.flock(folder, fcntl.LOCK_UN)
+            os.close(folder)
+
+    def _rotate(self) -> None:
         try:
             self._place_pending()
-            os.rename(self.baseFilename, self.baseFilename + PENDING_SUFFIX)
+            try:
+                os.rename(self.baseFilename, self.baseFilename + PENDING_SUFFIX)
+            except FileNotFoundError:
+                return  # another process renamed it just now, and moves the backups up itself
             self._place_pending()
         except OSError:
             self._retry_at = time.monotonic() + RETRY_S
-        if not self.delay:
-            self.stream = self._open()
 
     def _close_stream(self) -> None:
         if self.stream:

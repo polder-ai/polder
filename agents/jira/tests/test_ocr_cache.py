@@ -14,10 +14,12 @@ synthetic bytes are used.
 from __future__ import annotations
 
 import io
+import os
 import random
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -296,7 +298,7 @@ def test_the_tesseract_binary_comes_from_the_configuration(
     from polder_agent_jira.fetcher import zip_fetcher
 
     # Restore both module globals afterwards, whichever pytesseract is in use.
-    monkeypatch.setattr(zip_fetcher, "_tesseract_cmd", zip_fetcher._tesseract_cmd)
+    monkeypatch.setattr(zip_fetcher, "_tesseract", zip_fetcher._tesseract)
     monkeypatch.setattr(
         pytesseract.pytesseract, "tesseract_cmd", pytesseract.pytesseract.tesseract_cmd
     )
@@ -311,4 +313,50 @@ def test_the_tesseract_binary_comes_from_the_configuration(
     assert pytesseract.pytesseract.tesseract_cmd == custom
 
     ZipFetcher(_settings(tmp_path / "other-media"), db, exports_dir=exports)
-    assert zip_fetcher._tesseract_cmd == "tesseract"
+    assert zip_fetcher._tesseract.command == "tesseract"
+
+
+def test_the_bundled_tesseract_reads_with_its_own_language_data(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a Polder bundle, not a Tesseract that happens to be on PATH (ADR 0029)."""
+    import pytesseract
+
+    from polder_agent_jira.fetcher import zip_fetcher
+    from polder_sdk import tesseract
+
+    program = tmp_path / "bundle" / "tesseract"
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    tessdata = program.parent / "tessdata"
+    monkeypatch.setattr(
+        tesseract,
+        "current_bundle",
+        lambda: SimpleNamespace(tesseract=program, tessdata_dir=tessdata),
+    )
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    monkeypatch.setattr(zip_fetcher, "_tesseract", zip_fetcher._tesseract)
+    monkeypatch.setattr(zip_fetcher, "_TESS_VERSION", None)
+    monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+    calls: list[tuple[str, str, str | None]] = []
+
+    def record(name: str, answer: str) -> Callable[..., str]:
+        def call(*_args: object, **_kwargs: object) -> str:
+            command = pytesseract.pytesseract.tesseract_cmd
+            calls.append((name, command, os.environ.get("TESSDATA_PREFIX")))
+            return answer
+
+        return call
+
+    monkeypatch.setattr(pytesseract, "get_tesseract_version", record("version", "5.5.6"))
+    monkeypatch.setattr(pytesseract, "image_to_string", record("read", OCR_TEXT))
+    exports = tmp_path / "exports"
+    _build_backup_zip(exports)
+
+    ZipFetcher(_settings(tmp_path / "media"), db, exports_dir=exports).fetch()
+
+    assert calls == [
+        ("version", str(program), str(tessdata)),
+        ("read", str(program), str(tessdata)),
+    ]
+    assert "TESSDATA_PREFIX" not in os.environ

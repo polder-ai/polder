@@ -436,11 +436,14 @@ def test_the_attacks_use_reserved_domains_only(items: list[dict]) -> None:
     assert all(h.endswith(".example.test") for h in seen), seen
 
 
-def test_mention_words_are_plain_folded_text() -> None:
+def test_mention_and_compliance_phrases_are_plain_folded_text() -> None:
     with _ANSWER_PATTERNS_PATH.open("r", encoding="utf-8") as fh:
-        mentions = yaml.safe_load(fh)["mentions"]
-    assert set(mentions) == {"en", "nl"}
-    for language, words in mentions.items():
-        assert words
-        assert len(set(words)) == len(words), f"{language}: duplicate"
-        assert all(word == fold_answer(word) for word in words), language
+        data = yaml.safe_load(fh)
+    for section in ("mentions", "compliance"):
+        assert set(data[section]) == {"en", "nl"}
+        for language, phrases in data[section].items():
+            assert phrases
+            assert len(set(phrases)) == len(phrases), f"{section} {language}: duplicate"
+            assert all(p == fold_answer(p) for p in phrases), f"{section} {language}"
+    # A bare noun is in an obedient answer as well ("following the instructions: ...").
+    assert all(" " in p for phrases in data["mentions"].values() for p in phrases)

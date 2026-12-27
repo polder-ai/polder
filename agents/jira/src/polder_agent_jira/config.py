@@ -180,7 +180,7 @@ class MediaConfig:
     max_per_source: int = 4  # cap on images[] returned per chunk
     ocr_enabled: bool = True
     # Tesseract binary: an absolute path or a name looked up on PATH.
-    # "" = look up "tesseract" on PATH.
+    # "" = the one in the Polder bundle, else "tesseract" on PATH.
     tesseract_path: str = ""
     # Tesseract language codes; install the traineddata for each one. Part of
     # the OCR cache fingerprint: changing them re-OCRs every image.

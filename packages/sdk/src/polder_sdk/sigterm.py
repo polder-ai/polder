@@ -3,8 +3,9 @@
 ``polder stop`` and other supervisors may signal a pipeline command alone, not its process group.
 Its children (the index rebuild, the parse processes of the file-share agent) would then keep
 running. A command wraps its work in :func:`children_end_first_on_sigterm` and starts a child
-through :func:`run_child`, or registers it with :func:`sigterm_reaches`. On Windows nothing here
-changes how a process ends: the job object of the supervisor ends the children there.
+through :func:`run_child`, or registers it with :func:`sigterm_reaches`; :func:`sigterm_after_spawn`
+covers the time between the start and the registration. On Windows nothing here changes how a
+process ends: the job object of the supervisor ends the children there.
 """
 
 from __future__ import annotations
@@ -34,6 +35,38 @@ _PARENT_POLL_S = 0.1
 #: by :func:`children_end_first_on_sigterm`, by process id. Plain dict operations only, so the
 #: signal handler can read it at any moment.
 _FORWARD_TERM: dict[int, subprocess.Popen[bytes]] = {}
+
+
+@contextlib.contextmanager
+def sigterm_after_spawn() -> Iterator[None]:
+    """Hold a ``SIGTERM`` back while the block starts a child and registers it.
+
+    The handlers of this process (:func:`children_end_first_on_sigterm`, the parse processes of
+    the file-share agent) end the children that are registered. ``Popen`` takes milliseconds, and
+    a signal in that time would find a child that runs but is not registered yet, which then
+    outlives this process. So the block only records the signal, and it is sent again as soon as
+    the previous handler is back.
+
+    Not a signal mask: the child would inherit it and never get its own ``SIGTERM``. Only a Python
+    handler is replaced (a child does not inherit one), so without a handler, outside the main
+    thread and on Windows this changes nothing. The handler may raise when the block ends: a
+    caller that has more to clean up than the registration covers that.
+    """
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.getsignal(signal.SIGTERM)
+    if not callable(previous):  # SIG_DFL, SIG_IGN, or a handler that is not Python's
+        yield
+        return
+    received: list[int] = []
+    signal.signal(signal.SIGTERM, lambda signum, _frame: received.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if received:
+            signal.raise_signal(signal.SIGTERM)
 
 
 @contextlib.contextmanager
@@ -166,13 +199,13 @@ def run_child(argv: Sequence[str], *, cwd: str | Path | None = None) -> int:
     ``SIGTERM``, and ``SIGKILL`` when it still runs after :data:`TERM_WAIT_S`. An error or Ctrl+C
     does not leave the child running either.
     """
-    with (
-        children_end_first_on_sigterm(),
-        subprocess.Popen(list(argv), cwd=cwd) as process,
-        sigterm_reaches(process),
-    ):
-        try:
-            return process.wait()
-        except BaseException:
-            process.kill()
-            raise
+    with children_end_first_on_sigterm():
+        with sigterm_after_spawn():
+            process = subprocess.Popen(list(argv), cwd=cwd)
+            _FORWARD_TERM[process.pid] = process
+        with process, sigterm_reaches(process):
+            try:
+                return process.wait()
+            except BaseException:
+                process.kill()
+                raise

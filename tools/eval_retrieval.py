@@ -532,6 +532,16 @@ def usable_query(raw: Any) -> str | None:
     return query
 
 
+#: What :meth:`Rewriter.warm_up` asks; in no set, and never searched.
+WARM_UP_QUESTION = Question(
+    id="warm-up",
+    agent="",
+    question="And who waters them?",
+    relevant={},
+    history=["Where are the plants of the example office?"],
+)
+
+
 @dataclass
 class Rewriter:
     """Asks fusion's ``POST /rewrite`` for the search query of a follow-up question (#433)."""
@@ -553,22 +563,29 @@ class Rewriter:
             self.endpoint + "/rewrite", payload, timeout_ms / 1000 + REWRITE_GRACE_S
         )
 
-    def warm_up(self, question: Question) -> None:
+    def warm_up(self) -> None:
         """One discarded request, so the first measured one does not read the whole prompt.
 
-        Raises SetupError when nothing answers: the run would only measure the typed questions.
+        It sends a question of its own: one of the set would be in the prompt cache of the server
+        when its turn comes, and measure too fast. Raises SetupError when nothing answers: the run
+        would only measure the typed questions.
         """
-        http = self._ask(question, REWRITE_TIMEOUT_RANGE_MS[1])
+        http = self._ask(WARM_UP_QUESTION, REWRITE_TIMEOUT_RANGE_MS[1])
         if http.status is None:
             raise SetupError(f"fusion does not answer: {http.error or 'no response'}")
 
     def query(self, question: Question) -> str:
-        """The rewritten question, or the question as typed when there is no usable rewrite."""
+        """The rewritten question, or the question as typed when there is no usable rewrite.
+
+        A rewrite that took longer than ``timeout_ms`` is not used: the gateway stops waiting then
+        and searches the question as typed.
+        """
         started = time.perf_counter()
         http = self._ask(question, self.timeout_ms)
-        self.waits.append(time.perf_counter() - started)
+        waited = time.perf_counter() - started
+        self.waits.append(waited)
         body = http.body if http.status == 200 and isinstance(http.body, dict) else {}
-        query = usable_query(body.get("query"))
+        query = usable_query(body.get("query")) if waited * 1000 <= self.timeout_ms else None
         self.used.append(query is not None)
         return query or question.question
 
@@ -940,12 +957,11 @@ def make_rewriter(
     low, high = REWRITE_TIMEOUT_RANGE_MS
     if not low <= args.rewrite_timeout_ms <= high:
         raise SetupError(f"--rewrite-timeout-ms must be between {low} and {high}")
-    first = next((q for q in questions if q.history), None)
-    if first is None:
+    if not any(q.history for q in questions):
         raise SetupError("the set has no follow-up question to rewrite")
     endpoint = check_endpoint("fusion", url, allow_remote=args.allow_remote)
     rewriter = Rewriter(endpoint, args.rewrite_timeout_ms, transport)
-    rewriter.warm_up(first)
+    rewriter.warm_up()
     return rewriter
 
 

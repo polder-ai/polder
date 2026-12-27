@@ -240,16 +240,17 @@ class MediaConfig:
 
 @dataclass
 class OcrConfig:
-    """Tesseract languages and the optional VLM second pass (hybrid OCR).
+    """The Tesseract program, its languages, and the optional VLM second pass (hybrid OCR).
 
-    The Tesseract binary is found through ``PATH`` (``shutil.which("tesseract")``,
-    no fixed install paths) and its page-segmentation mode is a constant in
-    ``processor/content_extractor.py``. ``languages`` is part of the OCR cache
-    fingerprint: changing it re-OCRs every image on the next run, and changes
-    full_text. With ``vlm_enabled`` False (the default) the VLM pass stays out of
-    the behavior and out of the fingerprint.
+    The page-segmentation mode is a constant in ``processor/content_extractor.py``.
+    ``languages`` is part of the OCR cache fingerprint: changing it re-OCRs every
+    image on the next run, and changes full_text. With ``vlm_enabled`` False (the
+    default) the VLM pass stays out of the behavior and out of the fingerprint.
     """
 
+    # Tesseract binary: an absolute path or a name looked up on PATH.
+    # "" = the one in the Polder bundle, else "tesseract" on PATH.
+    tesseract_path: str = ""
     # Tesseract language codes; install the traineddata for each one.
     languages: list[str] = field(default_factory=lambda: ["eng"])
     vlm_enabled: bool = False

@@ -74,7 +74,7 @@ Key settings:
 | `api.*` | Optional REST sync (off); credentials from `POLDER_CONFLUENCE_API_USER` and `POLDER_CONFLUENCE_API_TOKEN` |
 | `deeplink.base_url` | Base URL for the page and image links built at query time |
 | `media.*` | Image harvest filters, the boilerplate filter, the image relevance floor |
-| `ocr.*` | Tesseract languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
+| `ocr.*` | The Tesseract program (`ocr.tesseract_path`; empty = the one in the Polder bundle, else the one on `PATH`), its languages (`ocr.languages`, part of the OCR cache fingerprint) and the optional VLM second pass over weak Tesseract results |
 | `retrieval.*` | Candidate window and the label/ancestor bonus weights |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
 | `research.*` | Inference server URL, offline fallback models, `top_k`, prompt budget |

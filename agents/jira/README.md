@@ -36,7 +36,8 @@ uv sync --extra local-models             # optional: in-process embeddings and g
 ```
 
 OCR uses the Tesseract languages in `media.ocr_languages` (default `["eng"]`), so install the
-traineddata for each of them next to the binary. Without the binary, images are still stored,
+traineddata for each of them next to the binary. The Polder bundle ships Tesseract with `eng` and
+`nld`; `media.tesseract_path` names another one. Without the binary, images are still stored,
 just without OCR text.
 
 Models are never downloaded at runtime (`HF_HUB_OFFLINE=1`). Either point

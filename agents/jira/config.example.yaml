@@ -140,7 +140,7 @@ media:
   # skipped per image. The language set is part of the OCR cache fingerprint:
   # changing it re-OCRs every image on the next run.
   ocr_enabled: true
-  tesseract_path: ""                      # "" = look up "tesseract" on PATH
+  tesseract_path: ""                      # "" = the one in the Polder bundle, else on PATH
   ocr_languages: ["eng"]                  # Tesseract language codes, e.g. ["eng", "deu"]
   # Optional second pass with an Ollama vision model for attachments where
   # Tesseract finds almost nothing. Tesseract always stays the first pass.

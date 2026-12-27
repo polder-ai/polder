@@ -80,6 +80,9 @@ class DocumentToolsSettings(BaseSettings):
     max_pages: int = Field(default=200, ge=1)
     # Largest page render, in pixels, that OCR decodes; a bigger page is skipped. 0 = no limit.
     max_render_pixels: int = Field(default=MAX_PIXELS_DEFAULT, ge=0)
+    # Tesseract program for OCR: an absolute path or a name looked up on PATH. Empty = the one in
+    # the Polder bundle, else the one on PATH.
+    tesseract_path: str = ""
     # Wall-clock limit of one job; a job that runs longer is marked failed.
     job_timeout_seconds: int = Field(default=300, ge=1)
     # Ids of the registered tools to offer, in picker order. An unknown id fails at startup.

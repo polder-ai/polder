@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -434,6 +435,7 @@ class FakeFusion(FakeAgents):
     def __init__(self, reply: er.HttpResult):
         super().__init__(ANSWERS)
         self.reply = reply
+        self.delay_s = 0.0
         self.rewrites: list[tuple[str, dict[str, Any]]] = []
 
     def __call__(self, url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
@@ -441,6 +443,7 @@ class FakeFusion(FakeAgents):
             return super().__call__(url, payload, timeout)
         self.rewrites.append((url, payload))
         assert timeout > payload["timeoutMs"] / 1000
+        time.sleep(self.delay_s)
         return self.reply
 
 
@@ -454,6 +457,10 @@ def test_the_rewritten_mode_searches_the_query_of_the_model(tmp_path, capsys):
     assert code == 0
     # Only the follow-up is rewritten, after one warm-up that is not counted.
     assert [url for url, _ in agents.rewrites] == ["http://127.0.0.1:8001/rewrite"] * 2
+    # The warm-up is no question of the set: that one would be cached when it is measured.
+    warm_up = agents.rewrites[0][1]
+    assert warm_up["question"] != "And its size?"
+    assert warm_up["turns"] != [{"question": "Tell me about B.", "answer": ""}]
     assert agents.rewrites[1][1] == {
         "question": "And its size?",
         "turns": [{"question": "Tell me about B.", "answer": ""}],
@@ -492,6 +499,17 @@ def test_without_a_usable_rewrite_the_question_goes_as_typed(tmp_path, capsys, r
     # A run in which nothing was rewritten measured something else than it says.
     assert code == 1
     assert "Not one question was rewritten" in capsys.readouterr().err
+
+
+def test_a_rewrite_after_the_timeout_is_not_used(tmp_path):
+    """The gateway has stopped waiting by then and searches the question as typed."""
+    agents = FakeFusion(er.HttpResult(200, {"query": "What is the size of B?"}))
+    agents.delay_s = 0.15
+    code, report = _run(tmp_path, agents, *REWRITTEN, "--rewrite-timeout-ms", "100")
+    assert code == 1
+    assert agents.requests[1][1]["query"] == "And its size?"
+    assert (report["rewrite"]["rewritten"], report["rewrite"]["as_typed"]) == (0, 1)
+    assert report["rewrite"]["wait_p95_ms"] >= 150
 
 
 def test_usable_query_follows_the_gateway():

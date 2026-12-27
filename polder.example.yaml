@@ -201,6 +201,9 @@ documentTools:
   maxPages: 200
   # Largest page render, in pixels, that OCR decodes; a bigger page is skipped. 0 = no limit.
   maxRenderPixels: 80000000
+  # Tesseract program for OCR: an absolute path or a name looked up on PATH. Empty: the one in the
+  # Polder bundle, else the one on PATH.
+  tesseractPath: ""
   # Wall-clock limit of one job in seconds; a job that runs longer is marked failed.
   jobTimeoutSeconds: 300
   # Tools offered in the web app, in this order. pdf-info reads page count, title, author, dates,

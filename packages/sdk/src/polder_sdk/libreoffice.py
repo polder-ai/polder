@@ -81,6 +81,7 @@ from typing import Any
 from polder_sdk import paths
 from polder_sdk.profile import project_root
 from polder_sdk.runfile import system_taskkill
+from polder_sdk.sigterm import sigterm_after_spawn
 
 #: The only file names accepted for the program (``soffice.bin`` is what some Linux installs run).
 BINARY_NAMES: tuple[str, ...] = ("soffice", "soffice.exe", "soffice.bin")
@@ -561,36 +562,44 @@ def run_tree(
     cwd: str | Path | None,
     env: Mapping[str, str],
     timeout_s: float = CONVERT_TIMEOUT_S,
+    stderr: int = subprocess.PIPE,
 ) -> ProcessResult:
     """Run ``argv`` (no shell) in its own process group and capture its output.
+
+    ``stderr=subprocess.STDOUT`` puts both streams in ``stdout``.
 
     After ``timeout_s`` the whole process tree is ended and :class:`subprocess.TimeoutExpired`
     is raised; an :class:`OSError` means the program could not be started. A process that is
     still alive when this returns or raises is ended too.
     """
-    process = subprocess.Popen(
-        list(argv),
-        cwd=cwd,
-        env=dict(env),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        **spawn_options(),
-    )
-    # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
-    _LIVE_TREES[process.pid] = process
+    process: subprocess.Popen[bytes] | None = None
     try:
-        out, err = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        end_process_tree(process)
-        with contextlib.suppress(subprocess.SubprocessError, OSError):
-            process.communicate(timeout=_KILL_WAIT_S)
-        raise
-    finally:
-        if process.poll() is None:
+        # Popen takes milliseconds: a SIGTERM in that time waits until end_live_trees() can find
+        # the program.
+        with sigterm_after_spawn():
+            process = subprocess.Popen(
+                list(argv),
+                cwd=cwd,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                **spawn_options(),
+            )
+            _LIVE_TREES[process.pid] = process
+        try:
+            out, err = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
             end_process_tree(process)
-        _LIVE_TREES.pop(process.pid, None)
-    return ProcessResult(process.returncode, out, err)
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                process.communicate(timeout=_KILL_WAIT_S)
+            raise
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                end_process_tree(process)
+            _LIVE_TREES.pop(process.pid, None)
+    return ProcessResult(process.returncode, out, err or b"")
 
 
 # ---------------------------------------------------------------------------
@@ -916,44 +925,27 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             ]
         )
         try:
-            process = subprocess.Popen(
-                argv,
-                cwd=work,
-                env=conversion_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                **spawn_options(),
+            result = run_tree(
+                argv, cwd=work, env=conversion_env(), timeout_s=timeout_s, stderr=subprocess.STDOUT
             )
         except OSError as exc:
             raise LibreOfficeError(
                 f"LibreOffice could not be started: {exc.strerror or exc}",
                 "libreoffice_start_failed",
             ) from None
-        # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
-        _LIVE_TREES[process.pid] = process
-        try:
-            out, _ = process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            end_process_tree(process)
-            with contextlib.suppress(subprocess.SubprocessError, OSError):
-                process.communicate(timeout=_KILL_WAIT_S)
             raise LibreOfficeError(
                 f"LibreOffice did not answer within {timeout_s:g} s and was stopped",
                 "libreoffice_timeout",
                 seconds=timeout_s,
             ) from None
-        finally:
-            if process.poll() is None:
-                end_process_tree(process)
-            _LIVE_TREES.pop(process.pid, None)
-        if process.returncode != 0:
+        if result.returncode != 0:
             raise LibreOfficeError(
-                f"LibreOffice exited with status {process.returncode}",
+                f"LibreOffice exited with status {result.returncode}",
                 "libreoffice_exit_status",
-                status=process.returncode,
+                status=result.returncode,
             )
-    return parse_version(out[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
+    return parse_version(result.stdout[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
 
 
 @dataclass(frozen=True)

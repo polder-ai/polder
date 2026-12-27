@@ -31,6 +31,7 @@ from rapidfuzz import fuzz, process
 from polder_document_tools.config import get_settings
 from polder_document_tools.extractors.pdf_pages import first_pages
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT
+from polder_sdk.tesseract import find_tesseract
 
 logger = logging.getLogger(__name__)
 
@@ -338,10 +339,14 @@ def render_pixels(page: pdfplumber.page.Page, dpi: int = OCR_DPI) -> int:
 
 
 def ocr_pdf_pages_if_needed(
-    pdf_path: Path, max_pages: int = 5, max_pixels: int = MAX_PIXELS_DEFAULT
+    pdf_path: Path,
+    max_pages: int = 5,
+    max_pixels: int = MAX_PIXELS_DEFAULT,
+    tesseract_path: str = "",
 ) -> list[tuple[int, str]] | None:
     """OCR the first ``max_pages`` pages; a page whose render exceeds ``max_pixels`` is skipped
-    (0 = no limit), because the render alone would be a host memory event."""
+    (0 = no limit), because the render alone would be a host memory event. ``tesseract_path``
+    names another program than the one in the Polder bundle or on ``PATH``."""
     try:
         import pytesseract
     except ImportError:
@@ -351,6 +356,7 @@ def ocr_pdf_pages_if_needed(
         )
         return None
 
+    tesseract = find_tesseract(tesseract_path)
     ocr_pages: list[tuple[int, str]] = []
     with first_pages(pdf_path, max_pages) as pages:
         for i, page in enumerate(pages, start=1):
@@ -363,7 +369,8 @@ def ocr_pdf_pages_if_needed(
                 continue
             try:
                 img = page.to_image(resolution=OCR_DPI).original
-                txt = pytesseract.image_to_string(img)
+                with tesseract.selected(pytesseract):
+                    txt = pytesseract.image_to_string(img)
                 if txt and txt.strip():
                     ocr_pages.append((i, txt))
             except Exception as exc:  # one unreadable page must not stop the others
@@ -779,6 +786,7 @@ def extract_structured(
     *,
     max_pages: int = 200,
     max_pixels: int = MAX_PIXELS_DEFAULT,
+    tesseract_path: str = "",
 ) -> dict[str, FieldValue]:
     origin_items: list[tuple[str, float, str]] = []
     multi_origin_items: list[tuple[str, float, str]] = []
@@ -794,7 +802,10 @@ def extract_structured(
 
     if use_ocr and nonempty_ratio < 0.25:
         ocr_pages = ocr_pdf_pages_if_needed(
-            pdf_path, max_pages=min(5, len(pages)), max_pixels=max_pixels
+            pdf_path,
+            max_pages=min(5, len(pages)),
+            max_pixels=max_pixels,
+            tesseract_path=tesseract_path,
         )
         if ocr_pages:
             for pnum, t in ocr_pages:
@@ -893,6 +904,7 @@ def run_pdf_origin(
     *,
     max_pages: int | None = None,
     max_pixels: int | None = None,
+    tesseract_path: str | None = None,
 ) -> dict:
     """Run the extractor and return the result as plain data.
 
@@ -900,15 +912,20 @@ def run_pdf_origin(
     sorted lists of ISO 3166-1 alpha-2 codes), ``best_confidence``, ``evidence`` (rows with
     ``page``, ``confidence``, ``snippet``), and ``extraction_version``.
 
-    ``max_pages`` and ``max_pixels`` default to the settings ``max_pages`` and
-    ``max_render_pixels``."""
+    ``max_pages``, ``max_pixels`` and ``tesseract_path`` default to the settings ``max_pages``,
+    ``max_render_pixels`` and ``tesseract_path``."""
 
-    if max_pages is None or max_pixels is None:
+    if max_pages is None or max_pixels is None or tesseract_path is None:
         settings = get_settings()
         max_pages = settings.max_pages if max_pages is None else max_pages
         max_pixels = settings.max_render_pixels if max_pixels is None else max_pixels
+        tesseract_path = settings.tesseract_path if tesseract_path is None else tesseract_path
     structured = extract_structured(
-        pdf_path, use_ocr=use_ocr, max_pages=max_pages, max_pixels=max_pixels
+        pdf_path,
+        use_ocr=use_ocr,
+        max_pages=max_pages,
+        max_pixels=max_pixels,
+        tesseract_path=tesseract_path,
     )
 
     def uniq(seq):

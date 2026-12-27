@@ -165,3 +165,50 @@ def test_without_backups_the_file_never_rotates(tmp_path, open_log):
     for n in range(10):
         logger.warning("line %03d", n)
     assert _files(tmp_path) == {"agent.log": "".join(f"line {n:03d}\n" for n in range(10))}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot rename an open file")
+def test_two_processes_that_find_the_file_full_rotate_it_once(tmp_path, open_log):
+    """Both looked before either rotated: the second only opens the new file."""
+    server, server_handler = open_log()
+    rebuild, rebuild_handler = open_log()
+    server.warning("server line")
+    rebuild.warning("rebuild line")
+    server_handler.doRollover()
+    rebuild_handler.doRollover()
+    rebuild.warning("next")
+    assert _files(tmp_path) == {
+        "agent.log": "next\n",
+        "agent.log.1": "server line\nrebuild line\n",
+    }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no lock on Windows")
+def test_a_process_does_not_rotate_while_another_is_rotating(tmp_path, open_log):
+    server, server_handler = open_log()
+    _, rebuild_handler = open_log()
+    server.warning("line")
+    with server_handler._alone() as alone:
+        assert alone
+        rebuild_handler.doRollover()
+        assert _files(tmp_path) == {"agent.log": "line\n"}
+    rebuild_handler.doRollover()  # no pause, and the lock is free again
+    assert _files(tmp_path) == {"agent.log": "", "agent.log.1": "line\n"}
+
+
+def test_a_file_that_is_gone_at_the_rename_causes_no_pause(tmp_path, open_log, monkeypatch):
+    """Without a lock another process can rename the file between the check and the rename."""
+    logger, handler = open_log(max_bytes=20)
+    logger.warning("first full file")
+
+    def gone(source: str, target: str) -> None:
+        raise FileNotFoundError(2, "No such file or directory", source)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log_files.os, "rename", gone)
+        handler.doRollover()
+    logger.warning("second full file")
+    assert _files(tmp_path) == {
+        "agent.log": "second full file\n",
+        "agent.log.1": "first full file\n",
+    }

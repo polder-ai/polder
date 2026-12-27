@@ -1225,6 +1225,19 @@ def test_rewrite_counts_outcomes_and_takes_percentiles_of_the_waits(
     assert measured[0]["turns"] != measured[1]["turns"]
 
 
+def test_a_rewrite_after_the_timeout_counts_as_a_timeout(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The gateway has stopped waiting by then and searches the question as typed."""
+    fake = start_fusion(rewrites=[200, 503], rewrite_delay_s=0.15)
+    _code, out, _err = run_fusion(
+        capsys, fake.url, "--rewrite", "--repeats", "2", "--rewrite-timeout-ms", "100"
+    )
+    block = _mode_block(out, "fusion_rewrite")
+    assert (block["rewritten"], block["timeouts"], block["busy"]) == (0, 1, 1)
+    assert block["wait_p95_s"] >= 0.15
+
+
 def test_rewrite_defaults_and_failures(
     start_fusion: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:

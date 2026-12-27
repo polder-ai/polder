@@ -53,7 +53,8 @@ on and off.** The switch in Administration is separate work under #472. The sett
 - **No code for one processor only.** The program selects faster instructions when it runs.
 - **Only from the bundle.** Polder starts the program and reads the language data at the paths that
   `bundle.json` names. `parsers.ocr.tesseract_path` still comes first, for an administrator who
-  wants another Tesseract.
+  wants another Tesseract. The Jira and Confluence agents and the document tools look in the same
+  order (`polder_sdk.tesseract`), each with a path setting of its own.
 - **The build checks the result.** It stops when `tesseract --version` differs from the pins or
   names another library, or when the program needs a library that is not part of the operating
   system. It also stops when the bundled Python cannot read a generated English and Dutch scan,

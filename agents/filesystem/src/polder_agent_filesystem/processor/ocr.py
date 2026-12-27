@@ -7,7 +7,7 @@ once per process and cached; a missing Tesseract binary logs a single warning
 and disables OCR for the run instead of failing the pipeline.
 
 The program is looked up in this order: ``parsers.ocr.tesseract_path``, the Tesseract a Polder
-bundle ships (with its own language data, ``polder_sdk.bundle.Bundle.tesseract_dir``), ``PATH``.
+bundle ships (with its own language data), ``PATH`` (``polder_sdk.tesseract``).
 Of ``parsers.ocr.languages`` the installed ones are used; one warning names the others.
 
 Install (operator of a source checkout, one-time): install the Tesseract binary with your
@@ -30,12 +30,11 @@ import threading
 import time
 from collections.abc import Iterator, Sequence
 from contextvars import ContextVar
-from pathlib import Path
 from typing import Any
 
 from polder_agent_filesystem.config import OcrConfig
-from polder_sdk.bundle import current_bundle
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT, REASON_MAX_PIXELS, probe_pixels
+from polder_sdk.tesseract import find_tesseract
 from polder_sdk.vlm_ocr import VlmOcrClient, VlmOcrError
 
 logger = logging.getLogger("filesystem.ocr")
@@ -116,26 +115,6 @@ def ocr_params_fingerprint(
     return "|".join(parts)
 
 
-@contextlib.contextmanager
-def _environment(**wanted: str | None) -> Iterator[None]:
-    """Set environment variables for one Tesseract call; None leaves a variable alone.
-
-    pytesseract hands ``os.environ`` to the program. Scoped set and restore: a LASTING mutation
-    leaks into later child processes (the embed rebuild subprocess), where OMP_THREAD_LIMIT
-    overrides OMP_NUM_THREADS and caps torch to one thread (OMP warning #96).
-    """
-    before = {name: os.environ.get(name) for name in wanted}
-    try:
-        os.environ.update({name: value for name, value in wanted.items() if value is not None})
-        yield
-    finally:
-        for name, value in before.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
 def _grayscale(image: Any) -> Any:
     """The picture in gray without its file format, so pytesseract hands it over as a PNG.
 
@@ -163,39 +142,27 @@ class TesseractOcr:
     def __init__(self, config: OcrConfig):
         self.config = config
         self._available: bool | None = None
-        #: The language data next to the bundled program; None for any other Tesseract.
-        self._tessdata: Path | None = None
+        self._tesseract = find_tesseract(config.tesseract_path)
         #: The configured languages that are installed; all of them until ``available()`` ran.
         self.languages: list[str] = list(config.languages)
 
-    def _command(self) -> str | None:
-        """The program to run, or None for the one on PATH."""
-        if self.config.tesseract_path:
-            return self.config.tesseract_path
-        bundle = current_bundle()
-        if bundle is None or bundle.tesseract is None or not bundle.tesseract.is_file():
-            return None
-        self._tessdata = bundle.tessdata_dir
-        return str(bundle.tesseract)
+    def _command(self) -> str:
+        """The program to run."""
+        return self._tesseract.command
 
-    def _env(self) -> contextlib.AbstractContextManager[None]:
-        # TESSDATA_PREFIX rather than --tessdata-dir: pytesseract splits its options as a shell
-        # would, which breaks a Windows path with a space or a backslash.
+    def _selected(self, pytesseract: Any) -> contextlib.AbstractContextManager[None]:
         # One thread per Tesseract process: with parallel parse workers, OpenMP threads only
-        # oversubscribe the CPU. A value the user set wins.
-        return _environment(
-            TESSDATA_PREFIX=str(self._tessdata) if self._tessdata is not None else None,
-            OMP_THREAD_LIMIT=os.environ.get("OMP_THREAD_LIMIT", "1"),
-        )
+        # oversubscribe the CPU. A value the user set wins. Scoped: a lasting OMP_THREAD_LIMIT
+        # overrides OMP_NUM_THREADS in the embed rebuild and caps torch to one thread (OMP
+        # warning #96).
+        threads = os.environ.get("OMP_THREAD_LIMIT", "1")
+        return self._tesseract.selected(pytesseract, OMP_THREAD_LIMIT=threads)
 
     def _probe(self) -> bool:
         """Run the program once for its version and its languages."""
         import pytesseract
 
-        command = self._command()
-        if command is not None:
-            pytesseract.pytesseract.tesseract_cmd = command
-        with self._env():
+        with self._selected(pytesseract):
             version = pytesseract.get_tesseract_version()
             installed = set(pytesseract.get_languages())
         wanted = [part for name in self.config.languages for part in name.split("+") if part]
@@ -241,7 +208,7 @@ class TesseractOcr:
         import pytesseract
 
         try:
-            with self._env():
+            with self._selected(pytesseract):
                 text = pytesseract.image_to_string(
                     _grayscale(image),
                     lang="+".join(self.languages),

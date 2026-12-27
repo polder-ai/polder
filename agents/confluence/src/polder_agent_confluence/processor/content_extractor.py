@@ -13,7 +13,6 @@ Supports:
 import logging
 import os
 import re
-import shutil
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
@@ -22,13 +21,14 @@ from pathlib import Path
 from typing import Protocol
 
 from polder_sdk import docx_text, imageguard
+from polder_sdk.tesseract import PROGRAM, Tesseract, find_tesseract
 from polder_sdk.vlm_ocr import VlmOcrError
 
 logger = logging.getLogger("confluence.processor.content_extractor")
 
-# Tesseract binary: looked up on PATH. When it is absent the bare command name is kept, so
-# pytesseract reports a clear "not found" error that is logged per image.
-_TESSERACT_EXE = shutil.which("tesseract") or "tesseract"
+# The Tesseract in use, see configure_tesseract(). When it is absent, pytesseract reports a clear
+# "not found" error that is logged per image.
+_tesseract = Tesseract(PROGRAM)
 _OCR_ENGINE = "tesseract"
 # Tesseract languages when ocr.languages is not set. The language set is part of
 # the OCR cache fingerprint: changing it invalidates every cached OCR result.
@@ -58,6 +58,12 @@ class OcrCache(Protocol):
     def get(self) -> str | None: ...
 
     def put(self, text: str) -> None: ...
+
+
+def configure_tesseract(path: str = "") -> None:
+    """Select the Tesseract: ``ocr.tesseract_path``, the one in the Polder bundle, or PATH."""
+    global _tesseract
+    _tesseract = find_tesseract(path)
 
 
 def _tess_lang(languages: Sequence[str] | None) -> str:
@@ -525,8 +531,6 @@ def _run_tesseract(img_path: str, lang: str) -> str:
     import pytesseract
     from PIL import Image
 
-    pytesseract.pytesseract.tesseract_cmd = _TESSERACT_EXE
-
     with Image.open(img_path) as opened:
         if opened.mode in ("RGBA", "LA") or ("transparency" in opened.info):
             rgba = opened.convert("RGBA")
@@ -534,10 +538,11 @@ def _run_tesseract(img_path: str, lang: str) -> str:
             im = Image.alpha_composite(bg, rgba).convert("RGB")
         else:
             im = opened.convert("RGB")
-        text = pytesseract.image_to_string(
-            im,
-            lang=lang,
-            config=f"--psm {_TESS_PSM}",
-        )
+        with _tesseract.selected(pytesseract):
+            text = pytesseract.image_to_string(
+                im,
+                lang=lang,
+                config=f"--psm {_TESS_PSM}",
+            )
     logger.debug("OCR done | %s | chars=%d", img_path, len(text))
     return text
