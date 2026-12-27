@@ -240,9 +240,7 @@ def test_a_stop_through_the_channel_asks_in_reverse_order_and_cleans_up(
     options = run_all.ControlOptions(
         profile="cpu-16gb", gateway_url="http://127.0.0.1:3000/", step_s=0.2, run_file=run_file
     )
-    thread, result = _in_background(
-        _stop_when_ready(run_file, also=_status_once_running)
-    )
+    thread, result = _in_background(_stop_when_ready(run_file, also=_status_once_running))
 
     rc = run_all.run(
         [_spec("inference", 8005), _spec("fusion", 8001), _spec("api", 3000, gateway=True)],
