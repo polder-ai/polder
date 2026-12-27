@@ -56,6 +56,38 @@ SHA_A = "a" * 64
 PNPM_INTEGRITY = "sha512-" + base64.b64encode(hashlib.sha512(b"pnpm").digest()).decode()
 
 
+def _ocr_block() -> dict[str, Any]:
+    """A minimal valid ``ocr`` block."""
+
+    def source(version: str) -> dict[str, Any]:
+        return {
+            "version": version,
+            "license": "MIT",
+            "homepage": "https://example.com",
+            "repository": "o/r",
+            "commit": "c" * 40,
+            "sha256": SHA_A,
+            "license_file": "docs/LICENSE.txt",
+            "options": ["WITH_TOOLS=OFF"],
+        }
+
+    versions = {"zlib": "1.4", "libpng": "1.6.59", "leptonica": "1.87.0", "tesseract": "5.5.6"}
+    return {
+        "archive_url_template": "https://github.com/{repository}/archive/{commit}.tar.gz",
+        "macos_deployment_target": "14.0",
+        "sources": {name: source(version) for name, version in versions.items()},
+        "language_data": {
+            "version": "4.1.0",
+            "license": "Apache-2.0",
+            "homepage": "https://example.com",
+            "repository": "o/data",
+            "commit": "d" * 40,
+            "url_template": "https://github.com/{repository}/raw/{commit}/{name}",
+            "files": {"eng": {"sha256": SHA_A}, "nld": {"sha256": SHA_A}},
+        },
+    }
+
+
 def _config(**overrides: Any) -> dict[str, Any]:
     """A minimal valid bundle.yaml as a dict."""
     asset = {"name": "python.tar.gz", "size": 3, "sha256": SHA_A}
@@ -83,6 +115,7 @@ def _config(**overrides: Any) -> dict[str, Any]:
             "size": 4,
             "integrity": PNPM_INTEGRITY,
         },
+        "ocr": _ocr_block(),
         "targets": {
             "windows-x86_64": {
                 "os": "win32",
@@ -225,6 +258,33 @@ def test_every_target_names_pinned_llama_builds() -> None:
         # A bumped version next to the old tarball name (and its integrity) is stale.
         (lambda raw: raw["pnpm"].update(version="11.0.1"), r"pnpm-11\.0\.1\.tgz"),
         (lambda raw: raw["pnpm"].update(name="pnpm.tgz"), r"pnpm-11\.0\.0\.tgz"),
+        (lambda raw: raw.pop("ocr"), "ocr: the block is required"),
+        # A branch or a tag can move; only a commit cannot.
+        (lambda raw: raw["ocr"]["sources"]["zlib"].update(commit="main"), "full commit id"),
+        (lambda raw: raw["ocr"]["language_data"].update(commit="4.1.0"), "full commit id"),
+        (
+            lambda raw: raw["ocr"].update(
+                archive_url_template="https://github.com/{repository}/archive/main.tar.gz"
+            ),
+            "must contain {commit}",
+        ),
+        (
+            lambda raw: raw["ocr"].update(
+                archive_url_template="https://mirror.example.com/{repository}/{commit}.tar.gz"
+            ),
+            "only https",
+        ),
+        (lambda raw: raw["ocr"]["sources"]["tesseract"].pop("sha256"), "sha256"),
+        (lambda raw: raw["ocr"]["language_data"]["files"]["nld"].pop("sha256"), "sha256"),
+        (lambda raw: raw["ocr"]["sources"]["libpng"].pop("license_file"), "license_file"),
+        (lambda raw: raw["ocr"]["sources"]["libpng"].update(options=["-DX"]), "NAME=VALUE"),
+        (lambda raw: raw["ocr"]["sources"].pop("zlib"), "in that order"),
+        (lambda raw: raw["ocr"]["language_data"].update(files={}), "at least one language"),
+        (
+            lambda raw: raw["ocr"]["language_data"]["files"].update({"../x": {"sha256": SHA_A}}),
+            "not a Tesseract language code",
+        ),
+        (lambda raw: raw["ocr"].update(macos_deployment_target=14), "macos_deployment_target"),
     ],
 )
 def test_parse_config_refuses_unsafe_or_incomplete_pins(change: Any, message: str) -> None:
@@ -620,7 +680,7 @@ def test_the_macos_launcher_knows_the_top_level_of_every_posix_bundle() -> None:
     # manifest, plus the paths Build.run writes (runtimes, apps, marker, licenses).
     written = (
         bb.MARKER_NAME, bb.SOURCES_FILE, bb.LICENSES_FILE, bb.PYTHON_DIR, bb.CPYTHON_LICENSES_DIR,
-        bb.NODE_DIR, bb.LLAMA_DIR, bb.API_DIR, bb.WEB_BUILD,
+        bb.NODE_DIR, bb.LLAMA_DIR, bb.TESSERACT_DIR, bb.API_DIR, bb.WEB_BUILD,
     )  # fmt: skip
     config = bb.load_config(TOOLS_DIR / "bundle.yaml")
     posix = [target for target in config.targets.values() if not target.is_windows]
@@ -705,7 +765,7 @@ def test_only_a_macos_bundle_ships_polder_app(key: str, expected: list[str]) -> 
 def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Path) -> None:
     config = bb.parse_config(_config())
     build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0.1.0b4+4fee473", tmp_path)
-    build.bundle.mkdir(parents=True)
+    _write(build.bundle / "runtime" / "tesseract" / "tesseract")  # build_tesseract ran before
     build.add_project_files()
     archive, _checksum = build.write_archive()
 
@@ -725,6 +785,7 @@ def test_polder_app_in_a_macos_zip_has_its_keys_modes_and_launcher(tmp_path: Pat
     assert plist["CFBundleVersion"] == "0.1.204"
     assert [modes[name] for name in APP_FILES] == [0o644, 0o755, 0o644]
     assert modes["Polder.command"] == 0o755
+    assert modes["runtime/tesseract/tesseract"] == 0o755
     assert icon.startswith(b"icns")
     assert int.from_bytes(icon[4:8], "big") == len(icon)
     # A CR would break the shebang line; the launcher is found from the script's own folder.
@@ -1405,6 +1466,8 @@ def test_bundle_marker_validates_with_detect_bundle(
     assert found.bundle.python == tmp_path / python
     assert found.bundle.node == tmp_path / node
     assert found.bundle.llama_cpp_dir == tmp_path / "runtime" / "llama.cpp"
+    program = "tesseract.exe" if target.is_windows else "tesseract"
+    assert found.bundle.tesseract == tmp_path / "runtime" / "tesseract" / program
     app = found.bundle.node_app("@polder-ai/api")
     assert app is not None
     assert app.main == tmp_path / "apps" / "api" / "dist" / "main.js"
@@ -1420,6 +1483,8 @@ def test_runtime_sources_and_the_bundle_license_section(tmp_path: Path) -> None:
     target = config.targets["windows-x86_64"]
     _write(tmp_path / "runtime/node/LICENSE")
     _write(tmp_path / "runtime/llama.cpp/b1-windows-x86_64-cpu/LICENSE")
+    for name in ("tesseract-5.5.6", "zlib-1.4"):
+        _write(tmp_path / f"runtime/tesseract/licenses/{name}/LICENSE")
     llama = [("cpu", "b1-windows-x86_64-cpu", _pin(b"llama", name="llama.zip"))]
     library = bb.LibraryLicense(
         name="OpenSSL",
@@ -1431,7 +1496,9 @@ def test_runtime_sources_and_the_bundle_license_section(tmp_path: Path) -> None:
         sha256=SHA_A,
     )
     build = {"commit": "abc123", "dirty": True}
-    sources = bb.runtime_sources(tmp_path, config, target, llama, [library], build)
+    sources = bb.runtime_sources(
+        tmp_path, config, target, llama, [library], build, ocr_compiler="MSVC 19.50"
+    )
     assert sources["build"] == build
     assert sources["cpython_libraries"] == [
         {
@@ -1446,7 +1513,23 @@ def test_runtime_sources_and_the_bundle_license_section(tmp_path: Path) -> None:
         "CPython (python-build-standalone)",
         "Node.js",
         "llama.cpp (cpu)",
+        "Tesseract",
+        "leptonica (linked into Tesseract)",
+        "libpng (linked into Tesseract)",
+        "zlib (linked into Tesseract)",
+        "Tesseract language data (eng)",
+        "Tesseract language data (nld)",
     ]
+    by_name = {component["name"]: component for component in sources["components"]}
+    tesseract = by_name["Tesseract"]
+    assert tesseract["compiled_with"] == "MSVC 19.50"
+    assert tesseract["source"] == f"https://github.com/o/r/archive/{'c' * 40}.tar.gz"
+    zlib = by_name["zlib (linked into Tesseract)"]
+    assert zlib["license_files"] == ["runtime/tesseract/licenses/zlib-1.4/LICENSE"]
+    dutch = by_name["Tesseract language data (nld)"]
+    assert dutch["path"] == "runtime/tesseract/tessdata/nld.traineddata"
+    assert dutch["source"] == f"https://github.com/o/data/raw/{'d' * 40}/nld.traineddata"
+    assert dutch["license_files"] == ["runtime/tesseract/licenses/tesseract-5.5.6/LICENSE"]
     assert sources["components"][1]["license_files"] == ["runtime/node/LICENSE"]
     assert sources["components"][2]["version"] == "b1"
 
@@ -1458,6 +1541,7 @@ def test_runtime_sources_and_the_bundle_license_section(tmp_path: Path) -> None:
     assert "| Node.js | 24.0.0 |" in section
     assert "`runtime/llama.cpp/b1-windows-x86_64-cpu/LICENSE`" in section
     assert SHA_A in section
+    assert "| zlib (linked into Tesseract) | 1.4 |" in section
     assert "### Libraries linked into CPython" in section
     assert "| OpenSSL | 3.5.9 | Apache-2.0 | `runtime/python/licenses/openssl-3.5.9/LICENSE` |" in (
         section
@@ -2319,3 +2403,325 @@ def test_check_node_loads_every_production_dependency_of_the_gateway(
     build.check_node()
     assert calls[0][-2:] == ["@s/alpha", "zed"]
     assert "process.argv.slice(1)" in calls[0][2]
+
+
+# ---------------------------------------------------------------------------
+# Tesseract (ADR 0029): the pins, the build, and its checks. Nothing is compiled here.
+# ---------------------------------------------------------------------------
+
+VERSION_OUTPUT = "tesseract 5.5.6\n leptonica-1.87.0\n  libpng 1.6.59 : zlib 1.4\n Found AVX2\n"
+
+
+def test_the_shipped_ocr_block_builds_without_network_and_host_cpu_code() -> None:
+    config = bb.load_config(TOOLS_DIR / "bundle.yaml")
+    assert set(config.ocr.languages) == {"eng", "nld"}
+    assert set(config.ocr.languages) == set(bb.OCR_SENTENCES)
+    for pin in config.ocr.pins:
+        assert bb.SHA256_RE.match(pin.sha256)
+        assert pin.size
+        assert re.search(r"/[0-9a-f]{40}(/|\.tar\.gz$)", pin.url), pin.url
+    options = {source.name: set(source.options) for source in config.ocr.sources}
+    assert options["tesseract"] >= {
+        "DISABLE_CURL=ON", "DISABLE_ARCHIVE=ON", "DISABLE_TIFF=ON", "GRAPHICS_DISABLED=ON",
+        "OPENMP_BUILD=OFF", "ENABLE_NATIVE=OFF", "BUILD_TRAINING_TOOLS=OFF",
+    }  # fmt: skip
+    assert options["leptonica"] >= {"ENABLE_JPEG=OFF", "ENABLE_TIFF=OFF", "STRICT_CONF=ON"}
+    # pytesseract, which starts the program, is in every bundle too.
+    for target in config.targets.values():
+        assert "ocr" in target.python_extras, target.key
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        ("windows-x86_64", ()),
+        ("linux-x86_64", ("Polder.command", "runtime/tesseract/tesseract")),
+        (
+            "macos-arm64",
+            (
+                "Polder.command",
+                "runtime/tesseract/tesseract",
+                "Polder.app/Contents/MacOS/Polder",
+            ),
+        ),
+    ],
+)
+def test_the_bundled_tesseract_is_executable_on_posix(key: str, expected: Any) -> None:
+    target = bb.load_config(TOOLS_DIR / "bundle.yaml").targets[key]
+    assert bb.executables_for(target) == expected
+
+
+def test_fetch_all_verifies_the_ocr_sources_and_language_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    monkeypatch.setattr(bb.Build, "pnpm_pin", lambda self: self.config.pnpm.pin)
+    monkeypatch.setattr(bb, "fetch", lambda pin, *_args, **_kw: tmp_path / pin.name)
+    names = set(build.fetch_all())
+    assert {
+        "zlib-1.4.tar.gz",
+        "libpng-1.6.59.tar.gz",
+        "leptonica-1.87.0.tar.gz",
+        "tesseract-5.5.6.tar.gz",
+        "tessdata-4.1.0-eng.traineddata",
+        "tessdata-4.1.0-nld.traineddata",
+    } <= names
+
+
+def _tesseract_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> tuple[Any, dict[str, Path], list[tuple[list[str], Mapping[str, str] | None]]]:
+    """A Build with source archives, and a CMake that writes what each step would."""
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets[key], "0", tmp_path / "out")
+    build.work.mkdir(parents=True)
+    archives: dict[str, Path] = {}
+    for source in config.ocr.sources:
+        tree = tmp_path / "trees" / source.name
+        _write(tree / "docs/LICENSE.txt", f"license of {source.name}")
+        _write(tree / "tessdata/configs/txt", "tessedit_create_txt 1")
+        archives[source.pin.name] = tmp_path / source.pin.name
+        with tarfile.open(archives[source.pin.name], "w:gz") as tar:
+            tar.add(tree, f"{source.name}-{'c' * 40}")
+    for language, pin in config.ocr.languages.items():
+        archives[pin.name] = _write(tmp_path / pin.name, f"data {language}")
+    windows = build.target.is_windows
+    calls: list[tuple[list[str], Mapping[str, str] | None]] = []
+
+    def fake_run(command: list[str], env: Mapping[str, str] | None = None, **_: Any) -> str:
+        words = list(command)
+        calls.append((words, env))
+        prefix = build.work / "ocr" / "prefix"
+        if "--install" in words:
+            name = Path(words[words.index("--install") + 1]).name
+            libraries = {"zlib": "libzs.lib", "libpng": "libpng16_static.lib"}
+            if not windows:
+                libraries = {"zlib": "libz.a", "libpng": "libpng16.a"}
+            _write(prefix / "lib" / libraries.get(name, "liblept.a"))
+        elif "--target" in words:
+            folder = Path(words[words.index("--build") + 1])
+            program = "bin/Release/tesseract.exe" if windows else "bin/tesseract"
+            _write(folder / program, "program")
+            compiler = 'set(CMAKE_CXX_COMPILER_ID "GNU")\nset(CMAKE_CXX_COMPILER_VERSION "13.3.0")'
+            _write(folder / "CMakeFiles/3.28.3/CMakeCXXCompiler.cmake", compiler)
+        elif "--version" in words:
+            return VERSION_OUTPUT
+        return ""
+
+    monkeypatch.setattr(bb, "run", fake_run)
+    monkeypatch.setattr(bb, "_cmake", lambda: "cmake")
+    monkeypatch.setattr(bb, "shared_libraries", lambda _program, _target: [])
+    return build, archives, calls
+
+
+@pytest.mark.parametrize("key", ["macos-arm64", "windows-x86_64"])
+def test_build_tesseract_ships_the_program_its_data_and_the_licenses_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    build, archives, calls = _tesseract_build(tmp_path, monkeypatch, key)
+    build.build_tesseract(archives)
+    windows = build.target.is_windows
+    dest = build.bundle / "runtime" / "tesseract"
+    assert _files(dest) == {
+        "tesseract.exe" if windows else "tesseract",
+        "tessdata/configs/txt",
+        "tessdata/eng.traineddata",
+        "tessdata/nld.traineddata",
+        "licenses/zlib-1.4/LICENSE",
+        "licenses/libpng-1.6.59/LICENSE",
+        "licenses/leptonica-1.87.0/LICENSE",
+        "licenses/tesseract-5.5.6/LICENSE",
+    }
+    assert (dest / "tessdata/nld.traineddata").read_text(encoding="utf-8") == "data nld"
+    text = (dest / "licenses/libpng-1.6.59/LICENSE").read_text(encoding="utf-8")
+    assert text == "license of libpng"
+    assert build.ocr_compiler == "GNU 13.3.0"
+
+    configured = {Path(c[c.index("-B") + 1]).name: c for c, _env in calls if "-B" in c}
+    assert list(configured) == ["zlib", "libpng", "leptonica", "tesseract"]
+    for command in configured.values():
+        assert "-DBUILD_SHARED_LIBS=OFF" in command
+        assert "-DWITH_TOOLS=OFF" in command
+        assert ("-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" in command) is windows
+        assert ("-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0" in command) is not windows
+    # Leptonica gets this build's zlib and libpng by path, not what CMake would find.
+    lib = (build.work / "ocr" / "prefix" / "lib").as_posix()
+    names = ("libzs.lib", "libpng16_static.lib") if windows else ("libz.a", "libpng16.a")
+    assert f"-DZLIB_LIBRARY={lib}/{names[0]}" in configured["leptonica"]
+    assert f"-DPNG_LIBRARY={lib}/{names[1]}" in configured["leptonica"]
+
+
+@pytest.mark.parametrize(
+    ("key", "flag"),
+    [("linux-x86_64", "-ffile-prefix-map={}=ocr"), ("windows-x86_64", "/d1trimfile:{}\\")],
+)
+def test_the_ocr_build_uses_its_own_flags_and_hides_the_build_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, key: str, flag: str
+) -> None:
+    for name in ("CFLAGS", "CXXFLAGS", "LDFLAGS", "CPATH", "PKG_CONFIG_PATH", "CMAKE_GENERATOR"):
+        monkeypatch.setenv(name, "from-the-build-machine")
+    target = bb.load_config(TOOLS_DIR / "bundle.yaml").targets[key]
+    env = bb.ocr_build_env(target, tmp_path, tmp_path / "prefix")
+    assert "from-the-build-machine" not in env.values()
+    assert flag.format(tmp_path) in env["CFLAGS"]
+    assert env["CXXFLAGS"] == env["CFLAGS"]
+    assert env["PKG_CONFIG_LIBDIR"].startswith(str(tmp_path / "prefix"))
+    assert "PATH" in {name.upper() for name in env}
+
+
+@pytest.mark.parametrize(
+    ("output", "problems"),
+    [
+        (VERSION_OUTPUT, []),
+        (VERSION_OUTPUT.replace("zlib 1.4", "zlib 1.4.1"), ["it does not report zlib 1.4"]),
+        (VERSION_OUTPUT.replace("tesseract 5.5.6", "tesseract v5.5.6"), []),
+        (
+            VERSION_OUTPUT.replace(
+                "libpng 1.6.59", "libjpeg 8d (libjpeg-turbo 2.1) : libpng 1.6.5"
+            ),
+            ["it does not report libpng 1.6.59", "it reports libjpeg"],
+        ),
+        (
+            VERSION_OUTPUT + " Found libarchive 3.7\n Found libcurl/8.5.0\n Found OpenMP 201511\n",
+            ["it reports OpenMP", "it reports libarchive", "it reports libcurl"],
+        ),
+    ],
+)
+def test_ocr_version_problems(output: str, problems: list[str]) -> None:
+    assert bb.ocr_version_problems(output, bb.parse_config(_config()).ocr) == problems
+
+
+@pytest.mark.parametrize(
+    ("key", "system", "foreign"),
+    [
+        (
+            "windows-x86_64",
+            ["KERNEL32.dll", "WS2_32.dll", "api-ms-win-core-synch-l1-2-0.dll"],
+            ["MSVCP140.dll", "VCRUNTIME140.dll", "api-ms-win-crt-heap-l1-1-0.dll", "zlib1.dll"],
+        ),
+        (
+            "macos-arm64",
+            ["/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib"],
+            ["/opt/homebrew/opt/libpng/lib/libpng16.16.dylib", "@rpath/libleptonica.6.dylib"],
+        ),
+        (
+            "linux-x86_64",
+            ["libc.so.6", "libstdc++.so.6", "libm.so.6", "libgcc_s.so.1"],
+            ["libpng16.so.16", "libcurl.so.4", "libz.so.1"],
+        ),
+    ],
+)
+def test_foreign_libraries_are_the_ones_a_user_may_lack(
+    key: str, system: list[str], foreign: list[str]
+) -> None:
+    target = bb.load_config(TOOLS_DIR / "bundle.yaml").targets[key]
+    assert bb.foreign_libraries([*system, *foreign], target) == foreign
+
+
+def test_check_tesseract_refuses_a_program_that_needs_more_than_the_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["windows-x86_64"], "0", tmp_path)
+    program = _write(tmp_path / "tesseract.exe")
+    output = [VERSION_OUTPUT]
+    monkeypatch.setattr(bb, "run", lambda *_args, **_kw: output[0])
+    monkeypatch.setattr(bb, "shared_libraries", lambda *_args: ["MSVCP140.dll"])
+    with pytest.raises(bb.BuildError, match=r"needs libraries a bundle lacks: MSVCP140\.dll"):
+        build.check_tesseract(program)
+    monkeypatch.setattr(bb, "shared_libraries", lambda *_args: ["KERNEL32.dll"])
+    build.check_tesseract(program)
+    output[0] = VERSION_OUTPUT + " Found libcurl/8.5.0\n"
+    with pytest.raises(bb.BuildError, match="it reports libcurl"):
+        build.check_tesseract(program)
+
+
+def _pe(*dlls: str) -> bytes:
+    """A 64-bit Windows program with one section that holds the import table of ``dlls``."""
+    base, raw, optional_size = 0x1000, 0x400, 240
+    names = b"".join(dll.encode() + b"\0" for dll in dlls)
+    table, at = b"", base + 20 * (len(dlls) + 1)
+    for dll in dlls:
+        table += struct.pack("<12xII", at, 0)
+        at += len(dll) + 1
+    section = table + bytes(20) + names
+    optional = bytearray(optional_size)
+    struct.pack_into("<H", optional, 0, 0x20B)
+    struct.pack_into("<II", optional, 120, base, len(table) + 20)
+    header = b"PE\0\0" + struct.pack("<HH12xHH", 0x8664, 1, optional_size, 0x22) + optional
+    header += b".rdata\0\0" + struct.pack("<4I16x", len(section), base, len(section), raw)
+    start = b"MZ" + bytes(0x3A) + struct.pack("<I", 0x40)
+    return (start + header).ljust(raw, b"\0") + section
+
+
+def test_pe_imports_reads_the_import_table(tmp_path: Path) -> None:
+    program = tmp_path / "tesseract.exe"
+    program.write_bytes(_pe("KERNEL32.dll", "MSVCP140.dll"))
+    assert bb.pe_imports(program) == ["KERNEL32.dll", "MSVCP140.dll"]
+    for damaged, message in (
+        (b"\x7fELF" + bytes(200), "not a Windows program"),
+        (_pe("KERNEL32.dll")[:0x90], "cannot read the imports"),
+    ):
+        program.write_bytes(damaged)
+        with pytest.raises(bb.BuildError, match=message):
+            bb.pe_imports(program)
+
+
+def test_check_ocr_reads_a_scan_in_every_bundled_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = bb.parse_config(_config())
+    build = bb.Build(REPO_ROOT, config, config.targets["macos-arm64"], "0", tmp_path)
+    build.work.mkdir(parents=True)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(bb, "run", lambda command, **_: calls.append(list(command)) or "")
+    build.check_ocr(Path("python"))
+    assert [(call[:3], call[-2]) for call in calls] == [
+        (["python", "-I", "-B"], "eng"),
+        (["python", "-I", "-B"], "nld"),
+    ]
+    script = Path(calls[0][3]).read_text(encoding="utf-8")
+    compile(script, "read-a-scan.py", "exec")
+    assert "extract_document" in script
+
+
+def test_the_ocr_check_reads_its_page_as_a_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check itself, with an engine that stands in for Tesseract: a page without the sentence,
+    or a program outside the bundle, fails the build."""
+    from polder_agent_filesystem.processor import ocr
+    from polder_sdk import bundle as sdk_bundle
+
+    class Engine:
+        languages = ("nld",)
+        text = bb.OCR_SENTENCES["nld"]
+        command = "bundled"
+
+        def available(self) -> bool:
+            return True
+
+        def image_bytes_to_text(self, _data: bytes) -> str:
+            return self.text
+
+        image_to_text = image_bytes_to_text
+
+        def _command(self) -> str:
+            return self.command
+
+    class FakeBundle:
+        tesseract = Path("bundled")
+
+    engine = Engine()
+    monkeypatch.setattr(ocr, "_engine", engine)
+    monkeypatch.setattr(sdk_bundle, "current_bundle", lambda: FakeBundle())
+    monkeypatch.setattr(sys, "argv", ["check", "nld", bb.OCR_SENTENCES["nld"]])
+    code = compile(bb.OCR_CHECK, "read-a-scan.py", "exec")
+    exec(code, {"__name__": "check"})
+    engine.text = "De factuur voor iets anders dat hier niet hoort te staan"
+    with pytest.raises(SystemExit, match="was read without"):
+        exec(code, {"__name__": "check"})
+    engine.text, engine.command = bb.OCR_SENTENCES["nld"], "/usr/bin/tesseract"
+    with pytest.raises(SystemExit, match="not read with the Tesseract of the bundle"):
+        exec(code, {"__name__": "check"})

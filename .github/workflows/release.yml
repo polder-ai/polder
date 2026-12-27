@@ -85,7 +85,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           # The release name is the tag without its "v"; the ZIP timestamp is the commit time,
-          # so the same commit gives the same ZIP. The checkout is clean, so the build needs no override.
+          # so the same commit gives the same ZIP on the same runner image (its compiler builds
+          # Tesseract, ADR 0029). The checkout is clean, so the build needs no override.
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           uv run --no-sync python tools/build-bundle.py --release "${TAG#v}"
