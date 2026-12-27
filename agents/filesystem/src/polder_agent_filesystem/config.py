@@ -52,6 +52,7 @@ import yaml
 from polder_agent_filesystem.uploads.names import is_reserved_device_name
 from polder_sdk import libreoffice, paths
 from polder_sdk.env import resolve_env_refs
+from polder_sdk.hybrid_search import HybridSearchConfig, validate_hybrid_config
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
@@ -458,7 +459,7 @@ class EmbeddingsConfig:
     # stays in one chunk, whatever chunk_max_chars says, so a question about the diagram
     # retrieves all of it (#362). A longer block is chunked like other text; 0 = never keep
     # whole. 6000 characters fits fusion's token_budget_per_source (2000 tokens) with a margin.
-    # See rag.diagram_chunks; changing it re-embeds the affected documents.
+    # See polder_sdk.diagram_chunks; changing it re-embeds the affected documents.
     chunk_diagram_max_chars: int = 6000
     index_dir: str = "data"
     index_prefix: str = "fsdocs"
@@ -498,37 +499,6 @@ class RecencyBoostConfig:
     enabled: bool = True
     weight: float = 0.1  # max multiplicative bonus for a brand-new document
     half_life_days: float = 365  # the bonus halves every N days of document age
-
-
-@dataclass
-class HybridSearchConfig:
-    """Keyword (BM25) search next to the dense search, merged by reciprocal rank fusion (#296).
-
-    Dense retrieval misses exact tokens such as invoice numbers, years and surnames; the
-    keyword index of each shard matches them. Both sides return their best candidates, and
-    reciprocal rank fusion orders the union. Off: the search is dense-only, as before.
-    No re-embedding is needed to switch it either way.
-    """
-
-    enabled: bool = True
-    # Candidates the dense side contributes to the fusion (at least the requested top_k).
-    dense_top_k: int = 20
-    # Candidates the keyword side contributes to the fusion (at least the requested top_k).
-    bm25_top_k: int = 20
-    # The constant k of reciprocal rank fusion: score = sum of 1 / (rrf_k + rank). A larger
-    # value flattens the difference between the first places of each list.
-    rrf_k: int = 60
-    # At most this many terms of a question go into the keyword query.
-    max_query_terms: int = 32
-    # Chunks with an exact code from the question (an invoice number) come first: at most this
-    # many places, one per document and code (#513). 0 = off.
-    exact_code_places: int = 3
-    # A word with letters is a code when it has this many digits in a row, a year not counted.
-    exact_code_min_digits: int = 3
-    # The same for a word of digits only, so an ordinary number is not taken for a code.
-    exact_number_min_digits: int = 6
-    # The best dense hit always keeps a place, also when the fusion ranks it past top_k (#513).
-    keep_first_dense: bool = True
 
 
 @dataclass
@@ -1122,26 +1092,8 @@ def _build_neighbors(data: Any) -> NeighborsConfig:
 
 
 def _build_hybrid(data: Any) -> HybridSearchConfig:
-    """Validate ``search.hybrid``: counts at least 1, rrf_k and exact_code_places 0+."""
-    hybrid = _build_dataclass(HybridSearchConfig, data)
-    for name in ("enabled", "keep_first_dense"):
-        if not isinstance(getattr(hybrid, name), bool):
-            raise ValueError(f"search.hybrid.{name} must be true or false")
-    for name in (
-        "dense_top_k",
-        "bm25_top_k",
-        "max_query_terms",
-        "exact_code_min_digits",
-        "exact_number_min_digits",
-    ):
-        value = getattr(hybrid, name)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"search.hybrid.{name} must be a whole number of at least 1")
-    for name in ("rrf_k", "exact_code_places"):
-        value = getattr(hybrid, name)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"search.hybrid.{name} must be a whole number of 0 or more")
-    return hybrid
+    """Validate ``search.hybrid`` (:func:`polder_sdk.hybrid_search.validate_hybrid_config`)."""
+    return validate_hybrid_config(_build_dataclass(HybridSearchConfig, data))
 
 
 def _build_domain(data: dict[str, Any]) -> DomainConfig:

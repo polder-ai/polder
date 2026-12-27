@@ -27,6 +27,7 @@ from polder_agent_filesystem.projects.store import SHARD_DOMAIN, ProjectStore, o
 from polder_agent_filesystem.rag import index_manager as index_manager_mod
 from polder_agent_filesystem.rag import search as search_mod
 from polder_agent_filesystem.rag.index_manager import IndexManager, _keyword_path
+from polder_sdk import shard_index
 from polder_sdk.keyword_index import KeywordIndex
 
 TARGET = 7  # the invoice every question is after; not among the first dense places
@@ -283,8 +284,8 @@ def test_reparse_and_delete_keep_the_keyword_index_in_sync(settings, embedder, t
 
 
 def _fingerprint(mgr: IndexManager) -> str:
-    from polder_agent_filesystem.rag.index_manager import _record_texts
     from polder_sdk.keyword_index import fingerprint
+    from polder_sdk.shard_index import _record_texts
 
     return fingerprint(_record_texts(mgr._metadata))
 
@@ -360,7 +361,7 @@ def test_a_keyword_hit_without_a_vector_is_skipped(settings, embedder):
     mgr = _build(settings, embedder, "finance", _docs())
     ntotal = mgr.total_vectors
     mgr._metadata.append({**mgr.record(0), "chunk": "Orphan record for Pietersen"})
-    mgr._set_keyword_index(KeywordIndex.build(index_manager_mod._record_texts(mgr._metadata)))
+    mgr._set_keyword_index(KeywordIndex.build(shard_index._record_texts(mgr._metadata)))
 
     assert mgr.keyword_rows("Pietersen", 5) == []
     q_emb = embedder.embed(["invoices for Pietersen"])
@@ -372,7 +373,7 @@ def test_a_keyword_hit_without_a_vector_is_skipped(settings, embedder):
 
 
 def test_without_fts5_nothing_is_written_and_search_is_dense(settings, embedder, monkeypatch):
-    monkeypatch.setattr(index_manager_mod, "_has_fts5", lambda: False)
+    monkeypatch.setattr(shard_index, "_has_fts5", lambda _logger: False)
     path = _keyword_path(settings.embeddings, "finance")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"left from before")
