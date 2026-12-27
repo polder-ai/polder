@@ -23,8 +23,10 @@ dependencies = [
   "numpy>=1.26",
   "olefile>=0.47",
   "openpyxl>=3.1",
+  "pdfplumber>=0.11",
   "pydantic>=2.0",
   "pypdf>=4.0",
+  "pypdfium2>=4.30",
   "python-docx>=1.0",
   "python-json-logger>=2.0",
   "pyyaml>=6.0",
@@ -36,11 +38,11 @@ dependencies = [
 [project.optional-dependencies]
 # In-process embeddings (otherwise the shared embedding server is used).
 local-embeddings = ["sentence-transformers>=3.0", "torch>=2.4"]
-# OCR for scanned PDFs and images (also needs the Tesseract binary).
+# OCR for scanned PDFs and images (also needs the Tesseract binary; a Polder bundle ships one).
 ocr = ["pytesseract>=0.3.13"]
 # Domain classifier through a local Ollama server.
 classifier = ["ollama>=0.3"]
-# Fallback PDF text extraction. PyMuPDF is AGPL-3.0 licensed: installing this extra makes
+# Harvesting of the images inside PDFs. PyMuPDF is AGPL-3.0 licensed: installing this extra makes
 # the combined work subject to the AGPL. It is never installed by default.
 pdf-fallback-agpl = ["pymupdf>=1.24,<2"]
 

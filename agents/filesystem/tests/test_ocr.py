@@ -4,12 +4,12 @@ The OCR engine is faked (monkeypatched via parser_registry.get_ocr_engine)
 so no Tesseract binary is needed; fixture files are generated with Pillow,
 python-docx and openpyxl.
 
-OCR of scanned PDFs renders the pages through PyMuPDF, an optional AGPL extra.
-Tests that depend on it carry ``@pytest.mark.agpl`` and skip when it is not
-installed; the "PyMuPDF is missing" behavior is tested without it.
+Scanned PDFs are rendered with pdfium. PyMuPDF, an optional AGPL extra, has no part in it: the
+PDF tests here run with ``import fitz`` failing.
 """
 
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -21,9 +21,10 @@ from polder_agent_filesystem.config import (
     ParserExtensionConfig,
     ParsersConfig,
 )
-from polder_agent_filesystem.processor import parser_registry
+from polder_agent_filesystem.processor import ocr, parser_registry
 from polder_agent_filesystem.processor.ocr import get_ocr_engine, reset_ocr_engine
 from polder_agent_filesystem.processor.parser_registry import EmptyContentError, extract_text
+from polder_sdk.bundle import Bundle
 
 
 class FakeOcr:
@@ -66,9 +67,9 @@ def _reset_engine_cache():
 
 
 @pytest.fixture
-def require_fitz():
-    """Skip the test unless PyMuPDF (optional AGPL extra) is installed."""
-    return pytest.importorskip("fitz")
+def no_fitz(monkeypatch):
+    """Simulate a missing PyMuPDF: ``import fitz`` raises ImportError."""
+    monkeypatch.setitem(sys.modules, "fitz", None)
 
 
 def _png_bytes(width=80, height=40) -> bytes:
@@ -105,8 +106,7 @@ def _make_image_only_xlsx(path: Path) -> None:
     wb.save(str(path))
 
 
-@pytest.mark.agpl
-@pytest.mark.usefixtures("require_fitz")
+@pytest.mark.usefixtures("no_fitz")
 def test_scanned_pdf_recovered_via_ocr(tmp_path, parsers, monkeypatch):
     f = tmp_path / "scan.pdf"
     _make_scanned_pdf(f)
@@ -155,8 +155,7 @@ def test_ocr_engine_unavailable_degrades_gracefully(tmp_path, parsers, monkeypat
     assert fake.calls == 0
 
 
-@pytest.mark.agpl
-@pytest.mark.usefixtures("require_fitz")
+@pytest.mark.usefixtures("no_fitz")
 def test_ocr_result_below_min_chars_counts_as_empty(tmp_path, parsers, monkeypatch):
     parsers.ocr.min_chars = 500
     f = tmp_path / "scan.pdf"
@@ -169,23 +168,6 @@ def test_ocr_result_below_min_chars_counts_as_empty(tmp_path, parsers, monkeypat
 
 def test_get_ocr_engine_disabled_returns_none():
     assert get_ocr_engine(OcrConfig(enabled=False)) is None
-
-
-def test_scanned_pdf_without_pymupdf_is_reported_empty_not_as_a_crash(
-    tmp_path,
-    parsers,
-    monkeypatch,
-):
-    """Rendering PDF pages for OCR needs PyMuPDF; without it the file stays empty."""
-    monkeypatch.setitem(sys.modules, "fitz", None)
-    monkeypatch.setattr(parser_registry, "_FITZ_MISSING_LOGGED", False)
-    f = tmp_path / "scan.pdf"
-    _make_scanned_pdf(f)
-    fake = FakeOcr()
-    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
-    with pytest.raises(EmptyContentError):
-        extract_text(str(f), "pdf", parsers)
-    assert fake.calls == 0
 
 
 def test_get_ocr_engine_unknown_engine_never_available():
@@ -345,3 +327,332 @@ def test_a_letterhead_without_an_ocr_engine_is_the_text(tmp_path, parsers, monke
     monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr(is_available=False))
 
     assert extract_text(str(f), "docx", parsers) == LETTERHEAD
+
+
+# --- pages are rendered with pdfium ------------------------------------------------------------
+
+
+def _make_page(path: Path, width: float, height: float, pages: int = 1) -> None:
+    """Pages of ``width`` x ``height`` points with a drawing and no text."""
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(path), pagesize=(width, height))
+    for _ in range(pages):
+        c.line(10, 10, width - 10, height - 10)
+        c.showPage()
+    c.save()
+
+
+class RecordingOcr(FakeOcr):
+    """Keeps the pictures it is given; ``on_call`` runs after each one."""
+
+    def __init__(self, on_call=lambda: None, **kwargs):
+        super().__init__(**kwargs)
+        self.images: list[bytes] = []
+        self.on_call = on_call
+
+    def image_bytes_to_text(self, data: bytes) -> str:
+        self.images.append(data)
+        self.on_call()
+        return super().image_bytes_to_text(data)
+
+
+@pytest.mark.parametrize(
+    ("points", "pixels"),
+    [((72, 144), (300, 600)), ((3000, 6000), (2000, 4000))],
+    ids=["at the configured dpi", "scaled to the pixel cap"],
+)
+@pytest.mark.usefixtures("no_fitz")
+def test_a_page_is_rendered_for_ocr_in_gray_within_the_pixel_cap(
+    tmp_path, parsers, monkeypatch, points, pixels
+):
+    from PIL import Image
+
+    f = tmp_path / "drawing.pdf"
+    _make_page(f, *points)
+    fake = RecordingOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    extract_text(str(f), "pdf", parsers)
+
+    with Image.open(io.BytesIO(fake.images[0])) as picture:
+        assert (picture.format, picture.mode) == ("PNG", "L")
+        assert picture.size == pytest.approx(pixels, abs=1)
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_ocr_reads_at_most_max_pages(tmp_path, parsers, monkeypatch):
+    parsers.ocr.max_pages = 2
+    f = tmp_path / "scan.pdf"
+    _make_page(f, 200, 200, pages=4)
+    fake = RecordingOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert fake.calls == 2
+    assert "[page 2 (OCR)]" in text
+
+
+# --- the time budget ---------------------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    fake = Clock()
+    monkeypatch.setattr(ocr, "time", fake)
+    return fake
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_scan_keeps_the_pages_read_before_half_of_the_time_limit(
+    tmp_path, parsers, monkeypatch, clock
+):
+    parsers.file_timeout_s = 100
+    f = tmp_path / "scan.pdf"
+    _make_page(f, 200, 200, pages=4)
+
+    def tick():
+        clock.now += 30
+
+    fake = RecordingOcr(on_call=tick)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert fake.calls == 2  # 30 s, 60 s: over the half of 100 s
+    assert "[page 2 (OCR)]" in text
+    assert "[page 3" not in text
+
+
+def test_out_of_time_is_no_answer_to_cache(clock):
+    engine = FakeOcr()
+    config = OcrConfig(enabled=True)
+    with ocr.parse_deadline(10):
+        assert ocr.hybrid_image_bytes_to_text(engine, config, _png_bytes()) == (engine.text, True)
+        clock.now += 10
+        assert ocr.hybrid_image_bytes_to_text(engine, config, _png_bytes()) == ("", False)
+    assert engine.calls == 1
+    assert ocr.hybrid_image_bytes_to_text(engine, config, _png_bytes()) == (engine.text, True)
+
+
+def test_a_read_the_deadline_cut_short_is_not_cached(clock):
+    def run_out():
+        clock.now += 10
+
+    engine = RecordingOcr(on_call=run_out, text="")
+    with ocr.parse_deadline(10):
+        result = ocr.hybrid_image_bytes_to_text(engine, OcrConfig(enabled=True), _png_bytes())
+    assert result == ("", False)
+
+
+def test_images_skipped_for_time_are_read_on_the_next_run(tmp_path, parsers, monkeypatch, clock):
+    f = tmp_path / "scan.docx"
+    _letterhead_scan(f, _paragraph)
+    media = MediaConfig(dir=str(tmp_path / "media"))
+    fake = FakeOcr(SCAN)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    parsers.file_timeout_s = 0
+    assert "Firstscanword" not in extract_text(str(f), "docx", parsers, media)
+    assert fake.calls == 0
+    parsers.file_timeout_s = 600
+    assert "Firstscanword" in extract_text(str(f), "docx", parsers, media)
+
+
+# --- finding and calling Tesseract --------------------------------------------------------------
+
+
+class FakeTesseract:
+    """Stands in for the functions of pytesseract that start the program."""
+
+    def __init__(self, monkeypatch, languages=("eng", "nld", "osd"), error=None):
+        import pytesseract
+
+        self.languages = list(languages)
+        self.error = error
+        self.calls: list[dict] = []
+        self.module = pytesseract
+        monkeypatch.setattr(pytesseract.pytesseract, "tesseract_cmd", "tesseract")
+        monkeypatch.setattr(pytesseract, "get_tesseract_version", self._version)
+        monkeypatch.setattr(pytesseract, "get_languages", lambda config="": self.languages)
+        monkeypatch.setattr(pytesseract, "image_to_string", self._read)
+
+    def _record(self, **extra) -> None:
+        self.calls.append(
+            {
+                "command": self.module.pytesseract.tesseract_cmd,
+                "tessdata": os.environ.get("TESSDATA_PREFIX"),
+                "threads": os.environ.get("OMP_THREAD_LIMIT"),
+                **extra,
+            }
+        )
+
+    def _version(self) -> str:
+        self._record()
+        if self.error is not None:
+            raise self.error
+        return "5.5.0"
+
+    def _read(self, image, lang, config, timeout) -> str:
+        self._record(image=image, lang=lang, timeout=timeout)
+        return " read text "
+
+
+@pytest.fixture(autouse=True)
+def _no_tesseract_environment(monkeypatch):
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    monkeypatch.delenv("OMP_THREAD_LIMIT", raising=False)
+
+
+def _bundle_with_tesseract(root: Path) -> Bundle:
+    program = root / "runtime" / "tesseract" / "tesseract"
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"")
+    return Bundle(
+        root=root,
+        version=1,
+        release="",
+        os="linux",
+        arch="x86_64",
+        python_dir=root / "runtime" / "python",
+        node_dir=None,
+        llama_cpp_dir=None,
+        tesseract_dir=program.parent,
+    )
+
+
+def test_the_bundled_tesseract_reads_with_its_own_language_data(tmp_path, monkeypatch):
+    tesseract = FakeTesseract(monkeypatch)
+    bundle = _bundle_with_tesseract(tmp_path / "Polder bundle")
+    monkeypatch.setattr(ocr, "current_bundle", lambda: bundle)
+    config = OcrConfig(enabled=True)
+
+    assert ocr.ocr_available(config) is True
+    assert get_ocr_engine(config).image_bytes_to_text(_png_bytes()) == "read text"
+
+    assert [c["command"] for c in tesseract.calls] == [str(bundle.tesseract)] * 2
+    assert [c["tessdata"] for c in tesseract.calls] == [str(bundle.tessdata_dir)] * 2
+    assert "TESSDATA_PREFIX" not in os.environ
+    assert "OMP_THREAD_LIMIT" not in os.environ
+
+
+def test_a_configured_tesseract_wins_from_the_bundled_one(tmp_path, monkeypatch):
+    tesseract = FakeTesseract(monkeypatch)
+    monkeypatch.setattr(ocr, "current_bundle", lambda: _bundle_with_tesseract(tmp_path))
+
+    assert ocr.ocr_available(OcrConfig(enabled=True, tesseract_path="/opt/own/tesseract"))
+    assert tesseract.calls[0]["command"] == "/opt/own/tesseract"
+    assert tesseract.calls[0]["tessdata"] is None
+
+
+def test_without_a_bundle_tesseract_comes_from_the_path(monkeypatch):
+    tesseract = FakeTesseract(monkeypatch)
+
+    assert ocr.ocr_available(OcrConfig(enabled=True))
+    assert tesseract.calls[0]["command"] == "tesseract"
+
+
+@pytest.mark.parametrize(
+    ("config", "languages", "error"),
+    [
+        (OcrConfig(enabled=False), ["eng"], None),
+        (OcrConfig(enabled=True, engine="other"), ["eng"], None),
+        (OcrConfig(enabled=True), ["deu", "osd"], None),
+        (OcrConfig(enabled=True), ["eng"], RuntimeError("not found")),
+        # What pytesseract raises for a version it cannot read.
+        (OcrConfig(enabled=True), ["eng"], SystemExit("Invalid tesseract version")),
+    ],
+    ids=["off", "unknown engine", "no language", "no program", "odd version"],
+)
+def test_ocr_is_not_available(monkeypatch, config, languages, error):
+    FakeTesseract(monkeypatch, languages, error)
+
+    assert ocr.ocr_available(config) is False
+
+
+def test_a_missing_language_is_left_out_with_one_warning(monkeypatch, caplog):
+    tesseract = FakeTesseract(monkeypatch, ["eng", "osd"])
+    config = OcrConfig(enabled=True, languages=["eng", "nld"])
+
+    with caplog.at_level("WARNING", logger="filesystem.ocr"):
+        engine = get_ocr_engine(config)
+        assert engine.available()
+        assert engine.available()
+        engine.image_bytes_to_text(_png_bytes())
+
+    assert [r.getMessage() for r in caplog.records if "nld" in r.getMessage()] == [
+        "Tesseract has no language data for nld (parsers.ocr.languages): OCR reads with eng only. "
+        "Install the traineddata files, or remove the language from config.yaml."
+    ]
+    assert tesseract.calls[-1]["lang"] == "eng"
+
+
+def test_a_language_pytesseract_cannot_list_is_trusted(monkeypatch):
+    FakeTesseract(monkeypatch, ["eng"])
+    config = OcrConfig(enabled=True, languages=["script/Latin"])
+
+    assert ocr.ocr_available(config)
+    assert get_ocr_engine(config).languages == ["script/Latin"]
+
+
+def test_text_read_without_a_language_is_read_again_once_it_is_installed(
+    tmp_path, parsers, monkeypatch
+):
+    f = tmp_path / "scan.docx"
+    _letterhead_scan(f, _paragraph)
+    media = MediaConfig(dir=str(tmp_path / "media"))
+
+    def read(languages) -> int:
+        reset_ocr_engine()
+        tesseract = FakeTesseract(monkeypatch, languages)
+        extract_text(str(f), "docx", parsers, media)
+        return sum("lang" in call for call in tesseract.calls)
+
+    assert read(["eng"]) == 1
+    assert read(["eng"]) == 0  # cached
+    assert read(["eng", "nld"]) == 1
+    assert read(["eng", "nld"]) == 0
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "GIF", "TIFF"])
+def test_every_picture_reaches_tesseract_as_a_gray_png(monkeypatch, fmt):
+    from PIL import Image
+
+    tesseract = FakeTesseract(monkeypatch)
+    buf = io.BytesIO()
+    Image.new("RGB", (20, 10), "blue").save(buf, format=fmt)
+
+    ocr.TesseractOcr(OcrConfig(enabled=True)).image_bytes_to_text(buf.getvalue())
+
+    image = tesseract.calls[0]["image"]
+    assert (image.mode, image.format, image.size) == ("L", None, (20, 10))  # None: saved as PNG
+
+
+def test_a_transparent_background_is_white_for_tesseract(monkeypatch):
+    from PIL import Image
+
+    tesseract = FakeTesseract(monkeypatch)
+
+    ocr.TesseractOcr(OcrConfig()).image_to_text(Image.new("RGBA", (4, 4), (0, 0, 0, 0)))
+
+    assert tesseract.calls[0]["image"].getpixel((0, 0)) == 255
+
+
+def test_a_tesseract_call_gets_no_more_than_the_time_left(monkeypatch, clock):
+    tesseract = FakeTesseract(monkeypatch)
+    engine = ocr.TesseractOcr(OcrConfig(enabled=True, timeout_s=60))
+
+    engine.image_bytes_to_text(_png_bytes())
+    with ocr.parse_deadline(25):
+        engine.image_bytes_to_text(_png_bytes())
+
+    assert [call["timeout"] for call in tesseract.calls] == [60, 25]

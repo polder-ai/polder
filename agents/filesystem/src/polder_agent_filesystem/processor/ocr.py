@@ -6,18 +6,35 @@ files whose content is embedded screenshots. Engine availability is probed
 once per process and cached; a missing Tesseract binary logs a single warning
 and disables OCR for the run instead of failing the pipeline.
 
-Install (operator, one-time): install the Tesseract binary with your platform's
-package manager, then add the traineddata files for every language listed in
+The program is looked up in this order: ``parsers.ocr.tesseract_path``, the Tesseract a Polder
+bundle ships (with its own language data, ``polder_sdk.bundle.Bundle.tesseract_dir``), ``PATH``.
+Of ``parsers.ocr.languages`` the installed ones are used; one warning names the others.
+
+Install (operator of a source checkout, one-time): install the Tesseract binary with your
+platform's package manager, then add the traineddata files for every language listed in
 ``parsers.ocr.languages`` (https://github.com/tesseract-ocr/tessdata_fast, or
 tessdata_best for higher accuracy). If the binary is not on PATH, point
 ``parsers.ocr.tesseract_path`` at it.
+
+OCR is slow, so a parse gives it a time budget (:func:`parse_deadline`): once that is used up no
+further image is read, and the text found so far is kept instead of losing the file to the hard
+limit (``parsers.file_timeout_s``).
 """
 
+import contextlib
 import io
 import logging
+import os
+import re
 import threading
+import time
+from collections.abc import Iterator, Sequence
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
 
 from polder_agent_filesystem.config import OcrConfig
+from polder_sdk.bundle import current_bundle
 from polder_sdk.imageguard import MAX_PIXELS_DEFAULT, REASON_MAX_PIXELS, probe_pixels
 from polder_sdk.vlm_ocr import VlmOcrClient, VlmOcrError
 
@@ -34,8 +51,41 @@ _engine_lock = threading.Lock()
 _vlm_client: VlmOcrClient | None = None
 _vlm_client_lock = threading.Lock()
 
+#: ``time.monotonic()`` after which the current parse starts no more tables or OCR.
+_deadline: ContextVar[float | None] = ContextVar("parse_deadline", default=None)
 
-def ocr_params_fingerprint(config: OcrConfig, dpi: int | None = None) -> str:
+#: What ``pytesseract.get_languages`` can list; a name like ``script/Latin`` never shows up there.
+_LISTED_LANGUAGE = re.compile(r"[a-z_]+")
+
+
+@contextlib.contextmanager
+def parse_deadline(seconds: float) -> Iterator[None]:
+    """Give the parse inside this block ``seconds`` for its optional, slow steps."""
+    token = _deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def deadline_passed() -> bool:
+    """True when the current parse has used up its time for tables and OCR."""
+    deadline = _deadline.get()
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _call_timeout(configured: float) -> float:
+    """``configured``, or the time left when that is less (at least a second: 0 means no limit)."""
+    deadline = _deadline.get()
+    if deadline is None:
+        return configured
+    left = max(1.0, deadline - time.monotonic())
+    return min(configured, left) if configured > 0 else left
+
+
+def ocr_params_fingerprint(
+    config: OcrConfig, dpi: int | None = None, languages: Sequence[str] | None = None
+) -> str:
     """Opaque fingerprint of the settings that decide an OCR result.
 
     Handed to ``MediaStore.get_ocr``/``put_ocr``: cached text whose fingerprint
@@ -48,6 +98,9 @@ def ocr_params_fingerprint(config: OcrConfig, dpi: int | None = None) -> str:
     resolution-independent, and folding dpi in there would throw the whole
     cache away every time an unrelated render setting is tuned.
 
+    ``languages`` are the ones the engine really uses (``TesseractOcr.languages``): text read
+    without the Dutch data is read again once that is installed. Default: all configured ones.
+
     The VLM second pass joins the fingerprint ONLY while it is enabled: text
     produced by (or vetted against) the vision model is not interchangeable
     with plain Tesseract output, but with ``vlm_enabled: false`` the
@@ -55,12 +108,53 @@ def ocr_params_fingerprint(config: OcrConfig, dpi: int | None = None) -> str:
     flipping the flag is what invalidates the cache, merely shipping the
     feature must not.
     """
-    parts = [config.engine, "+".join(config.languages), TESSERACT_CONFIG]
+    parts = [config.engine, "+".join(languages or config.languages), TESSERACT_CONFIG]
     if dpi is not None:
         parts.append(f"dpi={dpi}")
     if getattr(config, "vlm_enabled", False):
         parts.append(f"vlm|{config.vlm_model}|{config.vlm_min_tesseract_chars}")
     return "|".join(parts)
+
+
+@contextlib.contextmanager
+def _environment(**wanted: str | None) -> Iterator[None]:
+    """Set environment variables for one Tesseract call; None leaves a variable alone.
+
+    pytesseract hands ``os.environ`` to the program. Scoped set and restore: a LASTING mutation
+    leaks into later child processes (the embed rebuild subprocess), where OMP_THREAD_LIMIT
+    overrides OMP_NUM_THREADS and caps torch to one thread (OMP warning #96).
+    """
+    before = {name: os.environ.get(name) for name in wanted}
+    try:
+        os.environ.update({name: value for name, value in wanted.items() if value is not None})
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def _grayscale(image: Any) -> Any:
+    """The picture in gray without its file format, so pytesseract hands it over as a PNG.
+
+    The Tesseract of the bundle reads PNG only, and pytesseract otherwise writes the format the
+    image came in (JPEG, GIF, TIFF). Transparent parts become white, as pytesseract does itself.
+    """
+    from PIL import Image
+
+    if "A" in image.getbands() or "transparency" in image.info:
+        rgba = image.convert("RGBA")
+        page = Image.new("RGB", rgba.size, "white")
+        page.paste(rgba, (0, 0), rgba.getchannel("A"))
+        image = page
+    elif image.mode.startswith("I;16"):
+        # 16 bits per pixel: convert("L") would clip everything above 255 to white.
+        image = image.convert("I").point(lambda value: value * (1 / 256))
+    gray = image.convert("L")
+    gray.format = None
+    return gray
 
 
 class TesseractOcr:
@@ -69,23 +163,69 @@ class TesseractOcr:
     def __init__(self, config: OcrConfig):
         self.config = config
         self._available: bool | None = None
+        #: The language data next to the bundled program; None for any other Tesseract.
+        self._tessdata: Path | None = None
+        #: The configured languages that are installed; all of them until ``available()`` ran.
+        self.languages: list[str] = list(config.languages)
+
+    def _command(self) -> str | None:
+        """The program to run, or None for the one on PATH."""
+        if self.config.tesseract_path:
+            return self.config.tesseract_path
+        bundle = current_bundle()
+        if bundle is None or bundle.tesseract is None or not bundle.tesseract.is_file():
+            return None
+        self._tessdata = bundle.tessdata_dir
+        return str(bundle.tesseract)
+
+    def _env(self) -> contextlib.AbstractContextManager[None]:
+        # TESSDATA_PREFIX rather than --tessdata-dir: pytesseract splits its options as a shell
+        # would, which breaks a Windows path with a space or a backslash.
+        # One thread per Tesseract process: with parallel parse workers, OpenMP threads only
+        # oversubscribe the CPU. A value the user set wins.
+        return _environment(
+            TESSDATA_PREFIX=str(self._tessdata) if self._tessdata is not None else None,
+            OMP_THREAD_LIMIT=os.environ.get("OMP_THREAD_LIMIT", "1"),
+        )
+
+    def _probe(self) -> bool:
+        """Run the program once for its version and its languages."""
+        import pytesseract
+
+        command = self._command()
+        if command is not None:
+            pytesseract.pytesseract.tesseract_cmd = command
+        with self._env():
+            version = pytesseract.get_tesseract_version()
+            installed = set(pytesseract.get_languages())
+        wanted = [part for name in self.config.languages for part in name.split("+") if part]
+        usable = [n for n in wanted if n in installed or not _LISTED_LANGUAGE.fullmatch(n)]
+        missing = [name for name in wanted if name not in usable]
+        if not usable:
+            logger.warning(
+                "OCR enabled but Tesseract has no language data for any of parsers.ocr.languages "
+                "(%s). Skipping OCR this run. Install the traineddata files for them.",
+                "+".join(wanted) or "none configured",
+            )
+            return False
+        if missing:
+            logger.warning(
+                "Tesseract has no language data for %s (parsers.ocr.languages): OCR reads with "
+                "%s only. Install the traineddata files, or remove the language from config.yaml.",
+                "+".join(missing),
+                "+".join(usable),
+            )
+        self.languages = usable
+        logger.info("OCR engine ready: tesseract %s (languages: %s)", version, "+".join(usable))
+        return True
 
     def available(self) -> bool:
         """Probe the Tesseract binary once; warn (not fail) when missing."""
         if self._available is None:
             try:
-                import pytesseract
-
-                if self.config.tesseract_path:
-                    pytesseract.pytesseract.tesseract_cmd = self.config.tesseract_path
-                version = pytesseract.get_tesseract_version()
-                logger.info(
-                    "OCR engine ready: tesseract %s (languages: %s)",
-                    version,
-                    "+".join(self.config.languages),
-                )
-                self._available = True
-            except Exception as e:
+                self._available = self._probe()
+            # pytesseract raises SystemExit for a version number it cannot read.
+            except (Exception, SystemExit) as e:
                 logger.warning(
                     "OCR enabled but Tesseract is not available (%s). Skipping OCR "
                     "this run. Install Tesseract plus the traineddata files for the "
@@ -98,32 +238,19 @@ class TesseractOcr:
 
     def image_to_text(self, image) -> str:
         """OCR one PIL image; returns '' on any per-image failure."""
-        import os
-
         import pytesseract
 
-        # Keep the tesseract subprocess single-threaded: with parallel parse
-        # workers, per-process OpenMP threading only oversubscribes the CPU.
-        # Scoped set/restore — a LASTING os.environ mutation leaks into later
-        # child processes (the embed rebuild subprocess), where OMP_THREAD_LIMIT
-        # overrides OMP_NUM_THREADS and caps torch to one thread (OMP warning
-        # #96). A pre-existing user value still wins.
-        had_limit = "OMP_THREAD_LIMIT" in os.environ
-        if not had_limit:
-            os.environ["OMP_THREAD_LIMIT"] = "1"
         try:
-            text = pytesseract.image_to_string(
-                image,
-                lang="+".join(self.config.languages),
-                config=TESSERACT_CONFIG,
-                timeout=self.config.timeout_s,
-            )
+            with self._env():
+                text = pytesseract.image_to_string(
+                    _grayscale(image),
+                    lang="+".join(self.languages),
+                    config=TESSERACT_CONFIG,
+                    timeout=_call_timeout(self.config.timeout_s),
+                )
         except Exception as e:
             logger.debug("OCR failed on image: %s", e)
             return ""
-        finally:
-            if not had_limit:
-                os.environ.pop("OMP_THREAD_LIMIT", None)
         return text.strip()
 
     def image_bytes_to_text(self, data: bytes) -> str:
@@ -163,6 +290,13 @@ def get_ocr_engine(config: OcrConfig):
                 logger.warning("Unsupported OCR engine '%s' — OCR disabled", config.engine)
                 _engine = _NullOcr()
     return _engine
+
+
+def ocr_available(config: OcrConfig) -> bool:
+    """Whether this process can read scans: OCR is on, the program runs, and it has the data of at
+    least one configured language. The program is started once per process; the answer is kept."""
+    engine = get_ocr_engine(config)
+    return engine is not None and engine.available()
 
 
 def get_vlm_client(config: OcrConfig) -> VlmOcrClient | None:
@@ -224,8 +358,9 @@ def hybrid_image_bytes_to_text(
     sees the images Tesseract could not read.
 
     Returns:
-        ``(text, cache_ok)``. ``cache_ok`` is False only when the VLM pass
-        was needed but failed: the Tesseract text is still returned so the
+        ``(text, cache_ok)``. ``cache_ok`` is False when the parse is out of time (see
+        :func:`parse_deadline`; the text is then "", also for a call the deadline cut short)
+        and when the VLM pass was needed but failed: the Tesseract text is still returned so the
         marker keeps whatever was readable, but callers must NOT cache it —
         caching would pin the poor result under the vlm-enabled fingerprint
         and the second pass would never be retried (same rule as "a failed
@@ -241,11 +376,18 @@ def hybrid_image_bytes_to_text(
         # so pinning the empty result saves the next run the same probe.
         return "", True
 
+    if deadline_passed():
+        return "", False
     text = engine.image_bytes_to_text(data)
+    out_of_time = deadline_passed()
+    if out_of_time and not text.strip():
+        return "", False  # perhaps cut short: not the same as "this image has no text"
     if config is None or not getattr(config, "vlm_enabled", False):
         return text, True
     if len(text.strip()) >= config.vlm_min_tesseract_chars:
         return text, True
+    if out_of_time:
+        return text, False
     client = client if client is not None else get_vlm_client(config)
     if client is None:
         return text, True

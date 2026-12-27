@@ -744,7 +744,7 @@ _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
 #: SHA-256 of ``agents/filesystem/config.example.yaml`` as each release since 0.1.0-beta.1 shipped
-#: it: 0.1.0-beta.1 (and beta.2, the same bytes) up to 0.1.0, all with ``\n`` line ends. Setup
+#: it: 0.1.0-beta.1 (and beta.2, the same bytes) up to 0.1.1, all with ``\n`` line ends. Setup
 #: copied it to the agent's config.yaml and updates keep that copy, so it still counts as
 #: untouched, also with a folder this job set (#308). Any other difference makes it edited:
 #: write_root replaces the whole file. Pin the digest of the example of every release before the
@@ -761,6 +761,8 @@ _EARLIER_EXAMPLE_SHA256 = frozenset(
         "34820336c2cb36b13a940a21044d15e2b70c6a5e6701e82e1f9fd81b9d5cf1cc",
         # 0.1.0
         "fef4b56565ff01087bcd2633120d6bffbb08385989c10779d90b0b03dba429fd",
+        # 0.1.1
+        "4b3cd648683a0a8077de8987e064d2006e6756efe5fc4b940928618cb930fe50",
     }
 )
 #: The root ``path:`` line of those examples, put back before hashing a copy.
@@ -841,7 +843,7 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
 
     ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
     example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
-    The examples that 0.1.0-beta.1 to beta.4 shipped count as the example too (#308).
+    The examples that 0.1.0-beta.1 to 0.1.1 shipped count as the example too (#308).
     """
     if current is None:
         return "missing", None

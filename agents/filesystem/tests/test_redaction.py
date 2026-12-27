@@ -481,3 +481,40 @@ def test_redaction_can_be_disabled(tmp_path):
     f = tmp_path / "x.html"
     f.write_text("<html><body><p>Password=Summer2024!</p></body></html>", encoding="utf-8")
     assert "Summer2024!" in extract_text(str(f), "html", parsers)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "wachtwoord |  | Zomertijd2026",
+        "Password: |  |  | Zomertijd2026 | note",
+        "API key: | Zomertijd2026",
+    ],
+)
+def test_a_secret_behind_empty_table_cells_is_redacted(line, cfg):
+    """Tables keep their empty cells (#297), so a label and its value can be cells apart."""
+    text, hits = redact_text(line, cfg)
+
+    assert "Zomertijd2026" not in text
+    assert hits == 1
+
+
+def test_empty_cells_at_the_end_of_a_row_do_not_reach_into_the_next(cfg):
+    line = "user | wachtwoord |  | \nexampleuser | x"
+    assert redact_text(line, cfg) == (line, 0)
+
+
+def test_an_xlsx_secret_two_columns_from_its_label_is_redacted(tmp_path):
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.append(["Wachtwoord", None, "Zomertijd2026"])
+    wb.active.append(["Server", "example.com", "poort 443"])
+    f = tmp_path / "beheer.xlsx"
+    wb.save(str(f))
+    parsers = ParsersConfig(extensions={"xlsx": ParserExtensionConfig(enabled=True)})
+
+    text = extract_text(str(f), "xlsx", parsers)
+
+    assert "Wachtwoord |  | ******" in text
+    assert "Zomertijd2026" not in text

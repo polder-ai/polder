@@ -115,7 +115,8 @@ def project_parsers(settings: Settings) -> ParsersConfig:
     upload limit did, #307). The stored file is held to its own upload's cap before the parse
     (:func:`_parse`, #403); the ceiling here only scales the guard on the unpacked size of
     ``.docx`` and ``.xlsx``, which a lower cap would make refuse accepted, repetitive workbooks.
-    The per-parse time and memory limits (:func:`parse_limits`) still guard the parse.
+    The per-parse time and memory limits (:func:`parse_limits`) still guard the parse, and the
+    parser gets the same time limit, so its tables and OCR stop at half of what it really has.
     """
     extensions: dict[str, ParserExtensionConfig] = {}
     for ext in settings.projects.allowed_extensions:
@@ -127,13 +128,18 @@ def project_parsers(settings: Settings) -> ParsersConfig:
             include_globs=[],
             max_bytes_mb=PROJECT_MAX_FILE_SIZE_MB_CEILING,
         )
-    return replace(settings.parsers, extensions=extensions)
+    return replace(settings.parsers, extensions=extensions, file_timeout_s=_time_limit(settings))
+
+
+def _time_limit(settings: Settings) -> float:
+    """Seconds one parse may take: below the job's own limit (see the module docstring)."""
+    return min(settings.parsers.file_timeout_s, settings.projects.job_timeout_s / 2)
 
 
 def parse_limits(settings: Settings) -> ParseLimits:
     """The agent's parse limits, with the time limit below the job's own (see the docstring)."""
     return ParseLimits(
-        timeout_s=min(settings.parsers.file_timeout_s, settings.projects.job_timeout_s / 2),
+        timeout_s=_time_limit(settings),
         memory_mb=settings.parsers.file_memory_limit_mb,
         log_level=settings.logging.level,
     )

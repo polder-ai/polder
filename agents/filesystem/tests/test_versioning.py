@@ -134,8 +134,26 @@ def test_docx_letterhead_ocr_bump_covers_docx_and_doc_only():
     from polder_agent_filesystem.pipeline.versioning import _DOCX_LETTERHEAD_OCR_BUMP
 
     for ext in ("docx", "doc"):
-        assert PARSER_VERSIONS[ext] == 9
+        # Later bumps may follow (#297); this one stays at version 9.
+        assert PARSER_VERSIONS[ext] >= 9
         assert PARSER_VERSION_HISTORY[ext][9] is _DOCX_LETTERHEAD_OCR_BUMP
     for ext, history in PARSER_VERSION_HISTORY.items():
         if ext not in ("docx", "doc"):
             assert _DOCX_LETTERHEAD_OCR_BUMP not in history.values()
+
+
+def test_structure_bump_covers_every_parser_that_writes_headings_or_tables():
+    """#297/#352/#472: headings and tables keep their shape, so these files are read again once;
+    the parsers whose text did not change keep their version."""
+    assert {ext: PARSER_VERSIONS[ext] for ext in ("pdf", "docx", "doc", "xlsx", "html", "htm")} == {
+        "pdf": 7,
+        "docx": 10,
+        "doc": 10,
+        "xlsx": 7,
+        "html": 4,
+        "htm": 4,
+    }
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        bumped = [v for v, text in history.items() if "keep their shape in full_text" in text]
+        changed = ext in ("pdf", "docx", "doc", "xlsx", "html", "htm")
+        assert bumped == ([PARSER_VERSIONS[ext]] if changed else []), ext

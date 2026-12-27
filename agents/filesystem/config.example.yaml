@@ -212,16 +212,19 @@ parsers:
   # file_timeout_s seconds or uses more than file_memory_limit_mb megabytes (0 = no
   # memory cap). The file then becomes an error row that is not parsed again until
   # it or its parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+  # Reading PDF tables and OCR stop at half of file_timeout_s: a long scan then keeps
+  # the text that was read so far.
   file_timeout_s: 600
   file_memory_limit_mb: 2048
   # OCR fallback for image-only documents (scans, screenshots, vector PDFs).
   # Needs the Tesseract binary and the traineddata for each language. Without
-  # the binary OCR is skipped with one warning per run.
+  # the binary OCR is skipped with one warning per run; a language without
+  # traineddata is left out with one warning.
   ocr:
     enabled: true
     engine: "tesseract"                   # currently only tesseract
-    tesseract_path: ""                    # "" = look up on PATH
-    languages: ["eng"]                    # Tesseract language codes, e.g. ["eng", "deu"]
+    tesseract_path: ""                    # "" = the one in the Polder bundle, else on PATH
+    languages: ["eng", "nld"]             # Tesseract language codes, e.g. ["eng", "deu"]
     max_pages: 10                         # OCR at most the first N pages of a PDF
     max_images: 20                        # OCR at most N embedded images per docx/xlsx
     dpi: 300                              # render resolution for PDF pages

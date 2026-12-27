@@ -161,13 +161,14 @@ class OcrConfig:
     """OCR fallback for image-only documents (scans, screenshots, vector PDFs).
 
     Only consulted when the normal extraction chain yields no text. A missing
-    Tesseract binary logs one warning and skips OCR; it never fails the run.
+    Tesseract binary logs one warning and skips OCR; it never fails the run. Of
+    ``languages`` the installed ones are used, with one warning about the others.
     """
 
     enabled: bool = False
     engine: str = "tesseract"  # currently only "tesseract"
-    tesseract_path: str = ""  # "" = resolve through PATH
-    languages: list[str] = field(default_factory=lambda: ["eng"])
+    tesseract_path: str = ""  # "" = the one in the Polder bundle, else through PATH
+    languages: list[str] = field(default_factory=lambda: ["eng", "nld"])
     max_pages: int = 10  # OCR at most the first N pages of a PDF
     max_images: int = 20  # OCR at most N embedded images per docx/xlsx
     dpi: int = 300  # render resolution for PDF pages
@@ -332,7 +333,9 @@ class RedactionConfig:
             # structural separator the value is always redacted, whatever it
             # looks like: a table cell or a config line holds data, not prose.
             # See _SECRET_LABELS for how the labels are anchored.
-            _SECRET_LABELS + r"\s*(?::|=|\|)\s*(?P<secret>\S{4,})",
+            # Table rows keep their empty cells ("password |  | value", also "password: | value"):
+            # those are skipped, but only up to the end of the row.
+            _SECRET_LABELS + r"\s*(?::|=|\|)(?:\s*|(?:[ \t]*\|)+[ \t]*)(?P<secret>\S{4,})",
             # The prose forms of English and Dutch documents ("the password is
             # X"), because that is how such documents are actually written.
             # Only here, the lookahead spares a letters-only first word that
@@ -370,7 +373,8 @@ class ParsersConfig:
     # Every file is parsed in a child process (processor/isolation.py) that is ended when it
     # runs longer than file_timeout_s or uses more memory than file_memory_limit_mb (0 = no
     # memory cap). The file then becomes an error row that is not parsed again until it or its
-    # parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+    # parser version changes (or `polder-filesystem-pipeline --retry-failed`). Reading PDF tables
+    # and OCR stop at half of file_timeout_s, so a long scan keeps the text read so far.
     file_timeout_s: float = 600.0
     file_memory_limit_mb: int = 2048
     ocr: OcrConfig = field(default_factory=OcrConfig)

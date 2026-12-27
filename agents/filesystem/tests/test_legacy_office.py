@@ -653,9 +653,14 @@ def test_cells_render_like_the_xlsx_reader(tmp_path):
     expected = parser_registry._read_xlsx_text(
         xlsx, ParserExtensionConfig(max_rows_per_sheet=100), data_only=True
     )
+    # The .xlsx reader also writes the empty cells of its columns; the .xls reader leaves them out.
+    filled = "\n".join(
+        " | ".join(cell for cell in line.split(" | ") if cell.strip())
+        for line in expected.split("\n")
+    )
     assert (
         read_xls(xls, 100)
-        == expected
+        == filled
         == (
             "[sheet: Sheet]\ntext | 1 | 2.5 | True | False | -3 | 42 | 1e+20 | 1e-06\n"
             "2026-01-02 00:00:00 | 13:45:00 | 2026-03-04 05:06:07 | #DIV/0! | 123456789.123"

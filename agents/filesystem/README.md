@@ -6,7 +6,7 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
 
 ## What it indexes
 
-- **Office and PDF:** `.pdf` (pypdf), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
+- **Office and PDF:** `.pdf` (pypdf, pdfplumber, and pdfium), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
   `.doc` (Word 97 and newer) and `.xls` (Excel 5.0 and newer) through built-in readers
   (on top of olefile) that need no LibreOffice. They read text and numbers only; see
   [Older Word and Excel files](#older-word-and-excel-files).
@@ -16,6 +16,8 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   OCR'd with Tesseract (optionally with a second pass by a local vision model). A marker at the
   image position, `[image: name — OCR excerpt]`, puts the OCR text in place in the document
   text; PDF text is split into `[page N]` blocks.
+- **Headings and tables:** they keep their shape in the document text, see
+  [Headings and tables](#headings-and-tables).
 - **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
   in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
   block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
@@ -56,17 +58,20 @@ Optional extras of `polder-agent-filesystem`:
 | Extra | Adds |
 |---|---|
 | `local-embeddings` | In-process embeddings (sentence-transformers, torch) instead of the shared embedding server |
-| `ocr` | `pytesseract`; also install the Tesseract binary and the language data you need |
+| `ocr` | `pytesseract`, to read scanned PDFs and images; also install the Tesseract binary and the language data you need |
 | `classifier` | The Ollama client for LLM domain classification; needed only for `classifier.backend: ollama` |
-| `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`) as a fallback PDF extractor; also required for PDF image harvesting and OCR of scanned PDFs |
+| `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`), required to harvest the images inside PDFs |
 
 > [!WARNING]
 > PyMuPDF is licensed under the **AGPL-3.0**. Installing the `pdf-fallback-agpl` extra makes the
 > combined work subject to the AGPL. It is never installed by default; only enable it if that
-> license works for your deployment. Without it, `pypdf` still extracts the text layer, but scanned
-> PDFs (no text layer) are not OCR'd and images inside PDFs are not harvested, even with the `ocr`
-> extra and Tesseract installed. OCR of images in Office files and of standalone images does not
-> need it.
+> license works for your deployment. Without it, the text, the tables, and OCR of scanned PDFs work;
+> only the images inside PDFs are not harvested.
+
+**Tesseract.** The program is `parsers.ocr.tesseract_path` when set, else the one a Polder bundle
+ships, else the one on `PATH`. Of the languages in `parsers.ocr.languages` (default `eng` and
+`nld`) the installed ones are used, and one warning names the others. Images whose text was read
+without a language are read again after you install it, when their file is parsed again.
 
 Runtime services, all local: an OpenAI-compatible inference server, which serves `/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
@@ -74,6 +79,29 @@ the `local-embeddings` extra. [Ollama](https://ollama.com) is optional. You need
 `classifier.backend: ollama`, which the profiles without an inference server (`apple-silicon-36gb`,
 `strix-halo-128gb`) set, and for vision OCR; `tools/setup.py --with-ollama` pulls its models. Fetch models explicitly; at runtime the
 agent sets `HF_HUB_OFFLINE=1`.
+
+## Headings and tables
+
+| File | Headings | Tables |
+|---|---|---|
+| `.docx` | `#` to `######` lines, from the outline level or the heading style, also of a style based on one | One `a \| b` line per row, empty cells kept |
+| `.pdf` | The bookmarks: a line that equals a bookmark title gets `#` to `######`; a title that is not a line of its page follows `[page N]` | One `a \| b` line per row, empty cells kept |
+| `.xlsx` | `[sheet: name]` | One line per row, with a cell for every column the sheet uses. A sheet with fewer than one in five cells filled is written without its empty cells |
+| `.html`, `.htm` | `[h1]` to `[h4]`, each at the start of a block | One line per row; a cell that spans columns or rows is repeated |
+
+Bold or large text is never taken for a heading.
+
+A PDF does not say where its tables are. Polder finds them by their ruling lines or by the position
+of the words, and leaves out what is not certain, because a figure in the wrong column is worse than
+no table:
+
+- A table needs a header without figures, at least three rows, and a column of mostly numbers.
+- A row that does not fit, for example with merged cells or two numbers in one cell, keeps its plain
+  line. A table whose columns are not certain is not written as a table at all.
+- The table replaces the plain text only when two readers (pypdf and pdfplumber) see exactly the same
+  characters and numbers.
+
+Tables that a scan shows are not found: OCR gives plain lines.
 
 ## Configure
 
@@ -158,6 +186,10 @@ parsers:
   file_timeout_s: 600          # seconds per file, above 0
   file_memory_limit_mb: 2048   # MB per parse process; 0 = no memory cap
 ```
+
+Reading PDF tables and OCR stop at half of `file_timeout_s`: the file keeps the text that was read so
+far, and an image that was skipped is read when the file is parsed again. For uploads in a project
+the limit is at most half of `projects.job_timeout_s`.
 
 Each process in `max_concurrent_parse` has its own cap. Raise the time limit when OCR runs with
 the vision model (`parsers.ocr.vlm_enabled`): that can take minutes per document. How the memory
@@ -598,7 +630,7 @@ the agent still starts, logs one warning, and answers every `/projects` route wi
 subprocess, as the index rebuild does. The job parses each queued document, then adds it to the
 project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
 `failed` with a reason code. The agent queues documents that a crash left half-done again when it
-starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
+starts. Scanned PDFs need OCR: Tesseract and the `ocr` extra
 (see [Install](#install)); without them a PDF whose pages hold images but no text fails with
 `scanned`, and any other document without text with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
@@ -904,8 +936,10 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
   [Parse limits and failed files](#parse-limits-and-failed-files)).
 - A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
   find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
-- OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
-  also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
+- OCR needs Tesseract; without it those files are skipped with a warning. A PDF is read with OCR only
+  when none of its pages has text: a scanned page between pages with text is not read.
+- A PDF table that continues on the next page without its header, and one with values that line up in
+  no way, stays plain text (see [Headings and tables](#headings-and-tables)).
 
 ## Tests
 

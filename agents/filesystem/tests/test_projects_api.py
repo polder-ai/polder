@@ -297,6 +297,20 @@ def test_a_cap_outside_1_byte_to_the_ceiling_is_422(client, projects_settings, m
     assert not Path(projects_settings.projects.dir).exists()
 
 
+@pytest.mark.parametrize(("file_s", "job_s", "expected"), [(600, 900, 450), (60, 900, 60)])
+def test_the_parser_knows_the_time_limit_a_project_parse_really_has(
+    projects_settings, file_s, job_s, expected
+):
+    """The parser stops tables and OCR at half of its limit, so it must know the lower one."""
+    from polder_agent_filesystem.projects.ingest import parse_limits, project_parsers
+
+    projects_settings.parsers.file_timeout_s = file_s
+    projects_settings.projects.job_timeout_s = job_s
+
+    assert parse_limits(projects_settings).timeout_s == expected
+    assert project_parsers(projects_settings).file_timeout_s == expected
+
+
 def test_the_parsers_never_refuse_for_size_what_the_upload_let_in(projects_settings, tmp_path):
     """A per-type cap below the upload cap (20 MB .doc under 25 MB uploads) no longer applies."""
     from polder_agent_filesystem.config import (

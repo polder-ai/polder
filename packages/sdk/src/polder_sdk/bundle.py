@@ -16,7 +16,8 @@ The marker (schema version 1)::
       "runtime": {
         "python": "runtime/python",         # required: python-build-standalone, packages inside
         "node": "runtime/node",             # optional: the official Node.js archive
-        "llama_cpp": "runtime/llama.cpp"    # optional: the llama.cpp install of setup-llama.py
+        "llama_cpp": "runtime/llama.cpp",   # optional: the llama.cpp install of setup-llama.py
+        "tesseract": "runtime/tesseract"    # optional: Tesseract and its tessdata folder (OCR)
       },
       "node_apps": {                        # optional; this is the default
         "@polder-ai/api": {"dir": "apps/api", "main": "dist/main.js"}
@@ -26,7 +27,9 @@ The marker (schema version 1)::
 Every path is relative to the bundle root, written with ``/``, and stays inside the root (no
 ``..``, no drive, no leading ``/``), so the bundle can be moved or unpacked anywhere. The
 executables follow the upstream archive layouts: ``python.exe`` and ``node.exe`` at the top of
-their folder on Windows, ``bin/python3`` and ``bin/node`` elsewhere.
+their folder on Windows, ``bin/python3`` and ``bin/node`` elsewhere. Tesseract is Polder's own
+build: the program (``tesseract.exe`` on Windows, ``tesseract`` elsewhere) and the ``tessdata``
+folder with the language files lie at the top of its folder on every operating system.
 
 Detection never raises. A missing marker means "not a bundle" (a checkout); a marker that
 cannot be used (unreadable, not JSON, an unknown schema version, built for another operating
@@ -91,6 +94,7 @@ class Bundle:
     node_dir: Path | None
     llama_cpp_dir: Path | None
     node_apps: Mapping[str, NodeApp] = field(default_factory=dict)
+    tesseract_dir: Path | None = None
 
     @property
     def marker(self) -> Path:
@@ -105,6 +109,18 @@ class Bundle:
     def node(self) -> Path | None:
         """The bundled ``node`` (whether or not the file exists); None without a Node runtime."""
         return None if self.node_dir is None else node_executable(self.node_dir, self.os)
+
+    @property
+    def tesseract(self) -> Path | None:
+        """The bundled ``tesseract`` (whether or not the file exists); None without one."""
+        if self.tesseract_dir is None:
+            return None
+        return self.tesseract_dir / ("tesseract.exe" if self.os == "win32" else "tesseract")
+
+    @property
+    def tessdata_dir(self) -> Path | None:
+        """The folder with the bundled ``*.traineddata`` files; None without Tesseract."""
+        return None if self.tesseract_dir is None else self.tesseract_dir / "tessdata"
 
     def node_app(self, package: str) -> NodeApp | None:
         """The built app of a pnpm workspace package (``@polder-ai/api``), or None."""
@@ -210,6 +226,7 @@ def _parse(raw: object, root: Path, platform: str) -> Bundle:
         python_dir=root / _relative(runtime.get("python"), "runtime.python"),
         node_dir=optional("node"),
         llama_cpp_dir=optional("llama_cpp"),
+        tesseract_dir=optional("tesseract"),
         node_apps=_node_apps(raw.get("node_apps"), root),
     )
 
@@ -252,6 +269,25 @@ def detect_bundle(root: Path, *, platform: str | None = None) -> Detection:
 def find_bundle(root: Path) -> Bundle | None:
     """The bundle at ``root``, or None (a checkout, or an unusable marker)."""
     return detect_bundle(root).bundle
+
+
+def current_bundle(prefix: Path | None = None) -> Bundle | None:
+    """The bundle whose Python runs this process, or None (a checkout, another Python).
+
+    Found from the interpreter's own folder (``sys.prefix``), not from an environment variable or
+    the working directory, so a program named by the marker is always one that was installed
+    together with this Python. ``prefix`` replaces ``sys.prefix`` in tests. Never raises.
+    """
+    try:
+        home = Path(sys.prefix if prefix is None else prefix).resolve()
+        for root in home.parents:
+            if (root / MARKER_NAME).is_file():
+                bundle = find_bundle(root)
+                same = bundle is not None and bundle.python_dir.resolve() == home
+                return bundle if same else None
+    except (OSError, RuntimeError):  # RuntimeError: a loop of symbolic links
+        return None
+    return None
 
 
 # ---------------------------------------------------------------------------
