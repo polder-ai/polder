@@ -463,10 +463,11 @@ projects:
 # and the stored chat (ADR 0028). Local: no model and no network. See docs/security.md.
 guards:
   injection:
-    # log: a warning in the log (the snippet's id and the rule, never text) for a snippet that
-    # seems to give the model orders. It changes no answer. off: no check.
+    # log: a warning in the log (the agent, the document's id and the rule, never text) for a
+    # snippet that seems to give the model orders. It changes no answer. off: no check.
     mode: log
-  # Remove Unicode tag characters: no font shows them, but a model can read them. Flags stay.
+  # Remove invisible Unicode characters (tags and extra variation selectors): no font shows them,
+  # but a model can read them. Flags stay.
   stripHiddenText: true
   pii:
     # Kinds of personal data to replace with a placeholder such as IBAN-REMOVED: any of bsn
