@@ -68,7 +68,7 @@ is sent anywhere.
    the ZIP, and the `.sha256` file next to it. The **Assets** list is at the very bottom of the
    release, below the notes, and can take a moment to load. The ZIP names also appear earlier in
    the notes text: download from the **Assets** list. The names look like this, where `<release>`
-   is the version, for example `0.1.0`:
+   is the version, for example `0.1.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|
@@ -373,7 +373,7 @@ send one. Nothing is sent from your computer by Polder: you copy text into the f
    If a window printed a message, copy its text, or take a screenshot. Check the screenshot for
    names and folders you do not want to share.
 2. **Find your versions.**
-    - Polder: the version in the name of your ZIP or install folder, such as `0.1.0`.
+    - Polder: the version in the name of your ZIP or install folder, such as `0.1.1`.
     - Windows: **Settings**, **System**, **About**. It shows the Windows version, the processor,
       and the memory.
     - macOS: the Apple menu, **About This Mac**. It shows the chip, the memory, and the macOS
