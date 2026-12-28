@@ -581,7 +581,8 @@ export interface ThreadMessage {
   questionFilters?: QuestionFilter[];
   /**
    * On an `assistant` message: the caller's own rating (#299). Absent without
-   * one, and while feedback is off.
+   * one. While feedback is off, only a shared rating is present, without its
+   * preview, so that the user can take it back.
    */
   feedback?: MessageFeedback;
 }

@@ -153,8 +153,9 @@ Polder reads scans with OCR (text recognition). The release bundle has all it ne
 English, and nothing is downloaded. What it reads:
 
 - **A PDF without any text:** the first 10 pages (`parsers.ocr.max_pages` in the filesystem agent's
-  `config.yaml`). A PDF that has text on one or more pages is not read with OCR, so a scanned page or
-  a picture in it is not searchable. Add a version of the file that has text on every page.
+  `config.yaml`).
+- **Scanned pages in a PDF that also has text:** pages with hardly any text of which a picture fills at
+  least half, at most as many as above. A smaller picture on a page with text is not read.
 - **Pictures in a Word or Excel file** (`docx`, `xlsx`).
 
 OCR makes mistakes, above all in poor scans, and a table in a scan becomes plain lines. Check a

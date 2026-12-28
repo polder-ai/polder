@@ -42,7 +42,7 @@ from an HTML export, and a diagram in a custom field of an issue.
 
 An index from before 0.2.0 gets these diagrams when the next indexing run reads the export files
 again, so they must still be in the exports folder. Confluence pages that came through the REST API
-get them when the page changes: that sync asks for changed pages only.
+get them at the first sync after the update, which reads every page once.
 
 ### Long diagrams
 

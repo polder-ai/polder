@@ -39,13 +39,13 @@ has_control() {
 # Without a command (a double-click, or only options such as --no-browser): start.
 implied_start=
 case "${1:-}" in
-  start | stop | status | index | logs | doctor | diagnostics | tray) ;;
+  start | stop | status | index | logs | doctor | diagnostics | backup | tray) ;;
   *) set -- start "$@"; implied_start=1 ;;
 esac
 
 # Keep the window open only after a failed implied start: a double-click window can close at
 # once, so the message would be lost. A command typed in a terminal (stop, status, index, logs,
-# doctor, diagnostics, tray, or an explicit start) returns at once with its exit code, as
+# doctor, diagnostics, backup, tray, or an explicit start) returns at once with its exit code, as
 # Polder.cmd does: `status` also exits non-zero when Polder simply is not running, and a script
 # that runs it must not wait for Return (#214).
 pause_after_failure() {

@@ -81,9 +81,9 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 ## Indexing
 
 - **Scans are read with limits.** The release bundle reads scans in Dutch and English (OCR). It reads
-  a PDF this way only when none of its pages has text, and then the first 10 pages: a scanned page
-  between pages with text is not read, and neither is a picture in a PDF that has text. Tables in a
-  scan become plain lines. See [Scanned PDFs](projects.md#scanned-pdfs).
+  at most 10 pages of a PDF this way: the first ones when the file has no text at all, and otherwise
+  the scanned pages between the pages with text. A smaller picture on a page with text is not read.
+  Tables in a scan become plain lines. See [Scanned PDFs](projects.md#scanned-pdfs).
 - **After an update from 0.1, a configuration that you edited still reads scans as English.** The
   bundle renews the documents agent's configuration only when it is unchanged. In an edited one, add
   Dutch as [Install](install.md#update) says.

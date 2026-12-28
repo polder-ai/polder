@@ -18,7 +18,7 @@ if not exist "%POLDER_PYTHON%" (
 )
 rem Without a command (a double-click, or only options such as --no-browser): start.
 set "POLDER_COMMAND=start"
-for %%c in (start stop status index logs doctor diagnostics tray shortcut) do if /i "%~1"=="%%c" set "POLDER_COMMAND="
+for %%c in (start stop status index logs doctor diagnostics backup tray shortcut) do if /i "%~1"=="%%c" set "POLDER_COMMAND="
 rem -I: the launcher ignores PYTHON* variables, the user's site-packages, and this folder
 rem on sys.path; it starts run-all with -E -s and every service with -I, for the same reason.
 if defined POLDER_COMMAND (

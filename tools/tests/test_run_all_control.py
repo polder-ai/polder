@@ -139,6 +139,14 @@ def _wait_for(path: Path, timeout_s: float = 10.0) -> None:
         time.sleep(0.02)
 
 
+def _wait_for_children(started: list[Any], count: int, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while len(started) < count:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{len(started)} of {count} services started")
+        time.sleep(0.02)
+
+
 def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, Any]]:
     connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
     connection.request(
@@ -1841,6 +1849,7 @@ def test_only_groups_alive_when_the_stop_began_are_swept(tmp_path, monkeypatch, 
 
     def stop():
         _wait_for(run_file)
+        _wait_for_children(started, 2)  # the run file is there before the first one starts
         crashed = started[0]
         crashed.rc = 1  # crashed earlier: the supervisor loop forgets it
         time.sleep(0.8)
