@@ -778,6 +778,7 @@ export class ChatService {
           answerCode: evt.answerCode,
           uncited: evt.uncited === true,
           questionFilters: evt.questionFilters,
+          missingSources: evt.missingSources,
           stored: this.incognito() ? undefined : evt.thread,
         });
         if (evt.thread && !this.incognito()) {
@@ -845,6 +846,7 @@ export class ChatService {
     answerCode?: ChatMessage['answerCode'];
     uncited?: boolean;
     questionFilters?: ChatMessage['questionFilters'];
+    missingSources?: ChatMessage['missingSources'];
     stored?: ChatMessage['stored'];
   }): void {
     const id = this.currentAssistantId;
@@ -863,6 +865,7 @@ export class ChatService {
               ...(payload.answerCode ? { answerCode: payload.answerCode } : {}),
               ...(payload.uncited ? { uncited: true } : {}),
               ...(payload.questionFilters ? { questionFilters: payload.questionFilters } : {}),
+              ...(payload.missingSources ? { missingSources: payload.missingSources } : {}),
               ...(payload.stored ? { stored: payload.stored } : {}),
             }
           : m,

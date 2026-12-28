@@ -241,6 +241,22 @@ api:
   # tls:
   #   certPath: certs/server.crt
   #   keyPath: certs/server.key
+  # One source that hangs must not hold up every answer (#537). This is for a question that
+  # searches every source; a source picked with @, a project, the files of a chat and an incognito
+  # chat always wait for the timeout of the search itself (agents.<id>.timeoutMs below). The
+  # answer names a source that did not respond. The defaults are careful estimates, not
+  # measurements.
+  sources:
+    # Once one source has returned hits, the others get this much longer, in milliseconds; then the
+    # answer is made without them. The first search after a start of the source is not cut off: it
+    # loads the embedding model. Raise it when a slow but healthy source is left out. 0 turns the
+    # limit off (at most 600000).
+    extraWaitMs: 30000
+    # After this many timeouts in a row a source is skipped at once for pauseMs; then one question
+    # tries it again. 0 never skips (at most 100).
+    pauseAfterTimeouts: 3
+    # How long such a source is skipped, in milliseconds (1000 to 3600000).
+    pauseMs: 300000
   # Time limits for calls to the platform services; their addresses come from their own sections.
   services:
     fusion:
@@ -278,7 +294,7 @@ agents:
     # enabled: false
     # Base URL of the agent's HTTP API; default http://127.0.0.1:<port in its manifest>.
     endpoint: http://127.0.0.1:7777
-    # Search timeout in milliseconds.
+    # Search timeout in milliseconds; see also api.sources.extraWaitMs above.
     timeoutMs: 90000
     # Hits requested per question (1 to 50). Keep it above rerank.topKAfterRerank: rerank can only
     # leave out a found document, and so show the All-sources coverage note, when it gets more.

@@ -81,6 +81,8 @@ import {
   type PiiKind,
 } from '../guards/guards.config';
 
+import { DEFAULT_SOURCE_WAIT, type SourceWaitConfig } from '../gateway/source-watch';
+
 import {
   type AgentDiscovery,
   BUILTIN_AGENT_IDS,
@@ -531,6 +533,8 @@ export interface ApiConfig {
    * Without an index.html in it the gateway serves the API only (see web-app/).
    */
   webRoot: string;
+  /** How long a question about every source waits for a slow one (#537). */
+  sources: SourceWaitConfig;
 }
 
 /** Where `pnpm --filter @polder-ai/web build` writes the web app (angular.json outputPath). */
@@ -635,6 +639,7 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     publicUrl: 'string',
     webRoot: 'string',
     tls: { certPath: 'string', keyPath: 'string' },
+    sources: { extraWaitMs: 'number', pauseAfterTimeouts: 'number', pauseMs: 'number' },
     services: {
       fusion: { timeoutMs: 'number', streamTimeoutMs: 'number', streamIdleTimeoutMs: 'number' },
       rerank: { timeoutMs: 'number' },
@@ -944,6 +949,20 @@ const CLOCK_TOLERANCE_SECONDS: NumberRule = {
 const REWRITE_TIMEOUT_MS: NumberRule = {
   test: (v) => Number.isInteger(v) && v >= 100 && v <= 10_000,
   what: 'an integer between 100 and 10000',
+};
+
+/** `api.sources` (#537). The upper bounds keep a typo from turning a limit off unnoticed. */
+const EXTRA_WAIT_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 0 && v <= 600_000,
+  what: 'an integer between 0 and 600000',
+};
+const PAUSE_AFTER_TIMEOUTS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 0 && v <= 100,
+  what: 'an integer between 0 and 100',
+};
+const PAUSE_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 1000 && v <= 3_600_000,
+  what: 'an integer between 1000 and 3600000',
 };
 
 /** Reads one mapping of the raw config with type checks; absent or null keys get the default. */
@@ -1517,6 +1536,7 @@ export function validate(
         'Configure api.tls (certPath and keyPath) or bind api.host to 127.0.0.1.',
     );
   }
+  const sources = api.sub('sources');
   const apiConfig: ApiConfig = {
     host,
     port: api.num('port', 3000, PORT),
@@ -1525,6 +1545,15 @@ export function validate(
     // mode (`ng serve` on :4200) sets POLDER_API_CORS_ORIGINS (run-all --dev does).
     corsOrigins: api.strs('corsOrigins', []),
     webRoot: fromRoot(root, api.str('webRoot', DEFAULT_WEB_ROOT)),
+    sources: {
+      extraWaitMs: sources.num('extraWaitMs', DEFAULT_SOURCE_WAIT.extraWaitMs, EXTRA_WAIT_MS),
+      pauseAfterTimeouts: sources.num(
+        'pauseAfterTimeouts',
+        DEFAULT_SOURCE_WAIT.pauseAfterTimeouts,
+        PAUSE_AFTER_TIMEOUTS,
+      ),
+      pauseMs: sources.num('pauseMs', DEFAULT_SOURCE_WAIT.pauseMs, PAUSE_MS),
+    },
     ...(tls ? { tls } : {}),
   };
   const publicUrl = validatePublicUrl(api.raw['publicUrl']);

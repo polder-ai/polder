@@ -16,7 +16,7 @@ import {
 import type { AgentConfig } from '../config/configuration';
 import { loggedDocumentId } from '../guards/document-id';
 
-import { allowedLink, createAgentClients, V1AgentClient } from './v1-agent.client';
+import { AgentLateError, allowedLink, createAgentClients, V1AgentClient } from './v1-agent.client';
 
 const ENDPOINT = 'http://127.0.0.1:7300';
 const IMG_A = 'a'.repeat(64);
@@ -555,8 +555,44 @@ describe('V1AgentClient — errors', () => {
       .mockResolvedValueOnce(health('filesystem'))
       .mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'));
     const client = new V1AgentClient(cfg('filesystem'));
-    await expect(client.search('q')).rejects.toThrow(/^filesystem is unreachable$/);
-    await expect(client.search('q')).rejects.toThrow(/^filesystem is unreachable$/);
+    // The message is the same; the kind tells a source that is gone from one that hangs (#537).
+    await expect(client.search('q')).rejects.toMatchObject({
+      message: 'filesystem is unreachable',
+      kind: 'down',
+    });
+    await expect(client.search('q')).rejects.toMatchObject({
+      message: 'filesystem is unreachable',
+      kind: 'timeout',
+    });
+  });
+
+  it('an error answer of the search is a failure, of the health check a source that is down', async () => {
+    mockAgent('jira', () => json({}, 503));
+    await expect(new V1AgentClient(cfg('jira')).search('q')).rejects.toMatchObject({
+      kind: 'failed',
+    });
+    mockAgent(
+      'jira',
+      () => json({ hits: [] }),
+      () => json({}, 503),
+    );
+    await expect(new V1AgentClient(cfg('jira')).search('q')).rejects.toMatchObject({
+      kind: 'down',
+    });
+  });
+
+  it('a search aborted because it took too long: the next one checks the health again (#537)', async () => {
+    const calls = mockAgent('jira', () => json({ hits: [] }));
+    const client = new V1AgentClient(cfg('jira'));
+    await client.search('q');
+
+    const late = new AbortController();
+    late.abort(new AgentLateError('jira', 1000));
+    await expect(client.search('q', { signal: late.signal })).rejects.toBeInstanceOf(
+      AgentLateError,
+    );
+    await client.search('q');
+    expect(healthCalls(calls)).toBe(2);
   });
 
   it('the caller aborting propagates as is and keeps the health check', async () => {

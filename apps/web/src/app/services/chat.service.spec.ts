@@ -1399,7 +1399,7 @@ describe('ChatService (streaming)', () => {
     });
   });
 
-  it('keeps the filters the sources read from the question with the answer (#479)', () => {
+  it('keeps the filters (#479) and the missing sources (#537) with the answer', () => {
     const questionFilters = [
       { source: 'filesystem', applied: true, dateFrom: null, dateTo: null, fileTypes: ['pdf'] },
     ];
@@ -1411,8 +1411,10 @@ describe('ChatService (streaming)', () => {
       snippets: [],
       meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 0 },
       questionFilters,
+      missingSources: ['jira'],
     });
     expect(svc.messages().at(-1)!.questionFilters).toEqual(questionFilters);
+    expect(svc.messages().at(-1)!.missingSources).toEqual(['jira']);
   });
 
   it('keeps the synchronous ask() path available for tooling', () => {

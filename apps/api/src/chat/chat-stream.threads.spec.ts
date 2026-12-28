@@ -6,7 +6,7 @@
  * cancellation.
  */
 
-import { of, Subject } from 'rxjs';
+import { from, of, Subject } from 'rxjs';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import type {
@@ -16,6 +16,7 @@ import type {
   StreamEvent,
 } from '@polder-ai/shared-types';
 
+import { answerText } from '../common/answer-texts';
 import { ChatStreamService } from './chat-stream.service';
 import { ThreadsService } from '../threads/threads.service';
 import type { FanOutEvent, GatewayService } from '../gateway/gateway.service';
@@ -746,6 +747,92 @@ describe('ChatStreamService threads integration', () => {
       expect(messages.find((m) => m.role === 'assistant')?.questionFilters).toEqual([
         questionFilter,
       ]);
+    });
+  });
+
+  describe('a missing source (#537)', () => {
+    const NOTES = {
+      en: '\n\nNo response from Jira; this answer may be incomplete, and a count or total may be too low.',
+      nl: '\n\nGeen antwoord van Jira; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
+    };
+
+    async function ask(
+      chunks: FusionStreamChunk[],
+      { found = [snippet('conf-1')], language = 'en' as 'en' | 'nl', request = {} } = {},
+    ) {
+      const threads = buildThreadsSvc(ds);
+      const fanOutObservable = jest.fn(() =>
+        of<FanOutEvent[]>(
+          { source: 'confluence', phase: 'agent.confluence.done', latencyMs: 1, snippets: found },
+          {
+            source: 'jira',
+            phase: 'agent.jira.skipped',
+            latencyMs: 9,
+            error: 'jira is unreachable',
+            missing: { id: 'jira', displayName: 'Jira issues' },
+          },
+        ),
+      );
+      const svc = new ChatStreamService(
+        { fanOutObservable } as unknown as GatewayService,
+        { synthesizeStream: () => from(chunks) } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+        language,
+      );
+      const events: StreamEvent[] = [];
+      await new Promise<void>((resolve, reject) =>
+        svc
+          .stream({ question: 'How many?', ...request }, 'req-m', { userId: 'user-a' })
+          .subscribe({ next: (e) => events.push(e), complete: resolve, error: reject }),
+      );
+      const done = events.at(-1);
+      if (done?.type !== 'done') throw new Error('no done event');
+      const { messages } = await threads.detail('user-a', done.thread!.threadId);
+      return {
+        done,
+        text: events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join(''),
+        stored: messages.find((m) => m.role === 'assistant')?.content,
+        options: (fanOutObservable.mock.calls as unknown[][])[0]![1] as { picked?: boolean },
+      };
+    }
+
+    const token: FusionStreamChunk = { type: 'token', text: 'Five.' };
+
+    it.each(['en', 'nl'] as const)('is named under the answer and in the thread: %s', async (l) => {
+      const { done, text, stored } = await ask([token, { type: 'done', citations: [] }], {
+        language: l,
+      });
+      expect(text).toBe(`Five.${NOTES[l]}`);
+      expect(stored).toBe(text);
+      expect(done.missingSources).toEqual(['jira']);
+    });
+
+    it('is named under an answer that declines', async () => {
+      const { stored } = await ask([token, { type: 'done', citations: [], declined: true }]);
+      expect(stored).toBe(`Five.${NOTES.en}`);
+    });
+
+    it.each(['en', 'nl'] as const)('is named when nothing was found: %s', async (l) => {
+      const { done, text, stored } = await ask([], { found: [], language: l });
+      expect(text).toBe(answerText('no_results', l) + NOTES[l]);
+      expect(stored).toBe(text);
+      expect(done.answerCode).toBe('no_results');
+      expect(done.missingSources).toEqual(['jira']);
+    });
+
+    it('adds nothing to an interrupted answer, which already says it is incomplete', async () => {
+      const { done, stored } = await ask([token, { type: 'error', message: 'stalled' }]);
+      expect(done.interrupted).toBe(true);
+      expect(stored).toBe('Five.');
+    });
+
+    it('waits for the sources the user chose, and only for those', async () => {
+      const chunks: FusionStreamChunk[] = [token, { type: 'done', citations: [] }];
+      expect((await ask(chunks)).options.picked).toBeUndefined();
+      expect((await ask(chunks, { request: { picks: ['jira'] } })).options.picked).toBe(true);
+      expect((await ask(chunks, { request: { sources: ['jira'] } })).options.picked).toBe(true);
     });
   });
 

@@ -125,7 +125,12 @@ export class AskController {
     const requestId = requestIdFromHeaders(req);
     const userId = (req as Request & { userId?: string }).userId;
     try {
-      return await this.ask.ask({ ...parsed, sources }, requestId, { userId });
+      // `sources` is always filled in from here on; whether the caller chose them is not in it.
+      const picked = parsed.picks !== undefined || parsed.sources !== undefined;
+      return await this.ask.ask({ ...parsed, sources }, requestId, {
+        userId,
+        ...(picked && { picked }),
+      });
     } catch (err) {
       if (err instanceof FusionUnavailableError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);

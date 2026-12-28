@@ -264,6 +264,56 @@ describe('AskService', () => {
     });
   });
 
+  describe('a missing source (#537)', () => {
+    const NOTE =
+      '\n\nNo response from Jira; this answer may be incomplete, and a count or total may be too low.';
+
+    async function ask(snippets: Snippet[], response: Record<string, unknown>) {
+      const gateway = {
+        fanOut: jest.fn().mockResolvedValue({
+          snippets,
+          latencies: { jira: null },
+          errors: { jira: 'jira is unreachable' },
+          missing: [{ id: 'jira', displayName: 'Jira issues' }],
+        }),
+      } as unknown as GatewayService;
+      const fusion = {
+        synthesize: jest.fn().mockResolvedValue({ response, fusionLatencyMs: 5 }),
+      } as unknown as FusionService;
+      const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+      const threads = {
+        ...noopThreads,
+        create: jest.fn().mockResolvedValue({ id: 't-1' }),
+        persistMessage,
+      } as unknown as ThreadsService;
+      const svc = new AskService(gateway, fusion, passthroughRerank, threads);
+      const res = await svc.ask({ question: 'q' }, 'req-m', { userId: 'u-1' });
+      return { res, stored: persistMessage.mock.calls.at(-1)?.[0] as { content: string } };
+    }
+
+    it.each([
+      ['an answer', { answer: 'Five.', citations: [] }, 'Five.'],
+      [
+        'an answer that declines',
+        { answer: 'Unknown.', citations: [], declined: true },
+        'Unknown.',
+      ],
+    ])('is named under %s, in the response and in the thread', async (_label, response, text) => {
+      const { res, stored } = await ask([snippet('conf-1')], response);
+      expect(res.answer).toBe(text + NOTE);
+      expect(res.missingSources).toEqual(['jira']);
+      expect(stored.content).toBe(res.answer);
+    });
+
+    it('is named when nothing was found', async () => {
+      const { res, stored } = await ask([], {});
+      expect(res.answerCode).toBe('no_results');
+      expect(res.answer).toBe(`No information found in the sources.${NOTE}`);
+      expect(res.missingSources).toEqual(['jira']);
+      expect(stored.content).toBe(res.answer);
+    });
+  });
+
   it('forwards the rerankered snippets (and order) to fusion', async () => {
     const original = [snippet('conf-1'), snippet('jira-1'), snippet('fs-1')];
     const reordered = [snippet('jira-1'), snippet('conf-1'), snippet('fs-1')];

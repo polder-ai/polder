@@ -223,6 +223,27 @@ describe('MessageComponent', () => {
       );
     });
 
+    it.each([
+      ['en', 'No response from Files and Jira. The answer may be there: try again later.'],
+      [
+        'nl',
+        'Geen antwoord van Bestanden en Jira. Het antwoord staat daar misschien: probeer het later opnieuw.',
+      ],
+    ] as const)('names the sources that did not respond in %s (#537)', async (lang, text) => {
+      const line = () =>
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="msg-missing"]');
+      TestBed.inject(LanguageService).set(lang);
+      const missingSources = ['filesystem', 'jira'];
+      render({ answerCode: 'no_results', missingSources });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(line()?.textContent).toBe(text);
+      // Any other answer names them in its own text.
+      render({ missingSources });
+      expect(line()).toBeNull();
+      localStorage.removeItem(LANG_STORAGE_KEY);
+    });
+
     it('names the assistant in the identity answer once the name is known', () => {
       TestBed.inject(ASSISTANT_NAME).set('Fien');
       const el = render({ answerCode: 'identity' });

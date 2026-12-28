@@ -259,7 +259,8 @@
     "cancelled": "Geannuleerd",
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
     "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt.",
-    "picked": "Gekozen bronnen: {{ sources }}"
+    "picked": "Gekozen bronnen: {{ sources }}",
+    "missingSources": "Geen antwoord van {{ sources }}. Het antwoord staat daar misschien: probeer het later opnieuw."
   },
   "filter": {
     "documents": "Documenten",

@@ -7,6 +7,7 @@
  */
 
 import type {
+  AgentSource,
   AnswerCode,
   Citation,
   DocumentToolResult,
@@ -42,6 +43,11 @@ export interface ChatMessage {
   snippets?: Snippet[];
   /** The periods and file types the sources read from the question (#479), one per source. */
   questionFilters?: QuestionFilter[];
+  /**
+   * The agents whose hits the answer lacks (#537). Shown only with a fixed answer (`answerCode`):
+   * any other answer names them in its own text.
+   */
+  missingSources?: AgentSource[];
   /** True while tokens are still arriving. */
   streaming?: boolean;
   /** The user stopped the answer; `content` holds what arrived until then. */

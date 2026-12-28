@@ -50,6 +50,10 @@
  * The question filters the agents searched with (#479) go into the `done` event and are stored
  * with the answer, also with a `no_results`, partial or cancelled one.
  *
+ * An agent whose hits are missing (it hung, timed out or failed, #537) is named in a note after
+ * the others, sent as a token and stored with the answer, and in `missingSources` of the `done`
+ * event; also with a `no_results` answer and one that declines, not with an interrupted one.
+ *
  * A stream that ends with an error before any token (`stream_failed` of the
  * fan-out, or of the setup once the question is stored; `fusion_error`,
  * `fusion_context_overflow`, `fusion_busy`, `fusion_unavailable`, which covers the fusion
@@ -116,6 +120,7 @@ import {
   isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
+  missingSourcesText,
 } from '../common/answer-texts';
 import { pickedAgents, searchesConversation } from '../commands/source-picks';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
@@ -123,7 +128,7 @@ import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { truncateForLog } from '../common/log-redact';
-import { GatewayService } from '../gateway/gateway.service';
+import { GatewayService, type MissingSource } from '../gateway/gateway.service';
 import { FUSION_ERROR_MESSAGES, streamErrorCode, streamErrorCodeOf } from '../fusion/fusion.client';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
@@ -183,6 +188,8 @@ export class ChatStreamService {
       let found: Snippet[] = [];
       // The question filters the agents searched with (#479).
       const questionFilters: QuestionFilter[] = [];
+      // The agents whose hits the answer lacks (#537).
+      const missing: MissingSource[] = [];
 
       // Accumulator for the assistant tokens — used both to emit the final
       // DoneEvent and to persist the assistant message (full or partial).
@@ -349,6 +356,8 @@ export class ChatStreamService {
         const fanOutSub = this.gateway
           .fanOutObservable(searchQuery, {
             sources: ctx.sources ?? (req.picks ? pickedAgents(req.picks) : req.sources),
+            // A source the user asked for is waited for.
+            ...((req.picks ?? req.sources) !== undefined && { picked: true }),
             topK: req.topK,
             requestId,
             signal: controller.signal,
@@ -384,6 +393,7 @@ export class ChatStreamService {
                 }
               } else if (evt.phase.endsWith('.skipped')) {
                 latencies[evt.source] = null;
+                if (evt.missing) missing.push(evt.missing);
                 if (evt.error) {
                   errors[evt.source] = evt.error;
                   meta['reason'] = evt.error;
@@ -463,7 +473,9 @@ export class ChatStreamService {
                   ? 'No sources reached: every agent failed or returned nothing.'
                   : 'No sources reached: the project search failed or returned nothing.',
             });
-            const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
+            const language = readSetting(this.language);
+            const noResults =
+              answerText(NO_RESULTS_ANSWER_CODE, language) + missingSourcesText(language, missing);
             subscriber.next({ type: 'token', text: noResults });
             void persistAssistantOnce(noResults, [], []).then((messageId) => {
               const done: DoneEvent = {
@@ -475,6 +487,9 @@ export class ChatStreamService {
               };
               if (questionFilters.length > 0) {
                 done.questionFilters = questionFilters;
+              }
+              if (missing.length > 0) {
+                done.missingSources = missing.map(({ id }) => id);
               }
               if (resolvedThreadId && messageId) {
                 done.thread = { threadId: resolvedThreadId, messageId };
@@ -534,6 +549,9 @@ export class ChatStreamService {
               projectCoverageText(req.projectId, read, projectTotal, language) ??
               sourcesCoverageNote(req.projectId, found, read, language);
             if (isAnswer && coverageNote !== undefined) notes.push(coverageNote);
+            if (missing.length > 0 && !interrupted) {
+              notes.push(missingSourcesText(language, missing));
+            }
             for (const note of notes) {
               assistantBuf.push(note);
               subscriber.next({ type: 'token', text: note });
@@ -561,6 +579,9 @@ export class ChatStreamService {
                 }
                 if (questionFilters.length > 0) {
                   done.questionFilters = questionFilters;
+                }
+                if (missing.length > 0) {
+                  done.missingSources = missing.map(({ id }) => id);
                 }
                 if (resolvedThreadId && messageId) {
                   done.thread = { threadId: resolvedThreadId, messageId };

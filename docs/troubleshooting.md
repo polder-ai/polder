@@ -706,6 +706,31 @@ tiers](deployment.md#5-inference-tiers):
   group of the file and sign in again; on Windows, run `deploy\windows\install-as-task.ps1` again
   with `-ConsumerUser <account>`. Then restart Polder.
 
+### No response from …; this answer may be incomplete
+
+A line under an answer. The source it names did not answer in time, or failed, and the answer was
+made from the other sources. A count or a total can be too low. In a question that searches every
+source:
+
+- Once one source has returned hits, the others get `api.sources.extraWaitMs` more (30 seconds by
+  default). The first search after a start may take longer, because it loads the embedding model.
+- After `api.sources.pauseAfterTimeouts` timeouts in a row (3), the source is skipped at once for
+  `api.sources.pauseMs` (5 minutes). Then one question tries it again. An answer from the source
+  ends the pause.
+
+What to do:
+
+- To search the source anyway, pick it with `@` in the chat box. Polder then waits for it, up to
+  `agents.<id>.timeoutMs`, and an answer also ends the pause.
+- Look for the name of the agent in the log (`uv run polder logs`). When its searches hang, restart
+  Polder.
+- When the source is healthy but slow, for example during an index run, raise
+  `api.sources.extraWaitMs` in `polder.yaml` and restart Polder. With `extraWaitMs: 0` and
+  `pauseAfterTimeouts: 0`, every question waits for every source.
+
+An agent that has not run since the gateway started, such as Jira before you configure it, is not
+named.
+
 ### All sources were skipped or returned an error. Try again shortly.
 
 Shown under the title "No answer available". Every agent failed or timed out. Look at the

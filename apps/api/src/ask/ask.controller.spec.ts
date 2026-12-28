@@ -182,6 +182,16 @@ describe('AskController — roles and permissions', () => {
       expect(await stored()).toEqual({ threads: 0, messages: 0 });
     });
 
+    it('tells the fan-out when the caller chose the sources, not when the role did (#537)', async () => {
+      const picked = () => (fanOut.mock.calls.at(-1) as [string, { picked?: boolean }])[1].picked;
+      await controller.post({ question: 'q' }, req([REQUIRED_GROUP]));
+      expect(picked()).toBeUndefined();
+      await controller.post({ question: 'q', sources: ['jira'] }, req([REQUIRED_GROUP]));
+      expect(picked()).toBe(true);
+      await controller.post({ question: 'q', picks: ['jira'] }, req([REQUIRED_GROUP]));
+      expect(picked()).toBe(true);
+    });
+
     it('the Standard role fans out to every configured agent', async () => {
       await controller.post({ question: 'q' }, req([REQUIRED_GROUP]));
       expect(fanOutSources()).toEqual(ALL_SOURCES);

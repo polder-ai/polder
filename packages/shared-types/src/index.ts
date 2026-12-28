@@ -367,6 +367,15 @@ export interface AskResponse {
    * read one, and from a gateway that predates it.
    */
   questionFilters?: QuestionFilter[];
+  /**
+   * The agents whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. A count or a total may then be too low. The answer text
+   * ends with a note that names them, also a `no_results` one, for which the
+   * web app shows its own text and so its own line. An agent that never ran
+   * since the gateway started is left out, unless the user picked it.
+   * Absent when none is missing, and from a gateway that predates it.
+   */
+  missingSources?: AgentSource[];
 }
 
 /** Capabilities surface — read by the web app on bootstrap. */
@@ -909,6 +918,15 @@ export interface DoneEvent {
    * read one, and from a gateway that predates it.
    */
   questionFilters?: QuestionFilter[];
+  /**
+   * The agents whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. A count or a total may then be too low. The answer text
+   * ends with a note that names them, also a `no_results` one, for which the
+   * web app shows its own text and so its own line. An agent that never ran
+   * since the gateway started is left out, unless the user picked it.
+   * Absent when none is missing, and from a gateway that predates it.
+   */
+  missingSources?: AgentSource[];
 }
 
 /* ------------------------------------------------------------------ */

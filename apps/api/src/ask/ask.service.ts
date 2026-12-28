@@ -24,6 +24,8 @@
  *   5a. append the cut-off note when fusion reports the answer as cut off
  *      (`finishReason: 'length'`, #447), then the coverage note, to the text; not to an
  *      answer that only declines (fusion's `declined`, #519)
+ *   5b. name the sources whose hits are missing (#537) in a note after those, also under a
+ *      `no_results` answer and one that declines, and in `missingSources`
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
@@ -51,6 +53,7 @@ import {
   isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
+  missingSourcesText,
 } from '../common/answer-texts';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
@@ -79,6 +82,8 @@ export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
 export interface AskInvocationContext {
   /** When omitted (e.g. legacy callers / tests), thread persistence is skipped. */
   userId?: string;
+  /** True when the caller chose the sources (`picks` or `sources`): each is then waited for. */
+  picked?: boolean;
 }
 
 @Injectable()
@@ -176,6 +181,7 @@ export class AskService {
 
     const fan = await this.gateway.fanOut(searchQuery, {
       sources: req.sources,
+      ...(ctx.picked && { picked: true }),
       topK: req.topK,
       requestId,
       project:
@@ -187,10 +193,13 @@ export class AskService {
             }),
     });
 
-    const { questionFilters } = fan;
+    const { questionFilters, missing } = fan;
+    const missingSources = missing?.map(({ id }) => id);
 
     if (fan.snippets.length === 0) {
-      const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
+      const language = readSetting(this.language);
+      const noResults =
+        answerText(NO_RESULTS_ANSWER_CODE, language) + missingSourcesText(language, missing);
       if (threadId) {
         await this.threads.persistMessage({
           threadId,
@@ -212,6 +221,7 @@ export class AskService {
         ),
         answerCode: NO_RESULTS_ANSWER_CODE,
         ...(questionFilters && { questionFilters }),
+        ...(missingSources && { missingSources }),
       };
     }
 
@@ -254,6 +264,7 @@ export class AskService {
       if (fusionRes.finishReason === 'length') fusionRes.answer += cutOffText(language);
       if (note !== undefined) fusionRes.answer += note;
     }
+    fusionRes.answer += missingSourcesText(language, missing);
 
     if (threadId) {
       const assistantThreadId = threadId;
@@ -287,6 +298,7 @@ export class AskService {
       ...(uncited && { uncited: true }),
       ...(declined && { declined: true }),
       ...(questionFilters && { questionFilters }),
+      ...(missingSources && { missingSources }),
     };
   }
 

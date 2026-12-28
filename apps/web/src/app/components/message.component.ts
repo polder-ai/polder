@@ -83,7 +83,12 @@ import { type I18nText, i18nText, isI18nText } from '../i18n/i18n-text';
 import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { LanguageService } from '../i18n/language.service';
 import type { ChatMessage, StoredAnswer } from '../models/chat-message.model';
-import { AGENT_REGISTRY, CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  sourceGranted,
+  sourceNameText,
+} from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
 import { questionFilterText, searchedSourceName } from '../services/question-filter.util';
 import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
@@ -184,6 +189,9 @@ const MAX_STRIP_IMAGES = 6;
                   {{ message().content }}
                 }
               </p>
+              @if (missingText(); as missing) {
+                <p class="filter-line" data-testid="msg-missing">{{ missing | plText }}</p>
+              }
               @for (filter of filterTexts(); track $index) {
                 <p class="filter-line" data-testid="msg-filter">{{ filter | plText }}</p>
               }
@@ -632,6 +640,20 @@ export class MessageComponent {
       return isI18nText(name) ? this.i18n.translate<string>(name.key) : String(name);
     });
     return i18nText('chat.message.picked', {
+      sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
+    });
+  });
+
+  /** Under a fixed answer: the sources that gave no answer (#537). */
+  protected readonly missingText = computed<I18nText | null>(() => {
+    const missing = this.message().missingSources;
+    if (!missing?.length) {
+      return null;
+    }
+    const lang = this.language.lang();
+    const translate = (key: string): string => this.i18n.translate<string>(key);
+    const names = missing.map((id) => sourceNameText(translate, id, this.agents()));
+    return i18nText('chat.message.missingSources', {
       sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
     });
   });

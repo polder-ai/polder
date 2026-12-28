@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { Test } from '@nestjs/testing';
-import { ANSWER_CODES } from '@polder-ai/shared-types';
+import { ANSWER_CODES, BUILTIN_AGENT_IDS } from '@polder-ai/shared-types';
 import * as yaml from 'js-yaml';
 
 import { SettingsService } from '../settings/settings.service';
@@ -17,6 +17,8 @@ import { settingsHarness, TEST_ACTOR } from '../settings/settings.test-utils';
 import {
   coverageText,
   cutOffText,
+  missingSourcesText,
+  SOURCE_NAMES,
   sourcesCoverageText,
   foldAnswer,
   isAnswerText,
@@ -223,6 +225,41 @@ describe('the coverage note (#318)', () => {
         'Five reports [jira-1], the sec',
       );
     }
+  });
+
+  it('names the missing sources in en and nl, and strips that note with the others (#537)', () => {
+    const missing = [
+      { id: 'filesystem', displayName: 'File shares' },
+      { id: 'wiki', displayName: 'Team (wiki) $&' },
+    ];
+    expect(missingSourcesText('en', missing)).toBe(
+      '\n\nNo response from Files and Team (wiki) $&; this answer may be incomplete, and a ' +
+        'count or total may be too low.',
+    );
+    expect(missingSourcesText('nl', missing.slice(0, 1))).toBe(
+      '\n\nGeen antwoord van Bestanden; dit antwoord kan onvolledig zijn, en een aantal of ' +
+        'totaal kan te laag zijn.',
+    );
+    expect(missingSourcesText('en', [{ id: 'constructor' }])).toContain('from constructor;');
+    expect(missingSourcesText('en', [])).toBe('');
+    expect(missingSourcesText('en', undefined)).toBe('');
+    for (const language of ['en', 'nl'] as const) {
+      const answer =
+        'Five reports [jira-1].' +
+        cutOffText(language) +
+        sourcesCoverageText(language, 5) +
+        missingSourcesText(language, missing);
+      expect(stripCoverageNote(answer)).toBe('Five reports [jira-1].');
+    }
+  });
+
+  it.each(LANGUAGES)('uses the names of the web app for the built-in agents (%s)', (language) => {
+    const file = resolve(__dirname, '../../../web/public/i18n', language, 'common.json');
+    const { sources } = JSON.parse(readFileSync(file, 'utf-8')) as {
+      sources: Record<string, string>;
+    };
+    expect(Object.keys(SOURCE_NAMES[language]).sort()).toEqual([...BUILTIN_AGENT_IDS].sort());
+    expect(sources).toMatchObject(SOURCE_NAMES[language]);
   });
 
   it('treats an empty answer and the nothing-found sentence as no answer', () => {

@@ -7,7 +7,7 @@
  * pins that the repository's polder.example.yaml boots as it is.
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -158,6 +158,7 @@ describe('validate()', () => {
         host: '127.0.0.1',
         port: 3000,
         logLevel: 'info',
+        sources: { extraWaitMs: 30_000, pauseAfterTimeouts: 3, pauseMs: 300_000 },
         // No cross-origin caller by default: dev mode sets POLDER_API_CORS_ORIGINS.
         corsOrigins: [],
         webRoot: resolve(ROOT, 'apps/web/dist/web/browser'),
@@ -734,6 +735,7 @@ describe('validate()', () => {
         { followupRewrite: { timeout: 500 } },
         /threads\.followupRewrite\.timeout is not a known key/,
       ],
+      ['api', { sources: { extraWait: 1 } }, /api\.sources\.extraWait is not a known key/],
       ['rateLimit', { ttlSeconds: 60 }, /rateLimit\.ttlSeconds is not a known key/],
     ])('%s: %p', (section, patch, error) => {
       expect(() => validate(withSection(section, patch), 'dev', ROOT)).toThrow(error);
@@ -743,6 +745,21 @@ describe('validate()', () => {
       ['api', { port: '3000' }, 'api.port must be an integer between 1 and 65535, got "3000"'],
       ['api', { corsOrigins: [] }, 'api.corsOrigins must be a non-empty array of strings, got []'],
       ['threads', { lastN: 0 }, 'threads.lastN must be a positive integer, got 0'],
+      [
+        'api',
+        { sources: { extraWaitMs: 600_001 } },
+        'api.sources.extraWaitMs must be an integer between 0 and 600000, got 600001',
+      ],
+      [
+        'api',
+        { sources: { pauseAfterTimeouts: -1 } },
+        'api.sources.pauseAfterTimeouts must be an integer between 0 and 100, got -1',
+      ],
+      [
+        'api',
+        { sources: { pauseMs: 0 } },
+        'api.sources.pauseMs must be an integer between 1000 and 3600000, got 0',
+      ],
       [
         'threads',
         { followupRewrite: { timeoutMs: 50 } },
@@ -2125,5 +2142,29 @@ describe('loadConfig() agent discovery', () => {
     writeFileSync(join(root, 'polder.yaml'), 'identity: {allowAnonymousIdentity: true}\n');
     const cfg = loadConfig({ env: { POLDER_ROOT: root }, cwd: dir, warn: jest.fn() });
     expect(Object.keys(cfg.agents)).toEqual(['confluence']);
+  });
+});
+
+describe('api.sources (#537)', () => {
+  it('is on by default, and the example file states the defaults', () => {
+    const defaults = { extraWaitMs: 30_000, pauseAfterTimeouts: 3, pauseMs: 300_000 };
+    expect(validate(loadRaw(), 'dev', ROOT).api.sources).toEqual(defaults);
+    const example = readFileSync(
+      join(__dirname, '..', '..', '..', '..', 'polder.example.yaml'),
+      'utf-8',
+    );
+    expect((yaml.load(example) as { api: { sources: unknown } }).api.sources).toEqual(defaults);
+  });
+
+  it('can be switched off, also through the environment', () => {
+    const raw = loadRaw();
+    applyEnvOverrides(raw, {
+      POLDER_API_SOURCES_EXTRA_WAIT_MS: '0',
+      POLDER_API_SOURCES_PAUSE_AFTER_TIMEOUTS: '0',
+    });
+    expect(validate(raw, 'dev', ROOT).api.sources).toMatchObject({
+      extraWaitMs: 0,
+      pauseAfterTimeouts: 0,
+    });
   });
 });
