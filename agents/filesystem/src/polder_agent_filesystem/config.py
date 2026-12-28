@@ -377,11 +377,12 @@ class RedactionConfig:
     value_shape_patterns: list[str] = field(
         default_factory=lambda: [
             # PEM private key block: the whole match is replaced. Spans lines (re.S). Never past the
-            # start of a next block, or many of them without an end take quadratic time. A block
-            # that is cut off by the next one goes as far as it looks like a key.
+            # start of a next block, or many of them without an end take quadratic time: a block
+            # without an end goes up to that next one, when it holds a line of a key.
             r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
             r"(?:(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*?-----END [A-Z ]*PRIVATE KEY-----|"
-            r"[A-Za-z0-9+/=\s]{40,}+(?=-----BEGIN ))",
+            r"(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*?[A-Za-z0-9+/=]{40}"
+            r"(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*(?=-----BEGIN [A-Z ]*PRIVATE KEY-----))",
             # JWT. The atomic group goes to the first "eyJ" of a run of its characters and to no
             # other one, which keeps the time linear; a later one would end at the same dot.
             r"(?<![A-Za-z0-9_-])(?>(?:[A-Za-z0-9_-]*?-)??(?=eyJ))"

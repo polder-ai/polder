@@ -554,8 +554,11 @@ built; an open one still needs a measurement or a decision. The checks on real c
           ([#480](https://github.com/polder-ai/polder/issues/480))
     - [x] The sources show which period or file type the question was limited to
           ([#479](https://github.com/polder-ai/polder/issues/479))
-    - [ ] That filter improves the retrieval evaluation; to be measured
+    - [x] That filter improves the retrieval evaluation: questions with a file type went from 0.923
+          to 0.994
           ([#437](https://github.com/polder-ai/polder/issues/437))
+    - [x] One source whose search hangs no longer holds up every answer, and the answer names it
+          ([#537](https://github.com/polder-ai/polder/issues/537))
     - [ ] Snippets with the same text take one of the five places; built, off until measured
           ([#531](https://github.com/polder-ai/polder/issues/531))
     - [x] Answer feedback (opt-in) that flows back into the evaluation sets
@@ -584,6 +587,9 @@ built; an open one still needs a measurement or a decision. The checks on real c
     - [ ] Prompt-injection questions that test the model; built, to be run with real models
           ([#530](https://github.com/polder-ai/polder/issues/530))
 - [x] Upkeep:
+    - [x] The database is copied before an update changes it, `polder backup`, and the way back to
+          the previous version ([ADR 0032](adr/0032-backup-and-the-way-back.md))
+          ([#536](https://github.com/polder-ai/polder/issues/536))
     - [x] The indexing page counts the files that wait for the classifier, and mentions OCR only
           when it is missing
           ([#401](https://github.com/polder-ai/polder/issues/401),
@@ -652,6 +658,8 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Digest service: scheduled summaries and operational alerts over email, Slack, and Teams, off by
           default ([#295](https://github.com/polder-ai/polder/issues/295))
 - [ ] Desktop and Windows:
+    - [ ] Uninstall with one command or click, and choose what happens to your data
+          ([#538](https://github.com/polder-ai/polder/issues/538))
     - [ ] The logo icon follows a moved database or a data folder on a UNC path ([#411](https://github.com/polder-ai/polder/issues/411))
     - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
           are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and

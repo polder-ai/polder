@@ -976,8 +976,8 @@ KEY_BODY = "MIIBsyntheticSYNTHETIC0123456789+/abcdefgh==\n" * 3
 
 @pytest.mark.parametrize(
     "part",
-    [f"{KEY_BEGIN}\n", f"{KEY_BEGIN}\n{KEY_BODY}x.", "-----END A ", "eyJabcdefghijkl-", "-eyJ"],
-    ids=["key begin", "key without end", "key end", "token without dot", "short token"],
+    [f"{KEY_BEGIN}\n", "-----END A ", "eyJabcdefghijkl-", "-eyJ"],
+    ids=["key begin", "key end", "token without dot", "short token"],
 )
 def test_many_unfinished_keys_or_tokens_do_not_make_redaction_slow(part, cfg):
     text = KEY_BEGIN + part * (600_000 // len(part))
@@ -987,12 +987,33 @@ def test_many_unfinished_keys_or_tokens_do_not_make_redaction_slow(part, cfg):
     assert time.perf_counter() - started < 5
 
 
+def test_many_keys_without_an_end_are_hidden_in_time(cfg):
+    key = f"{KEY_BEGIN}\n{KEY_BODY}x."
+    count = 600_000 // len(key)
+    started = time.perf_counter()
+
+    assert redact_text(key * count, cfg) == ("******" * (count - 1) + key, count - 1)
+    assert time.perf_counter() - started < 5
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         (f"a {KEY_BEGIN}\n{KEY_BODY}{KEY_END} b", "a ****** b"),
         # A key that is cut off by the next one, and a mention of the first line of a key.
         (f"{KEY_BEGIN}\n{KEY_BODY}{KEY_BEGIN}\n{KEY_BODY}{KEY_END} b", "************ b"),
+        # Also with something in it that is no part of a key, or an end line with a dash lost.
+        *(
+            (
+                f"{KEY_BEGIN}\n{extra}{KEY_BODY}{cut}{KEY_BEGIN}\n{KEY_BODY}{KEY_END} b",
+                "*" * 12 + " b",
+            )
+            for extra, cut in [
+                ("Proc-Type: 4,ENCRYPTED\n\n", ""),
+                ("", "[page 2]\n"),
+                ("", KEY_END[1:] + "\n"),
+            ]
+        ),
         (
             f"It starts with {KEY_BEGIN}. Here is one: {KEY_BEGIN}\n{KEY_BODY}{KEY_END}",
             f"It starts with {KEY_BEGIN}. Here is one: ******",
@@ -1012,3 +1033,12 @@ def test_a_long_line_does_not_make_redaction_slow(part, cfg):
     started = time.perf_counter()
     redact_text(part * 30_000, cfg)
     assert time.perf_counter() - started < 5
+
+
+def test_a_remark_that_looks_like_a_password_does_not_show_the_password(cfg):
+    # The cell with the login has a line break, so its row goes on in the next line.
+    rows = (
+        "Systeem | Gebruikersnaam | Wachtwoord | Opmerking\n"
+        "Printer hal | admin\n(lokaal) | Welkom12 | Ticket2024"
+    )
+    assert "Welkom12" not in redact_text(rows, cfg)[0]

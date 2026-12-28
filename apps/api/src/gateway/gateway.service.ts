@@ -33,8 +33,9 @@
  * every source, the first hits of an agent start the extra wait; the agent searches that still
  * run when it ends are aborted and skipped. A source that may still be loading its model is left
  * to its own timeout, and one that timed out for several questions in a row is skipped at once for
- * a while (see source-watch.ts), as long as another agent works. Before any agent has hits, and for picked sources, a project, the
- * chat's files and an incognito session, every search runs until its own timeout.
+ * a while (see source-watch.ts), as long as another agent works. Before any agent has hits, and
+ * for picked sources, a project, the chat's files and an incognito session, every search runs until
+ * its own timeout.
  *
  * Every retrieval passes the guards (#284, ADR 0028) before its `done` event, so what follows
  * (rerank, the model, the source panel, the stored thread) only ever holds the guarded snippets.

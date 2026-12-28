@@ -17,8 +17,9 @@
  * replaces its own copy and never pushes out an older one. Only files with such a name are ever
  * removed. A copy is written as `.partial`, with the process id in its name, and renamed when it is
  * complete and the database has no new change: with two gateways that start at once, the later copy
- * could hold the database as the other one just changed it. The folder is private to the user, made by the caller's `makeFolder` (ensurePrivateDataDir, which
- * also covers Windows), and the file has mode 0600 where modes exist.
+ * could hold the database as the other one just changed it. The folder is private to the user, made
+ * by the caller's `makeFolder` (ensurePrivateDataDir, which also covers Windows), and the file has
+ * mode 0600 where modes exist.
  *
  * An in-memory database is never copied. The TypeORM command line (`migration:run`) does not come
  * through here and makes no copy.

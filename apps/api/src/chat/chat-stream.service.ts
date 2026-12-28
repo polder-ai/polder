@@ -51,8 +51,8 @@
  * with the answer, also with a `no_results`, partial or cancelled one.
  *
  * A source whose hits are missing (an agent that hung, timed out or failed, or the files of the
- * chat when their search failed, #537) is named in a note after the others, sent as a token and stored with the answer, and in `missingSources` of the `done`
- * event; also with a `no_results` answer and one that declines, not with an interrupted one.
+ * chat when their search failed, #537) is named in a note after the others, sent as a token and
+ * stored with the answer, and in `missingSources` of the `done` event; also with a `no_results` answer and one that declines, not with an interrupted one.
  *
  * A stream that ends with an error before any token (`stream_failed` of the
  * fan-out, or of the setup once the question is stored; `fusion_error`,

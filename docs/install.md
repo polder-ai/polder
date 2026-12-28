@@ -590,9 +590,13 @@ Polder. The setup wizard opens, because the models have to be downloaded again.
 2. Make a new folder outside the data folder, for example `Polder old`. Move these folders from the
    data folder into it: `db`, `config`, `branding`, and, from `index/filesystem`, `projects` and
    `uploads`. A folder that is not there does not matter.
-3. Copy the same folders from the `polder-backup-...` folder to the places they came from. Copy `projects` and `uploads`
-   one by one: do not copy `index` itself over the `index` in the data folder.
+3. Copy the same folders from the `polder-backup-...` folder to the places they came from. Copy
+   `projects` and `uploads` one by one: do not copy `index` itself over the `index` in the data folder.
 4. Start Polder. When all is well, delete `Polder old`.
+
+**Did you put settings in the file `.env` or in a file that a variable names?** Polder does not read
+those from the data folder. Copy `config/.env` from the backup to the install folder, and each file in
+`config/from-environment` to the place that its variable names.
 
 What you did after the backup was made is not in it. At its start Polder builds the search index of
 each project again; until that is done, a question about the project finds nothing. If your documents

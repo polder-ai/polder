@@ -275,14 +275,17 @@ class _Table:
 
         count = len(values)
         own = [(values[n], is_pin) for n, is_pin in self.columns.items() if n < count]
-        if any(value == cfg.placeholder or is_no_word(value, is_pin) for value, is_pin in own):
-            return True
         moved = [
             (values[n - shift], is_pin)
             for n, is_pin in self.columns.items()
             if 0 <= n - shift < count
         ]
-        if shift not in self.columns or any(is_no_word(*cell) for cell in moved):
+        moved_secret = any(value == cfg.placeholder or is_no_word(value, p) for value, p in moved)
+        if shift not in self.columns and moved_secret:
+            return False  # "(lokaal) | Welkom12 | Ticket2024": the remark looks like one too
+        if any(value == cfg.placeholder or is_no_word(value, is_pin) for value, is_pin in own):
+            return True
+        if shift not in self.columns or moved_secret:
             return False
         return any(is_secret(*cell) or _says_none(cell[0], c) for cell in own)
 
