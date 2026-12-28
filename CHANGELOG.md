@@ -7,6 +7,97 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+Fixes since 0.1.0, no new features. After the update, the next indexing run reads Word files again.
+
+### Changed
+
+- On Windows, `polder doctor` no longer calls a permission for sandboxed apps on the install folder
+  "other accounts". It is still a warning, now with its own explanation and remedy (#475).
+- `--force` and `--force-full` of the index rebuild now embed every chunk again instead of reusing
+  vectors, so they take longer. An ordinary run after an upgrade still reuses unchanged vectors (#506).
+
+### Fixed
+
+- The Linux documentation now names the system package `libgomp1` (`libgomp` on Fedora and RHEL).
+  Without it, llama-server does not start on a minimal installation. See
+  [Troubleshooting](docs/troubleshooting.md).
+- After an update from 0.1.0 or 0.1.0-rc.1, the setup wizard can change the documents folder again.
+  It took the untouched settings of those releases for a file edited by hand, and refused (#308).
+- Projects: the size limit that applied to an upload is stored with the file, and the indexing job and
+  calculations hold the stored file to it, instead of to the 100 MB ceiling. Changing the limit does
+  not affect files that wait for indexing (#403).
+- The memory check and the notes of `cpu-32gb` and `cpu-48gb` now count the memory llama.cpp's
+  processor build takes for repacked weights: about 18 and 43 GB in all, not 15 and 30. Automatic
+  profile choice does not change; `polder doctor` now warns when one of them was chosen by hand on a
+  computer with less memory than that (#496).
+- After a change of `embeddings.model`, vectors of the previous model are no longer reused or mixed
+  with new ones, also when both models have the same dimension. Each shard now records its model. If
+  you changed the model before this release, run the agent's rebuild command once with
+  `--force-full` (#506).
+- A question during an index rebuild, or a crash halfway through saving, can no longer pair the
+  vectors of one version with the texts of another. An agent refuses such a pair and keeps using the
+  previous version (#507). On Windows, a question at the moment of the swap waits briefly for the
+  files. If they stay locked, the agent uses the previous version when it has one loaded.
+- Confluence and Jira: after an upgrade that raises the embedding version, an ordinary run rebuilds
+  the shard instead of adding every chunk a second time. One run with `--force-full` repairs a shard
+  that already has duplicates (#508).
+- Confluence and Jira: an export that cannot be read no longer passes as a successful run or stops
+  the exports after it. It is skipped without a change to the database, the others are ingested and
+  indexed, and the pipeline exits 1. This includes a Jira backup without `entities.xml` or with one
+  that is cut off; the latter could remove comments from issues (#509).
+- Confluence and Jira: `rebuild-index` and the pipeline exit 1 when a shard fails to build, after
+  the other shards are built, and the log names the failed ones. Before, a scheduled run looked
+  successful with part of the content missing from the index (#510).
+- A scan in a Word file with a letterhead is read with OCR again, all of it. Text in a header, a
+  footer, a note, or a text box no longer counts as the text of the page (#511). Upgrading: the next
+  indexing run reads every `.docx` file again, and `.doc` files with it; unchanged text is not
+  classified or embedded again. A file in a project is not read again: remove it and add it again.
+- Code blocks and diagrams in an answer stay as the model wrote them (#513). Citation repair could
+  change or remove node labels in them. Code copied from a document also keeps its `<`, `>`, `&` and
+  quotes, which could show as `&lt;` or `&quot;` and kept a diagram from being drawn. An answer with
+  a citation only inside a code block now gets the note that it could not be linked to a source.
+  Answers already stored in a chat do not change.
+- Hybrid search no longer drops its best hits: a chunk with the exact code from the question, such
+  as an invoice number, comes first, and the best semantic hit always keeps a place, also in
+  projects and incognito chats (#513). `search.hybrid.exact_code_places: 0` and
+  `keep_first_dense: false` restore the old ranking.
+- Diagrams in the chat (#513). A short Mermaid block can no longer freeze the page: a diagram that
+  would take long to lay out stays code (see [Size limits](docs/diagrams.md#size-limits)), and a
+  diagram's own settings (`%%{init}%%` or front matter) are ignored. A diagram with a link to a web
+  page is drawn, without the link, instead of staying code. When the drawing library does not load,
+  a line below the code says that reloading the page helps. Animated arrows stand still when the
+  system asks for reduced motion.
+- Stop now stops the model, in the chat, in a project, in a calculation, and in incognito. Before,
+  the answer was generated to the end and the next question waited behind it. Leaving the page also
+  ends the answer; the part already written is kept in the chat, except in incognito (#513).
+- On Windows, `polder doctor`, setup, and start no longer say that the data folder "is not owned by
+  you" after a first start with "Run as administrator". They accept a folder of the Administrators
+  group when you are a member of that group and its permissions let in nobody but you (#517).
+- An answer that only says that the sources hold no information on the question no longer gets the
+  note that it could not be linked to a source, nor a note about the documents it used, also when the
+  model says it in its own words. An answer that states a fact without a source keeps the note
+  (#519, #493).
+- `deploy/windows/install-as-task.ps1` can now register its start-at-boot tasks for a `-User`
+  other than the account that runs it. It asks for that password on each run (Windows does not
+  store it, so keep it) and gives the account the right "Log on as a batch job" (#521).
+- Stopping a scheduled task of `deploy/windows/install-as-task.ps1` now also stops its llama-server;
+  when you update, end the old llama-server once. The script also gives the task account access to
+  llama.cpp, and stops before it changes anything when that account cannot read Python, the packages
+  or the model. See [Deployment](docs/deployment.md#7-windows).
+
+### Security
+
+- The inference tiers installed with `deploy/systemd` or `deploy/windows` now need an API key, as
+  the servers `run-all` starts already do, and ignore `LLAMA_ARG_*` variables. They also pass
+  `--no-chat-input-special`, as `run-all` already does. If you installed them, run
+  `tools/setup-llama.py` and the install steps again, then restart the tiers and Polder. Other
+  installations are not affected. See [Deployment](docs/deployment.md).
+- Text from documents stays plain text in more prompts: the file classifier, the explanation of a
+  calculation, and the earlier answers in a follow-up question escape `<` and `>`, as answers already
+  did. Files are not classified again for this.
+
 ## [0.1.0] - 2026-12-25
 
 The first final release. The entries below are the changes since 0.1.0-rc.1.
@@ -1149,7 +1240,8 @@ and evaluation sets per agent (see the roadmap).
 - The API checks the id_token nonce, requires a session secret of at least 32 characters, and
   allows anonymous mode only on loopback.
 
-[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.0...main
+[Unreleased]: https://github.com/polder-ai/polder/compare/v0.1.1...main
+[0.1.1]: https://github.com/polder-ai/polder/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/polder-ai/polder/compare/v0.1.0-rc.1...v0.1.0
 [0.1.0-rc.1]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.4...v0.1.0-rc.1
 [0.1.0-beta.4]: https://github.com/polder-ai/polder/compare/v0.1.0-beta.3...v0.1.0-beta.4

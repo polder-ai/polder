@@ -47,7 +47,7 @@ instead. It uses a Git checkout.
    release on this page.
 2. Under **Assets**, download the ZIP for your system and the `.sha256` file next to it. The
    names look like this, where `<release>` is the release tag without the `v`, for example
-   `0.1.0`:
+   `0.1.1`:
 
     | System | ZIP | Checksum file |
     |---|---|---|

@@ -21,7 +21,7 @@ offline when it has to.
 </p>
 
 > [!IMPORTANT]
-> **Status: first final release (0.1.0).** All v0.1 components are in the repository and their
+> **Status: 0.1.1, fixes for the first final release.** All v0.1 components are in the repository and their
 > test suites pass. Good to know before you start:
 >
 > - **Downloads.** A ZIP for Windows 11 (x86-64) and one for macOS on Apple silicon, from the
