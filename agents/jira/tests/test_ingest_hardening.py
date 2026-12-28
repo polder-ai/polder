@@ -603,3 +603,112 @@ def test_rebuild_index_logs_to_the_agent_log_file(
     assert "[plan] --force-full: 0 shards rebuilding" in contents
     assert "=== Summary ===" in contents
     assert "TOTAL" in contents
+
+
+# --------------------------------------------------------------------------
+# An unreadable export or a failed shard ends the run with exit code 1
+# --------------------------------------------------------------------------
+
+_COMMENT = f'  <Action id="40001" issue="{ISSUE_ID}" type="comment" body="Fixed it\x07 here"/>\n'
+_COMMENTED_XML = _ENTITIES_XML.replace("</entity-engine-xml>", f"{_COMMENT}</entity-engine-xml>")
+
+
+def _zip(path: Path, **members: str) -> None:
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, content in members.items():
+            zf.writestr(f"{name}.xml", content)
+
+
+def _run_exports(tmp_path: Path) -> int:
+    config = _write_config(tmp_path, tmp_path / "jira.db")
+    exports = str(tmp_path / "exports")
+    return run_pipeline.main(["--config", str(config), "--exports-dir", exports, "--no-rebuild"])
+
+
+def _query(tmp_path: Path, sql: str) -> list[tuple]:
+    conn = sqlite3.connect(str(tmp_path / "jira.db"))
+    try:
+        return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+def test_a_broken_zip_does_not_stop_the_next_one(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "a.zip").write_bytes(b"not a zip")
+    _zip(exports / "b.zip", entities=_ENTITIES_XML)
+
+    assert _run_exports(tmp_path) == 1
+
+    assert _query(tmp_path, "SELECT issue_key FROM issues") == [("TEST-1",)]
+    assert _query(tmp_path, "SELECT status, error_message FROM pipeline_runs") == [
+        ("failed", "Exports not ingested: a.zip")
+    ]
+
+
+def test_a_zip_without_entities_xml_exits_1(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _zip(exports / "a.zip", activeobjects="<backup/>")
+
+    assert _run_exports(tmp_path) == 1
+
+
+def test_a_cut_off_export_leaves_the_issue_unchanged(tmp_path: Path) -> None:
+    """The control byte in the comment also pins that a complete export still loads."""
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    _zip(exports / "a.zip", entities=_COMMENTED_XML)
+    assert _run_exports(tmp_path) == 0
+    before = _query(tmp_path, "SELECT full_text FROM issues")
+    assert "Fixed it  here" in before[0][0]
+
+    _zip(exports / "a.zip", entities=_COMMENTED_XML[: _COMMENTED_XML.index("  <Action")])
+    assert _run_exports(tmp_path) == 1
+
+    assert _query(tmp_path, "SELECT full_text FROM issues") == before
+
+
+def test_a_partial_run_still_rebuilds_the_index_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "a.zip").write_bytes(b"not a zip")
+    calls: list[str] = []
+
+    def _rebuild(config_path: str, *, force_full: bool = False) -> int:
+        calls.append(config_path)
+        return 0
+
+    monkeypatch.setattr(run_pipeline, "run_rebuild_subprocess", _rebuild)
+    config = _write_config(tmp_path, tmp_path / "jira.db")
+
+    assert run_pipeline.main(["--config", str(config), "--exports-dir", str(exports)]) == 1
+    assert len(calls) == 1
+
+
+def test_a_failed_shard_exits_1_after_the_other_shards(
+    tmp_path: Path,
+    private_environ: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built: list[str] = []
+
+    def _process(db: Database, project_key: str, settings: Settings, force: bool) -> tuple:
+        if project_key == "BAD":
+            raise OSError("disk full")
+        built.append(project_key)
+        return "rebuild", 1, 0, 1
+
+    monkeypatch.setattr(rebuild_index, "_process_project", _process)
+    config = _write_config(tmp_path, tmp_path / "jira.db")
+
+    with pytest.raises(SystemExit) as stop:
+        rebuild_index.main(["--config", str(config), "--project", "BAD", "--project", "GOOD"])
+
+    assert stop.value.code == 1
+    assert built == ["GOOD"]
+    log = (tmp_path / "jira.log").read_text(encoding="utf-8")
+    assert "1 of 2 shards failed: BAD" in log

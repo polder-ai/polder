@@ -7,8 +7,9 @@ Two independent version numbers allow granular reprocessing:
   embedded_text_hash is set to NULL.
 
 - EMBEDDING_VERSION: bump when the chunking strategy (polder_sdk.chunking),
-  the embedding model, or embeddings.chunk_max_chars changes. Effect: every
-  FAISS shard is wiped and rebuilt.
+  the embedding model, or embeddings.chunk_max_chars changes. Effect: the next
+  ordinary rebuild builds every FAISS shard again, reusing the vectors of
+  chunks whose text did not change.
 
 Do not bump for UI, server, logging, or retry changes, or for refactors that
 leave full_text unchanged.

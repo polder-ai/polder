@@ -275,7 +275,9 @@ profile that uses no llama.cpp models is skipped too, and the message says so.
 Known limits: the allowances are estimates until they are measured. On macOS, `doctor` compares
 with the total memory, not with the working-set limit that Metal enforces on the graphics
 processor, so it is optimistic there. Only GGUF models count; the embedding model and the
-cross-encoder that run inside Python services, and Ollama models, are not counted yet.
+cross-encoder that run inside Python services, and Ollama models, are not counted yet. For
+`cpu-16gb` the check also leaves out the weights that llama.cpp repacks on the processor, because
+nobody has measured them for its model ([#429](https://github.com/polder-ai/polder/issues/429)).
 
 ## Privacy
 

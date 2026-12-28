@@ -2,8 +2,8 @@
 
 Bump ``EMBEDDING_VERSION`` when the chunking strategy, embedding model, or
 ``chunk_max_chars`` changes — anything that alters the vectors on disk.
-A bump triggers a full rebuild of every domain shard (run
-``rebuild_index.py --force-full`` afterwards).
+The next ordinary rebuild then builds every domain shard again, reusing the
+vectors of chunks whose text did not change.
 
 Every bump MUST add a dated entry to EMBEDDING_VERSION_HISTORY.
 """

@@ -8,19 +8,20 @@ everything else can be read back out of the existing shard.
 Reusing a stored vector is not an approximation: for a fixed embedding model,
 an embedding is a function of its input text, so the vector read back from the
 previous shard is the one a fresh ``model.encode()`` would produce. That is why
-this optimization needs **no** embedding-version bump. Changing the model or
-its settings still requires discarding the previous shard; the dimension check
-below only catches a model with a different dimensionality.
+this optimization needs **no** embedding-version bump. A shard that names another
+model than the configured one is not reused. A shard without a model name (written
+before the name was recorded) is trusted, and settings that change vectors without
+changing the name (``max_seq_length``, the engine) still need a forced rebuild.
 
 Two safety rails make that guarantee hold:
 
 1. A chunk qualifies for reuse only when its **document key** and its
    **embedded chunk text** are byte-identical to what the sidecar recorded.
    Anything else is embedded from scratch.
-2. Any doubt about the previous shard (missing, unreadable, a different
-   dimensionality, a record count that does not match the index size, an index
-   type without ``reconstruct``, or an unknown sidecar format) falls back to a
-   full embed with a logged reason. Never guess.
+2. Any doubt about the previous shard (missing, unreadable, another embedding
+   model, a different dimensionality, a record count that does not match the
+   index size, an index type without ``reconstruct``, or an unknown sidecar
+   format) falls back to a full embed with a logged reason. Never guess.
 
 This module deliberately does not import ``faiss``: it only calls methods on an
 index object handed in by the caller. That keeps it clear of the fork-safety
@@ -163,12 +164,17 @@ def build_reuse_pool(
     doc_key_fn: DocKeyFn,
     dimension: int,
     format_version: int = SHARD_METADATA_FORMAT_VERSION,
+    shard_model: str | None = None,
+    embedding_model: str | None = None,
 ) -> tuple[VectorReusePool | None, str | None]:
     """Build a reuse pool from the previous shard, or explain why we cannot.
 
     Returns ``(pool, None)`` when reuse is safe, and ``(None, reason)``
     otherwise. ``reason`` is a short operator-facing phrase; the caller logs it
     and falls back to a full embed.
+
+    ``shard_model`` is the model the sidecar names (None: not recorded) and
+    ``embedding_model`` the configured one; two different names mean no reuse.
     """
     if index is None:
         return None, "no previous shard loaded"
@@ -181,6 +187,11 @@ def build_reuse_pool(
         return None, (
             f"unknown sidecar format version {format_version} "
             f"(this build supports up to {SHARD_METADATA_FORMAT_VERSION})"
+        )
+
+    if shard_model and embedding_model and shard_model != embedding_model:
+        return None, (
+            f"shard was embedded with {shard_model}, the configured model is {embedding_model}"
         )
 
     index_dim = int(getattr(index, "d", 0) or 0)

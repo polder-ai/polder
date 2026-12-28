@@ -28,9 +28,13 @@
 # other profiles (see tools/models.yaml). Whether the speed is acceptable, in particular the
 # time to the first token for a long prompt on the CPU, is what the first measurement decides.
 #
-# Memory: Polder stays under about 28 GiB by the models.yaml allowances (model files,
-# context, server overhead, and the rest of the stack); the rest is for the operating system and
-# your apps. An estimate, not a measurement. Visible memory is what the OS shows after the
+# Memory: Polder takes up to about 40 GiB by the figures in models.yaml (model files, context,
+# server overhead, what the CPU build takes on top, and the rest of the stack). The inference server
+# held up to 32.7 GB on Windows: about 13 GB private memory, mostly weights the CPU build repacks,
+# and pages of the mapped model file, which the system can drop and read again. The memory check
+# counts the whole file plus the private memory, to err on the safe side (#496). It fits the 46 GB
+# minimum with 3 GB for the operating system, but leaves little for other apps there, and
+# nobody has run it on a computer with 48 GB yet. Visible memory is what the OS shows after the
 # firmware's iGPU carve-out, which can be several GB: that is why the minimum is checked against
 # the visible figure with 2 GB of slack (profiles/README.md, Automatic selection).
 #
@@ -121,8 +125,8 @@ measured:
       - { prompt_tokens: 14229, prompt_tokens_per_s: 131.8, generation_tokens_per_s: 11.8, time_to_first_token_s: 108.05 }
     skipped: []
   memory:
-    # More than the budget above: the CPU build keeps repacked weights next to the model file.
-    # With --no-repack the same server took 19.8 GB (#496).
+    # The CPU build keeps repacked weights next to the model file; the memory check counts them
+    # (cpu_extra_gb in tools/models.yaml). With --no-repack the same server took 19.8 GB (#496).
     inference_server: "working set 32.7 GB, private 13.3 GB (Windows process counters, after the benchmark)"
     embedding_server: "working set 0.8 GB, private 0.3 GB"
   answer_quality:

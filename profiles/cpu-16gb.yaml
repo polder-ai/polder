@@ -71,5 +71,6 @@ components:
       service_for_rebuild: true
 
 # No published measurements for this hardware class yet. See profiles/README.md
-# to contribute yours.
+# to contribute yours. The memory check does not count the weights the CPU build of llama.cpp
+# repacks for this model either: how much memory they take is not measured (#429).
 measured: {}

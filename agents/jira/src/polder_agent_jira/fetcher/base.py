@@ -74,6 +74,8 @@ class BaseFetcher(ABC):
         # True when the source yielded nothing while the database already
         # holds issues — an environment error, not a legitimate empty run.
         self.silent_noop = False
+        # Names of the exports that could not be ingested; the run is then "partial".
+        self.failed_sources: list[str] = []
 
     @abstractmethod
     def fetch(self) -> dict[str, int]:

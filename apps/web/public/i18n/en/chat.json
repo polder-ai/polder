@@ -211,7 +211,8 @@
   },
   "diagram": {
     "label": "Diagram",
-    "showCode": "Show code"
+    "showCode": "Show code",
+    "notLoaded": "This diagram could not be drawn, because part of the app did not load. Reload the page to try again."
   },
   "image": {
     "open": "Open image {{ name }}",

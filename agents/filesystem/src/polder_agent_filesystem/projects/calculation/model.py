@@ -82,6 +82,7 @@ from polder_agent_filesystem.projects.calculation.vocabulary import (
 from polder_sdk.inference_client import AsyncInferenceClient, InferenceError
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import is_loopback
+from polder_sdk.prompt_text import escape_angle_brackets
 
 logger = logging.getLogger("filesystem.projects.calculation.model")
 
@@ -207,8 +208,9 @@ _FULL_SPAN: Final[tuple[tuple[frozenset[str], bool], ...]] = (
     (_SPAN_NOUNS, True),
 )
 
-#: Characters and strings an explanation may not contain: links, markdown, markup.
-_FORBIDDEN: Final = ("[", "]", "<", ">", "`", "*", "|", "#", "://", "www.")
+#: Characters and strings an explanation may not contain: links, markdown, markup (also as the
+#: figures message escapes it).
+_FORBIDDEN: Final = ("[", "]", "<", ">", "&lt;", "&gt;", "`", "*", "|", "#", "://", "www.")
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 #: The JSON schema of the request call.
@@ -688,7 +690,7 @@ def _figures_message(
                 last=PLACEHOLDER_LAST,
             )
         lines.append(line)
-    return "\n".join(lines)
+    return escape_angle_brackets("\n".join(lines))
 
 
 async def explain(

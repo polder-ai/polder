@@ -211,7 +211,8 @@
   },
   "diagram": {
     "label": "Diagram",
-    "showCode": "Code tonen"
+    "showCode": "Code tonen",
+    "notLoaded": "Dit diagram kon niet worden getekend, omdat een deel van de app niet is geladen. Laad de pagina opnieuw om het nog eens te proberen."
   },
   "image": {
     "open": "Open afbeelding {{ name }}",

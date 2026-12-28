@@ -12,6 +12,7 @@ from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag import embedder as embedder_module
 from polder_agent_filesystem.rag import index_manager as index_manager_module
 from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.shard_files import ShardPairError
 
 
 class _FakeModel:
@@ -393,7 +394,7 @@ def test_documents_without_images_are_unaffected(tmp_config):
     assert "images" not in _meta_for(mgr, "First paragraph")
 
 
-def test_ensure_loaded_warns_on_index_metadata_desync(tmp_config, caplog):
+def test_ensure_loaded_refuses_an_index_metadata_desync(tmp_config):
     mgr = IndexManager(tmp_config, domain="general")
     mgr.add_documents_incremental([_doc("A", "para1\n\npara2")])
     mgr.save()
@@ -406,8 +407,7 @@ def test_ensure_loaded_warns_on_index_metadata_desync(tmp_config, caplog):
     payload["records"] = payload["records"][:1]
     meta_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with caplog.at_level("WARNING"):
-        mgr2 = IndexManager(tmp_config, domain="general")
-        _ = mgr2.total_vectors
-
-    assert any("desync" in record.message.lower() for record in caplog.records)
+    mgr2 = IndexManager(tmp_config, domain="general")
+    for _attempt in range(2):  # the second call must not answer from a half-loaded shard
+        with pytest.raises(ShardPairError, match="2 vectors versus 1 records"):
+            _ = mgr2.total_vectors

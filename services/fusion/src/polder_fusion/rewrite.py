@@ -68,9 +68,11 @@ def build_messages(question: str, turns: list[tuple[str, str]]) -> list[dict[str
         "turns": [{"question": q, "answer": a} for q, a in turns],
         "question": question,
     }
+    # The turns quote documents: a JSON escape keeps chat-template markup in them plain text.
+    content = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+        {"role": "user", "content": content},
     ]
 
 

@@ -744,9 +744,9 @@ _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
 #: SHA-256 of ``agents/filesystem/config.example.yaml`` as each release since 0.1.0-beta.1 shipped
-#: it: beta.1 and beta.2 (the same bytes at both tags), beta.3, and beta.4, all with ``\n`` line
-#: ends. Setup copied it to the agent's config.yaml and updates keep that copy, so it still counts
-#: as untouched, also with a folder this job set (#308). Any other difference makes it edited:
+#: it: 0.1.0-beta.1 (and beta.2, the same bytes) up to 0.1.0, all with ``\n`` line ends. Setup
+#: copied it to the agent's config.yaml and updates keep that copy, so it still counts as
+#: untouched, also with a folder this job set (#308). Any other difference makes it edited:
 #: write_root replaces the whole file. Pin the digest of the example of every release before the
 #: example changes (``git show <tag>:agents/filesystem/config.example.yaml | sha256sum``).
 _EARLIER_EXAMPLE_SHA256 = frozenset(
@@ -757,6 +757,10 @@ _EARLIER_EXAMPLE_SHA256 = frozenset(
         "54f6409df1524b05f87d5a992774b25a82e6aa13577d90e082a09ccc03be51e5",
         # 0.1.0-beta.4
         "9f1e7dd3ce7d313a901aeabe82109462e7d6acb1584b1c57dc2f76d5ee4d2b80",
+        # 0.1.0-rc.1
+        "34820336c2cb36b13a940a21044d15e2b70c6a5e6701e82e1f9fd81b9d5cf1cc",
+        # 0.1.0
+        "fef4b56565ff01087bcd2633120d6bffbb08385989c10779d90b0b03dba429fd",
     }
 )
 #: The root ``path:`` line of those examples, put back before hashing a copy.

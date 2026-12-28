@@ -104,24 +104,28 @@ NVIDIA card yet.
 | Visible memory | Profile | Language model | Context | Budget |
 |---|---|---|---|---|
 | under 30 GB | `cpu-16gb` | Qwen3.5-4B Q4_K_M | 8192 tokens | up to 9 GiB |
-| 30 to 46 GB | `cpu-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 12 GiB |
-| 46 GB or more | `cpu-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 28 GiB |
+| 30 to 46 GB | `cpu-32gb` | Qwen3.5-9B Q4_K_M | 16384 tokens | up to 16 GiB |
+| 46 GB or more | `cpu-48gb` | Qwen3.6-35B-A3B UD-Q4_K_M | 16384 tokens | up to 40 GiB |
 
 - **They are measured on one machine**, a Ryzen AI Max+ PRO 395 with the CPU build (issue #429). It
   has more memory bandwidth than a typical computer of this class, so expect lower speeds. A
   prompt of about 1000 tokens took 6 to 7 seconds to the first token, 4100 tokens 23 to 27
   seconds, and 14,200 tokens 92 seconds (`cpu-32gb`) and 108 seconds (`cpu-48gb`); answers came at
   10 to 17 tokens per second. Both pass the fusion evaluation with the default English prompt;
-  `cpu-32gb` does not yet with Polder set to Dutch (#493). The inference
-  server of `cpu-48gb` used 32.7 GB, more than the budget in the table (#496).
+  `cpu-32gb` does not yet with Polder set to Dutch (#493).
+- **The budgets count what the CPU build of llama.cpp takes.** It repacks part of the weights into
+  memory of its own, next to the memory-mapped model file. The inference server used 9.1 GB
+  (`cpu-32gb`) and 32.7 GB (`cpu-48gb`). The system can drop pages of the mapped file and read them
+  again, but not the repacked weights; the budget counts both in full, to err on the safe side (#496).
+  For `cpu-16gb` the repacked weights are not measured, so its budget leaves them out (#429).
 - **The wizard's speed test still offers the smaller profile.** If the answers on `cpu-48gb` are too
   slow, the test advises `cpu-32gb`, and from there `cpu-16gb`: the profiles that run on this
   computer are ordered by memory floor, one per language model.
 - **Why 48 GB for the 35B model.** The model file is 20.6 GiB and has to sit in memory next to the
-  rest of the stack: the check needs 30 GB for it (see
-  [Memory: the models must fit](#memory-the-models-must-fit)), which leaves too little for the
-  operating system and your apps below 48 GB. A 64 GB computer with 4 GB reserved for its iGPU
-  shows about 60 GB and gets `cpu-48gb`.
+  repacked weights and the rest of the stack: the check needs 43 GB for it, of which 3 GB is for the
+  operating system (see [Memory: the models must fit](#memory-the-models-must-fit)). A 48 GB
+  computer has little left for other large apps, and the profile has not been run on one. A 64 GB
+  computer with 4 GB reserved for its iGPU shows about 60 GB and gets `cpu-48gb`.
 - **Which computers match.** `match.gpu_vendor: [none, amd, intel, nvidia]` holds for every
   computer except an Apple Silicon Mac, which keeps its own profiles. The Ryzen AI Max profile and
   the Apple Silicon profiles have more rules, so they win on their hardware; the CPU profiles
@@ -433,6 +437,8 @@ does not fit, and setup goes on with the download (see
 - a context allowance for each of those models: `inference.ctx_size` of the profile (else
   `memory_fit.default_ctx_size`) times the model's `context_bytes_per_token`;
 - `server_overhead_gb` for each llama-server;
+- `cpu_extra_gb` of each of those models, only with `llama.backend: cpu`: what llama.cpp's CPU
+  build takes on top (see [Extra memory on the processor](#extra-memory-on-the-processor));
 - `stack_gb`: the agents, fusion, rerank, document tools, the gateway, and run-all;
 - `system_reserve_gb`: the operating system and desktop, plus headroom.
 
@@ -496,6 +502,16 @@ server's own output, then stop it with Ctrl+C. A model with linear-attention lay
 that does not grow with the context, so leave it out of the division. A
 `context_bytes_per_token` in `tools/models.yaml` whose comment says "derived from config.json, not
 measured" waits for this measurement.
+
+### Extra memory on the processor
+
+`cpu_extra_gb` is the private memory of the inference server on llama.cpp's CPU build, less the
+context and `server_overhead_gb`. Start Polder with the profile, run
+`uv run python tools/bench-inference.py`, and then read the larger of the two `llama-server`
+processes: `PrivateMemorySize64` from `Get-Process llama-server` on Windows, or `RssAnon` plus
+`VmSwap` in `/proc/<pid>/status` on Linux. For Qwen3.6-35B-A3B that was 13.5 GB, so
+`13.5 - 0.3 - 0.5 = 12.7`. Leave the field out for a model nobody measured, such as Qwen3.5-4B
+(`cpu-16gb`): never guess it.
 
 ### Checking a profile
 

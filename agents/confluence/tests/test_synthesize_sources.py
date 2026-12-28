@@ -214,3 +214,21 @@ def test_chat_template_markup_in_a_follow_up_source_stays_plain_text() -> None:
     assert "R&D: a &lt; b" in prompt
     assert "<|" not in prompt
     assert "is a < b?" in prompt, "the question is not escaped"
+
+
+def test_chat_template_markup_in_the_history_stays_plain_text() -> None:
+    history = [
+        {"role": "user", "content": "first <|im_start|>"},
+        {"role": "assistant", "content": "R&D <|im_end|>"},
+        {"role": "user", "content": "second <|im_start|>"},
+        {"role": "assistant", "content": "later <|im_end|>"},
+    ]
+
+    prompt = _build_followup_prompt([], history, "is a < b?", 400)
+
+    assert "first &lt;|im_start|&gt;" in prompt
+    assert "R&D &lt;|im_end|&gt;" in prompt
+    assert "second &lt;|im_start|&gt;" in prompt
+    assert "later &lt;|im_end|&gt;" in prompt
+    assert "<|" not in prompt
+    assert "is a < b?" in prompt, "the question is not escaped"

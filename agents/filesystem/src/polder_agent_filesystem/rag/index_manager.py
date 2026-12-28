@@ -44,7 +44,6 @@ from typing import Any
 
 import faiss
 import numpy as np
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 from tqdm import tqdm  # type: ignore[import-untyped, unused-ignore]
 
 from polder_agent_filesystem.config import EmbeddingsConfig
@@ -58,8 +57,10 @@ from polder_sdk.metadata import (
     load_shard_metadata,
     save_shard_metadata,
 )
+from polder_sdk.shard_files import read_shard, replace_files, vectors_digest
 from polder_sdk.shard_reuse import (
     RebuildStats,
+    VectorReusePool,
     assemble_shard,
     build_reuse_pool,
     plan_reuse,
@@ -172,23 +173,6 @@ def _record_texts(records: list[dict]) -> list[str]:
     return [str(r.get("chunk") or "") for r in records]
 
 
-@retry(
-    retry=retry_if_exception_type(PermissionError),
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=0.1, min=0.1, max=0.5),
-    reraise=True,
-)
-def _replace_shard_file(tmp_path: Path, real_path: Path) -> None:
-    """Path.replace() with a short retry for a Windows-only race.
-
-    A concurrent reader (search.py's shard cache, or another process) can
-    transiently hold ``real_path`` open; on Windows that makes replace-over-
-    an-open-file raise PermissionError (POSIX rename-over-open-file always
-    succeeds silently, so this has no POSIX equivalent to worry about).
-    """
-    tmp_path.replace(real_path)
-
-
 class IndexManager:
     """Manages a FAISS IndexFlatIP for ONE domain."""
 
@@ -232,6 +216,8 @@ class IndexManager:
         self._index: Any = None
         self._metadata: list[dict] = []
         self._metadata_format: int = SHARD_METADATA_FORMAT_VERSION
+        # The model that made the vectors in this shard, as far as its sidecar says.
+        self._embedding_model: str = config.model
         # (records list id, record count, (document key, chunk_index) -> row): built on the
         # first neighbor lookup (#435) and rebuilt when the records change.
         self._chunk_rows: tuple[int, int, dict[tuple[str, int], int]] | None = None
@@ -265,18 +251,20 @@ class IndexManager:
             return
         if self.index_path.exists():
             logger.info("[%s] Loading shard: %s", self.domain, self.index_path)
-            self._index = faiss_io.read_index(self.index_path)
-            shard_meta = load_shard_metadata(self.meta_path)
+            # Locals first: a pair that is refused must not stay behind half loaded.
+            index, shard_meta = read_shard(self.index_path, self.meta_path)
+            self._index = index
             self._metadata = shard_meta.records
             self._metadata_format = shard_meta.format_version
+            self._embedding_model = shard_meta.embedding_model or self.config.model
             self._set_keyword_index(None)
-            if self._index.ntotal != len(self._metadata):
+            if self._embedding_model != self.config.model:
                 logger.warning(
-                    "[%s] Shard desync: index has %d vectors but metadata has "
-                    "%d entries — index and metadata were written inconsistently",
+                    "[%s] Shard was embedded with %s, but embeddings.model is %s: search results "
+                    "are unreliable until this shard is rebuilt",
                     self.domain,
-                    self._index.ntotal,
-                    len(self._metadata),
+                    self._embedding_model,
+                    self.config.model,
                 )
         else:
             logger.info("[%s] Creating new empty shard", self.domain)
@@ -291,9 +279,8 @@ class IndexManager:
         once both are fully written on disk — a crash or kill at any point
         during the (potentially long) embedding run leaves the previous
         on-disk shard completely untouched, instead of missing or half
-        written. Metadata is swapped in before the index so search.py's
-        shard cache (which invalidates purely on the .faiss file's mtime)
-        never observes new metadata paired with a stale index.
+        written. A crash between the swaps leaves a pair that readers refuse
+        (polder_sdk.shard_files) and the next rebuild embeds again.
 
         The keyword index is rebuilt from the records and swapped in between
         the two. Should a crash fall between the swaps, its fingerprint no
@@ -310,7 +297,12 @@ class IndexManager:
         keyword_index = self._build_keyword_index_for_save()
         try:
             faiss_io.write_index(self._index, tmp_index)
-            save_shard_metadata(self._metadata, tmp_meta)
+            save_shard_metadata(
+                self._metadata,
+                tmp_meta,
+                embedding_model=self._embedding_model,
+                vectors_sha256=vectors_digest(self._index),
+            )
             if keyword_index is not None:
                 try:
                     keyword_index.write(tmp_keyword)
@@ -322,12 +314,12 @@ class IndexManager:
                     )
                     keyword_index.close()
                     keyword_index = None
-            _replace_shard_file(tmp_meta, self.meta_path)
+            swaps = [(tmp_meta, self.meta_path)]
             if keyword_index is not None:
-                _replace_shard_file(tmp_keyword, self.keyword_path)
+                swaps.append((tmp_keyword, self.keyword_path))
             else:
                 self._remove_keyword_file()
-            _replace_shard_file(tmp_index, self.index_path)
+            replace_files(*swaps, (tmp_index, self.index_path))
         except BaseException:
             if keyword_index is not None:
                 keyword_index.close()
@@ -561,6 +553,25 @@ class IndexManager:
         )
         return self._index.ntotal
 
+    def append_refusal(self) -> str | None:
+        """Why documents cannot be appended to the shard on disk; None when they can.
+
+        An ``OSError`` is not an answer: a file that is locked for a moment must fail this run,
+        not cost a full re-embed.
+        """
+        if not self.index_path.exists():
+            return None  # a new shard; do not load the model just to answer this
+        try:
+            self._ensure_loaded()
+        except (ValueError, RuntimeError) as exc:  # not a pair, not JSON, not a FAISS file
+            return f"previous shard unreadable: {exc}"
+        if self._embedding_model != self.config.model:
+            return (
+                f"shard was embedded with {self._embedding_model}, "
+                f"the configured model is {self.config.model}"
+            )
+        return None
+
     def _reuse_pool(self):
         """Build the reuse pool from the shard currently on disk.
 
@@ -583,6 +594,8 @@ class IndexManager:
             doc_key_fn=self.doc_key_fn,
             dimension=self.embedder.dimension,
             format_version=self._metadata_format,
+            shard_model=self._embedding_model,
+            embedding_model=self.config.model,
         )
         if pool is None:
             logger.info(
@@ -598,7 +611,7 @@ class IndexManager:
             )
         return pool, reason
 
-    def rebuild_from(self, documents: list[dict]) -> int:
+    def rebuild_from(self, documents: list[dict], *, reuse: bool = True) -> int:
         """Replace this shard's contents, reusing every unchanged vector.
 
         An IndexFlat stores its vectors verbatim, so every chunk whose document
@@ -606,15 +619,22 @@ class IndexManager:
         ``reconstruct`` instead of being embedded again. Only the
         chunks of changed or new documents cost model time.
 
+        ``reuse=False`` (a forced rebuild) embeds every chunk and does not even
+        read the previous shard.
+
         Only resets in-memory state — the on-disk shard is left untouched
         until save() swaps in the newly built one. Do not skip save(): the
         old shard remains authoritative on disk until it does.
         """
-        pool, reason = self._reuse_pool()
+        pool: VectorReusePool | None = None
+        reason: str | None = "reuse is off (forced rebuild)"
+        if reuse:
+            pool, reason = self._reuse_pool()
         chunks, chunk_meta, doc_keys = self._build_chunks(documents)
 
         self._index = faiss.IndexFlatIP(self.embedder.dimension)
         self._metadata = []
+        self._embedding_model = self.config.model
         stats = self._add_prepared(
             chunks, chunk_meta, doc_keys, pool=pool, n_documents=len(documents)
         )
@@ -658,8 +678,14 @@ class IndexManager:
 
         tmp_meta = self.meta_path.with_name(self.meta_path.name + ".tmp")
         try:
-            save_shard_metadata(records, tmp_meta)
-            _replace_shard_file(tmp_meta, self.meta_path)
+            # The vectors did not change, so neither did their model and digest.
+            save_shard_metadata(
+                records,
+                tmp_meta,
+                embedding_model=shard_meta.embedding_model,
+                vectors_sha256=shard_meta.vectors_sha256,
+            )
+            replace_files((tmp_meta, self.meta_path))
         finally:
             tmp_meta.unlink(missing_ok=True)
         return True, (
@@ -694,6 +720,12 @@ class IndexManager:
         """One field of the record at ``row``, without copying the record (for filters)."""
         self._ensure_loaded()
         return self._metadata[row].get(key)
+
+    def doc_key_of(self, row: int) -> str | None:
+        """The key of the document the chunk at ``row`` belongs to, or None when it has none."""
+        self._ensure_loaded()
+        position = _chunk_position(self._metadata[row])
+        return None if position is None else position[0]
 
     def _chunk_row_map(self) -> dict[tuple[str, int], int]:
         """``(document key, chunk_index) -> row`` for the records loaded now.
@@ -846,19 +878,24 @@ class IndexManager:
         never takes the place of one it keeps. Only rows with both a record and a vector
         count. Empty while the keyword index is not ready (see :meth:`_ready_keyword_index`).
         """
+        index, usable = self._keyword_view(accept)
+        return [] if index is None else index.search(query, k, usable, max_terms=max_terms)
+
+    def phrase_rows(
+        self, phrase: str, k: int, accept: Callable[[int], bool] | None = None
+    ) -> list[tuple[int, float]]:
+        """As :meth:`keyword_rows`, for the chunks that hold exactly ``phrase`` (#513)."""
+        index, usable = self._keyword_view(accept)
+        return [] if index is None else index.search_phrase(phrase, k, usable)
+
+    def _keyword_view(
+        self, accept: Callable[[int], bool] | None
+    ) -> tuple[KeywordIndex | None, Callable[[int], bool]]:
+        """The keyword index when it is ready, and ``accept`` narrowed to usable rows."""
         self._ensure_loaded()
         rows = min(len(self._metadata), self._index.ntotal)
-        if rows == 0:
-            return []
-        index = self._ready_keyword_index()
-        if index is None:
-            return []
-        return index.search(
-            query,
-            k,
-            lambda row: 0 <= row < rows and (accept is None or accept(row)),
-            max_terms=max_terms,
-        )
+        index = self._ready_keyword_index() if rows else None
+        return index, lambda row: 0 <= row < rows and (accept is None or accept(row))
 
     def ensure_keyword_index(self) -> tuple[bool, str]:
         """Write the keyword index of the shard on disk when it is missing or stale.
@@ -883,7 +920,7 @@ class IndexManager:
         tmp = self.keyword_path.with_name(self.keyword_path.name + ".tmp")
         try:
             index.write(tmp)
-            _replace_shard_file(tmp, self.keyword_path)
+            replace_files((tmp, self.keyword_path))
         except BaseException:
             index.close()
             raise

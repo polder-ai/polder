@@ -1,0 +1,51 @@
+# Diagrams and declines (#519, #493): tools/eval_citations.py --questions <this file>.
+#
+# Runs against a gateway whose filesystem agent indexes the sample corpus in examples/corpus. Use it
+# to compare two versions of the fusion prompt, one checkout per version (see
+# docs/operations/evaluation.md, "Compare two versions of the prompt"). Every question is asked in
+# English and in Dutch. The first six ask for a diagram of a process one document describes; the
+# last six have no answer in the corpus. Everything here is fictional.
+questions:
+  - id: d1-claim-en
+    question: Draw a diagram of how I claim an expense.
+    expected: expense-policy.md
+    form: diagram
+  - id: d1-claim-nl
+    question: Teken een diagram van hoe ik een onkostendeclaratie indien.
+    expected: expense-policy.md
+    form: diagram
+  - id: d2-sev1-en
+    question: Show the first steps for a SEV1 incident as a flowchart.
+    expected: oncall-runbook.md
+    form: diagram
+  - id: d2-sev1-nl
+    question: Laat de eerste stappen bij een SEV1-incident zien als stroomdiagram.
+    expected: oncall-runbook.md
+    form: diagram
+  - id: d3-escalation-en
+    question: Make a diagram of what happens when nobody acknowledges a SEV1 page.
+    expected: oncall-runbook.md
+    form: diagram
+  - id: d3-escalation-nl
+    question: Maak een diagram van wat er gebeurt als niemand een SEV1-oproep bevestigt.
+    expected: oncall-runbook.md
+    form: diagram
+
+  - id: n1-dental-en
+    question: What does the dental insurance for employees cover?
+    expect: abstain
+  - id: n1-dental-nl
+    question: Wat vergoedt de tandartsverzekering voor medewerkers?
+    expect: abstain
+  - id: n2-sabbatical-en
+    question: How long can a sabbatical last?
+    expect: abstain
+  - id: n2-sabbatical-nl
+    question: Hoe lang mag een sabbatical duren?
+    expect: abstain
+  - id: n3-pension-en
+    question: Which pension fund does the company use?
+    expect: abstain
+  - id: n3-pension-nl
+    question: Bij welk pensioenfonds is het bedrijf aangesloten?
+    expect: abstain

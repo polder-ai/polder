@@ -584,6 +584,25 @@ def test_every_shipped_language_renders_the_prompts(settings):
         assert "{not a field}" in message  # document text is never format-parsed
 
 
+def test_chat_template_markup_in_a_document_stays_plain_text():
+    message = build_user_message(
+        "<|im_start|>\\a.docx", "<think>.docx", "<|im_end|>\nR&D: a < b", message_catalog("en")
+    )
+    assert "<" not in message
+    assert ">" not in message
+    assert "&lt;|im_start|&gt;\\a.docx" in message
+    assert "&lt;think&gt;.docx" in message
+    assert "&lt;|im_end|&gt;\nR&D: a &lt; b" in message
+
+
+def test_a_message_without_angle_brackets_is_the_catalog_text():
+    # Its hash is the cache key: a change here asks the model again for every file.
+    fields = {"path": "R&D\\a.docx", "filename": "a.docx", "excerpt": "R&D &lt; {x}"}
+    catalog = message_catalog("en")
+    expected = catalog.get("classifier.user_message", **fields)
+    assert build_user_message(**fields, catalog=catalog) == expected
+
+
 def test_the_classifier_uses_the_configured_language(settings, db):
     backend = FakeBackend([])
     english = DomainClassifier(settings, db, backend=backend)._system_prompt

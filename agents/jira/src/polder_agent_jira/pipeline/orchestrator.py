@@ -70,7 +70,8 @@ class Orchestrator:
         media = MediaCounters()
 
         try:
-            zip_totals, fetcher = self._run_zip_fetcher(exports_dir)
+            fetcher = self._zip_fetcher(exports_dir)
+            zip_totals = fetcher.fetch()
             media = fetcher.media_counters
             for pk, count in zip_totals.items():
                 issues_ingested += count
@@ -87,6 +88,10 @@ class Orchestrator:
                 # and the issue count; escalate it into the run status so the
                 # caller can exit non-zero.
                 status = "warning"
+
+            if fetcher.failed_sources:
+                status = "partial"
+                error_message = f"Exports not ingested: {', '.join(fetcher.failed_sources)}"
 
             if sync_api:
                 logger.warning("REST API sync is not implemented yet — skipping")
@@ -127,23 +132,9 @@ class Orchestrator:
             media=media,
         )
 
-    def _run_zip_fetcher(
-        self,
-        exports_dir: str | Path | None,
-    ) -> tuple[dict[str, int], BaseFetcher]:
-        """Run the ZIP fetcher and hand back its per-run counters as well.
-
-        The fetcher instance is returned even when it raised, so a partial
-        media tally and the no-source flag still reach the run summary.
-        """
+    def _zip_fetcher(self, exports_dir: str | Path | None) -> BaseFetcher:
         from polder_agent_jira.fetcher.zip_fetcher import ZipFetcher
 
         if exports_dir is None:
             exports_dir = Path(self.settings.pipeline.exports_dir)
-
-        fetcher = ZipFetcher(self.settings, self.db, exports_dir=exports_dir)
-        try:
-            return fetcher.fetch(), fetcher
-        except Exception as e:
-            logger.error("ZipFetcher failed: %s", e, exc_info=True)
-            return {}, fetcher
+        return ZipFetcher(self.settings, self.db, exports_dir=exports_dir)

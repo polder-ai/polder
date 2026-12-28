@@ -9,8 +9,9 @@ Two independent version numbers for granular reprocessing:
   re-embedded.
 
 - EMBEDDING_VERSION: bump when chunking strategy (chunker.py), embedding
-  model, or embeddings.chunk_max_chars changes. Effect: all FAISS shards
-  are wiped and rebuilt.
+  model, or embeddings.chunk_max_chars changes. Effect: the next ordinary
+  rebuild builds every FAISS shard again, reusing the vectors of chunks whose
+  text did not change.
 
 Do NOT bump for: UI, server, logging, retry tweaks, server-only refactors
 that leave the composed issue text unchanged.

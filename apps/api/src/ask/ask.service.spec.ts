@@ -335,6 +335,40 @@ describe('AskService', () => {
     );
   });
 
+  it.each([
+    ['declined', true, ''],
+    [
+      'no flag (older fusion)',
+      undefined,
+      '\n\nDit antwoord gebruikt het best passende document; er zijn meer documenten gevonden.',
+    ],
+  ])('adds the note to a decline only without the flag: %s (#519)', async (_label, flag, note) => {
+    const found = ['conf-1', 'conf-2'].map((id) => ({
+      ...snippet(id),
+      url: `https://wiki.example.test/${id}`,
+    }));
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets: found, latencies: {}, errors: {} }),
+    } as unknown as GatewayService;
+    const rerank = {
+      rerank: jest
+        .fn()
+        .mockResolvedValue({ snippets: found.slice(0, 1), applied: true, latencyMs: 1 }),
+    } as unknown as RerankService;
+    const answer = 'De bronnen bevatten geen informatie over het budget.';
+    const fusion = {
+      synthesize: jest.fn().mockResolvedValue({
+        response: { answer, citations: [], uncited: false, declined: flag },
+        fusionLatencyMs: 1,
+      }),
+    } as unknown as FusionService;
+    const svc = new AskService(gateway, fusion, rerank, noopThreads, 'nl');
+
+    const res = await svc.ask({ question: 'Wat is het budget?' }, 'req-519');
+    expect(res.answer).toBe(`${answer}${note}`);
+    expect(res.declined).toBe(flag);
+  });
+
   it('asks the thread summary without the history of a repeated question (#420)', async () => {
     const buildThreadSummary = jest.fn().mockResolvedValue(undefined);
     const threads = {

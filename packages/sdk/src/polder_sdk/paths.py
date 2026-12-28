@@ -543,7 +543,8 @@ def private_dir_problems(
     process created it; else the access list is read
     (:func:`polder_sdk.runfile.folder_access_problems`): an allow entry for anyone but the
     current user is reported with the ``icacls`` command that repairs it, and so is an owner
-    other than the user and an owner or access list that cannot be read. For a link or
+    other than the user (or the Administrators group, for a folder an elevated start of the user
+    made) and an owner or access list that cannot be read. For a link or
     junction, the folder it points to is checked. Nothing is changed. For warnings, never a
     refusal: a shared models disk may be set up that way on purpose.
 

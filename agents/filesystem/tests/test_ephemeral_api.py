@@ -341,10 +341,15 @@ def _wait_settled(client: TestClient, sid: str = SID, timeout: float = 20.0) -> 
         time.sleep(0.02)
 
 
-def _put(client: TestClient, sid: str = SID, body: bytes = KIWI.encode()) -> Any:
+def _put(
+    client: TestClient,
+    sid: str = SID,
+    body: bytes = KIWI.encode(),
+    max_bytes: int | None = None,
+) -> Any:
     return client.put(
         f"/ephemeral/{sid}/documents/{DID}",
-        params={"ext": "txt"},
+        params={"ext": "txt", **({} if max_bytes is None else {"max_bytes": str(max_bytes)})},
         content=body,
         headers={**AUTH, "Content-Type": "application/octet-stream"},
     )
@@ -374,6 +379,19 @@ def test_a_session_stores_indexes_searches_and_deletes_its_files(projects_settin
         assert response.json()["deletedDocuments"] == 1
         assert not (base / SID).exists()
         assert client.get(f"/ephemeral/{SID}/documents", headers=AUTH).status_code == 404
+
+
+@pytest.mark.parametrize(("max_bytes", "stored"), [(2048, 2048), (None, 25 * 1024 * 1024)])
+def test_a_session_file_keeps_the_cap_that_applied(
+    projects_settings, bow_embedder, max_bytes, stored
+):
+    with _client(projects_settings, bow_embedder) as client:
+        assert client.put(f"/ephemeral/{SID}", headers=AUTH).status_code == 200
+        assert _put(client, max_bytes=max_bytes).status_code == 202
+        _wait_settled(client)
+        path = Path(projects_settings.projects.ephemeral_dir) / SID / store_mod.PROJECT_DB_NAME
+        with store_mod.open_project_db(path, create=False) as db:
+            assert db.get_document(DID)["max_bytes"] == stored
 
 
 def test_an_upload_never_creates_a_session(projects_settings):

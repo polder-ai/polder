@@ -178,6 +178,20 @@ class _ZipSource:
     manifest_key: str = ""
     manifest_name: str = ""
 
+    @property
+    def space_tag(self) -> str:
+        """Name of the unpack directory.
+
+        In a snapshot two spaces can easily share a ZIP name ("<KEY>-space-export.zip");
+        the manifest key keeps the unpack directories apart.
+        """
+        return f"{self.manifest_key}-{self.path.stem}" if self.manifest_key else self.path.stem
+
+    @property
+    def label(self) -> str:
+        """Name for log lines and the run row: the file, after its space in a snapshot."""
+        return f"{self.manifest_key}/{self.path.name}" if self.manifest_key else self.path.name
+
 
 @dataclass
 class _PreparedAttachment:
@@ -306,7 +320,14 @@ class ZipFetcher(BaseFetcher):
         totals: dict[str, int] = {}
 
         for source in sources:
-            space_key, count = self._process_zip(source)
+            try:
+                space_key, count = self._process_zip(source)
+            except Exception as exc:  # one unreadable export must not stop the others
+                logger.error("Export %s failed: %s", source.label, exc, exc_info=True)
+                self.failed_sources.append(source.label)
+                # Free the disk space before the next ZIP is unpacked.
+                shutil.rmtree(self.unzip_base / source.space_tag, ignore_errors=True)
+                continue
             totals[space_key] = totals.get(space_key, 0) + count
 
         return totals
@@ -365,14 +386,7 @@ class ZipFetcher(BaseFetcher):
         """Process a single ZIP export. Returns (space_key, pages_processed)."""
         zip_path = source.path
         zip_name = zip_path.name
-        # In a snapshot two spaces can easily share a ZIP name
-        # ("<KEY>-space-export.zip"); the manifest key keeps the unpack
-        # directories apart.
-        space_tag = (
-            f"{source.manifest_key}-{zip_path.stem}" if source.manifest_key else zip_path.stem
-        )
-
-        unzip_dir = self.unzip_base / space_tag
+        unzip_dir = self.unzip_base / source.space_tag
         logger.info("Processing ZIP: %s → %s", zip_name, unzip_dir)
 
         # Unzip
@@ -521,6 +535,13 @@ class ZipFetcher(BaseFetcher):
         space_name: str = "",
     ) -> int:
         """Process HTML-export pages and scanned attachments. Returns page count."""
+        has_page = any(
+            name.lower().endswith((".html", ".htm"))
+            for _, _, names in os.walk(unzip_dir)
+            for name in names
+        )
+        if not has_page and next(_iter_attachments_by_scan(unzip_dir), None) is None:
+            raise ValueError(f"no entities.xml, HTML page, or attachment in {zip_name}")
         self.db.upsert_space(space_key, name=space_name, source="zip")
 
         pages_processed = 0

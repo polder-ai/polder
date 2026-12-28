@@ -12,6 +12,7 @@ from polder_sdk.keyword_index import (
     KEYWORD_INDEX_FORMAT_VERSION,
     KeywordIndex,
     build_match_query,
+    exact_codes,
     fingerprint,
     fts5_available,
     rrf_fuse,
@@ -97,6 +98,85 @@ def test_query_building_stops_tokenizing_at_the_cap(monkeypatch):
     monkeypatch.setattr(keyword_index_mod, "_TOKEN_RE", Counting())
     build_match_query(" ".join(f"term{i}" for i in range(10_000)), max_terms=4)
     assert len(words) == 4
+
+
+# --- exact codes (#513) ----------------------------------------------------------------------
+
+
+def _codes(text: str, max_codes: int = 10, min_digits: int = 3, min_number_digits: int = 6):
+    return exact_codes(
+        text, min_digits=min_digits, min_number_digits=min_number_digits, max_codes=max_codes
+    )
+
+
+@pytest.mark.parametrize(
+    ("word", "code"),
+    [
+        ("INV-2024-0042", "inv 2024 0042"),
+        ("INV-10431", "inv 10431"),
+        ("PO-OTV-2024-025", "po otv 2024 025"),
+        ("2023-117", "2023 117"),
+        ("2024/0042", "2024 0042"),
+        ("20240042", "20240042"),
+        ("4711001", "4711001"),
+        ("ISO-27001", "iso 27001"),
+        ("h264", "h264"),
+        ("010-1234567", "010 1234567"),
+        ("(INV-10431)?", "inv 10431"),
+        ("INV20240042", "inv20240042"),
+        ("T-10431", "t 10431"),
+    ],
+)
+def test_a_code_is_recognized(word, code):
+    assert _codes(f"Where is {word} now") == [code]
+
+
+NOT_CODES = (
+    "2024 2024-2025 2024/2025 2024-03-01 01-03-2024 Q3-2024 2024Q3 FY2024 mid-2024 1980s "
+    "COVID-19 A4 B2B 250GB 100kg 1.500kg 12.500m2 500-page 365-dagen 100th 12.500 €1.234,56 "
+    "1,000,000 150-200 10:30 Q3 e-mail 365 27001 Qwen3.5-9B ?! -"
+)
+
+
+@pytest.mark.parametrize("word", NOT_CODES.split())
+def test_a_year_an_amount_or_a_quantity_is_no_code(word):
+    assert _codes(f"Where is {word} now") == []
+
+
+def test_codes_come_once_in_order_and_at_most_max_codes():
+    text = "INV-10431 and inv-10431, then T-20417 and 4711001"
+    assert _codes(text) == ["inv 10431", "t 20417", "4711001"]
+    assert _codes(text, max_codes=2) == ["inv 10431", "t 20417"]
+    assert _codes(text, max_codes=0) == []
+
+
+def test_the_digit_settings_decide_what_a_code_is():
+    assert _codes("PROJ-42") == []
+    assert _codes("PROJ-42", min_digits=2) == ["proj 42"]
+    assert _codes("INV-10431", min_digits=6) == []
+    assert _codes("27001", min_number_digits=5) == ["27001"]
+    assert _codes("4711001", min_number_digits=8) == []
+
+
+def test_search_phrase_finds_the_sequence_only():
+    index = KeywordIndex.build(
+        ["0042 and 2024 and INV apart", "about INV-2024-0042 here", "INV-2024-00421", "nothing"]
+    )
+    assert [row for row, _ in index.search_phrase("inv 2024 0042", 5)] == [1]
+    assert index.search_phrase("inv 2024 0042", 0) == []
+
+
+def test_search_phrase_filters_before_the_limit():
+    index = KeywordIndex.build(["INV-10431", "INV-10431 again", "INV-10431 once more"])
+    assert [r for r, _ in index.search_phrase("inv 10431", 1, accept=lambda r: r == 2)] == [2]
+
+
+@pytest.mark.parametrize("phrase", ['inv" OR "jansen', "inv* NEAR(", "text:inv", '"', "", "?!"])
+def test_search_phrase_never_reads_query_syntax(phrase, caplog):
+    index = KeywordIndex.build(TEXTS)
+    with caplog.at_level("WARNING", logger="polder_sdk.keyword_index"):
+        assert index.search_phrase(phrase, 5) == []
+    assert not caplog.records
 
 
 # --- search --------------------------------------------------------------------------------

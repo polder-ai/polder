@@ -202,6 +202,7 @@ from control_channel import (  # noqa: E402 - imports polder_sdk, importable onl
 from polder_sdk.bundle import console_script, detect_bundle, runner_args  # noqa: E402
 from polder_sdk.env import resolve_env_refs  # noqa: E402
 from polder_sdk.leftovers import current_boot, find_leftovers  # noqa: E402
+from polder_sdk.llama_key import KeyFileError, key_file, read_key  # noqa: E402
 from polder_sdk.net import ENV_LLAMA_API_KEY, without_llama_arg_env  # noqa: E402
 from polder_sdk.paths import (  # noqa: E402
     DataDirError,
@@ -290,7 +291,9 @@ LOOPBACK_NO_PROXY = ("127.0.0.1", "localhost", "::1")
 # The API key of this run's llama-servers (#53). Without one, llama-server answers every web page
 # in the browser (it reflects any Origin with credentials and does not check the Host header), so
 # a page could use the local models and read their paths from /props. run-all creates one random
-# key per run (llama_api_key()) and hands it to the children through their environment only:
+# key per run (llama_api_key()), or takes the key of the installed inference tiers when there is
+# one: a child has one key variable for every llama-server on this computer (ADR 0026). It hands
+# the key to the children through their environment only:
 # argv is in run-all's log and in every process list. It is never logged. The llama-server
 # children get it as LLAMA_SERVER_KEY_ENV, the `uv` children (agents, Python services, index
 # runs) as ENV_LLAMA_API_KEY, which the SDK's inference and embedding clients send to a loopback
@@ -1771,8 +1774,21 @@ class RestartBudget:
 # ---------------------------------------------------------------------------
 
 
+def _installed_llama_key() -> str:
+    """The key of the installed inference tiers (ADR 0026), ``""`` without a usable one."""
+    try:
+        return read_key(key_file(root=REPO_ROOT))
+    except KeyFileError as exc:
+        warn(
+            f"the installed inference tiers have an API key Polder cannot use: {exc}. "
+            "Requests to them will be refused (401); see docs/deployment.md"
+        )
+        return ""
+
+
 def llama_api_key() -> str:
-    """This run's llama-server API key: random (``secrets.token_urlsafe(32)``), made once.
+    """This run's llama-server API key: the installed inference tiers' key when there is one,
+    else random (``secrets.token_urlsafe(32)``). Looked up or made once.
 
     Every llama-server and every `uv` child of the run gets the same key, after a restart and
     a reload too. Never log it.
@@ -1780,7 +1796,7 @@ def llama_api_key() -> str:
     global _llama_key
     with _llama_key_lock:
         if not _llama_key:
-            _llama_key = secrets.token_urlsafe(32)
+            _llama_key = _installed_llama_key() or secrets.token_urlsafe(32)
             remember_secret(_llama_key)
         return _llama_key
 
@@ -5484,9 +5500,8 @@ def main() -> int:
     # inherited pair would otherwise reach every service and job.
     for name in (ENV_CONTROL_URL, ENV_CONTROL_TOKEN):
         os.environ.pop(name, None)
-    # Likewise the llama-server API key: the children get this run's key (#53), made here.
+    # Likewise the llama-server API key: the children get this run's key (#53), made below.
     os.environ.pop(ENV_LLAMA_API_KEY, None)
-    llama_api_key()
     # And the document-tools token: only the flagged children get this run's (#120).
     os.environ.pop(ENV_DOCUMENT_TOOLS_TOKEN, None)
     document_tools_token()
@@ -5597,6 +5612,9 @@ def main() -> int:
         enable_crash_diagnostics(sink)
         if args.detached and sink is not None:
             print(f"[run-all] output continues in {sink.config.directory}", flush=True)
+    # After the .env file, which may set POLDER_LLAMA_API_KEY_FILE, and once the log is open: an
+    # unusable key file gets a warning.
+    llama_api_key()
 
     only_set = {s.strip() for s in args.only.split(",") if s.strip()} or None
     skip_set = {s.strip() for s in args.skip.split(",") if s.strip()}

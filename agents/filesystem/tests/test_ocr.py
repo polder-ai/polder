@@ -15,7 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from polder_agent_filesystem.config import OcrConfig, ParserExtensionConfig, ParsersConfig
+from polder_agent_filesystem.config import (
+    MediaConfig,
+    OcrConfig,
+    ParserExtensionConfig,
+    ParsersConfig,
+)
 from polder_agent_filesystem.processor import parser_registry
 from polder_agent_filesystem.processor.ocr import get_ocr_engine, reset_ocr_engine
 from polder_agent_filesystem.processor.parser_registry import EmptyContentError, extract_text
@@ -201,3 +206,142 @@ def test_docx_with_text_never_calls_ocr(tmp_path, parsers, monkeypatch):
     text = extract_text(str(f), "docx", parsers)
     assert "Plain text" in text
     assert fake.calls == 0
+
+
+# --- a scan under a letterhead (#511) ----------------------------------------------------------
+
+#: Longer than the image marker's excerpt (200 characters): with only the marker, the end is lost.
+SCAN = "Firstscanword " + "of the scanned page about the billing system " * 8 + "lastscanword"
+LETTERHEAD = "Example Company letterhead"
+
+
+def _noisy_png() -> bytes:
+    """A picture the harvest filters keep (5 KB, 64 px); a flat one compresses to nothing."""
+    import random
+
+    from PIL import Image
+
+    pixels = random.Random(511).randbytes(200 * 200 * 3)
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (200, 200), pixels).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _header(document) -> None:
+    document.sections[0].header.paragraphs[0].text = LETTERHEAD
+
+
+def _footer(document) -> None:
+    document.sections[0].footer.paragraphs[0].text = LETTERHEAD
+
+
+def _footnote(document) -> None:
+    from docx.opc.constants import CONTENT_TYPE, RELATIONSHIP_TYPE
+    from docx.opc.packuri import PackURI
+    from docx.opc.part import Part
+    from docx.oxml.ns import nsdecls
+
+    blob = (
+        f"<w:footnotes {nsdecls('w')}><w:footnote w:id='1'><w:p><w:r><w:t>{LETTERHEAD}</w:t></w:r>"
+        "</w:p></w:footnote></w:footnotes>"
+    ).encode()
+    uri = PackURI("/word/footnotes.xml")
+    part = Part(uri, CONTENT_TYPE.WML_FOOTNOTES, blob, document.part.package)
+    document.part.relate_to(part, RELATIONSHIP_TYPE.FOOTNOTES)
+
+
+def _body_text_box(document) -> None:
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    document.add_paragraph()._p.append(
+        parse_xml(
+            f"<w:r {nsdecls('w')}><w:pict><w:txbxContent><w:p><w:r><w:t>{LETTERHEAD}</w:t></w:r>"
+            "</w:p></w:txbxContent></w:pict></w:r>"
+        )
+    )
+
+
+def _letterhead_scan(path: Path, *letterheads) -> None:
+    import docx
+
+    d = docx.Document()
+    for add in letterheads:
+        add(d)
+    d.add_picture(io.BytesIO(_noisy_png()))
+    d.save(str(path))
+
+
+@pytest.mark.parametrize("harvest", [False, True], ids=["no-harvest", "harvest"])
+@pytest.mark.parametrize("letterhead", [_header, _footer, _footnote, _body_text_box])
+def test_a_scan_under_a_letterhead_is_read_in_full(
+    tmp_path, parsers, monkeypatch, letterhead, harvest
+):
+    f = tmp_path / "scan.docx"
+    _letterhead_scan(f, letterhead)
+    fake = FakeOcr(SCAN)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+    media = MediaConfig(dir=str(tmp_path / "media")) if harvest else None
+
+    text = extract_text(str(f), "docx", parsers, media)
+
+    assert text.startswith(LETTERHEAD)
+    assert text.count(LETTERHEAD) == 1
+    assert "Firstscanword" in text
+    assert "lastscanword" in text
+    assert ("[image: " in text) is harvest
+    assert fake.calls == 1  # the harvest's OCR is reused, not run again
+
+
+def test_a_docx_named_doc_with_a_letterhead_is_read_in_full(tmp_path, parsers, monkeypatch):
+    parsers.extensions["doc"] = ParserExtensionConfig(enabled=True)
+    f = tmp_path / "scan.doc"
+    _letterhead_scan(f, _header)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr(SCAN))
+
+    text = extract_text(str(f), "doc", parsers)
+
+    assert text.startswith(LETTERHEAD)
+    assert "lastscanword" in text
+
+
+def _paragraph(document) -> None:
+    document.add_paragraph("Body words")
+
+
+def _table(document) -> None:
+    document.add_table(rows=1, cols=1).cell(0, 0).text = "Body words"
+
+
+def _content_control(document) -> None:
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    document.element.body.insert(
+        0,
+        parse_xml(
+            f"<w:sdt {nsdecls('w')}><w:sdtContent><w:p><w:r><w:t>Body words</w:t></w:r></w:p>"
+            "</w:sdtContent></w:sdt>"
+        ),
+    )
+
+
+@pytest.mark.parametrize("body", [_paragraph, _table, _content_control])
+def test_text_in_the_body_still_stops_ocr_under_a_letterhead(tmp_path, parsers, monkeypatch, body):
+    f = tmp_path / "letter.docx"
+    _letterhead_scan(f, _header, body)
+    fake = FakeOcr(SCAN)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "docx", parsers)
+
+    assert "Body words" in text
+    assert fake.calls == 0
+
+
+def test_a_letterhead_without_an_ocr_engine_is_the_text(tmp_path, parsers, monkeypatch):
+    f = tmp_path / "scan.docx"
+    _letterhead_scan(f, _header)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr(is_available=False))
+
+    assert extract_text(str(f), "docx", parsers) == LETTERHEAD

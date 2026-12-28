@@ -69,6 +69,10 @@ offline rule to the answer of an unanswerable item:
    answer; an uncited answer that states facts is not a decline either, so a model that answers
    without citing cannot pass as abstaining.
 
+This differs on purpose from the `declined` flag the service sets at runtime (see
+[README.md](README.md#declines)): the runner only judges items known to be unanswerable, so it may
+accept a decline inside a longer answer. The flag must never let a fact without a source pass.
+
 To see why an item counted, read `abstain_match` (`phrase`, `pattern`, or `null`) in
 `eval/last-run.json`. The summary adds `abstain_phrase_rate`, the share of unanswerable items
 that used the exact phrase (printed as "with exact phrase"); `abstain_rate` is the share of
@@ -339,7 +343,7 @@ Each answer counts as one of:
 |---|---|
 | Cited | At least one valid citation: a `snippetId` of a snippet in the same response |
 | Uncited | A model answer without a valid citation (`uncited: true`, or no citations at all) |
-| Abstained | `answerCode: no_results`, or the whole answer is fusion's abstain answer (en or nl) |
+| Abstained | `answerCode: no_results`, the whole answer is fusion's abstain answer (en or nl), or `declined: true`: fusion recognized a decline in the model's own words |
 | Error | An HTTP error status or a failed connection |
 
 For a question with an expected document, *Expected source* is the share of runs that cite a
@@ -381,6 +385,13 @@ source counts only when the answer cites every one, and the report adds the mult
 coherence rate over those questions. `eval/citations/release-questions.yaml` is the set to run
 before a release: the five demo questions plus three that need two documents each (see
 [docs/operations/evaluation.md](../../docs/operations/evaluation.md#citation-check-before-a-release)).
+
+A question with `form: diagram` asks for a Mermaid diagram. Over those questions the report adds a
+line with the share of runs that drew a complete one, that drew one in a cited answer, and that had a
+source only inside the code block, where fusion counts no citations.
+`eval/citations/diagram-questions.yaml` is such a set, in English and Dutch, with questions that have
+no answer in the corpus next to it; use it to
+[compare two versions of the prompt](../../docs/operations/evaluation.md#compare-two-versions-of-the-prompt).
 
 Answer texts and question texts are left out of the output unless you pass `--show-answers`, so a
 report of a private question set can be shared without the answers. The exit code is 0 when every

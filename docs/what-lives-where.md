@@ -39,7 +39,11 @@ Setup and run-all create the data directory and its folders so that only you can
 SYSTEM, the Administrators group, or OWNER RIGHTS). They warn when `config/` or the models folder
 belongs to someone else or other users can write to it, and on Windows when its access list lets
 in any other account; `uv run polder doctor` checks the data directory and its folders the same
-way. On Windows, run-all (and the model download in setup) repairs a data folder you own, or a
+way. On Windows, a folder of the Administrators group counts as yours when you are a member and
+its access list lets in only you: a first start with "Run as administrator" leaves it that way.
+On a network share, that group is the one of the other computer: its administrators can open the
+folder too.
+On Windows, run-all (and the model download in setup) repairs a data folder you own, or a
 folder under `config`, whose access list is exactly the one Python itself gives a private folder
 (SYSTEM, Administrators, and OWNER RIGHTS, with or without your account), as setup leaves it when
 it runs before the project's Python environment exists; it skips links and junctions. Polder

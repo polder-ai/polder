@@ -164,7 +164,7 @@ def test_the_relevance_gate_abstains_in_the_request_language(
     else:
         assert _parse_sse(resp.text) == [
             {"type": "token", "text": abstain_phrase("nl")},
-            {"type": "done", "citations": [], "uncited": False},
+            {"type": "done", "citations": [], "uncited": False, "declined": True},
         ]
     assert stub.calls == []
 

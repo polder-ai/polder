@@ -11,6 +11,7 @@ import io
 import logging
 import sqlite3
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,7 @@ AUTH = {"Authorization": f"Bearer {PROJECTS_TOKEN}"}
 
 KIWI = "Kiwi growers in the valley harvest in May. The kiwi crop was large this year."
 BRIDGE = "The bridge inspection found rust on the north span. Repairs start in spring."
+_MIB = 1024 * 1024
 
 
 @pytest.fixture(autouse=True)
@@ -89,10 +91,11 @@ def _put(
     pid: str = PID,
     did: str = DID,
     headers: dict[str, str] | None = None,
+    max_bytes: int | None = None,
 ) -> Any:
     return client.put(
         f"/projects/{pid}/documents/{did}",
-        params={"ext": ext},
+        params={"ext": ext, **({} if max_bytes is None else {"max_bytes": str(max_bytes)})},
         content=body,
         headers={**AUTH, "Content-Type": "application/octet-stream", **(headers or {})},
     )
@@ -323,6 +326,100 @@ def test_the_parsers_never_refuse_for_size_what_the_upload_let_in(projects_setti
     )
     assert code is None
     assert text.startswith("Kiwi growers")
+
+
+def _stored_cap(settings: Any, did: str) -> int | None:
+    with open_project_db(_project_dir(settings) / "project.db", create=False) as db:
+        return db.get_document(did)["max_bytes"]
+
+
+def test_the_cap_that_applied_is_stored_with_the_document(projects_settings, runner):
+    projects_settings.projects.max_file_size_mb = 3
+    runner.enabled = False
+    with _client(projects_settings, runner) as client:
+        assert _put(client, KIWI.encode(), max_bytes=2 * _MIB).status_code == 202
+        assert _put(client, BRIDGE.encode(), did=DID2).status_code == 202
+
+    assert _stored_cap(projects_settings, DID) == 2 * _MIB
+    assert _stored_cap(projects_settings, DID2) == 3 * _MIB
+
+
+@pytest.mark.parametrize("failed_job", [False, True], ids=["first-job", "after-a-failed-job"])
+def test_a_stored_file_over_its_own_cap_is_never_parsed(
+    projects_settings, runner, bow_embedder, monkeypatch, failed_job
+):
+    """#403: the job holds the file to the cap of its upload, not to the 100 MB ceiling."""
+    from polder_agent_filesystem.processor.isolation import ParseProcesses
+
+    runner.enabled = False
+    with _client(projects_settings, runner) as client:
+        assert _put(client, KIWI.encode(), max_bytes=_MIB).status_code == 202
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    with paths.file_path(DID, "txt").open("ab") as stored:
+        stored.write(b" " * _MIB)
+    if failed_job:
+        with open_project_db(paths.db_path, create=False) as db:
+            db.set_status(DID, "parsing")
+            assert db.record_failed_job(3) == (1, 0)  # the job itself queues it again
+
+    def parsed(self, task):
+        raise AssertionError("a parser must not see the file")
+
+    monkeypatch.setattr(ParseProcesses, "run", parsed)
+    ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "too_large"}]
+
+
+def test_a_file_deleted_before_its_size_check_fails_alone(
+    projects_settings, bow_embedder, monkeypatch
+):
+    from polder_agent_filesystem.projects import ingest as ingest_mod
+
+    def gone(path, document):
+        raise FileNotFoundError(path)
+
+    monkeypatch.setattr(ingest_mod, "exceeds_upload_cap", gone)
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    with open_project_db(paths.db_path, create=True) as db:
+        db.add_document(DID, "txt", len(KIWI), "0" * 64)
+
+    ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    with open_project_db(paths.db_path, create=False) as db:
+        assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "file_missing"}]
+
+
+def test_a_lowered_limit_does_not_fail_a_waiting_file(projects_settings, runner, bow_embedder):
+    runner.enabled = False
+    with _client(projects_settings, runner) as client:
+        body = KIWI.encode() + b" " * _MIB
+        assert _put(client, body, max_bytes=2 * _MIB).status_code == 202
+
+    projects_settings.projects.max_file_size_mb = 1
+    assert ingest_project(projects_settings, PID, embedder=bow_embedder).ready == 1
+
+
+def test_a_workbook_that_unpacks_to_many_times_its_cap_is_read(
+    projects_settings, runner, bow_embedder
+):
+    """#307: the guard on the unpacked size keeps the ceiling; a low cap does not scale it."""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["kiwi", "harvest"])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("xl/media/filler.bin", bytes(21 * _MIB))  # over 20 times a 1 MiB cap
+    runner.enabled = False
+    with _client(projects_settings, runner) as client:
+        assert _put(client, buffer.getvalue(), ext="xlsx", max_bytes=_MIB).status_code == 202
+
+    assert ingest_project(projects_settings, PID, embedder=bow_embedder).ready == 1
 
 
 @pytest.mark.asyncio
@@ -704,6 +801,33 @@ def test_an_older_project_database_gains_the_attempts_column(projects_settings):
         assert db.list_documents() == [{"id": DID, "status": "failed", "errorCode": "parse_failed"}]
     with open_project_db(paths.db_path, create=False) as db:  # the migration runs only once
         assert db.get_document(DID)["status"] == "failed"
+
+
+def test_a_0_1_0_project_database_gains_the_max_bytes_column(projects_settings, bow_embedder):
+    """A document queued by 0.1.0 has no recorded cap and is read under the ceiling, as before."""
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.files_dir.mkdir(parents=True)
+    paths.file_path(DID, "txt").write_text(KIWI, encoding="utf-8")
+    conn = sqlite3.connect(paths.db_path)
+    conn.execute(
+        "CREATE TABLE project_documents (id TEXT PRIMARY KEY, extension TEXT NOT NULL, "
+        "size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL, "
+        "error_code TEXT, full_text TEXT, attempts INTEGER NOT NULL DEFAULT 0, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO project_documents VALUES (?, 'txt', ?, ?, 'queued', NULL, NULL, 0, 't', 't')",
+        (DID, len(KIWI), "0" * 64),
+    )
+    conn.commit()
+    conn.close()
+
+    assert ingest_project(projects_settings, PID, embedder=bow_embedder).ready == 1
+
+    with open_project_db(paths.db_path, create=False) as db:  # the migration runs only once
+        document = db.get_document(DID)
+    assert document["status"] == "ready"
+    assert document["max_bytes"] is None
 
 
 _KNOWN_MEDIA = "a" * 64

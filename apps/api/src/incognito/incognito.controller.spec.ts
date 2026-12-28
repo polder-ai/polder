@@ -2,7 +2,8 @@
  * /api/incognito over HTTP (ADR 0020, #252): the real controller, guards, middleware,
  * FileInterceptor and IncognitoService with a fake agent client. Pins `Cache-Control: no-store`
  * on every answer (errors included), `incognito_disabled`, the Host/Origin check, user binding
- * before an upload is buffered, the beacon's quiet 204, and the question body's allowed fields.
+ * before an upload is buffered, the beacon's quiet 204, the question body's allowed fields, and
+ * that a client that leaves ends its answer (#513).
  */
 
 import { type ExecutionContext, INestApplication, Logger, Module } from '@nestjs/common';
@@ -11,8 +12,10 @@ import { Test } from '@nestjs/testing';
 import type { NextFunction, Request, Response } from 'express';
 import { EMPTY } from 'rxjs';
 import request from 'supertest';
+import type { StreamEvent } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
+import { openStream, recorded, until } from '../common/stream-client.test-utils';
 import type { IncognitoConfig, ProjectsConfig } from '../config/configuration';
 import type { ProjectsAgentClient } from '../projects/projects.client';
 import { syntheticFile } from '../projects/projects.test-utils';
@@ -62,6 +65,7 @@ describe('/api/incognito over HTTP', () => {
   let app: INestApplication | undefined;
   let agent: Record<string, jest.Mock | boolean>;
   let chat: { stream: jest.Mock };
+  let forRequest: jest.Mock;
   let logged: string[];
 
   beforeEach(() => {
@@ -89,6 +93,7 @@ describe('/api/incognito over HTTP', () => {
       deleteSession: jest.fn().mockResolvedValue(undefined),
     };
     chat = { stream: jest.fn(() => EMPTY) };
+    forRequest = jest.fn().mockResolvedValue({});
   });
 
   afterEach(async () => {
@@ -108,7 +113,7 @@ describe('/api/incognito over HTTP', () => {
       agent as unknown as ProjectsAgentClient,
     );
     const policy = {
-      forRequest: jest.fn().mockResolvedValue({}),
+      forRequest,
       assertFeature: jest.fn(),
       resolveSources: jest.fn().mockReturnValue(['filesystem']),
     };
@@ -269,6 +274,51 @@ describe('/api/incognito over HTTP', () => {
     expect(chat.stream).toHaveBeenCalledWith({ question: 'Q?', topK: 3 }, expect.any(String), {
       sessionId: sid,
       sources: ['filesystem'],
+    });
+  });
+
+  describe('a client that leaves (#513)', () => {
+    const headers = { Host: HOST, Origin: `http://${HOST}`, 'x-test-user': 'user-a' };
+    const token: StreamEvent = { type: 'token', text: 'The policy ' };
+    let log: string[];
+
+    beforeEach(async () => {
+      log = [];
+      chat.stream.mockImplementation(() =>
+        recorded<StreamEvent>(log, (subscriber) => subscriber.next(token)),
+      );
+      await start();
+      await app!.listen(0, '127.0.0.1');
+    });
+
+    it('ends the answer when it leaves mid-answer', async () => {
+      const path = `/api/incognito/sessions/${await newSession()}/chat/stream`;
+      const client = openStream(app!, path, { question: 'Q?' }, headers);
+      await until('the first token', () => client.text().includes('event: token'));
+      expect(log).toEqual(['subscribed']);
+
+      client.leave();
+
+      await until('the answer to be ended', () => log.includes('teardown'));
+    });
+
+    it('ends the answer when it left before the stream started', async () => {
+      const path = `/api/incognito/sessions/${await newSession()}/chat/stream`;
+      let release: () => void = () => undefined;
+      let response: Response | undefined;
+      forRequest.mockImplementationOnce((req: Request) => {
+        response = req.res;
+        return new Promise((resolve) => (release = () => resolve({})));
+      });
+      const client = openStream(app!, path, { question: 'Q?' }, headers);
+      await until('the policy check', () => response !== undefined);
+
+      client.leave();
+      await until('the server to notice', () => response?.destroyed === true);
+      expect(log).toEqual([]);
+      release();
+
+      await until('the answer to be ended', () => log.includes('teardown'));
     });
   });
 

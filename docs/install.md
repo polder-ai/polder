@@ -566,6 +566,13 @@ Indexing after an update to 0.1.0:
   `building the keyword index in memory`; the next index rebuild writes it to disk (`keyword
   index written`) without embedding anything again.
 
+Indexing after an update to 0.1.1:
+
+- **Word files are read again.** In 0.1.0, text in a header, footer, note, or text box stopped the
+  OCR of a scan in a Word file. The next indexing run therefore reads every `.docx` and `.doc` file
+  again. Text that did not change is not classified or embedded again. Without OCR, as in the
+  release bundle, the result is the same as before.
+
 A CI job checks this for every change that touches the data folder: the previous release writes a
 data folder, and the new version must open it with the thread, the settings, and the index intact
 ([#471](https://github.com/polder-ai/polder/issues/471)).

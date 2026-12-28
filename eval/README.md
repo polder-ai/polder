@@ -82,5 +82,7 @@ configuration (the normal load order applies). See
   look-alike documents; only the generator, the manifest and the questions are committed.
 - `citations/release-questions.yaml`: the set that `tools/eval_citations.py` runs before a
   release, including questions that need two sources.
+- `citations/diagram-questions.yaml`: questions that ask for a diagram and questions without an
+  answer, in English and Dutch, for comparing two versions of the fusion prompt.
 
-Both are described in [docs/operations/evaluation.md](../docs/operations/evaluation.md).
+All are described in [docs/operations/evaluation.md](../docs/operations/evaluation.md).

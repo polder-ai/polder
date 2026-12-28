@@ -55,6 +55,7 @@ Response (`FusionResponse`):
   "citations": [{"snippetId": "wiki-1", "positions": [40]}],
   "invalidCitations": null,
   "uncited": false,
+  "declined": false,
   "droppedSnippetIds": null,
   "finishReason": "stop"
 }
@@ -71,12 +72,19 @@ Response (`FusionResponse`):
   hyphen-separated parts), that is not a retrieved id becomes the citation of the one snippet it
   names (see [Title slugs](#title-slugs)); otherwise it is removed and listed in
   `invalidCitations`. Other bracketed text, such as `[see appendix]` or `[1]`, is left alone.
+- Fenced code blocks (three or more backticks or tildes), Mermaid diagrams among them, are not
+  repaired: nothing in them is repaired, removed, or counted as a citation. An answer whose only
+  `[id]` is inside one is `uncited`.
+- In fenced code and inline code, `&amp;`, `&lt;`, `&gt;`, and `&quot;` are turned back into `&`,
+  `<`, `>`, and `"` when the prompt that was sent held that entity (see
+  [Prompt and injection hardening](#prompt-and-injection-hardening)). Prose is left as written,
+  except on a line with an unclosed backtick. `positions` are read after this.
 - `uncited` is `true` when the answer, after all repairs, has no valid citation left, is not
   empty, is not a short identity answer (see [Assistant persona](#assistant-persona)), and is not
-  the abstain answer: `fusion.answers.abstain` of the request's language (else the configured
-  one) or of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
-  The web app then shows a note that the answer could not be linked to a source. The
-  relevance-gate answer is never uncited.
+  `declined`. The web app then shows a note that the answer could not be linked to a source.
+- `declined` is `true` when the whole answer says only that the sources do not hold what was asked
+  (see [Declines](#declines)). The API gateway then adds no note about the documents the answer
+  used. The relevance-gate answer is always `declined`, and never `uncited`.
 - `droppedSnippetIds` lists the snippets left out of the prompt, or is `null` when the model read
   every snippet. Fusion treats `snippets` as ranked, best first. When `contextBudgetTokens` cannot
   give each snippet at least `minTokenBudgetPerSource` tokens, the snippets at the end of the list
@@ -94,8 +102,8 @@ Response (`FusionResponse`):
   [Assistant persona](#assistant-persona)). Without it, fusion uses the configured
   `assistant.name`. An invalid name is a `422`.
 - `language` is optional: `en` or `nl`, the catalog for the system prompt, the abstain answer, and
-  the uncited check of this request only. Without it (or with `null`), fusion uses its configured
-  language (see [Configuration](#configuration)). Any other value is a `422`. The API gateway
+  the check for that answer (`declined`) of this request only. Without it (or with `null`), fusion
+  uses its configured language (see [Configuration](#configuration)). Any other value is a `422`. The API gateway
   sends it while an admin has saved a language in the web app. The value only selects a shipped
   catalog; it never carries text into the prompt.
 - `snippets[].images` is passed through untouched; the prompt never includes it.
@@ -110,13 +118,17 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 
 - `{"type": "token", "text": "..."}` for every generated chunk;
 - `{"type": "done", "citations": [...], "invalidCitations": [...], "uncited": false}` at the
-  end, with citations and `uncited` computed on the complete streamed answer, and
-  `droppedSnippetIds` when snippets were left out and `finishReason` when the server reported
-  one (see `/synthesize`). Tokens get the same parenthesized-id, labeled-id, and slug
-  repairs as `/synthesize`, and removed slugs are listed in `invalidCitations`; a possible marker
+  end, with citations and `uncited` computed on the complete streamed answer, `declined` when it
+  is true, `droppedSnippetIds` when snippets were left out, and `finishReason` when the server
+  reported one (see `/synthesize`). Tokens get the same parenthesized-id, labeled-id, and slug
+  repairs and the same entity decoding in code as `/synthesize`, and removed slugs are listed in
+  `invalidCitations`; a possible marker
   is held back until it is complete: an open `[` with up to 200 characters on the same line, so
-  other bracketed text also waits for its `]`. Hallucinated citation-shaped markers are not removed from the
-  stream, only reported;
+  other bracketed text also waits for its `]`. The start of a line that may open a code block is
+  held back too, up to 200 characters: until a character rules that out or, after three backticks
+  or tildes, until the line ends. Code itself is passed on at once, except a tail of up to five
+  characters that may still grow into one of those entities. Hallucinated citation-shaped markers
+  are not removed from the stream, only reported;
 - `{"type": "error", "message": "..."}` on failure, including an unreachable inference server.
 
 Both endpoints share one lock, so the service runs one completion at a time. When a streaming
@@ -184,6 +196,32 @@ the name, and a name without letters from the ASCII alphabet are not matched. A 
 parts, so `[verlofregeling]` and `[acme-verlofregeling]` are bracketed text, not slugs, and stay. The heading lines
 are read from the whole snippet text, also the part beyond the prompt's token budget.
 
+### Declines
+
+The prompt tells the model to say that the sources contain no information when they do not answer
+the question, in its own words. Such an answer states nothing a source should back, so fusion marks
+it `declined` instead of `uncited`. Two kinds of answer count, both without a valid citation:
+
+- The abstain answer: `fusion.answers.abstain` of the request's language (else the configured one)
+  or of English, compared ignoring case, whitespace, and surrounding `*`, `_`, quotes, and periods.
+- A decline in the model's own words, in one of the common English or Dutch wordings
+  (`decline.py`), unless the answer was cut off. At most 400 characters and three sentences, and
+  every sentence must be such a decline from its first word to its last.
+
+The check is strict on purpose: a missed decline costs a needless note, a wrong one hides a fact
+without a source. In doubt an answer stays `uncited`.
+
+| Answer | `declined` |
+|---|---|
+| "The sources contain no information about the salary range." | yes |
+| "De bronnen vermelden niet hoe lang een iteratie duurt." | yes |
+| "The sources do not mention the salary range, but leave goes through the service desk." | no: it adds a fact |
+| "The policy contains no cap." | no: a fact about the policy, not about the sources |
+
+An answer that calls the sources "documents" also stays `uncited` when the question has that word,
+since it may then be a fact about the documents in the question. The eval detects declines more
+loosely (see [EVAL.md](EVAL.md#how-a-decline-is-detected)).
+
 ### Prompt and injection hardening
 
 Every snippet is wrapped in a `<snippet id=".." source=".." url="..">` envelope. Its attributes
@@ -192,6 +230,24 @@ snippet, and the system prompt tells the model to treat snippet content as data,
 instructions. The system prompt and the fixed answer texts come from the message catalog of the
 request's `language`, else the configured one:
 `src/polder_fusion/locales/<language>/fusion.yaml` (`en`, `nl`).
+
+The question and the previous answer are XML-escaped too. So the model reads `-->` as
+`--&gt;` and may copy it like that. Markdown shows an entity in prose as its character, but in
+code it shows the entity itself, and a Mermaid diagram with one is not drawn. Fusion therefore
+undoes the escape in the code of the answer (`entities.py`); the prompt stays as it is.
+
+- Only the four entities of the escape, and only those that the prompt held. A document that
+  itself says `&gt;` is sent as `&amp;gt;`, and a copy of that comes out as `&gt;` again.
+- Inline code is read from left to right, one line at a time: a run of backticks opens a span and
+  a run of the same length closes it. A span that goes on over a line break is decoded only up to
+  that break, and its closing backtick then counts as the start of a span. After a backtick
+  without a partner, the rest of the line counts as code. A stream cannot look ahead to tell.
+  So this is about showing code well, not a safeguard: a client treats the whole answer as
+  untrusted Markdown, as before.
+- Code that fusion does not see as fenced or inline code keeps its entities: a block inside a
+  blockquote and an indented code block.
+- The model may write an entity in code on purpose, in an HTML example for instance. When the
+  prompt held that same entity, it is decoded too.
 
 ### Assistant persona
 

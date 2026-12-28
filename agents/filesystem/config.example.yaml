@@ -364,6 +364,10 @@ search:
     bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
     rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
     max_query_terms: 32                   # at most this many terms of a question are matched
+    exact_code_places: 3                  # places kept for chunks with a code from the question; 0 = off
+    exact_code_min_digits: 3              # digits in a row that make a word with letters a code
+    exact_number_min_digits: 6            # the same for a word of digits only
+    keep_first_dense: true                # the best dense hit always keeps a place
   # Question filters (#437): a period or file type named in the question ("the PDFs from 2024",
   # "facturen sinds maart", "Excel Q3 2025") narrows the search to those documents. Rules only,
   # English and Dutch; a filter that leaves no hits is dropped. Off = search as before.

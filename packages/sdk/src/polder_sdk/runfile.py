@@ -16,7 +16,8 @@ A run file is trusted only when it is a regular file owned by the current user t
 can read or change (POSIX), or whose owner is the current user (Windows). On Windows a file of
 the Administrators group is trusted too, when the user is a member and the access list lets in
 nobody else: normally an elevated run of the same user wrote it
-(:func:`polder_sdk.winacl.private_administrators_file`). Anything else is refused as *unsafe*
+(:func:`polder_sdk.winacl.private_administrators_file`). :func:`folder_access_problems` accepts a
+data folder of that group on the same conditions. Any other run file is refused as *unsafe*
 (:class:`RunFileUnsafe`) and never removed automatically: someone may have planted it. Its
 ``gateway_url`` must be an http(s) address on loopback with a port and no path.
 
@@ -484,26 +485,38 @@ def icacls_repair_command(path: Path, sid: str) -> str:
     return f'icacls "{path}" /grant:r "*{sid}:(OI)(CI)F" /remove:g {removed}'
 
 
+def _private_administrators_folder(path: Path) -> bool:
+    # Imported here, not at the top: winacl imports this module.
+    from polder_sdk import winacl
+
+    return winacl.private_administrators_folder(PureWindowsPath(path))
+
+
 def folder_access_problems(
     path: Path,
     *,
     sid: str | None = None,
     read: Callable[[Path], str] | None = None,
     owned: Callable[[Path], bool] | None = None,
+    administrators: Callable[[Path], bool] | None = None,
     resolve: AliasResolver | None = None,
 ) -> list[str]:
     """Why the folder ``path`` is not the current user's alone (Windows).
 
     Its owner must be the user (or the token's default owner), and its access list must let in
-    nobody else. An owner or access list that cannot be read or checked is a problem too. Each
-    command printed runs as shown, on its own between ``" ; "`` separators or at the end; a
-    path with ``$``, a backtick, ``%``, or a typographic quote gets no command at all. ``sid``
-    (the user), ``read`` (returns the SDDL), ``owned``, and ``resolve`` (see
-    :data:`AliasResolver`) are for tests.
+    nobody else. A folder of the Administrators group passes the owner check too, when the user
+    is a member and nobody else is let in: normally an elevated first start of the same user made
+    it (:func:`polder_sdk.winacl.private_administrators_folder`). An owner or access list that
+    cannot be read or checked is a problem too. Each command printed runs as shown, on its own
+    between ``" ; "`` separators or at the end; a path with ``$``, a backtick, ``%``, or a
+    typographic quote gets no command at all. ``sid`` (the user), ``read`` (returns the SDDL),
+    ``owned``, ``administrators``, and ``resolve`` (see :data:`AliasResolver`) are for tests.
     """
     problems: list[str] = []
     try:
-        if not (owned or _owned_by_you)(path):
+        if not (owned or _owned_by_you)(path) and not (
+            administrators or _private_administrators_folder
+        )(path):
             problems.append(f"{path} is not owned by you")
     except OSError as exc:
         problems.append(f"{path}: {exc}")

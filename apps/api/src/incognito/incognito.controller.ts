@@ -281,7 +281,8 @@ export class IncognitoController {
     const onClose = (): void => {
       sub?.unsubscribe();
     };
-    req.on('close', onClose);
+    // The response's `close`, not the request's: that one fires once the body has been read.
+    res.on('close', onClose);
     const events: Observable<StreamEvent> = this.chat.stream(ask, requestId, {
       sessionId,
       sources,
@@ -300,14 +301,16 @@ export class IncognitoController {
         };
         res.write(`event: error\n`);
         res.write(`data: ${JSON.stringify(fatal)}\n\n`);
-        req.off('close', onClose);
+        res.off('close', onClose);
         res.end();
       },
       complete: () => {
-        req.off('close', onClose);
+        res.off('close', onClose);
         res.end();
       },
     });
+    // A client that left during the checks above fired `close` before the listener.
+    if (res.destroyed) sub.unsubscribe();
   }
 
   /** Starting a session, adding a file: the `localChat` and `documents` features. */

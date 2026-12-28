@@ -128,6 +128,25 @@ class TestBuildReusePool:
         assert reason is not None
         assert fragment in reason
 
+    @pytest.mark.parametrize(
+        ("shard_model", "reused"), [("model-a", True), (None, True), ("model-b", False)]
+    )
+    def test_reuses_only_vectors_of_the_configured_model(
+        self, shard_model: str | None, reused: bool
+    ) -> None:
+        """A shard that names no model was written before the name was recorded: trusted."""
+        pool, reason = build_reuse_pool(
+            index=FakeIndex(_vectors()),
+            records=_records(),
+            doc_key_fn=_doc_key,
+            dimension=DIM,
+            shard_model=shard_model,
+            embedding_model="model-a",
+        )
+        assert (pool is not None) is reused
+        if not reused:
+            assert reason == "shard was embedded with model-b, the configured model is model-a"
+
     def test_refuses_newer_sidecar_format(self) -> None:
         pool, reason = build_reuse_pool(
             index=FakeIndex(_vectors()),

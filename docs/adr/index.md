@@ -32,5 +32,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0023](0023-calculations-over-project-documents.md) | Calculations over a project's documents | Proposed |
 | [0024](0024-files-in-a-saved-conversation.md) | Files in a saved conversation | Accepted |
 | [0025](0025-agent-contract-v1-and-registry.md) | Agent contract v1 and registry | Proposed |
+| [0026](0026-api-key-of-the-installed-inference-tiers.md) | An API key for the installed inference tiers | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

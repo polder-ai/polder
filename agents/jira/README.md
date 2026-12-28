@@ -126,16 +126,18 @@ Pipeline options:
 ```bash
 uv run polder-jira-pipeline --no-rebuild     # ingestion only
 uv run polder-jira-pipeline --rebuild-only   # rebuild the shards only
-uv run polder-jira-pipeline --force-full     # wipe and rebuild every shard after ingest
+uv run polder-jira-pipeline --force-full     # embed everything again, after changing embeddings.model
 uv run polder-jira-pipeline --dry-run        # check config + database, writes nothing
-uv run polder-jira-rebuild-index --project PROJ --force   # rebuild one shard
+uv run polder-jira-rebuild-index --project PROJ --force   # embed one shard again
 uv run polder-jira-rebuild-index --migrate-metadata       # upgrade shard sidecars, no embedding
 ```
 
 The pipeline runs the index rebuild as a subprocess
 (`python -m polder_agent_jira.cli.rebuild_index`), because the embedding libraries are not
-fork-safe on macOS. Rebuilds reuse the vectors of unchanged chunks from the previous shard
-and log the split as `N reused / M newly embedded`.
+fork-safe on macOS. Ordinary rebuilds reuse the vectors of unchanged chunks from the previous
+shard and log the split as `N reused / M newly embedded`. `--force` and `--force-full` embed every
+chunk again, which can take long without a GPU. Run `--force-full` after you change
+`embeddings.model`: an ordinary run looks only at projects with new or changed issues.
 
 `--dry-run` opens the database through a read-only `file:...?mode=ro` URI: no schema, no
 migrations, and no `pipeline_runs` row, so the database file stays byte-identical.
@@ -145,8 +147,15 @@ Exit codes of `polder-jira-pipeline`:
 | Code | Meaning |
 | --- | --- |
 | `0` | Run completed |
-| `1` | The pipeline or the index rebuild failed |
+| `1` | The pipeline or the index rebuild failed, in whole or in part |
 | `2` | Run completed, but there were **no export ZIPs** while the database already holds issues |
+
+A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP,
+no `entities.xml`, or an `entities.xml` that is cut off) is logged and skipped without a change
+to the database, and the other exports are ingested and indexed. Every run reads every export
+again, so the exit code stays `1` until you replace or remove that file. A shard that fails to
+build does not stop the other shards; the log names it at the end. The next run tries it again,
+but after a failed `--force-full` repeat that option.
 
 Code `2` catches a silent no-op: zero ZIPs against a populated database almost always means
 the exports were not copied onto this machine. The run logs a warning with the searched path
@@ -208,8 +217,9 @@ hits as text nodes only, with links restricted to `http` and `https`.
 | `EXTRACTION_VERSION` | The XML parser, the content extractor, or the attachment harvest changes the composed `full_text` |
 | `EMBEDDING_VERSION` | The chunker, the embedding model, or `embeddings.chunk_max_chars` changes |
 
-After a bump, run `uv run polder-jira-pipeline --force-full`. Server, UI, logging, and
-refactors that leave `full_text` unchanged need no bump.
+After an `EMBEDDING_VERSION` bump, the next ordinary run rebuilds every shard and reuses the
+vectors of chunks that did not change. Server, UI, logging, and refactors that leave `full_text`
+unchanged need no bump.
 
 ## Known limitations
 

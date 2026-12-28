@@ -20,10 +20,12 @@
  * `new Image().src = …`), a sequence actor's `properties` icon (an `<image>`), and CSS in
  * `style`/`classDef`/`linkStyle` lines or C4 `Update*Style` values (the diagram's `<style>`).
  * Hence:
- *   - `isUnsafeDiagramSource` refuses such a source before mermaid sees it, and the block stays
- *     code: shape data with an `img` key, a URL (`http:`, `https:`, `//`, `data:`) in shape data
- *     or in a `click`/`href`/`link`/`properties` line, and `url(`, `image-set`, `image(` or a
- *     backslash (a CSS escape) in a style line, a C4 style call, a directive or front matter;
+ *   - `drawableText` (mermaid-source.ts) refuses such a source before mermaid sees it, and the
+ *     block stays code: shape data with an `img` key, a URL (`http:`, `https:`, `//`, `data:`) in
+ *     shape data or in a `click`/`href`/`link` line, `properties` and `details` of an actor, a tag
+ *     with an attribute that loads, `url(` and `image-set(` anywhere, and other image functions or
+ *     a backslash (a CSS escape) in a style line, a C4 style call or front matter. Mermaid gets
+ *     the text that was checked: without comments and directives, which it reads in its own way;
  *   - mermaid runs with `securityLevel: 'strict'` (no click handlers, links, or HTML in labels)
  *     and `htmlLabels: false` (labels are SVG text, no `<foreignObject>`), and a diagram's own
  *     `%%{init}%%` or front matter cannot change those settings (`secure`);
@@ -44,11 +46,18 @@
  * Every value is a `#rrggbb` this file computes; nothing from settings or CSS reaches mermaid as
  * a string. A text/fill pair below WCAG 2.2 AA (4.5:1) falls back to plain greys. A diagram's
  * own `%%{init}%%` or front matter cannot change the theme (`secure`); its `classDef`, `style`
- * and `linkStyle` colors still win, as in mermaid. That a diagram cannot set `theme`,
- * `themeVariables` or `darkMode` was checked against `sanitize()` in mermaid 12.4.1's config.ts
- * (it drops a secure key at any depth); check it again on a mermaid upgrade. A theme switch or
- * new brand colors draw the diagrams on screen again, in place; a draw whose look is outdated by
- * the time its turn comes is skipped.
+ * and `linkStyle` colors still win, as in mermaid. A theme switch or new brand
+ * colors draw the diagrams on screen again, in place; a draw whose look is outdated by the time
+ * its turn comes is skipped.
+ *
+ * Size (#513): mermaid runs on the main thread and cannot be interrupted, so a diagram that would
+ * hold the page stays code: `isTooLargeDiagram` (mermaid-limits.ts) counts, `maxEdges` bounds the
+ * edges, and a diagram's own settings are ignored (`secure`), since a few characters there can
+ * stall the layout too. Only `gitGraph` in front matter stays open: `mainBranchName` changes what
+ * a diagram says. mermaid-limits.spec.ts checks the list against mermaid itself.
+ *
+ * Links (#513): `withoutWebLinks` takes a statement that only links to a page out before mermaid
+ * sees the source; every other link with a URL is refused as above.
  *
  * Streaming: the answer re-renders every animation frame, which replaces the figure. A diagram
  * that has been drawn is kept (per look and source, last `CACHE_SIZE`) and put back
@@ -87,8 +96,8 @@ export const MERMAID_LOADER = new InjectionToken<() => Promise<MermaidApi>>('MER
 
 /**
  * Settings for untrusted diagrams; `diagramLook` adds the colors. `secure` lists the keys a
- * diagram's own `%%{init}%%` or front matter may not change: among them the theme, so the app's
- * colors stay (mermaid drops a secure key at any depth, also `flowchart.theme`).
+ * diagram's own `%%{init}%%` or front matter may not change: all of them but `gitGraph` (mermaid
+ * drops a secure key at any depth, also `flowchart.theme`).
  */
 export const MERMAID_CONFIG: MermaidConfig = {
   startOnLoad: false,
@@ -98,25 +107,70 @@ export const MERMAID_CONFIG: MermaidConfig = {
   suppressErrorRendering: true,
   theme: 'base',
   // Mermaid 12 lays out with ELK by default, which this build does not ship (the stub rejects):
-  // without this every flowchart, ER and state diagram would stay code. A diagram that asks for
-  // ELK itself still stays code.
+  // without this every flowchart, ER and state diagram would stay code. A diagram's own
+  // `layout: elk` is ignored; one that starts with `flowchart-elk` still stays code.
   layout: 'dagre',
+  maxEdges: 300,
   secure: [
     'secure',
-    'securityLevel',
-    'startOnLoad',
-    'maxTextSize',
-    'maxEdges',
-    'suppressErrorRendering',
-    'htmlLabels',
-    'flowchart',
-    'dompurifyConfig',
-    'themeCSS',
-    'fontFamily',
-    'altFontFamily',
     'theme',
     'themeVariables',
+    'themeCSS',
+    'look',
+    'handDrawnSeed',
+    'layout',
+    'maxTextSize',
+    'maxEdges',
+    'elk',
+    'grid',
+    'layered',
     'darkMode',
+    'htmlLabels',
+    'fontFamily',
+    'altFontFamily',
+    'logLevel',
+    'securityLevel',
+    'startOnLoad',
+    'arrowMarkerAbsolute',
+    'legacyMathML',
+    'forceLegacyMathML',
+    'deterministicIds',
+    'deterministicIDSeed',
+    'flowchart',
+    'swimlane',
+    'agentflow',
+    'sequence',
+    'gantt',
+    'journey',
+    'timeline',
+    'class',
+    'state',
+    'er',
+    'pie',
+    'quadrantChart',
+    'xyChart',
+    'requirement',
+    'architecture',
+    'mindmap',
+    'ishikawa',
+    'kanban',
+    'c4',
+    'sankey',
+    'packet',
+    'block',
+    'eventmodeling',
+    'treeView',
+    'treemap',
+    'radar',
+    'usecase',
+    'venn',
+    'cynefin',
+    'railroad',
+    'dompurifyConfig',
+    'wrap',
+    'fontSize',
+    'markdownAutoWrap',
+    'suppressErrorRendering',
   ],
 };
 
@@ -322,7 +376,10 @@ const CACHE_SIZE = 32;
 /** Styles inside the shadow root: the page's styles do not reach the diagram, nor its out. */
 const CANVAS_STYLE =
   ':host { display: block; }' +
-  ' svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }';
+  ' svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }' +
+  // In a layer, so that it also wins from an `!important` in the diagram's own stylesheet.
+  ' @media (prefers-reduced-motion: reduce) {' +
+  ' @layer still { * { animation: none !important; transition: none !important; } } }';
 
 /** A `url(...)` that points anywhere but at an element of the diagram (`url(#id)`). */
 const FOREIGN_URL = /url\(\s*(?!['"]?#)/i;
@@ -341,72 +398,6 @@ function isForeignReference(value: string): boolean {
 /** True when CSS (a `<style>`, a `style` or presentation attribute) could load something. */
 export function isForeignCss(css: string): boolean {
   return FOREIGN_URL.test(css) || LOADING_CSS.test(css);
-}
-
-// Source checks, run before mermaid sees a diagram. Mermaid draws in the live page before its
-// SVG is sanitized, so a diagram that would load a URL while it is laid out stays code.
-
-/** Shape data (`A@{ … }`) with an `img` key: an image node, loaded with `new Image()`. */
-const SHAPE_DATA_IMG = /@\{[\s\S]*?["']?\bimg["']?\s*:/i;
-/** In shape data: the word `img` in any form, or a backslash (a YAML escape can spell a key). */
-const SHAPE_DATA_SUSPECT = /\bimg\b|\\/i;
-/** A URL that leaves the page: a scheme the browser fetches, or a (back)slash pair. */
-const URL_TOKEN = /https?:|data:|[\\/]{2}/i;
-/** A directive whose argument is a link or an icon source. */
-const LINK_LINE = /^\s*(?:click|href|link|links|properties)\b/i;
-/** A line whose value becomes CSS: style, class and link styles, C4 style calls, directives. */
-const STYLE_LINE =
-  /^\s*(?:style|classDef|linkStyle|cssClass)\b|%%\{|Update\w*Style\s*\(|\$(?:bg|border|font)Color/i;
-const STYLE_FUNCTION = /url\s*\(|image-set|image\s*\(|cross-fade|element\s*\(|src\s*\(|\\/i;
-
-/** The parts of `source` inside shape data (`@{ … }`), as mermaid's lexer reads them. */
-function shapeData(source: string): string[] {
-  const parts: string[] = [];
-  let start = source.indexOf('@{');
-  while (start >= 0) {
-    let i = start + 2;
-    let quoted = false;
-    for (; i < source.length; i++) {
-      const ch = source[i];
-      if (ch === '"') {
-        quoted = !quoted;
-      } else if (ch === '}' && !quoted) {
-        break;
-      }
-    }
-    parts.push(source.slice(start + 2, i));
-    start = source.indexOf('@{', i);
-  }
-  return parts;
-}
-
-/** The front matter of `source` (between its first two `---` lines), or ''. */
-function frontMatter(source: string): string {
-  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
-  return match ? match[1] : '';
-}
-
-/**
- * True when drawing `source` could make the browser load something: such a diagram is never
- * handed to mermaid and stays a code block. Deliberately broad; a refused diagram is still
- * readable as code.
- */
-export function isUnsafeDiagramSource(source: string): boolean {
-  if (SHAPE_DATA_IMG.test(source)) {
-    return true;
-  }
-  if (shapeData(source).some((data) => URL_TOKEN.test(data) || SHAPE_DATA_SUSPECT.test(data))) {
-    return true;
-  }
-  if (STYLE_FUNCTION.test(frontMatter(source))) {
-    return true;
-  }
-  return source.split('\n').some((line) => {
-    if (LINK_LINE.test(line) && (URL_TOKEN.test(line) || /\bicon\b/i.test(line))) {
-      return true;
-    }
-    return STYLE_LINE.test(line) && STYLE_FUNCTION.test(line);
-  });
 }
 
 /** A DOMPurify instance of its own: mermaid's internal one keeps its own hooks. */
@@ -445,6 +436,15 @@ export function sanitizeDiagramSvg(purify: DOMPurify, svg: string): SVGSVGElemen
       style.remove();
     }
   }
+  // Nor does an animation in a `style` attribute (a diagram's own `style` line) stay: with
+  // `!important` it would win from the reduced-motion rule in CANVAS_STYLE.
+  for (const element of Array.from(root.querySelectorAll<SVGElement>('[style]'))) {
+    for (const property of Array.from(element.style)) {
+      if (/^(?:-webkit-)?(?:animation|transition)/.test(property)) {
+        element.style.removeProperty(property);
+      }
+    }
+  }
   return root;
 }
 
@@ -454,11 +454,26 @@ interface Drawn {
   background: string;
 }
 
+/** The library, or its part for this diagram type, did not load: a page reload may help. */
+const NOT_LOADED = 'not-loaded';
+
+/** A diagram; null when the block is not one mermaid can or may draw. */
+type Result = Drawn | typeof NOT_LOADED | null;
+
+/** The browsers' messages for a dynamic import that failed (Chromium, Firefox, Safari). */
+const IMPORT_FAILED = /dynamically imported module|importing a module script failed/i;
+
+/** What a draw needs, loaded with the first diagram. */
+interface Libraries {
+  mermaid: MermaidApi;
+  purify: DOMPurify;
+}
+
 interface Entry {
-  /** The diagram, null when the block did not render; undefined while pending. */
-  drawn?: Drawn | null;
+  /** The result; undefined while pending. */
+  drawn?: Result;
   /** Resolves to `drawn`, or to undefined when the look changed before its turn (not cached). */
-  pending: Promise<Drawn | null | undefined>;
+  pending: Promise<Result | undefined>;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -481,7 +496,7 @@ export class MermaidDiagramsService {
   private readonly cache = new Map<string, Entry>();
   /** Figures on the page: the source they show and the look they were drawn with. */
   private readonly shown = new Map<HTMLElement, { source: string; key: string }>();
-  private libraries: Promise<{ mermaid: MermaidApi; purify: DOMPurify }> | null = null;
+  private libraries: Promise<Libraries> | null = null;
   /** The end of the last render; mermaid's settings are global, so renders run one at a time. */
   private queue: Promise<unknown> = Promise.resolve();
   /** The key of the look mermaid is initialized with. */
@@ -590,12 +605,12 @@ export class MermaidDiagramsService {
     return entry;
   }
 
-  private load(): Promise<{ mermaid: MermaidApi; purify: DOMPurify }> {
+  private load(): Promise<Libraries> {
     this.libraries ??= Promise.all([this.loader(), import('dompurify')]).then(
       ([mermaid, dompurify]) => ({ mermaid, purify: createSvgPurifier(dompurify.default) }),
       (error: unknown) => {
-        // A chunk that did not load (an update replaced it) is tried again for the next new
-        // diagram; the block that failed stays code.
+        // Tried again for the next new diagram: a network failure may be over (some browsers keep
+        // the failed chunk until a reload). The block that failed stays code, with a note.
         this.libraries = null;
         throw error;
       },
@@ -614,14 +629,22 @@ export class MermaidDiagramsService {
    * The sanitized diagram of `source`; null when it does not parse or the library fails,
    * undefined when `look` is no longer current when its turn comes (nothing is drawn).
    */
-  private async draw(source: string, look: DiagramLook): Promise<Drawn | null | undefined> {
-    if (isUnsafeDiagramSource(source)) {
-      // Mermaid would load a URL while it lays the diagram out: it stays code, nothing loads.
-      return null;
-    }
+  private async draw(source: string, look: DiagramLook): Promise<Result | undefined> {
     const id = `pl-mermaid-${++this.renderCount}`;
+    let text: string | null;
+    let libraries: Libraries;
     try {
-      const { mermaid, purify } = await this.load();
+      text = (await import('./mermaid-source')).drawableText(source);
+      if (text === null) {
+        // It would load a URL while mermaid lays it out, or hold the page: it stays code.
+        return null;
+      }
+      libraries = await this.load();
+    } catch {
+      return NOT_LOADED;
+    }
+    const { mermaid, purify } = libraries;
+    try {
       const rendered = await this.serialize(async () => {
         if (look.key !== this.look().key) {
           // Rapid theme or brand changes: only the current look is drawn.
@@ -632,16 +655,17 @@ export class MermaidDiagramsService {
           mermaid.initialize(look.config);
           this.configured = look.key;
         }
-        return mermaid.render(id, source);
+        return mermaid.render(id, text);
       });
       if (rendered === undefined) {
         return undefined;
       }
       const root = sanitizeDiagramSvg(purify, rendered.svg);
       return root ? { svg: root, background: look.background } : null;
-    } catch {
-      // Not a diagram mermaid can draw: the block stays code. The source is not logged.
-      return null;
+    } catch (error) {
+      // Mermaid imports the code of a diagram type when it meets the first one. Anything else:
+      // not a diagram mermaid can draw. The block stays code; the source is not logged.
+      return error instanceof TypeError && IMPORT_FAILED.test(error.message) ? NOT_LOADED : null;
     } finally {
       // Mermaid lays out in a temporary element of the page; never leave one behind.
       document.getElementById(`d${id}`)?.remove();
@@ -649,11 +673,20 @@ export class MermaidDiagramsService {
   }
 
   /** Replaces `pre` with the diagram and the code behind a toggle; leaves it when `drawn` is null. */
-  private mount(pre: HTMLElement, source: string, key: string, drawn: Drawn | null): void {
+  private mount(pre: HTMLElement, source: string, key: string, drawn: Result): void {
     if (!drawn) {
       return;
     }
     const doc = pre.ownerDocument;
+    if (drawn === NOT_LOADED) {
+      if (!pre.nextElementSibling?.classList.contains('pl-mermaid-note')) {
+        const note = doc.createElement('p');
+        note.className = 'pl-mermaid-note';
+        note.textContent = this.i18n.translate('chat.diagram.notLoaded');
+        pre.after(note);
+      }
+      return;
+    }
     const figure = doc.createElement('figure');
     figure.className = 'pl-mermaid';
 
@@ -710,7 +743,13 @@ export class MermaidDiagramsService {
     }
     void this.entry(shown.source, look).pending.then((drawn) => {
       const canvas = figure.querySelector<HTMLElement>('.pl-mermaid-canvas');
-      if (drawn && canvas && figure.isConnected && look.key === this.look().key) {
+      if (
+        drawn &&
+        drawn !== NOT_LOADED &&
+        canvas &&
+        figure.isConnected &&
+        look.key === this.look().key
+      ) {
         this.paint(canvas, drawn);
         shown.key = look.key;
       }

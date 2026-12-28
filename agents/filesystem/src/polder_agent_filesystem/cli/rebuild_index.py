@@ -8,8 +8,8 @@ this module leaves the environment alone. Also works standalone:
 
     polder-filesystem-rebuild-index                          # incremental, all dirty domains
     polder-filesystem-rebuild-index --domain FINANCE         # only FINANCE
-    polder-filesystem-rebuild-index --domain FINANCE --force # wipe + rebuild the FINANCE shard
-    polder-filesystem-rebuild-index --force-full             # wipe + rebuild ALL shards
+    polder-filesystem-rebuild-index --domain FINANCE --force # embed all of FINANCE again
+    polder-filesystem-rebuild-index --force-full             # embed ALL shards again
     polder-filesystem-rebuild-index --migrate-metadata       # sidecars -> format 2, no embedding
 
 ``--run-id N`` (passed by the pipeline command and the scheduler, not meant for manual use)
@@ -17,9 +17,10 @@ records the rebuild in pipeline run N's row: phase ``embed`` while it runs, then
 ``failed`` with the preflight cause or the number of failed shards. Exit codes do not change:
 a failed shard still exits 0, as before, but the run row no longer calls the run finished.
 
-Shard rebuilds are reconstruct-based: vectors of unchanged documents are read
+Ordinary rebuilds are reconstruct-based: vectors of unchanged documents are read
 back out of the previous shard, so only the chunks of changed or new documents
-are embedded. Every shard line reports the split as
+are embedded. The forced ones reuse nothing; use --force-full after changing
+embeddings.model. Every shard line reports the split as
 `N reused / M newly embedded`.
 """
 
@@ -116,7 +117,7 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
     max_images = settings.media.max_per_source
     hybrid = settings.search.hybrid.enabled
 
-    def _rebuild() -> tuple[str, int, int, int]:
+    def _rebuild(reuse: bool = True) -> tuple[str, int, int, int]:
         all_files = db.get_files_with_text_for_domain(domain)
         mgr = IndexManager(
             settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
@@ -128,7 +129,7 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
             db.finalize_domain_rebuild(domain)
             logger.info("[%s] rebuild: domain empty -> shard cleared", domain)
             return "rebuild", 0, 0, 0
-        mgr.rebuild_from([_to_doc(f, settings, db) for f in all_files])
+        mgr.rebuild_from([_to_doc(f, settings, db) for f in all_files], reuse=reuse)
         mgr.save()
         for f in all_files:
             db.mark_embedded(f["id"], EMBEDDING_VERSION, compute_text_hash(f["full_text"]))
@@ -143,13 +144,18 @@ def _process_domain(db: Any, domain: str, settings: Any, force: bool) -> tuple[s
         )
         return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
 
-    if force or db.domain_needs_full_rebuild(domain, EMBEDDING_VERSION):
+    if force:
+        return _rebuild(reuse=False)
+    if db.domain_needs_full_rebuild(domain, EMBEDDING_VERSION):
         return _rebuild()
 
     candidates = db.get_files_to_embed_for_domain(domain, EMBEDDING_VERSION)
     mgr = IndexManager(
         settings.embeddings, domain=domain, max_images_per_chunk=max_images, hybrid=hybrid
     )
+    if (refusal := mgr.append_refusal()) is not None:
+        logger.info("[%s] rebuild instead of append: %s", domain, refusal)
+        return _rebuild()
     if not candidates:
         _backfill_keyword_index(mgr, domain)
         logger.info("[%s] up-to-date (%d vectors), skip", domain, mgr.total_vectors)
@@ -307,12 +313,14 @@ def main(argv: list[str] | None = None) -> None:
         help="Only process this domain (repeatable). Default: all dirty domains.",
     )
     parser.add_argument(
-        "--force", action="store_true", help="With --domain: wipe and rebuild the named shard(s)."
+        "--force",
+        action="store_true",
+        help="With --domain: embed every chunk of the named shard(s) again.",
     )
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Wipe and rebuild ALL domain shards (after EMBEDDING_VERSION bump).",
+        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
     )
     parser.add_argument(
         "--migrate-metadata",

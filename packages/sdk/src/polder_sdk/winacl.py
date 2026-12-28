@@ -390,6 +390,18 @@ def account_name(sid: str) -> str:
     return f"{name} ({sid})" if name else sid
 
 
+#: SIDs of app sandboxes (AppContainer), not of accounts: a package (S-1-15-2-...) or a capability
+#: (S-1-15-3-...). Windows lets a sandboxed process in only when its user account is granted as
+#: well, so such an entry lets in no other account. It does let a sandboxed app of an account that
+#: has access write there.
+APP_SID_PREFIXES = ("S-1-15-2-", "S-1-15-3-")
+
+
+def is_app_sid(sid: str) -> bool:
+    """Whether ``sid`` names an app sandbox (a package or a capability), not an account."""
+    return sid.upper().startswith(APP_SID_PREFIXES)
+
+
 def folder_writers(
     security: Security,
     sid: str,
@@ -596,6 +608,39 @@ def private_administrators_file(path: PureWindowsPath, api: Api | None = None) -
         answer = read(path, api if api is not None else WindowsApi(), Steps())
     except (OSError, StepFailed):
         return False
+    return _private_administrators(answer)
+
+
+def private_administrators_folder(path: PureWindowsPath, api: Api | None = None) -> bool:
+    """True when ``path`` is a private folder for this account that Administrators own.
+
+    The rule of :func:`private_administrators_file`, and its reasons, for a data folder that an
+    elevated first start of this account made. This is a Python API for
+    :func:`polder_sdk.runfile.folder_access_problems`, not a command. Unlike ``folder`` it does not
+    follow a link or junction at ``path`` (it is refused), and an entry for SYSTEM, Administrators
+    or CREATOR OWNER counts as letting others in. The folder is never changed.
+
+    Anything that cannot be read is False. ``api`` is for tests.
+    """
+    calls = api if api is not None else WindowsApi()
+    try:
+        sid = calls.current_sid()
+        admin = calls.administrators_member()
+        handle = calls.open_folder(path, follow=False)
+        try:
+            if folder_problem(calls.identity_of_handle(handle), followed=False):
+                return False
+            security = calls.security_of_handle(handle)
+            _check_form(security)
+        finally:
+            with contextlib.suppress(OSError):
+                calls.close(handle)
+    except OSError:
+        return False
+    return _private_administrators(_answer(security, sid, admin=admin))
+
+
+def _private_administrators(answer: dict[str, object]) -> bool:
     return (
         answer["owner"] == ADMINISTRATORS_SID
         and answer["admin"] is True

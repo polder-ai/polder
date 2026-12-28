@@ -130,3 +130,38 @@ def test_the_reader_is_closed_when_parsing_raises(
     [reader] = readers
     assert reader._fh.closed
     path.unlink()  # on Windows an open handle would block this
+
+
+_PROJECT_XML = b'<entity-engine-xml><Project id="20" key="PROJ" name="x"/>'
+_END = b"</entity-engine-xml>"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param(_END, id="plain"),
+        pytest.param(_END + b"\r\n\t \n", id="whitespace"),
+        pytest.param(_END + b"\n<!-- 12 ms -->\n<?done?>\n", id="comment-and-pi"),
+        pytest.param(_END + b"\x07" + b"\x00" * 512, id="control-bytes"),
+        pytest.param(b" " * 200_000 + _END, id="longer-than-the-tail"),
+    ],
+)
+def test_a_complete_file_loads(tmp_path: Path, tail: bytes) -> None:
+    f = tmp_path / "entities.xml"
+    f.write_bytes(_PROJECT_XML + tail)
+    assert "20" in parse_entities_xml(f).projects
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        pytest.param(b"", id="no-closing-root"),
+        pytest.param(_END[:-1], id="cut-inside-the-closing-root"),
+        pytest.param(b"<Action><body><![CDATA[" + _END + b" quoted", id="quoted-in-a-comment"),
+    ],
+)
+def test_a_cut_off_file_is_refused(tmp_path: Path, tail: bytes) -> None:
+    f = tmp_path / "entities.xml"
+    f.write_bytes(_PROJECT_XML + tail)
+    with pytest.raises(ValueError, match="cut off"):
+        parse_entities_xml(f)

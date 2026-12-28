@@ -21,7 +21,9 @@ it holds ``min(top_k, ready documents)`` distinct documents or the shard is exha
 With ``search.hybrid.enabled`` (#296) the candidates are the dense and keyword (BM25) hits
 fused by reciprocal rank fusion (``rag.search.hybrid_hits``). The ``ready`` filter applies to
 both sides before their candidates are counted, so a keyword hit can never bring back a deleted
-document, and the fused order (``rrf_score``) decides which chunk of a document comes first.
+document, and the order of the fused hits decides which chunk of a document comes first. The
+chunks with an exact code from the question and the best dense hit (``pinned``, #513) keep their
+place here too.
 
 With ``search.neighbors.window`` above 0 (#435) the chosen hits' texts take in the neighboring
 chunks of the same document (``rag.search.attach_neighbors``), again only from ready documents.
@@ -80,7 +82,8 @@ def search_project(
     wanted_documents = min(top_k, len(ready))
     k = min(total, max(top_k * _OVERSAMPLE, top_k))
     hybrid = settings.search.hybrid
-    rank_key = "rrf_score" if hybrid.enabled else "score"
+    # Hybrid hits come best first; sorting them again would undo the places of the pinned ones.
+    rank_key = None if hybrid.enabled else "score"
 
     def is_ready(shard: Any, row: int) -> bool:
         return shard.record_value(row, "document_id") in ready
@@ -114,17 +117,33 @@ def search_project(
 
 
 def cover_documents(
-    hits: list[dict[str, Any]], top_k: int, *, key: str = "score"
+    hits: list[dict[str, Any]], top_k: int, *, key: str | None = "score"
 ) -> list[dict[str, Any]]:
     """Up to ``top_k`` of ``hits``: the best hit of each document first, then the rest by ``key``.
 
-    The result is ordered by ``key`` (the score, or the fused rank score of a hybrid search),
-    best first. With fewer documents than ``top_k`` every document is in it; with more, the
+    The result is ordered by ``key``, best first; with ``None`` the hits already are, and keep
+    their order. With fewer documents than ``top_k`` every document is in it; with more, the
     ``top_k`` documents with the best hits are, one hit each.
+
+    The ``pinned`` hits of a hybrid search choose first, still one per document: those with an
+    exact code, then the best dense hit, which keeps one place when there are two or more.
     """
-    ranked = sorted(hits, key=lambda h: h.get(key, 0.0), reverse=True)
+    ranked = hits if key is None else sorted(hits, key=lambda h: h.get(key, 0.0), reverse=True)
     chosen: list[int] = []
     seen: set[Any] = set()
+
+    def pin(kind: str, places: int) -> None:
+        for i, h in enumerate(ranked):
+            if len(chosen) >= places:
+                return
+            if h.get("pinned") == kind and h.get("document_id") not in seen:
+                seen.add(h.get("document_id"))
+                chosen.append(i)
+
+    keep_dense = top_k > 1 and any(h.get("pinned") == "first_dense" for h in ranked)
+    pin("exact_code", top_k - 1 if keep_dense else top_k)
+    if keep_dense:
+        pin("first_dense", top_k)
     for i, h in enumerate(ranked):
         if len(chosen) >= top_k:
             break

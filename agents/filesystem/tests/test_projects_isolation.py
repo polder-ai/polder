@@ -221,6 +221,35 @@ def test_project_chunks_carry_no_path_and_key_on_the_document_id(projects_settin
     assert record["chunk"] == PRIVATE  # no title heading: the agent knows no display name
 
 
+def test_an_upload_after_a_model_change_embeds_the_whole_project_again(
+    projects_settings, bow_embedder, monkeypatch
+):
+    """Vectors of two models never share a project shard (#506)."""
+    _ingest_one(projects_settings, bow_embedder)
+    second = "3e9c6d81-4f50-4172-8dce-3f4a5b6c7d8e"
+    paths = ProjectStore(projects_settings.projects).paths(PID)
+    paths.file_path(second, "txt").write_text("Notes about mango transport.", encoding="utf-8")
+    with open_project_db(paths.db_path, create=False) as db:
+        db.add_document(second, "txt", 28, "1" * 64)
+    embedded: list[str] = []
+    real = bow_embedder.embed
+
+    def _embed(texts, **kwargs):
+        embedded.extend(texts)
+        return real(texts, **kwargs)
+
+    monkeypatch.setattr(bow_embedder, "embed", _embed)
+    projects_settings.embeddings.model = "another-model"
+
+    result = ingest_project(projects_settings, PID, embedder=bow_embedder)
+
+    assert result.rebuilt is True
+    assert sorted(embedded) == ["Notes about mango transport.", PRIVATE]
+    shard = search_mod._get_shard(embeddings_config(projects_settings, paths), SHARD_DOMAIN)
+    assert shard is not None
+    assert {record["document_id"] for record in shard._metadata} == {DID, second}
+
+
 def _ingest_into(settings, embedder, project_id: str) -> None:
     paths = ProjectStore(settings.projects).paths(project_id)
     paths.files_dir.mkdir(parents=True)

@@ -34,6 +34,7 @@ import {
   threadsOn,
 } from '../ask/project-retrieval.test-utils';
 import { CALCULATION_TEXTS, type Language } from '../common/answer-texts';
+import { openStream, until } from '../common/stream-client.test-utils';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { UserEntity } from '../persistence/entities/user.entity';
@@ -576,6 +577,37 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     expect(phases(events)).toEqual(['calculation.start', 'calculation.reading']);
     expect(await ds.getRepository(MessageEntity).countBy({ role: 'assistant' })).toBe(0);
     // A stop is no failure (#389).
+    expect(await ds.getRepository(MessageEntity).countBy({ role: 'error' })).toBe(0);
+  });
+
+  it("aborts the agent's request when the client leaves the connection (#513)", async () => {
+    await boot();
+    await app!.listen(0, '127.0.0.1');
+    const { projectId } = await seed(['a.xlsx', 'b.xlsx']);
+    let seen: AbortSignal | undefined;
+    let ended = false;
+    calculate.mockImplementation(async function* (_pid, _body, options) {
+      seen = options.signal;
+      yield { type: 'progress', done: 1, total: 2 };
+      await new Promise<void>((resolve) => {
+        options.signal?.addEventListener('abort', () => resolve());
+      });
+      ended = true;
+    });
+    const client = openStream(
+      app!,
+      '/api/chat/stream',
+      { question: QUESTION, projectId, mode: 'calculate' },
+      { 'x-test-user': USER_A, 'x-test-groups': PROJECTS_GROUP },
+    );
+    await until('the reading progress', () => client.text().includes('calculation.reading'));
+    expect(seen?.aborted).toBe(false);
+
+    client.leave();
+
+    await until('the calculation to be aborted', () => seen?.aborted === true && ended);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await ds.getRepository(MessageEntity).countBy({ role: 'assistant' })).toBe(0);
     expect(await ds.getRepository(MessageEntity).countBy({ role: 'error' })).toBe(0);
   });
 

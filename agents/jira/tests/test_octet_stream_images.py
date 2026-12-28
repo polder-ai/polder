@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import random
 import zipfile
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -222,6 +223,27 @@ def test_sniff_image_ext(head: bytes, expected: str | None) -> None:
 # --------------------------------------------------------------------------
 # The fallback end to end
 # --------------------------------------------------------------------------
+
+
+def test_a_damaged_attachment_does_not_refuse_the_backup(
+    tmp_path: Path, db: Database, fake_ocr, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken deflate stream raises zlib.error, not BadZipFile."""
+    original = zipfile.ZipFile.read
+
+    def _read(self: zipfile.ZipFile, name: str, pwd: bytes | None = None) -> bytes:
+        if name.endswith(f"/{DECLARED_IMAGE[0]}"):
+            raise zlib.error("Error -3 while decompressing data")
+        return original(self, name, pwd)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", _read)
+
+    fetcher = _harvest(tmp_path, db)
+
+    assert fetcher.failed_sources == []
+    names = {r["file_name"] for r in db.get_media_for_issue("TEST-1")}
+    assert PASTED_PNG[1] in names
+    assert DECLARED_IMAGE[1] not in names
 
 
 def test_octet_stream_png_is_harvested(

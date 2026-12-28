@@ -29,6 +29,8 @@ from polder_sdk import winacl
 USER_ID = 1000
 AUTHENTICATED_USERS = "S-1-5-11"
 OTHER = "S-1-5-21-1000-1000-1000-1002"
+CAPABILITY = "S-1-15-3-1024-1"
+ALL_APP_PACKAGES = "S-1-15-2-1"
 USER = "S-1-5-21-1000-1000-1000-1001"
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
@@ -300,6 +302,42 @@ def test_windows_a_folder_above_that_others_may_modify_is_named(
         f"Authenticated Users ({AUTHENTICATED_USERS}) may rename what is in it."
     )
     assert "and the folders above it named here" in check.fix
+
+
+@pytest.mark.parametrize("app", [CAPABILITY, ALL_APP_PACKAGES])
+def test_windows_an_app_sandbox_is_a_warning_of_its_own(tmp_path, monkeypatch, windows_path, app):
+    installation = _installation(tmp_path, agents=False)
+    sandboxed = _security((0, USER, FULL), (0, app, MODIFY))
+    _windows(monkeypatch, FakeWindows(PER_USER, {ROOT: sandboxed, BASE: sandboxed}))
+
+    [check] = _access(installation, "win32")
+
+    assert check.level == doctor.WARN
+    assert check.text == (
+        f"apps in a Windows sandbox may change the installation folder: {app}; "
+        f"{BASE} (above the installation folder): {app} may rename what is in it. "
+        "No other account gets access through this."
+    )
+    assert "remove the entry" in check.fix
+    assert "like code" in check.fix
+    assert "move the installation" not in check.fix
+
+
+def test_windows_an_app_sandbox_does_not_hide_an_account(tmp_path, monkeypatch, windows_path):
+    installation = _installation(tmp_path, agents=False)
+    both = _security((0, USER, FULL), (0, CAPABILITY, MODIFY), (0, AUTHENTICATED_USERS, MODIFY))
+    _windows(monkeypatch, FakeWindows(PER_USER, {ROOT: both}))
+
+    accounts, apps = _access(installation, "win32")
+
+    assert (accounts.level, apps.level) == (doctor.WARN, doctor.WARN)
+    assert accounts.text == (
+        "other accounts on this computer may change the installation folder: "
+        f"Authenticated Users ({AUTHENTICATED_USERS})."
+    )
+    assert apps.text.startswith(
+        f"apps in a Windows sandbox may change the installation folder: {CAPABILITY}."
+    )
 
 
 def test_windows_the_system_drive_root_is_no_finding(tmp_path, monkeypatch, windows_path):

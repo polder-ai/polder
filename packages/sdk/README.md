@@ -30,6 +30,7 @@ uv add "polder-sdk[media]"   # adds Pillow for image extraction and thumbnails
 | `polder_sdk.retrieval_boost` | Query-time context boost (labels, ancestors) on top of dense scores |
 | `polder_sdk.language` | Lightweight language detection with stopword tables (en, nl, de, fr) |
 | `polder_sdk.metadata` | Versioned sidecar format for vector shard metadata |
+| `polder_sdk.shard_files` | A vector shard and its sidecar as one pair: checked when read, swapped into place together |
 | `polder_sdk.shard_reuse` | Incremental shard rebuilds that reuse vectors of unchanged documents |
 | `polder_sdk.mediastore` | Content-addressed image store with thumbnails and an OCR cache |
 | `polder_sdk.imageguard` | Decompression-bomb guard for untrusted images |

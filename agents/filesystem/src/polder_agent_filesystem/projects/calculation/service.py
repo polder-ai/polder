@@ -49,7 +49,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from decimal import Decimal
@@ -97,6 +97,7 @@ from polder_agent_filesystem.projects.calculation.xlsx import (
 from polder_agent_filesystem.projects.store import (
     InvalidIdError,
     ProjectPaths,
+    exceeds_upload_cap,
     open_project_db,
 )
 
@@ -176,6 +177,8 @@ class _Reader:
         if self._runner is None:
             settings = self._service.settings
             base = settings.parsers.extensions.get(XLSX) or ParserExtensionConfig()
+            # The ceiling scales the guard on the unpacked size only; _xlsx holds the stored
+            # file to its own upload's cap (#403).
             cfg = replace(
                 base,
                 enabled=True,
@@ -202,12 +205,12 @@ class _Reader:
             self._runner.close()
             self._runner = None
 
-    def _xlsx(self, document_id: str) -> Row:
+    def _xlsx(self, document_id: str, document: Mapping[str, Any]) -> Row:
         try:
             path = self._paths.file_path(document_id, XLSX)
-        except InvalidIdError:
-            return Row(document_id, UNREADABLE)
-        if not path.is_file():
+            if not path.is_file() or exceeds_upload_cap(path, document):
+                return Row(document_id, UNREADABLE)
+        except (InvalidIdError, OSError):
             return Row(document_id, UNREADABLE)
         request = self._request
         task: XlsxTask = (
@@ -260,7 +263,7 @@ class _Reader:
         if document["status"] != STATUS_READY:
             return Row(document_id, UNREADABLE)
         if extension == XLSX:
-            return self._xlsx(document_id)
+            return self._xlsx(document_id, document)
         if extension not in TEXT_EXTENSIONS:
             return Row(document_id, UNSUPPORTED_TYPE)
         if not text.strip():

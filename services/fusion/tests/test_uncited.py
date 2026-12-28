@@ -1,7 +1,9 @@
-"""Tests for the ``uncited`` flag (issue #26) on ``/synthesize`` and ``/synthesize/stream``.
+"""Tests for the ``uncited`` (issue #26) and ``declined`` (#519) flags on both endpoints.
 
-``uncited`` is true when a model answer is not empty, is not the abstain answer, and kept no
-valid citation after all repairs. Both endpoints and both inference modes compute it the same way.
+``uncited`` is true when a model answer is not empty, is not a decline, and kept no valid citation
+after all repairs. ``declined`` is true when the whole answer says only that the sources do not
+hold what was asked; ``test_decline.py`` has the table of such answers. Both endpoints and both
+inference modes compute the flags the same way.
 """
 
 from __future__ import annotations
@@ -337,7 +339,54 @@ def test_the_relevance_gate_answer_is_not_marked(
 
     assert sync["answer"] == abstain_phrase("en")
     assert sync["uncited"] is False
-    assert events[-1] == {"type": "done", "citations": [], "uncited": False}
+    assert sync["declined"] is True
+    assert events[-1] == {"type": "done", "citations": [], "uncited": False, "declined": True}
+
+
+# --- Declines in the model's own words (#519, #493) ----------------------------------------------
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("text", "finish_reason", "declined"),
+    [
+        ("The sources contain no information about how to request leave.", "stop", True),
+        ("The sources contain no information about how to request leave.", None, True),
+        # Under the English prompt a Dutch question gets a Dutch answer.
+        ("De bronnen bevatten daar geen informatie over.", "stop", True),
+        # An invented id is no citation; only /synthesize removes it from the text.
+        ("The sources contain no information about how to request leave [wiki-9].", "stop", True),
+        # Cut off, the model might have gone on to state something.
+        ("The sources contain no information about how to request leave", "length", False),
+        ("The sources do not mention a form. Leave goes through the desk.", "stop", False),
+        ("The sources do not mention a form, but leave goes through the desk.", "stop", False),
+        (UNCITED_ANSWER, "stop", False),
+    ],
+)
+def test_a_decline_is_declined_and_not_uncited_on_both_endpoints(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    mode: str,
+    text: str,
+    finish_reason: str | None,
+    declined: bool,
+) -> None:
+    stub = stub_cls(text=text, stream_tokens=_words(text), finish_reason=finish_reason)
+    with make_client(stub, inference_mode=mode) as client:
+        sync = client.post("/synthesize", json=_payload()).json()
+        done = _parse_sse(client.post("/synthesize/stream", json=_payload()).text)[-1]
+
+    assert (sync["declined"], sync["uncited"]) == (declined, not declined)
+    # The stream leaves the flag out when it is false.
+    assert (done.get("declined"), done["uncited"]) == (declined or None, not declined)
+
+
+def test_a_cited_answer_is_not_declined(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    text = "The sources contain no information about how to request leave [wiki-1]."
+    body = _synthesize(make_client, stub_cls(text=text))
+    assert (body["declined"], body["uncited"]) == (False, False)
 
 
 # --- Logging -----------------------------------------------------------------------------------
@@ -358,6 +407,7 @@ def test_the_flag_is_logged_without_the_answer(
         r for r in caplog.records if r.getMessage() in {"synthesize_done", "synthesize_stream_done"}
     ]
     assert [r.__dict__["uncited"] for r in done] == [True, True]
+    assert [r.__dict__["declined"] for r in done] == [False, False]
     for record in caplog.records:
         dumped = json.dumps(record.__dict__, default=str)
         assert "service desk" not in dumped

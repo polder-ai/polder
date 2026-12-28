@@ -12,6 +12,8 @@ class BaseFetcher(ABC):
     def __init__(self, settings: Settings, db: Database):
         self.settings = settings
         self.db = db
+        # Names of the exports that could not be ingested; the run is then "partial".
+        self.failed_sources: list[str] = []
 
     @abstractmethod
     def fetch(self) -> dict[str, int]:

@@ -81,6 +81,7 @@ class PdfSpaceFetcher(BaseFetcher):
                     exc_info=True,
                 )
                 totals[space.key] = 0
+                self.failed_sources.append(f"{space.key} (PDF)")
         return totals
 
     def _process_space(self, space: SpaceEntry) -> int:

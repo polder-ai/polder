@@ -185,8 +185,19 @@ consumer of yours has network access, the strict tier is all you need.
 The tiers serve only on loopback. Do not change `--host`; expose answers through the API gateway,
 which carries authentication, rate limits, and TLS.
 
+**The API key.** Like the servers `run-all` starts, the installed tiers answer only a request that
+carries their API key; `/health` alone needs none. The key is in one file, for both tiers:
+`/etc/polder/llama-api-key` on Linux and macOS, `runtime\llama-api-key` in the checkout on
+Windows. `tools/llama-key.py` creates it and starts llama-server with it, and starts nothing when
+the file is missing, holds no key, or is open to other accounts. The agents and fusion read the
+same file, and run-all uses its key for the servers it starts itself. The key keeps out web pages in
+a browser and other accounts on the computer. It is no boundary between programs of an account
+that may read the file. Clients send the key to whatever answers on the port, so an account that
+takes the port of a stopped tier can collect it: when you suspect that, make a
+[new key](#6-linux-systemd). See [ADR 0026](adr/0026-api-key-of-the-installed-inference-tiers.md).
+
 The shared embedding server (`:8010`) needs the same treatment: loopback only, a verified model,
-and no egress.
+no egress, and the same API key, by starting it through `tools/llama-key.py run --`.
 
 ### Checklist
 
@@ -198,6 +209,16 @@ Tick these off on every machine that runs the tiers.
       only. Check with `ss -ltnp` (Linux), `lsof -nP -iTCP -sTCP:LISTEN` (macOS), or
       `Get-NetTCPConnection -State Listen` (Windows).
 - [ ] Offline consumers point at `:8005`; consumers with network access point at `:8006`.
+
+**API key**
+
+- [ ] The key file exists, and only the accounts that need it can read it: `ls -l
+      /etc/polder/llama-api-key` shows `-rw-r-----`, owner `root` and the group you chose;
+      `icacls runtime\llama-api-key` shows Administrators, SYSTEM, the account of the tasks, and
+      the account that runs Polder.
+- [ ] A request without the key is refused:
+      `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8005/v1/models` prints 401, and the
+      same command for `/health` prints 200. In PowerShell, write `curl.exe` and `-o NUL`.
 
 **Model integrity**
 
@@ -224,6 +245,11 @@ Tick these off on every machine that runs the tiers.
 - [ ] Consumers bound their prompts: `top_k` and `chunk_char_limit` in the agents,
       `tokenBudgetPerSource`, `contextBudgetTokens` and `maxTokens` in fusion, and `projects.topK` and
       `projects.maxSources` in the gateway.
+
+**Prompt text**
+
+- [ ] `llama-server` runs with `--no-chat-input-special`, so chat-template markup in a message stays
+      plain text.
 
 **Logging hygiene**
 
@@ -256,7 +282,8 @@ Tick these off on every machine that runs the tiers.
 `/etc/polder/inference-<tier>.env` holds the port, the model, and the caps. It runs as `polder`,
 verifies the model in `ExecStartPre=`, and applies the hardening set (no new privileges, read-only
 system, no home directories, private `/tmp` and devices, restricted address families and system
-calls, no capabilities) plus `IPAddressDeny=any` with only loopback allowed.
+calls, no capabilities) plus `IPAddressDeny=any` with only loopback allowed. It starts llama-server
+through `tools/llama-key.py`, which gives it the [API key](#5-inference-tiers).
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin polder
@@ -267,15 +294,46 @@ sudo uv run --no-sync python tools/download-models.py download --only qwen3.5-4b
 sudo install -m 0644 deploy/systemd/polder-inference@.service /etc/systemd/system/
 sudo install -d -m 0755 /etc/polder
 sudo install -m 0644 deploy/systemd/inference-strict.env deploy/systemd/inference-general.env /etc/polder/
+sudo uv run --no-sync python tools/llama-key.py create --group polder
 sudo systemctl daemon-reload
 sudo systemctl enable --now polder-inference@strict polder-inference@general
 ```
 
 - `UV_PYTHON_INSTALL_DIR` keeps the interpreter out of `/root`, which `ProtectHome=true` hides.
 - For a Vulkan build, add a drop-in with `PrivateDevices=false`,
-  `DeviceAllow=/dev/dri/renderD128 rw`, and `--n-gpu-layers` on the command line.
+  `DeviceAllow=/dev/dri/renderD128 rw`, and `--n-gpu-layers` on the command line. A drop-in that
+  replaces `ExecStart=` must keep its first line, `… tools/llama-key.py run --`: llama-server on
+  its own starts without a key.
 - Run the agents and platform services with `POLDER_PROFILE` set in their units, or under the
-  `tools/run-all.py` supervisor described in [Running the platform](operations/run-all.md).
+  `tools/run-all.py` supervisor described in [Running the platform](operations/run-all.md). With
+  the tiers installed, start it with `--skip inference`: the strict tier has the port already.
+- **Accounts.** The agents, fusion, and run-all must be able to read the key: run them as `polder`,
+  or add their account to the group with `sudo usermod -aG polder <account>` and sign in again.
+  That account can then read everything the group `polder` may read.
+- **Update of an existing installation.** After the new code is in place, the installed unit keeps
+  running as it was, without a key, until you repeat the install steps for the key and the unit:
+
+  ```bash
+  cd /opt/polder
+  sudo uv run --no-sync python tools/setup-llama.py      # the unit needs the pinned version
+  sudo uv run --no-sync python tools/llama-key.py create --group polder
+  sudo install -m 0644 deploy/systemd/polder-inference@.service /etc/systemd/system/
+  sudo systemctl daemon-reload
+  sudo systemctl restart polder-inference@strict polder-inference@general
+  ```
+
+  Then restart Polder. Until you do, its services send the old key and the tiers answer 401. Check
+  that a request without the key gets 401 ([checklist](#checklist)); `/health` looks the same with
+  and without a key.
+- **A new key.** `create` keeps the key that is there and sets the permissions again. To replace the
+  key, add `--rotate`, then restart the tiers and Polder.
+- **A key per tier.** Only useful when the consumers of the general tier run under an account of
+  their own, outside run-all (which gives all its services one key). Create a second key file with
+  `sudo POLDER_LLAMA_API_KEY_FILE=/etc/polder/llama-api-key-general uv run --no-sync python
+  tools/llama-key.py create --group <group>`, for a group that holds that account and `polder`. Set
+  the same variable in `/etc/polder/inference-general.env` and in the units of those consumers. They
+  send that key to every local llama-server they use, so an embedding server they call must be
+  started with the same key file.
 
 `deploy/systemd/README.md` has the details.
 
@@ -286,10 +344,14 @@ model verification and then `llama-server` on loopback. By default the tasks sta
 the S4U logon type (no stored password, no network credentials), and the script adds a Windows
 Firewall rule that blocks outbound traffic for `llama-server.exe`; loopback traffic is not
 filtered, so local consumers still connect. Like the systemd unit, the tasks pass `--no-slots`,
-`--no-ui`, and `--no-cors-credentials`, as `tools/run-all.py` does.
+`--no-ui`, `--no-cors-credentials`, and `--no-chat-input-special`, as `tools/run-all.py` does, and
+start llama-server through `tools/llama-key.py` with the [API key](#5-inference-tiers), which the
+script creates.
 
 ```powershell
-uv sync --all-packages
+$env:UV_PYTHON_INSTALL_DIR = "$PWD\runtime\python"
+$env:UV_LINK_MODE = "copy"
+uv sync --all-packages --managed-python
 uv run python tools/setup-llama.py
 uv run python tools/download-models.py download --only qwen3.5-4b-q4_k_m
 # elevated PowerShell:
@@ -297,7 +359,41 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install-as-task.ps1 -Use
 Start-ScheduledTask -TaskName Polder-Inference-Strict
 ```
 
-- Prefer a dedicated local account without administrator rights for `-User`.
+- Prefer a dedicated local account without administrator rights for `-User`. Windows starts a task
+  of a domain account at boot only while it can reach a domain controller.
+- When `-User` names an account other than the one that runs the script, the script asks for its
+  password each time you run it; Windows does not store it, so keep it. An everyday account counts
+  as another one when you elevate as a different administrator. The script also gives the account
+  the right **Log on as a batch job**, without which the tasks do not run; a domain group policy
+  that sets this right can override that, and **Deny log on as a batch job** wins over it. When you
+  remove the tasks, take the right away in `secpol.msc` (Windows Home does not have it) under
+  **Local Policies** > **User Rights Assignment**. With `-AtLogOn` the script needs no password and
+  grants no right.
+- By default uv puts Python in your profile and links the packages to its cache there, which
+  another account cannot read. The first three lines above avoid both. With an existing `.venv`,
+  stop Polder and the tasks, delete `.venv`, then run them. Keep the checkout outside your user
+  profile. The script stops before it changes anything when `-User` cannot read Python, the
+  packages or the model, and gives that account read access to the llama.cpp build. Set both
+  variables before every later `uv sync` too, or the packages it installs are linked again.
+- `-ConsumerUser <account>` names the account that runs Polder, so it may read the key. The default
+  is the account that runs the script: set it when you elevate as another administrator.
+- **Update of an existing installation:** set the two variables above, run
+  `uv run python tools/setup-llama.py`, then the script again with the same parameters. Then
+  restart the tasks (`Stop-ScheduledTask`, then `Start-ScheduledTask`), and then Polder. Until
+  Polder restarts, its services send the old key and the tiers answer 401. A task you do not
+  install again keeps running as it was, without a key.
+- **Once, for a task installed by 0.1.0 or earlier:** `Stop-ScheduledTask` leaves its llama-server
+  running. After you run the script, stop the task, end the `llama-server.exe` that still listens
+  on port 8005 or 8006, start the task, and then restart Polder.
+  `Get-NetTCPConnection -State Listen -LocalPort 8005,8006` shows its process ID as `OwningProcess`.
+- **Check the restart:** `curl.exe -s -o NUL -w '%{http_code}' http://127.0.0.1:8005/v1/models` must
+  print 401. If it prints 200, a `llama-server.exe` from before still has the port: end it and start
+  the task again. `/health` looks the same with and without a key.
+- The script keeps the key that is there; `-RotateKey` makes a new one, with the same restarts.
+- The key is in the checkout. After you move the checkout, clone it again, or remove `runtime\`,
+  repeat the steps above; without the key the tasks do not start llama-server.
+- With the tasks installed, start run-all with `--skip inference`: the strict tier has the port
+  already.
 - Re-run the script after a llama.cpp upgrade: the binary path, and with it the firewall rule,
   changes.
 - Set the profile machine-wide with `setx POLDER_PROFILE <id> /M`.
@@ -310,9 +406,13 @@ account:
 
 - Run `llama-server` from a `launchd` daemon (`/Library/LaunchDaemons/`) with `UserName` set to
   the service account, `ProgramArguments` running `download-models.py verify --only <name>` before
-  `runtime/llama.cpp/current/llama-server --host 127.0.0.1 --port 8005 ...` (for example through
-  `/bin/sh -c "... && exec ..."`), and `KeepAlive` with `SuccessfulExit` set to false so it
-  restarts after a crash.
+  `.venv/bin/python tools/llama-key.py run -- runtime/llama.cpp/current/llama-server --host
+  127.0.0.1 --port 8005 ...` (for example through `/bin/sh -c "... && exec ..."`), and `KeepAlive`
+  with `SuccessfulExit` set to false so it restarts after a crash. Pass the same flags as the
+  systemd unit, `--no-chat-input-special` included.
+- Create the [API key](#5-inference-tiers) first, with `sudo uv run --no-sync python
+  tools/llama-key.py create --group <group>`, for a group that holds the service account and the
+  account that runs Polder. An update and a new key work as on [Linux](#6-linux-systemd).
 - To deny egress, add a `pf` anchor that blocks outbound traffic for that account:
   `block drop out quick proto { tcp udp } from any to ! 127.0.0.0/8 user <account>`.
 - For interactive use on a laptop, `launchctl setenv POLDER_PROFILE <id>` makes the profile

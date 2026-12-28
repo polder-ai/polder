@@ -26,9 +26,10 @@ the median of the repeats. A size that does not fit the server's context is skip
 The prompt tokens in the table are what the server counted, not the target.
 
 The API key of a local llama-server: run-all starts it with a random key. This tool reads it the
-way the other clients do (`POLDER_LLAMA_API_KEY`, else run-all's owner-only run file) and sends it
-to loopback only. It is never printed. Without `--allow-remote` a server on another machine is
-refused before any connection; with it, no key is sent.
+way the other clients do (`POLDER_LLAMA_API_KEY`, else the key file of the installed inference
+tiers, else run-all's owner-only run file) and sends it to loopback only. It is never printed.
+Without `--allow-remote` a server on another machine is refused before any connection; with it, no
+key is sent.
 
 Three more modes, one measurement each (see docs/operations/maintenance.md):
 
@@ -138,7 +139,8 @@ CALIBRATION_TAG = "Benchmark calibration."
 
 AUTH_HINT = (
     "the server wants an API key: run this tool with the same POLDER_DATA_DIR as run-all "
-    "(it reads run-all's run file) or set POLDER_LLAMA_API_KEY"
+    "(it reads run-all's run file), run it as an account that may read the key file of the "
+    "installed inference tiers, or set POLDER_LLAMA_API_KEY"
 )
 REMOTE_AUTH_HINT = "the server wants a key, and this tool never sends a key to a remote server"
 

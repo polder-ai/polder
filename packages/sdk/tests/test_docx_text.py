@@ -102,3 +102,57 @@ def test_part_with_an_entity_is_not_expanded() -> None:
     blocks: list[str] = []
     docx_text._blocks(root.find(qn("w:footnote")), None, blocks)
     assert blocks == []
+
+
+_BOX = "<w:txbxContent><w:p><w:r><w:t>Letterhead</w:t></w:r></w:p></w:txbxContent>"
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        pytest.param("<w:p><w:r><w:t> </w:t></w:r></w:p>", id="blank"),
+        pytest.param(
+            "<w:p><w:r><mc:AlternateContent><mc:Choice Requires='wps'><w:drawing>"
+            f"{_BOX}</w:drawing></mc:Choice><mc:Fallback><w:pict>{_BOX}</w:pict></mc:Fallback>"
+            "</mc:AlternateContent></w:r></w:p>",
+            id="drawingml-text-box",
+        ),
+        pytest.param(f"<w:p><w:r><w:pict>{_BOX}</w:pict></w:r></w:p>", id="vml-text-box"),
+        pytest.param(
+            "<w:p><w:del w:id='1' w:author='A'><w:r><w:t>old</w:t></w:r></w:del></w:p>",
+            id="deletion",
+        ),
+    ],
+)
+def test_a_letterhead_or_a_deletion_is_no_body_text(xml: str) -> None:
+    d = docx.Document()
+    d.sections[0].header.paragraphs[0].text = "Letterhead"
+    mc = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+    _append(d, xml.replace("<w:p>", f"<w:p {nsdecls('w')} {mc}>", 1))
+
+    assert docx_text.has_body_text(d) is False
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        pytest.param("<w:p><w:r><w:t>word</w:t></w:r></w:p>", id="paragraph"),
+        pytest.param(
+            "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>word</w:t></w:r></w:p></w:tc></w:tr></w:tbl>",
+            id="table",
+        ),
+        pytest.param(
+            "<w:sdt><w:sdtContent><w:p><w:r><w:t>word</w:t></w:r></w:p></w:sdtContent></w:sdt>",
+            id="content-control",
+        ),
+        pytest.param(
+            "<w:p><w:ins w:id='1' w:author='A'><w:r><w:t>word</w:t></w:r></w:ins></w:p>",
+            id="insertion",
+        ),
+    ],
+)
+def test_text_in_the_body_is_body_text(xml: str) -> None:
+    d = docx.Document()
+    _append(d, xml.replace(">", f" {nsdecls('w')}>", 1))
+
+    assert docx_text.has_body_text(d) is True

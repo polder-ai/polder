@@ -1195,7 +1195,8 @@ def _install_access(
     affected path. Windows: the access list (``polder_sdk.winacl``) grants write rights to an
     account besides this user, SYSTEM, Administrators and TrustedInstaller, or rights to rename
     what is in a folder above; a folder made directly under a drive root usually does
-    (Authenticated Users may modify). macOS and Linux (a packaged installation only): the mode
+    (Authenticated Users may modify). An entry for an app sandbox lets in no other account and
+    gets a warning of its own. macOS and Linux (a packaged installation only): the mode
     bits, the owner and the sticky bit of a folder above, and any access list (fail closed). A
     path that cannot be read gives an ok line that says so; a failure of the check itself never
     stops the doctor. ``writers``, ``stat_of``, ``uid`` and ``acl_of`` are replaced by tests.
@@ -1220,6 +1221,7 @@ def _install_access_checks(
     """:func:`_install_access` without its guard."""
     root = installation.root
     problem_of: Callable[[_AccessTarget], str | None]
+    app_findings: dict[tuple[str, bool], list[str]] = {}
     if platform == "win32":
         targets, left_out = _access_targets(root, list(PureWindowsPath(str(root)).parents))
 
@@ -1233,8 +1235,12 @@ def _install_access_checks(
             who = writers(path, target.kind)
             if who is None:
                 return None
-            names = ", ".join(winacl.account_name(account) for account in who)
-            if names and target.kind == _PARENT:
+            above = target.kind == _PARENT
+            apps = ", ".join(sid for sid in who if winacl.is_app_sid(sid))
+            if apps:
+                app_findings.setdefault((apps, above), []).append(target.name)
+            names = ", ".join(winacl.account_name(sid) for sid in who if not winacl.is_app_sid(sid))
+            if names and above:
                 return f"{names} may rename what is in it"
             return names
 
@@ -1297,6 +1303,22 @@ def _install_access_checks(
                 + ". Polder trusts the agent manifests in this folder like code."
             )
         checks.append(Check(WARN, text, fix))
+    if app_findings:
+        parts = [
+            f"{_named(names)}: {apps}" + (" may rename what is in it" if above else "")
+            for (apps, above), names in app_findings.items()
+        ]
+        checks.append(
+            Check(
+                WARN,
+                f"apps in a Windows sandbox may change {'; '.join(parts)}. No other account gets "
+                "access through this.",
+                # No advice to move the installation: %LOCALAPPDATA% inherits the same entry.
+                "an app on this computer added this permission, often to your whole user folder. "
+                "If you do not know the app, remove the entry (folder Properties, Security, "
+                "Advanced). Polder trusts the agent manifests in this folder like code.",
+            )
+        )
     if unchecked:
         checks.append(Check(OK, f"could not check the access of {_named(unchecked)}"))
     if left_out:
