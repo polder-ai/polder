@@ -16,6 +16,7 @@ import {
   copyFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -68,7 +69,7 @@ describe('the database before a migration', () => {
 
   const copies = (): string[] =>
     existsSync(join(dir, COPIES_DIR)) ? readdirSync(join(dir, COPIES_DIR)).sort() : [];
-  const copyOf = (m: MigrationClass): string => `threads-${numberOf(m)}.db`;
+  const copyOf = (m: MigrationClass): string => `threads-before-update-${numberOf(m)}.db`;
 
   async function connect(migrations: MigrationClass[], database = file): Promise<DataSource> {
     const ds = new DataSource({ type: 'better-sqlite3', database, migrations, entities: [] });
@@ -165,11 +166,10 @@ describe('the database before a migration', () => {
     mkdirSync(folder);
     writeFileSync(join(folder, copyOf(PREVIOUS)), 'the earlier copy');
     const ds = await connect(CHAIN);
-    const { databaseConnection } = ds.driver as unknown as {
-      databaseConnection: { backup: (path: string) => Promise<unknown> };
-    };
-    databaseConnection.backup = async (path) => {
-      writeFileSync(path, 'half');
+    const query = ds.query.bind(ds);
+    ds.query = async (sql: string, params?: unknown[]) => {
+      if (!sql.startsWith('VACUUM')) return query(sql, params);
+      writeFileSync(params![0] as string, 'half');
       throw new Error('database or disk is full');
     };
     await expect(
@@ -190,9 +190,61 @@ describe('the database before a migration', () => {
   it('replaces what a crash left of an earlier copy', async () => {
     await start(CHAIN.slice(0, -1));
     mkdirSync(join(dir, COPIES_DIR));
-    writeFileSync(join(dir, COPIES_DIR, `${copyOf(PREVIOUS)}.partial`), 'half');
+    writeFileSync(join(dir, COPIES_DIR, `${copyOf(PREVIOUS)}.${process.pid}.partial`), 'half');
+    writeFileSync(join(dir, COPIES_DIR, `${copyOf(PREVIOUS)}.1234567.partial`), 'half');
     await start(CHAIN);
     expect(copies()).toEqual([copyOf(PREVIOUS)]);
+  });
+
+  it('the copy does not hold the text of chats deleted before it', async () => {
+    await start(CHAIN.slice(0, -1));
+    const ds = await connect([]);
+    await ds.query(`INSERT INTO "users" VALUES ('user-a', 1, 1)`);
+    await ds.query(
+      `INSERT INTO "threads" ("id", "user_id", "title", "created_at", "updated_at") ` +
+        `VALUES ('t-1', 'user-a', ?, 1, 1)`,
+      ['deleted words '.repeat(1000)],
+    );
+    await ds.query(`DELETE FROM "threads"`);
+    await ds.destroy();
+    expect(readFileSync(file).includes('deleted words')).toBe(true);
+    await start(CHAIN);
+    const copy = readFileSync(join(dir, COPIES_DIR, copyOf(PREVIOUS)));
+    expect(copy.includes('deleted words')).toBe(false);
+  });
+
+  it('two gateways that start at once: the later one does not replace the copy', async () => {
+    await start(CHAIN.slice(0, -1));
+    await addThread('t-1');
+    const late = await connect(CHAIN);
+    const query = late.query.bind(late);
+    late.query = async (sql: string, params?: unknown[]) => {
+      // The other gateway copies and migrates after this one saw a pending migration.
+      if (sql.startsWith('VACUUM')) await start(CHAIN);
+      return query(sql, params);
+    };
+    await expect(
+      migrateDatabase(late, {
+        dbPath: file,
+        autoMigrate: true,
+        makeFolder: (folder) => void mkdirSync(folder, { recursive: true }),
+        log: () => undefined,
+        warn: () => undefined,
+      }),
+    ).rejects.toThrow('another Polder updated the database');
+    await late.destroy();
+    expect(copies()).toEqual([copyOf(PREVIOUS)]);
+    const copy = join(dir, COPIES_DIR, copyOf(PREVIOUS));
+    expect(await recorded(copy)).not.toContain(nameOf(LAST));
+    expect(await threads(copy)).toEqual(['t-1']);
+  });
+
+  posixIt('a broken link in the folder does not stop the start', async () => {
+    await start(CHAIN.slice(0, -1));
+    mkdirSync(join(dir, COPIES_DIR));
+    symlinkSync(join(dir, 'gone.db'), join(dir, COPIES_DIR, 'threads-before-update-000001.db'));
+    await start(CHAIN);
+    expect(copies()).toEqual(['threads-before-update-000001.db', copyOf(PREVIOUS)]);
   });
 
   posixIt('the copy is for the user alone, whatever the umask', async () => {
@@ -208,6 +260,8 @@ describe('the database before a migration', () => {
 
   it(`keeps the newest ${KEPT_COPIES} copies, and no other file is touched`, async () => {
     const chain = [...CHAIN];
+    // Names a user may choose for a copy made by hand.
+    const mine = ['mine.db', 'threads-000001.db', 'threads-000002.db'];
     await start(chain);
     writeFileSync(join(dir, 'notes.txt'), 'mine');
     for (let i = 1; i <= KEPT_COPIES + 2; i += 1) {
@@ -219,11 +273,11 @@ describe('the database before a migration', () => {
         const time = statSync(path).mtimeMs / 1000 - 60;
         utimesSync(path, time, time);
       }
-      if (i === 1) writeFileSync(join(dir, COPIES_DIR, 'mine.db'), 'mine');
+      if (i === 1) for (const name of mine) writeFileSync(join(dir, COPIES_DIR, name), 'mine');
     }
     expect(copies()).toEqual([
-      'mine.db',
-      ...[2, 3, 4].map((i) => `threads-${String(900 + i).padStart(6, '0')}.db`),
+      ...mine,
+      ...[2, 3, 4].map((i) => `threads-before-update-${String(900 + i).padStart(6, '0')}.db`),
     ]);
   });
 
@@ -258,8 +312,10 @@ describe('the database before a migration', () => {
         expect(failure).toContain('was used by a newer Polder');
         // run-all shows the first 500 characters of the error: the way back must be in them.
         expect(failure).toContain('Later0009011700000000000');
+        // A journal that stays behind would be applied to the copy put in its place.
+        expect(failure.slice(0, 500)).toContain('move threads.db and any threads.db-* to');
         expect(failure.slice(0, 500)).toContain(
-          `copy ${join(COPIES_DIR, copyOf(LAST))} to its place`,
+          `copy ${join(COPIES_DIR, copyOf(LAST))} to its place as threads.db`,
         );
         expect(readFileSync(file).equals(before)).toBe(true);
         expect(copies()).toEqual([copyOf(LAST)]);
@@ -275,7 +331,10 @@ describe('the database before a migration', () => {
     });
 
     it('never names a copy that is itself too new', async () => {
-      renameSync(join(dir, COPIES_DIR, copyOf(LAST)), join(dir, COPIES_DIR, 'threads-000901.db'));
+      renameSync(
+        join(dir, COPIES_DIR, copyOf(LAST)),
+        join(dir, COPIES_DIR, 'threads-before-update-000901.db'),
+      );
       await expect(start(CHAIN)).rejects.toThrow(/none was found in/);
     });
   });

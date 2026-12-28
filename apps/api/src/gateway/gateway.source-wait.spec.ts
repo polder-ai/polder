@@ -75,6 +75,7 @@ describe('GatewayService — a source that hangs (#537)', () => {
   let wiki: FakeAgent;
   let jira: FakeAgent;
   let svc: GatewayService;
+  let asked = 0;
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -99,7 +100,7 @@ describe('GatewayService — a source that hangs (#537)', () => {
   async function ask(options: FanOutOptions = {}): Promise<FanOutResult & { ms: number }> {
     const start = Date.now();
     let ms = -1;
-    const pending = svc.fanOut('q', options).then((result) => {
+    const pending = svc.fanOut(`question ${++asked}`, options).then((result) => {
       ms = Date.now() - start;
       return result;
     });
@@ -192,6 +193,43 @@ describe('GatewayService — a source that hangs (#537)', () => {
     for (let i = 0; i < 3; i++) await ask();
     jira.delayMs = 10;
     expect((await ask({ sources: ['jira'] })).snippets).toHaveLength(1);
+  });
+
+  it('down + down + paused: the paused source is searched, so there is one that may work', async () => {
+    const files = new FakeAgent('files', 10);
+    svc = new GatewayService(
+      new Map<AgentSource, AgentSearchClient>([
+        ['wiki', wiki],
+        ['files', files],
+        ['jira', jira],
+      ]),
+      undefined,
+      WAIT,
+    );
+    await warm();
+    jira.delayMs = null;
+    for (let i = 0; i < 3; i++) await ask();
+    jira.delayMs = 10;
+    let searched = jira.signals.length;
+    expect((await ask()).snippets).toHaveLength(2);
+    expect(jira.signals).toHaveLength(searched);
+
+    wiki.error = new AgentSearchError('wiki is unreachable', 'down');
+    files.error = new AgentSearchError('files is unreachable', 'down');
+    // The question that finds out they are down still counted on them.
+    await ask();
+    searched = jira.signals.length;
+    const result = await ask();
+    expect(jira.signals).toHaveLength(searched + 1);
+    expect(result.snippets.map((s) => s.source)).toEqual(['jira']);
+  });
+
+  it("names the chat's files when their search fails, in and outside an incognito session", async () => {
+    await warm();
+    const fail = () => Promise.reject(new Error('project_agent_error'));
+    expect((await ask({ conversation: fail })).missing).toEqual([{ id: 'conversation' }]);
+    expect((await ask({ incognito: fail })).missing).toEqual([{ id: 'incognito' }]);
+    expect((await ask({ project: fail })).missing).toBeUndefined();
   });
 
   it('a cancelled question is no timeout of the source', async () => {

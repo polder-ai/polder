@@ -5,21 +5,35 @@
  * 1. compares the changes the database records (its `migrations` table) with the ones this version
  *    knows. A database that holds unknown ones was used by a newer Polder: it is refused, also with
  *    `autoMigrate` off, and nothing is written to it;
- * 2. when a migration is pending and the database holds anything, copies it first with SQLite's own
- *    online backup, into `before-update/` next to it. Without a copy no migration runs;
+ * 2. when a migration is pending and the database holds anything, copies it first with SQLite's
+ *    `VACUUM INTO`, into `before-update/` next to it. Without a copy no migration runs;
  * 3. applies the migrations, and keeps the newest KEPT_COPIES copies.
  *
- * A copy is named after the last change it holds (`threads-000016.db`), so there is one per state of
- * the database: a gateway that starts again and again on a migration that fails replaces its own
- * copy and never pushes out an older one. It is written as `.partial` and renamed when complete.
- * The folder is private to the user, made by the caller's `makeFolder` (ensurePrivateDataDir, which
+ * `VACUUM INTO` writes only what is in the tables: a page-by-page copy would also hold the text of
+ * deleted chats, which SQLite leaves in the free space of the file.
+ *
+ * A copy is named after the last change it holds (`threads-before-update-000016.db`), so there is
+ * one per state of the database: a gateway that starts again and again on a migration that fails
+ * replaces its own copy and never pushes out an older one. Only files with such a name are ever
+ * removed. A copy is written as `.partial`, with the process id in its name, and renamed when it is
+ * complete and the database has no new change: with two gateways that start at once, the later copy
+ * could hold the database as the other one just changed it. The folder is private to the user, made by the caller's `makeFolder` (ensurePrivateDataDir, which
  * also covers Windows), and the file has mode 0600 where modes exist.
  *
  * An in-memory database is never copied. The TypeORM command line (`migration:run`) does not come
  * through here and makes no copy.
  */
 
-import { chmodSync, closeSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import {
+  chmodSync,
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
 import { basename, dirname, join, parse } from 'node:path';
 import type { DataSource } from 'typeorm';
 
@@ -51,11 +65,6 @@ export interface MigrateOptions {
   makeFolder: (dir: string) => void;
   log: (message: string) => void;
   warn: (message: string) => void;
-}
-
-/** better-sqlite3's connection, as far as it is used here. */
-interface SqliteConnection {
-  backup(file: string): Promise<unknown>;
 }
 
 const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -95,10 +104,18 @@ export async function readSchemaState(ds: DataSource): Promise<SchemaState> {
   };
 }
 
-/** The finished copies of `dbPath`, newest first. */
-function listCopies(dbPath: string): { path: string; number: string }[] {
-  const dir = join(dirname(dbPath), COPIES_DIR);
+/** The name of the copy of `dbPath` whose last change is `number`. */
+function copyName(dbPath: string, number: string): string {
   const { name, ext } = parse(dbPath);
+  return `${name}-before-update-${number}${ext}`;
+}
+
+/**
+ * The copies of `dbPath`, newest first: the finished ones, or the `partial` ones. Only files; an
+ * entry that cannot be read is skipped, because after a migration nothing here may stop the start.
+ */
+function listCopies(dbPath: string, partial = false): { path: string; number: string }[] {
+  const dir = join(dirname(dbPath), COPIES_DIR);
   let entries: string[];
   try {
     entries = readdirSync(dir);
@@ -107,10 +124,17 @@ function listCopies(dbPath: string): { path: string; number: string }[] {
   }
   return entries
     .flatMap((entry) => {
-      const number = entry.slice(name.length + 1, entry.length - ext.length);
-      if (entry !== `${name}-${number}${ext}` || !/^\d{6}$/.test(number)) return [];
+      const file = partial ? entry.replace(/\.\d+\.partial$/, '') : entry;
+      const number = /-(\d{6})(?:\.[^.]*)?$/.exec(file)?.[1];
+      if (number === undefined || file !== copyName(dbPath, number)) return [];
+      if (partial && file === entry) return [];
       const path = join(dir, entry);
-      return [{ path, number, time: statSync(path).mtimeMs }];
+      try {
+        const info = lstatSync(path);
+        return info.isFile() ? [{ path, number, time: info.mtimeMs }] : [];
+      } catch {
+        return [];
+      }
     })
     .sort((a, b) => b.time - a.time || b.number.localeCompare(a.number));
 }
@@ -123,39 +147,51 @@ function newerDatabase(dbPath: string, state: SchemaState, known: readonly strin
     .filter((c) => c.number <= newest)
     .sort((a, b) => b.number.localeCompare(a.number));
   const back = copy
-    ? `copy ${join(COPIES_DIR, basename(copy.path))} to its place`
+    ? `copy ${join(COPIES_DIR, basename(copy.path))} to its place as ${basename(dbPath)}`
     : `put a copy from before the update in its place (none was found in ${COPIES_DIR})`;
   return new Error(
     `the database ${dbPath} was used by a newer Polder, so this version did not start and changed ` +
-      `nothing in it. Start the newer version again, or go back: stop Polder, rename ` +
-      `${basename(dbPath)}, and ${back}. See ${GUIDE}. Changes this version does not know: ` +
-      state.unknown.join(', '),
+      `nothing in it. Start the newer version again, or go back: stop Polder, move ` +
+      `${basename(dbPath)} and any ${basename(dbPath)}-* to another folder, and ${back}. ` +
+      `See ${GUIDE}. Changes this version does not know: ${state.unknown.join(', ')}`,
   );
 }
 
-/** Copies the open database `ds` to its place in COPIES_DIR; returns the path of the copy. */
+/**
+ * Copies the open database `ds` to its place in COPIES_DIR; returns the path of the copy, or null
+ * when another gateway changed the database meanwhile (then an earlier copy is left alone).
+ */
 async function copyDatabase(
   ds: DataSource,
   state: SchemaState,
   options: MigrateOptions,
-): Promise<string> {
+): Promise<string | null> {
   const { dbPath, makeFolder } = options;
   const dir = join(dirname(dbPath), COPIES_DIR);
-  const { name, ext } = parse(dbPath);
-  const target = join(dir, `${name}-${lastNumber(state.applied)}${ext}`);
-  const partial = `${target}.partial`;
-  const discard = (): void => {
-    for (const file of [partial, `${partial}-journal`]) rmSync(file, { force: true });
-  };
+  const target = join(dir, copyName(dbPath, lastNumber(state.applied)));
+  const partial = `${target}.${process.pid}.partial`;
+  const discard = (): void => rmSync(partial, { force: true });
+  // Changes are only ever added: the same ones after the copy means that the copy holds the same.
+  const changed = async (): Promise<boolean> =>
+    (await readSchemaState(ds)).applied.join() !== state.applied.join();
   try {
     makeFolder(dir);
     discard(); // a copy that a crash cut short
     // Made here, not by SQLite, which would follow the umask. Exclusive: never an existing file.
     closeSync(openSync(partial, 'wx', 0o600));
     if (process.platform !== 'win32') chmodSync(partial, 0o600);
-    const connection = (ds.driver as unknown as { databaseConnection: SqliteConnection })
-      .databaseConnection;
-    await connection.backup(partial);
+    await ds.query('VACUUM INTO ?', [partial]);
+    // SQLite does not wait for the disk here, and the migration that follows does.
+    const written = openSync(partial, 'r+');
+    try {
+      fsyncSync(written);
+    } finally {
+      closeSync(written);
+    }
+    if (await changed()) {
+      discard();
+      return null;
+    }
     renameSync(partial, target);
     return target;
   } catch (err) {
@@ -164,8 +200,10 @@ async function copyDatabase(
     try {
       discard();
     } catch {
-      // The reason of the failure counts, not the leftover: the next start removes it.
+      // The reason of the failure counts, not the leftover: pruneCopies removes it.
     }
+    // The other gateway's pruneCopies may have removed the unfinished copy.
+    if (await changed().catch(() => false)) return null;
     throw new Error(
       `could not copy the database ${dbPath} to ${COPIES_DIR} before updating it: ` +
         `${reason(err)}. The update did not run, and nothing in the database was changed. Make ` +
@@ -175,9 +213,13 @@ async function copyDatabase(
   }
 }
 
-/** Removes all but the newest KEPT_COPIES copies; a copy that stays behind does no harm. */
+/**
+ * After a migration: removes all but the newest KEPT_COPIES copies, and every unfinished one: a
+ * crash left it, or another gateway is making it, of a database that has changed since. One that
+ * stays behind does no harm.
+ */
 function pruneCopies(dbPath: string, warn: MigrateOptions['warn']): void {
-  for (const { path } of listCopies(dbPath).slice(KEPT_COPIES)) {
+  for (const { path } of [...listCopies(dbPath).slice(KEPT_COPIES), ...listCopies(dbPath, true)]) {
     try {
       rmSync(path, { force: true });
     } catch (err) {
@@ -209,6 +251,12 @@ export async function migrateDatabase(ds: DataSource, options: MigrateOptions): 
   let copy: string | null = null;
   if (!state.empty && dbPath !== ':memory:') {
     copy = await copyDatabase(ds, state, options);
+    if (copy === null) {
+      throw new Error(
+        `another Polder updated the database ${dbPath} at the same time, so this one stopped. ` +
+          'Start Polder again',
+      );
+    }
     log(`copied the database to ${copy} before updating it`);
   }
   let applied;

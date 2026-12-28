@@ -44,7 +44,8 @@ export interface ChatMessage {
   /** The periods and file types the sources read from the question (#479), one per source. */
   questionFilters?: QuestionFilter[];
   /**
-   * The agents whose hits the answer lacks (#537). Shown only with a fixed answer (`answerCode`):
+   * The agents whose hits the answer lacks (#537), and `conversation` or `incognito` for the
+   * files of the chat. Shown only with a fixed answer (`answerCode`):
    * any other answer names them in its own text.
    */
   missingSources?: AgentSource[];

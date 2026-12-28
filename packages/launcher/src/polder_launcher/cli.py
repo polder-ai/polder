@@ -17,7 +17,7 @@
     polder diagnostics [--markdown] [--out FILE] a redacted report to paste into a bug report;
                                                  never sent anywhere
     polder backup FOLDER                         copy your chats, settings, and project files to a
-                                                 new or empty folder, also while Polder runs
+                                                 new folder in FOLDER, also while Polder runs
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
     polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
@@ -1189,7 +1189,9 @@ def cmd_backup(args: argparse.Namespace, ctx: Context) -> int:
     """Copy what Polder cannot make again to a folder of the user's choice (#536)."""
     installation = ctx.load()
     ctx.out(f"Making a backup of Polder in {installation.data_dir or installation.root}...")
-    result = backup.make_backup(installation, args.folder)
+    result = backup.make_backup(
+        installation, args.folder, warn=lambda text: ctx.out(f"Warning: {text}")
+    )
     for part in result.parts:
         if part.files:
             files = "1 file" if part.files == 1 else f"{part.files} files"
@@ -1391,16 +1393,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     copy = sub.add_parser(
         "backup",
-        help="copy your chats, settings, and project files to a new or empty folder",
+        help="copy your chats, settings, and project files to a new folder",
         description=(
-            "Copy what Polder cannot make again to FOLDER: chats, settings, configuration, the "
-            "logo, and the files of projects. Not the models, the logs, the search index, or "
-            "incognito chats. Polder may keep running. The backup is not encrypted, and nothing "
-            "is sent anywhere."
+            "Copy what Polder cannot make again to a new folder in FOLDER: chats, settings, "
+            "configuration, the logo, and the files of projects. Not the models, the logs, the "
+            "search index, or incognito chats. Polder may keep running. The backup is not "
+            "encrypted, and nothing is sent anywhere."
         ),
     )
     copy.add_argument(
-        "folder", metavar="FOLDER", help="a new or empty folder outside Polder, with its full path"
+        "folder",
+        metavar="FOLDER",
+        help="a folder outside Polder and outside the folders it indexes, with its full path",
     )
     copy.set_defaults(handler=cmd_backup)
 

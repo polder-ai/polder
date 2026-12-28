@@ -26,10 +26,15 @@ deletion of files because a row is missing, and one command that copies what can
 
 ### Before a migration
 
-When a migration is pending and the database is not empty, the gateway copies it with SQLite's online
-backup to `before-update/threads-<number>.db` next to it, private to the user. The number is the last
-migration in the copy, so there is one copy per state of the database, and a start that fails again
-and again replaces its own copy only. Three copies stay. When the copy fails, no migration runs.
+When a migration is pending and the database is not empty, the gateway copies it with SQLite's
+`VACUUM INTO` to `before-update/threads-before-update-<number>.db` next to it, private to the user.
+The number is the last migration in the copy, so there is one copy per state of the database, and a
+start that fails again and again replaces its own copy only. Three copies stay, and no file with
+another name is ever removed. When the copy fails, or another gateway migrated the database while it
+was made, no migration runs.
+
+`VACUUM INTO` leaves out the free space of the file, where SQLite keeps the text of deleted rows until
+it needs the room. `polder backup` does the same with every database it copies.
 
 ### A database from a newer version
 
@@ -37,18 +42,30 @@ The gateway refuses to start when the database holds a migration it does not kno
 and the message names the copy to go back to. There is no setting to start anyway. Version 0.1.1 and
 older do not have this check.
 
+The way back moves `threads.db` away together with its `-journal`, `-wal`, and `-shm` files: SQLite
+would apply one that stays behind to the copy put in its place.
+
 ### Projects without a row
 
 The gateway only logs them, with their ids. Every way to delete a project keeps its row until the
 agent confirmed the delete, so a missing row is a sign of another database, not of a leftover. This
-replaces the rule on orphans in ADR 0017.
+replaces the rule on orphans in ADR 0017. It holds from 0.2.0: version 0.1.1 and older still delete
+such projects, so the way back to them starts with a copy of the projects folder.
 
 ### `polder backup <folder>`
 
+It makes a new folder, private to the user before anything is written, in the folder the user names.
 It holds the databases, the configuration, the logo, and the files of projects and chats, in the
 layout of the data folder, with a manifest. It leaves out what Polder can download or build again,
 incognito sessions, and the user's own documents folder. The copy of a project's database asks the
 filesystem agent to build that project's search index again at its next start.
+
+It refuses a folder inside Polder's data, the installation, or anything an agent indexes (a source
+root, also one that is turned off, or a folder of exports): the next index run would make private
+projects and chats searchable for everybody with access to that source.
+
+The manifest is a list, not a signature. It shows whether a backup is finished, not whether somebody
+changed it.
 
 There is no `restore` command. Putting a backup back is a few folders to move and copy while Polder is
 stopped ([Install guide](../install.md#put-a-backup-back)).

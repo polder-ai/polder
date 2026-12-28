@@ -118,8 +118,9 @@ def _rows(database: Path, sql: str) -> list[Any]:
 def test_what_is_in_a_backup_and_nothing_else(
     installation: Installation, data: Path, tmp_path: Path
 ) -> None:
-    target = tmp_path / "stick" / "backup"
-    result = make_backup(installation, str(target))
+    result = make_backup(installation, str(tmp_path / "stick" / "backup"))
+    target = result.target
+    assert target.parent == tmp_path / "stick" / "backup"
     projects = "index/filesystem/projects"
     assert _listing(target) == sorted(
         [
@@ -143,8 +144,7 @@ def test_what_is_in_a_backup_and_nothing_else(
 def test_the_manifest_lists_the_files_and_says_it_is_not_encrypted(
     installation: Installation, data: Path, tmp_path: Path
 ) -> None:
-    target = tmp_path / "backup"
-    make_backup(installation, str(target))
+    target = make_backup(installation, str(tmp_path / "backup")).target
     manifest = json.loads((target / MANIFEST_NAME).read_text(encoding="utf-8"))
     assert (manifest["format"], manifest["encrypted"], manifest["complete"]) == (1, False, True)
     assert manifest["polder"] not in ("", "unknown")
@@ -164,14 +164,15 @@ def test_a_database_in_use_is_copied_as_of_its_last_commit(
         writer.execute("INSERT INTO threads VALUES ('t-2', 'Committed')")
         writer.commit()
         writer.execute("INSERT INTO threads VALUES ('t-3', 'Not committed')")
-        make_backup(installation, str(tmp_path / "backup"))
+        target = make_backup(installation, str(tmp_path / "backup")).target
         writer.rollback()
-    copy = tmp_path / "backup" / "db" / "threads.db"
+    copy = target / "db" / "threads.db"
     assert _rows(copy, "SELECT id FROM threads ORDER BY id") == [("t-1",), ("t-2",)]
     # One file each, also for the projects, whose rows were only in the write-ahead log.
-    project = tmp_path / "backup" / "index" / "filesystem" / "projects" / PROJECT / "project.db"
+    project = target / "index" / "filesystem" / "projects" / PROJECT / "project.db"
     assert _rows(project, "SELECT full_text FROM project_documents") == [("kiwi",)]
-    assert not [name for name in _listing(tmp_path / "backup") if name.endswith(("-wal", "-shm"))]
+    left = ("-wal", "-shm", "-journal", ".raw")
+    assert not [name for name in _listing(target) if name.endswith(left)]
 
 
 def test_a_database_that_keeps_changing_is_copied_in_one_step(
@@ -219,18 +220,44 @@ def test_a_database_that_stays_locked_ends_with_an_error(
 
 
 @posix_only
-def test_the_backup_is_for_the_user_alone(
+def test_the_backup_is_for_the_user_alone_also_in_a_shared_folder(
     installation: Installation, data: Path, tmp_path: Path
 ) -> None:
-    target = tmp_path / "backup"
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    heard: list[str] = []
     before = os.umask(0)
     try:
-        result = make_backup(installation, str(target))
+        target = make_backup(installation, str(shared), heard.append).target
     finally:
         os.umask(before)
-    assert stat.S_IMODE(target.stat().st_mode) == 0o700
-    assert {stat.S_IMODE((target / name).stat().st_mode) for name in _listing(target)} == {0o600}
-    assert result.warnings == []
+    assert target.parent == shared
+    modes = {p: stat.S_IMODE(p.stat().st_mode) for p in (target, *target.rglob("*"))}
+    assert {mode for p, mode in modes.items() if p.is_dir()} == {0o700}
+    assert {mode for p, mode in modes.items() if p.is_file()} == {0o600}
+    assert heard == []
+
+
+@posix_only
+def test_a_disk_without_permissions_is_named_before_anything_is_written(
+    installation: Installation, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = Path.mkdir
+
+    def no_modes(self: Path, mode: int = 0o777, **kwargs: Any) -> None:
+        real(self, mode, **kwargs)
+        self.chmod(0o777)
+
+    monkeypatch.setattr(Path, "mkdir", no_modes)
+    seen: list[tuple[str, list[str]]] = []
+
+    def warn(text: str) -> None:
+        seen.append((text, _listing(tmp_path / "stick")))
+
+    make_backup(installation, str(tmp_path / "stick"), warn)
+    assert any("can read" in text for text, _files in seen)
+    assert all(files == [] for _text, files in seen)
 
 
 def test_a_checkout_gives_the_same_layout(tmp_path: Path) -> None:
@@ -244,8 +271,7 @@ def test_a_checkout_gives_the_same_layout(tmp_path: Path) -> None:
     _threads(root / "data" / "my.db").close()
     _project(agent / "data" / "mine" / PROJECT).close()
     _write(root / "data" / "branding" / "logo-1" / "logo.png")
-    make_backup(Installation(root=root, env={}), str(tmp_path / "backup"))
-    names = _listing(tmp_path / "backup")
+    names = _listing(make_backup(Installation(root=root, env={}), str(tmp_path / "backup")).target)
     assert {
         "db/my.db",
         "config/polder.yaml",
@@ -263,19 +289,125 @@ def test_paths_elsewhere_are_found(installation: Installation, data: Path, tmp_p
     named = _write(tmp_path / "elsewhere" / "jira.yaml", "a: 1\n")
     installation.env["POLDER_THREADS_DATABASE_PATH"] = str(tmp_path / "elsewhere" / "chats.db")
     installation.env["POLDER_JIRA_CONFIG"] = str(named)
-    make_backup(installation, str(tmp_path / "backup"))
-    names = _listing(tmp_path / "backup")
+    names = _listing(make_backup(installation, str(tmp_path / "backup")).target)
     assert "db/chats.db" in names
     assert "config/from-environment/POLDER_JIRA_CONFIG/jira.yaml" in names
 
 
-def test_the_target_must_be_new_or_empty_and_outside_polder(
+def test_configuration_named_only_in_the_env_file(
+    installation: Installation, data: Path, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    _write(elsewhere / "platform.yaml", "language: nl\n")
+    _write(elsewhere / "files.yaml", "projects: {}\n")
+    _write(elsewhere / "domains.yaml", "known: []\n")
+    _write(
+        installation.root / ".env",
+        f"POLDER_CONFIG={elsewhere / 'platform.yaml'}\n"
+        f'export POLDER_FILESYSTEM_CONFIG="{elsewhere / "files.yaml"}"\n'
+        f"POLDER_JIRA_CONFIG={elsewhere / 'gone.yaml'}\n",
+    )
+    result = make_backup(installation, str(tmp_path / "backup"))
+    names = _listing(result.target)
+    place = "config/from-environment"
+    assert f"{place}/POLDER_CONFIG/platform.yaml" in names
+    assert f"{place}/POLDER_FILESYSTEM_CONFIG/files.yaml" in names
+    assert f"{place}/POLDER_FILESYSTEM_CONFIG/domains.yaml" in names
+    # What cannot be copied is said, and the backup does not count as complete.
+    assert [p for p in result.problems if "POLDER_JIRA_CONFIG" in p and "gone.yaml" in p]
+
+
+def test_the_target_must_be_outside_what_polder_indexes(
+    installation: Installation, data: Path, tmp_path: Path
+) -> None:
+    documents = tmp_path / "documents"
+    (documents / "team").mkdir(parents=True)
+    _write(
+        data / "config" / "agents" / "filesystem" / "config.yaml",
+        "sources:\n  roots:\n"
+        "    - {key: a, path: '${DOCUMENTS}', enabled: true}\n"
+        f"    - {{key: b, path: '{(tmp_path / 'unplugged').as_posix()}', enabled: false}}\n",
+    )
+    _write(installation.root / ".env", f"DOCUMENTS={documents}\n")
+    (installation.root / "agents" / "jira").mkdir(parents=True)
+    exports = tmp_path / "jira-exports"
+    exports.mkdir()
+    _write(
+        data / "config" / "agents" / "jira" / "config.yaml",
+        f"pipeline:\n  exports_dir: '{exports.as_posix()}'\n",
+    )
+    before = _listing(tmp_path)
+    for target in (documents, documents / "team" / "new", exports, tmp_path / "unplugged" / "x"):
+        with pytest.raises(BackupError, match="that Polder indexes"):
+            make_backup(installation, str(target))
+    assert _listing(tmp_path) == before
+    make_backup(installation, str(tmp_path / "documents-backup"))
+
+
+def test_deleted_text_is_not_in_the_backup(
+    installation: Installation, running: list[sqlite3.Connection], tmp_path: Path
+) -> None:
+    text = "deleted words " * 1000
+    running[0].execute("INSERT INTO threads VALUES ('t-9', ?)", (text,))
+    running[0].commit()
+    running[0].execute("DELETE FROM threads WHERE id = 't-9'")
+    running[0].commit()
+    running[1].execute("INSERT INTO project_documents VALUES ('gone', ?)", (text,))
+    running[1].commit()
+    running[1].execute("DELETE FROM project_documents WHERE id = 'gone'")
+    running[1].commit()
+    live = Path(installation.env["POLDER_DATA_DIR"]) / "db" / "threads.db"
+    assert b"deleted words" in live.read_bytes()
+    target = make_backup(installation, str(tmp_path / "backup")).target
+    for name in _listing(target):
+        assert b"deleted words" not in (target / name).read_bytes(), name
+
+
+def test_a_damaged_chat_database_is_copied_as_it_is_and_named(
+    installation: Installation, running: list[sqlite3.Connection], tmp_path: Path
+) -> None:
+    live = Path(installation.env["POLDER_DATA_DIR"]) / "db" / "threads.db"
+    running[0].execute("CREATE TABLE other (a TEXT)")
+    running[0].execute("INSERT INTO other VALUES ('x')")
+    page = running[0].execute("SELECT rootpage FROM sqlite_master WHERE name = 'other'").fetchone()
+    size = running[0].execute("PRAGMA page_size").fetchone()
+    running[0].commit()
+    running[0].close()
+    with live.open("r+b") as file:
+        file.seek((page[0] - 1) * size[0])
+        file.write(b"\xff" * size[0])
+    result = make_backup(installation, str(tmp_path / "backup"))
+    assert [p for p in result.problems if "threads.db is damaged" in p]
+    copy = result.target / "db" / "threads.db"
+    assert _rows(copy, "SELECT id FROM threads") == [("t-1",)]
+    assert not list(result.target.rglob("*.raw"))
+
+
+def test_two_backups_in_one_folder_do_not_touch_each_other(
+    installation: Installation, data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path / "stick" / "holiday.jpg")
+    first = make_backup(installation, str(tmp_path / "stick")).target
+    before = _listing(tmp_path / "stick")
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.shutil, "copyfileobj", _full)
+        with pytest.raises(BackupError, match="No space left"):
+            make_backup(installation, str(tmp_path / "stick"))
+    assert _listing(tmp_path / "stick") == before
+    assert make_backup(installation, str(tmp_path / "stick")).target != first
+    assert (first / MANIFEST_NAME).is_file()
+
+
+def _full(*_args: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_the_target_must_be_outside_polder(
     installation: Installation, data: Path, tmp_path: Path
 ) -> None:
     _write(tmp_path / "full" / "holiday.jpg")
     before = _listing(tmp_path)
     for target, why in [
-        (tmp_path / "full", "is not empty"),
         (tmp_path / "full" / "holiday.jpg", "is a file"),
         (data / "backup", "Polder's own data"),
         (data, "Polder's own data"),
@@ -285,8 +417,6 @@ def test_the_target_must_be_new_or_empty_and_outside_polder(
         with pytest.raises(BackupError, match=why):
             make_backup(installation, str(target))
     assert _listing(tmp_path) == before
-    _write(tmp_path / "looked-at" / ".DS_Store")
-    make_backup(installation, str(tmp_path / "looked-at"))
 
 
 @posix_only
@@ -300,7 +430,7 @@ def test_links_are_not_followed(installation: Installation, data: Path, tmp_path
     (data / "config" / "folder").symlink_to(outside.parent)
     (data / "config" / "extra.yaml").symlink_to(outside)
     result = make_backup(installation, str(tmp_path / "backup"))
-    names = _listing(tmp_path / "backup")
+    names = _listing(result.target)
     assert not [name for name in names if "link" in name or "private" in name]
     # Configuration kept elsewhere is copied; a linked folder is only named.
     assert "config/extra.yaml" in names
@@ -319,10 +449,7 @@ def test_an_error_leaves_nothing_behind(
     if existed:
         target.mkdir()
 
-    def full(*_args: object) -> None:
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(backup.shutil, "copyfileobj", full)
+    monkeypatch.setattr(backup.shutil, "copyfileobj", _full)
     with pytest.raises(BackupError, match=r"no backup was made: .*No space left"):
         make_backup(installation, str(target))
     assert target.exists() is existed
@@ -339,9 +466,10 @@ def test_a_damaged_project_does_not_stop_the_rest(
     ctx = cli.Context(load=lambda: installation)
     assert cli.main(["backup", str(tmp_path / "backup")], ctx) == cli.EXIT_FAILED
     assert f"not complete: the database of project {damaged} is damaged" in capsys.readouterr().out
-    manifest = json.loads((tmp_path / "backup" / MANIFEST_NAME).read_text(encoding="utf-8"))
+    (target,) = (tmp_path / "backup").iterdir()
+    manifest = json.loads((target / MANIFEST_NAME).read_text(encoding="utf-8"))
     assert manifest["complete"] is False
-    names = _listing(tmp_path / "backup")
+    names = _listing(target)
     assert f"index/filesystem/projects/{damaged}/files/{DOCUMENT}.txt" in names
     assert f"index/filesystem/projects/{damaged}/project.db" not in names
     assert f"index/filesystem/projects/{PROJECT}/project.db" in names
@@ -368,7 +496,7 @@ def test_the_way_back(
     installation: Installation, running: list[sqlite3.Connection], data: Path, tmp_path: Path
 ) -> None:
     """The steps of "Put a backup back" in docs/install.md, on a data folder that went on."""
-    make_backup(installation, str(tmp_path / "backup"))
+    target = make_backup(installation, str(tmp_path / "backup")).target
     running[0].execute("DELETE FROM threads")
     running[0].commit()
     _write(data / "config" / "polder.yaml", "broken")
@@ -381,7 +509,7 @@ def test_the_way_back(
         ("db", "config", "branding", f"{index}/projects", f"{index}/uploads")
     ):
         (data / place).rename(tmp_path / "old" / str(number))
-        shutil.copytree(tmp_path / "backup" / place, data / place)
+        shutil.copytree(target / place, data / place)
 
     assert _rows(data / "db" / "threads.db", "SELECT id FROM threads") == [("t-1",)]
     assert _rows(data / "db" / "threads.db", "SELECT value FROM app_settings") == [("Polder",)]
@@ -428,8 +556,7 @@ def test_the_agent_finds_a_restored_project_again(
     assert ingest_project(live, PROJECT, embedder=Embedder()).ready == 1
     assert search_mod.search_project(live, PROJECT, "kiwi", 3)
 
-    make_backup(installation, str(tmp_path / "backup"))
-    restored = settings(tmp_path / "backup")
+    restored = settings(make_backup(installation, str(tmp_path / "backup")).target)
     assert search_mod.search_project(restored, PROJECT, "kiwi", 3) == []
     with open_project_db(
         ProjectStore(restored.projects).paths(PROJECT).db_path, create=False

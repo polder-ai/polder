@@ -4,30 +4,43 @@
  *
  *   - whether its next search may be the first after a start (`starting`): that one loads the
  *     embedding model, so the fan-out gives it the full `agents.<id>.timeoutMs`;
- *   - how many searches in a row timed out. At `pauseAfterTimeouts` the source is paused for
- *     `pauseMs`: questions about every source skip it. After that one question searches it again
- *     (the probe) while the others still skip it. An answer ends the pause, a timeout starts it
- *     again. A passing `/healthz` is no answer and changes nothing;
+ *   - which questions in a row timed out. At `pauseAfterTimeouts` different ones the source is
+ *     paused for `pauseMs`: questions about every source skip it. After that one question searches
+ *     it again (the probe) while the others still skip it. An answer ends the pause, a timeout
+ *     starts it again. A passing `/healthz` is no answer and changes nothing;
+ *   - whether its last search was answered (`hasAnsweredLast`): the fan-out skips a paused source
+ *     only next to one that works;
  *   - whether it answered anything since the gateway started (`seen`). Only such a source counts
  *     as missing from an answer: an agent that was never set up is skipped at every question.
  *
  * A cancelled search says nothing about the source: it is no timeout, and a cancelled probe
- * leaves the probe to the next question. Searches that ran at the same time as a counted timeout
- * are not counted again: three users who wait at once are one hang, not three.
+ * leaves the probe to the next question.
+ *
+ * A pause holds for every user, so the slow questions of one user must not cause it while the
+ * source works for the others. A timeout therefore counts only when
+ *   - the question differs from the ones counted: asking a slow question again proves nothing new;
+ *   - its search began after the last counted timeout: searches that hang together are one hang;
+ *   - the source answered nobody since that search began. Any answer, to any user, also starts the
+ *     count again.
+ * What is left is a source that answered nobody during several separate searches. When those are
+ * all from one user, no other user's search shows that the source works, and the cost is bounded:
+ * one pause, named under the answer, which a search of the picked source (`@`) ends.
  *
  * In memory and per gateway process: a restart forgets it. The clock is monotonic, so a changed
  * system time neither ends nor prolongs a pause.
  *
- * No runtime imports: configuration.ts imports this file, and the TypeORM CLI loads that.
+ * No runtime imports but Node's own: configuration.ts imports this file, and the TypeORM CLI
+ * loads that.
  */
 
+import { createHash } from 'node:crypto';
 import type { AgentSource } from '@polder-ai/shared-types';
 
 /** `api.sources` in polder.yaml: how long a question about every source waits for one of them. */
 export interface SourceWaitConfig {
   /** Milliseconds the other sources get once one has returned hits; 0: until their own timeout. */
   extraWaitMs: number;
-  /** Timeouts in a row after which a source is paused; 0: never. */
+  /** Different questions in a row that timed out, after which a source is paused; 0: never. */
   pauseAfterTimeouts: number;
   /** Milliseconds a paused source is skipped before one question tries it again. */
   pauseMs: number;
@@ -56,6 +69,8 @@ export type SearchOutcome = 'answered' | 'timeout' | 'down' | 'failed' | 'cancel
 /** One search between begin() and end(). */
 export interface SearchAttempt {
   readonly source: AgentSource;
+  /** A hash: the watch keeps no text of a question. */
+  readonly question: string;
   readonly startedAt: number;
   /** True for the one search that tries a paused source again. */
   readonly probe: boolean;
@@ -66,8 +81,11 @@ export interface SearchAttempt {
 interface SourceState {
   seen: boolean;
   starting: boolean;
-  timeouts: number;
-  lastTimeoutAt: number;
+  answeredLast: boolean;
+  /** The questions (hashed) that timed out since the last answer. */
+  timedOut: Set<string>;
+  /** When the last counted timeout or answer was: a timeout of a search from before is no news. */
+  lastNewsAt: number;
   /** When the probe may run; null while the source is not paused. */
   pausedUntil: number | null;
   probing: boolean;
@@ -92,11 +110,22 @@ export class SourceWatch {
     return this.state(source).seen;
   }
 
-  begin(source: AgentSource): SearchAttempt {
+  /** True when the last search of this source that ended was answered. */
+  hasAnsweredLast(source: AgentSource): boolean {
+    return this.state(source).answeredLast;
+  }
+
+  begin(source: AgentSource, question: string): SearchAttempt {
     const state = this.state(source);
     const probe = state.pausedUntil !== null && !this.isPaused(source);
     if (probe) state.probing = true;
-    return { source, startedAt: this.now(), probe, starting: state.starting };
+    return {
+      source,
+      question: createHash('sha256').update(question.trim()).digest('base64'),
+      startedAt: this.now(),
+      probe,
+      starting: state.starting,
+    };
   }
 
   /** Records how the search ended; returns `paused` or `resumed` when that changed the pause. */
@@ -104,12 +133,14 @@ export class SourceWatch {
     const state = this.state(attempt.source);
     if (attempt.probe) state.probing = false;
     if (outcome === 'cancelled') return null;
+    state.answeredLast = outcome === 'answered';
     if (outcome !== 'down') state.seen = true;
     if (outcome === 'timeout') return this.timedOut(state, attempt);
 
     // It answered in time, or it is gone and starts afresh: neither is a hanging search.
     const wasPaused = state.pausedUntil !== null;
-    state.timeouts = 0;
+    state.timedOut.clear();
+    state.lastNewsAt = this.now();
     state.pausedUntil = null;
     if (outcome === 'answered') state.starting = false;
     if (outcome === 'down') state.starting = true;
@@ -118,11 +149,12 @@ export class SourceWatch {
 
   private timedOut(state: SourceState, attempt: SearchAttempt): 'paused' | null {
     state.starting = false;
-    if (attempt.startedAt < state.lastTimeoutAt) return null;
-    state.timeouts += 1;
-    state.lastTimeoutAt = this.now();
     const { pauseAfterTimeouts, pauseMs } = this.config;
-    if (pauseAfterTimeouts === 0 || state.timeouts < pauseAfterTimeouts) return null;
+    if (pauseAfterTimeouts === 0 || attempt.startedAt < state.lastNewsAt) return null;
+    state.lastNewsAt = this.now();
+    // Once it was paused every counted timeout pauses it again, so the set stops growing there.
+    if (state.timedOut.size < pauseAfterTimeouts) state.timedOut.add(attempt.question);
+    if (state.timedOut.size < pauseAfterTimeouts) return null;
     state.pausedUntil = this.now() + pauseMs;
     return 'paused';
   }
@@ -133,8 +165,9 @@ export class SourceWatch {
       state = {
         seen: false,
         starting: true,
-        timeouts: 0,
-        lastTimeoutAt: -Infinity,
+        answeredLast: false,
+        timedOut: new Set(),
+        lastNewsAt: -Infinity,
         pausedUntil: null,
         probing: false,
       };

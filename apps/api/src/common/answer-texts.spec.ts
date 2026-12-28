@@ -233,14 +233,20 @@ describe('the coverage note (#318)', () => {
       { id: 'wiki', displayName: 'Team (wiki) $&' },
     ];
     expect(missingSourcesText('en', missing)).toBe(
-      '\n\nNo response from Files and Team (wiki) $&; this answer may be incomplete, and a ' +
+      '\n\nCould not use Files and Team (wiki) $&; this answer may be incomplete, and a ' +
         'count or total may be too low.',
     );
     expect(missingSourcesText('nl', missing.slice(0, 1))).toBe(
-      '\n\nGeen antwoord van Bestanden; dit antwoord kan onvolledig zijn, en een aantal of ' +
+      '\n\nKon Bestanden niet gebruiken; dit antwoord kan onvolledig zijn, en een aantal of ' +
         'totaal kan te laag zijn.',
     );
-    expect(missingSourcesText('en', [{ id: 'constructor' }])).toContain('from constructor;');
+    expect(missingSourcesText('en', [{ id: 'constructor' }])).toContain('use constructor;');
+    expect(missingSourcesText('en', [{ id: 'conversation' }])).toContain(
+      'use the files of this chat;',
+    );
+    expect(missingSourcesText('nl', [{ id: 'incognito' }])).toContain(
+      'Kon de bestanden van deze chat niet gebruiken;',
+    );
     expect(missingSourcesText('en', [])).toBe('');
     expect(missingSourcesText('en', undefined)).toBe('');
     for (const language of ['en', 'nl'] as const) {

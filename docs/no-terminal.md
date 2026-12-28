@@ -371,27 +371,38 @@ You need the old install folder for this, or the ZIP of the old version. Stop Po
 and start Polder from the old folder. If it opens, you are done.
 
 An update can change the database with your chats. Then the old version does not start, and its window
-says "was used by a newer Polder", with the name of a copy that Polder made before the update. Version
-0.1.1 and older do not say this: do these steps first, with the copy `threads-000015.db`.
+says "was used by a newer Polder", with the name of a copy that Polder made before the update.
+
+**Is the old version 0.1.1 or 0.1.0?** Then do not start it yet. It does not say this, and it can
+delete files that you added to projects and chats after the update. Do all these steps first, with the
+copy `threads-before-update-000015.db`.
 
 1. **Stop Polder and close its icon**, as in step 1 above.
-2. **Open the data folder** (step 2 above) and in it the folder `db`. Rename the file `threads.db` to
-   `threads-new.db`. Windows can show the names without `.db`.
-3. **Put the copy back.** Open the folder `before-update`, copy the file that the window names, and
-   paste it in the folder `db`. Rename it to `threads.db`.
-4. **Start Polder from the old folder.**
+2. **Only for 0.1.1 or 0.1.0: copy your project files.** Open the data folder (step 2 above), in it
+   `index`, and in that `filesystem`. Copy the folder `projects` to a safe place outside the data
+   folder, such as your desktop.
+3. **Put the new database aside.** Open the folder `db` in the data folder, and make a new folder in it
+   with the name `newer`. Move the file `threads.db` into it, and also every file whose name starts with
+   `threads.db-`, if there is one. Windows can show `threads.db` as `threads`.
+4. **Put the copy back.** Open the folder `before-update` in `db`, copy the file that the window names,
+   and paste it in the folder `db`. Rename it to `threads.db`. If Windows shows the names without `.db`,
+   type only `threads`.
+5. **Start Polder from the old folder.**
 
-Chats and settings from after the update are not in the copy; they are still in `threads-new.db`. The
-files you added to projects stay where they are. More about this is in the
-[install guide](install.md#go-back-to-the-previous-version).
+Chats and settings from after the update are not in the copy; they are still in the folder `newer`.
+Version 0.2.0 and later leave the files you added to projects where they are; for an older version you
+have the copy of step 2. The [install guide](install.md#go-back-to-the-previous-version) says how to
+use the new version again.
 
 ## Make a backup
 
 A backup holds your chats, settings, and the files you added to projects and chats. It does not hold
 the models, the search index, or your own documents folder.
 
-**Needs a pasted line**, in the install folder. Polder may keep running. The line makes
-the folder between the quotes; you can type another new folder there, such as one on a USB stick:
+**Needs a pasted line**, in the install folder. Polder may keep running. Every backup gets a new
+folder, such as `polder-backup-20260131-0930`, in the folder between the quotes. You can type another
+folder there, such as one on a USB stick, but not your documents folder: Polder refuses a folder that it
+indexes.
 
 **On Windows**
 
@@ -409,7 +420,8 @@ Without a terminal: stop Polder, and copy the data folder as in step 2 of [Updat
 
 The backup is not encrypted: whoever can open it can read your chats and documents, and its folder
 `config` can hold passwords. Keep it on a disk that only you use. To put it back, move and copy a few
-folders by clicking: see [Put a backup back](install.md#put-a-backup-back).
+folders by clicking: see [Put a backup back](install.md#put-a-backup-back). Restore only a backup you
+trust.
 
 ## Report a problem
 

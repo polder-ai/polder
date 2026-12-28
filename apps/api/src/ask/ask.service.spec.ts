@@ -273,7 +273,7 @@ describe('AskService', () => {
 
   describe('a missing source (#537)', () => {
     const NOTE =
-      '\n\nNo response from Jira; this answer may be incomplete, and a count or total may be too low.';
+      '\n\nCould not use Jira; this answer may be incomplete, and a count or total may be too low.';
 
     async function ask(snippets: Snippet[], response: Record<string, unknown>) {
       const gateway = {

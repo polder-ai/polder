@@ -348,7 +348,7 @@ press Enter. On macOS, open Terminal and run `cd` followed by a space and your i
 | `status` | Shows what runs and whether it answers. |
 | `doctor` | Checks what Polder needs and says how to fix each problem. |
 | `logs` | Shows the last lines Polder wrote. |
-| `backup` | Copies your chats, settings, and project files to a folder: see [Back up your data](#back-up-your-data). |
+| `backup` | Copies your chats, settings, and project files to a new folder: see [Back up your data](#back-up-your-data). |
 
 **On Windows**
 
@@ -535,9 +535,10 @@ interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-da
 
 ## Back up your data
 
-`backup` copies what Polder cannot make again to a new or empty folder. Polder may keep running, and
-nothing is sent anywhere. Give the full path of the folder, in quotes. A folder on another disk or a
-USB stick is best: these lines are examples.
+`backup` copies what Polder cannot make again. Polder may keep running, and nothing is sent anywhere.
+Give the full path of a folder, in quotes. A folder on another disk or a USB stick is best: these
+lines are examples. Every backup gets a new folder of its own in it, such as
+`polder-backup-20260131-0930`, so you can use the same line each time.
 
 **On Windows**
 
@@ -561,18 +562,27 @@ USB stick is best: these lines are examples.
 - **The backup is not encrypted.** Whoever can open the folder can read your chats and documents, and
   the files in `config` can hold passwords and keys. Use a disk that is encrypted, and not a folder
   that OneDrive or iCloud Drive copies to the internet.
+- **Only you can open the new folder**, also when the folder around it is shared. A USB stick often
+  has no such protection: the command then warns before it writes anything.
+- **What you deleted before the backup is not in it.** An older backup still has it.
 - `polder-backup.json` in the folder lists what is in the backup. Polder writes it last: a folder
-  without it is not a finished backup.
-- Polder refuses a folder that has files in it, and a folder inside its own data or install folder.
+  without it is not a finished backup. When something could not be copied, such as a configuration
+  file that is not in its place, the command says that the backup is not complete.
+- Polder refuses a folder inside its own data or install folder, and inside a folder that it indexes:
+  your documents folder, or the exports of Confluence and Jira. There, the next indexing run would
+  make your chats and private projects searchable.
 
 ### Put a backup back
 
 The backup has the same folders as the [data folder](#where-your-data-lives). Use the version of
 Polder that made the backup, or a newer one. `polder-backup.json` names that version.
 
+**Restore only a backup you trust.** It replaces your settings, roles, and configuration, and Polder
+does not check who made it or whether it was changed: `polder-backup.json` is a list, not a proof.
+
 **On a new computer**, or after you lost the data folder: install Polder, but do not start it yet.
-Make the data folder, and copy everything in the backup into it. Then start Polder. The setup wizard
-opens, because the models have to be downloaded again.
+Make the data folder, and copy everything in the `polder-backup-...` folder into it. Then start
+Polder. The setup wizard opens, because the models have to be downloaded again.
 
 **In place of the data you have now:**
 
@@ -580,7 +590,7 @@ opens, because the models have to be downloaded again.
 2. Make a new folder outside the data folder, for example `Polder old`. Move these folders from the
    data folder into it: `db`, `config`, `branding`, and, from `index/filesystem`, `projects` and
    `uploads`. A folder that is not there does not matter.
-3. Copy the same folders from the backup to the places they came from. Copy `projects` and `uploads`
+3. Copy the same folders from the `polder-backup-...` folder to the places they came from. Copy `projects` and `uploads`
    one by one: do not copy `index` itself over the `index` in the data folder.
 4. Start Polder. When all is well, delete `Polder old`.
 
@@ -685,30 +695,39 @@ A new version can change the database with your chats, and an older version cann
 **Back to 0.2.0 or later:** stop Polder, quit its icon, and start the old version from its own folder.
 If the database did not change in between, that is all. If it did, the old version refuses to start,
 changes nothing, and says "was used by a newer Polder" with the name of the copy to use. Then do the
-steps below.
+steps below, without step 2.
 
-**Back to 0.1.1 or 0.1.0:** do the steps below before you start it, because it does not check the
-database. The copy to use is `threads-000015.db`.
+**Back to 0.1.1 or 0.1.0:** do all the steps below before you start it. These versions do not check
+the database, and **they delete files**: at their start, they can delete the files of every project and
+chat that the older database does not know. The copy to use is `threads-before-update-000015.db`.
 
 1. Stop Polder and quit its icon.
-2. Open the folder `db` in your [data folder](#where-your-data-lives). Rename `threads.db`, for example
-   to `threads-new.db`.
-3. Open the folder `before-update` in it. Copy the file that the message names to the folder `db`, and
-   rename the copy to `threads.db`.
-4. Start the old version from its own folder.
+2. **For 0.1.1 or 0.1.0:** open `index/filesystem` in your [data folder](#where-your-data-lives), and
+   copy the folder `projects` to a place outside the data folder. Or [make a
+   backup](#back-up-your-data) with the new version, before step 1.
+3. Open the folder `db` in the data folder, and make a new folder `newer` in it. Move `threads.db` into
+   it, and also every file whose name starts with `threads.db-`: `threads.db-journal`,
+   `threads.db-wal`, and `threads.db-shm`. Those are there only after a crash. If one stays behind, it
+   can damage the copy of the next step.
+4. Open the folder `before-update` in `db`. Copy the file that the message names to the folder `db`,
+   and rename the copy to `threads.db`.
+5. Start the old version from its own folder.
 
 What this means for your data:
 
 - **Chats, settings, and projects from after the update** are not in the copy. They are still in
-  `threads-new.db`: to use the new version again, stop Polder and give that file its old name back.
-- **The files of projects stay.** Polder never deletes the files of a project that its database does
-  not know. It writes a line about them in the log.
+  `db/newer`. To use the new version again: stop Polder, move `threads.db` and every `threads.db-` file
+  out of `db`, and move the files in `newer` back. After 0.1.1 or 0.1.0, also copy the folders that are
+  gone from `index/filesystem/projects` back from the copy of step 2.
+- **The files of projects stay, from 0.2.0 on.** Version 0.2.0 and later never delete the files of a
+  project that the database does not know. They write a line about them in the log. Version 0.1.1 and
+  older can delete them: that is why step 2 is there.
 - **The configuration stays as it is.** If the old version stops on a setting that it does not know,
   copy the folder `config` from the backup you made before the update.
 - **The search index stays.** If a search finds nothing, index the documents again.
 
 `before-update` keeps the last three copies. They hold your chats from before each update, also the ones
-you deleted since. When the new version works well, you can delete the folder.
+you deleted since, but not the ones you had deleted before it. When the new version works well, you can delete the folder.
 
 ## Uninstall
 

@@ -32,13 +32,16 @@
  * One source that hangs does not hold up the answer (#537, `api.sources`). In a question about
  * every source, the first hits of an agent start the extra wait; the agent searches that still
  * run when it ends are aborted and skipped. A source that may still be loading its model is left
- * to its own timeout, and one that timed out several times in a row is skipped at once for a
- * while (see source-watch.ts). Before any agent has hits, and for picked sources, a project, the
+ * to its own timeout, and one that timed out for several questions in a row is skipped at once for
+ * a while (see source-watch.ts), as long as another agent works. Before any agent has hits, and for picked sources, a project, the
  * chat's files and an incognito session, every search runs until its own timeout.
  *
  * Every retrieval passes the guards (#284, ADR 0028) before its `done` event, so what follows
  * (rerank, the model, the source panel, the stored thread) only ever holds the guarded snippets.
  * When the redaction of personal data fails, the source is skipped like one that did not answer.
+ *
+ * The files of the chat (`conversation`, or `incognito`) are named like an agent when their search
+ * fails: an answer that silently leaves out the file the user just added is as misleading.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -72,10 +75,13 @@ import {
   untilAborted,
 } from './v1-agent.client';
 
-/** An agent whose hits an answer lacks, though something runs there or the user picked it. */
+/**
+ * A source whose hits an answer lacks: an agent where something runs or that the user picked, or
+ * the files of the chat (`conversation`, `incognito`).
+ */
 export interface MissingSource {
-  id: AgentSource;
-  /** The manifest's display name. */
+  id: RetrievalSource;
+  /** The display name of an agent's manifest. */
   displayName?: string;
 }
 
@@ -85,7 +91,7 @@ export interface FanOutResult {
   errors: Partial<Record<RetrievalSource, string>>;
   /** The question filters the agents searched with (#479); absent when none did. */
   questionFilters?: QuestionFilter[];
-  /** The agents whose hits are missing (#537), see MissingSource; absent when none are. */
+  /** The sources whose hits are missing (#537), see MissingSource; absent when none are. */
   missing?: MissingSource[];
 }
 
@@ -279,7 +285,7 @@ export class GatewayService {
             if (!paused.has(t.source)) {
               this.logger.warn(`agent ${t.source} failed: ${errorSummary(err)}`);
             }
-            const missing = t.agent && this.missingSource(t.agent, options.picked === true);
+            const missing = this.missingSource(t, options.picked === true);
             subject.next({
               source: t.source,
               phase: this.phaseFor(t.source, 'skipped'),
@@ -303,13 +309,14 @@ export class GatewayService {
   }
 
   /**
-   * The paused agents among `tasks`; none when all of them are, so that a pause never leaves a
-   * question without a source to search.
+   * The paused agents among `tasks`; none unless another agent of the question is not paused and
+   * answered its last search, so that a pause never leaves a question without a working source.
    */
   private pausedAgents(tasks: readonly SearchTask[]): ReadonlySet<RetrievalSource> {
     const agents = tasks.flatMap((t) => (t.agent ? [t.agent.id] : []));
-    const paused = agents.filter((id) => this.watch.isPaused(id));
-    return new Set(paused.length < agents.length ? paused : []);
+    const paused = new Set(agents.filter((id) => this.watch.isPaused(id)));
+    const works = agents.some((id) => !paused.has(id) && this.watch.hasAnsweredLast(id));
+    return works ? paused : new Set();
   }
 
   /**
@@ -322,7 +329,7 @@ export class GatewayService {
     options: FanOutOptions,
     cuttable: Cuttable | null,
   ): Promise<AgentSearchResult> {
-    const attempt = this.watch.begin(client.id);
+    const attempt = this.watch.begin(client.id, question);
     const late = cuttable && !attempt.starting ? new AbortController() : undefined;
     if (late) cuttable?.set(client.id, late);
     const callOptions: AgentSearchOptions = {
@@ -346,7 +353,7 @@ export class GatewayService {
     const change = this.watch.end(attempt, outcome);
     if (change === 'paused') {
       this.logger.warn(
-        `agent ${attempt.source}: ${this.wait.pauseAfterTimeouts} or more searches in a row timed ` +
+        `agent ${attempt.source}: ${this.wait.pauseAfterTimeouts} or more questions in a row timed ` +
           `out; skipped for ${this.wait.pauseMs} ms (api.sources)`,
       );
     } else if (change === 'resumed') {
@@ -354,8 +361,13 @@ export class GatewayService {
     }
   }
 
-  /** The skipped agent as the answer names it; undefined for one that never ran (not set up). */
-  private missingSource(agent: AgentSearchClient, picked: boolean): MissingSource | undefined {
+  /**
+   * The skipped source as the answer names it; undefined for an agent that never ran (not set up)
+   * and for a project, whose question has no other source.
+   */
+  private missingSource(task: SearchTask, picked: boolean): MissingSource | undefined {
+    const { agent, source } = task;
+    if (!agent) return source === 'project' ? undefined : { id: source };
     if (!picked && !this.watch.hasBeenSeen(agent.id)) return undefined;
     return { id: agent.id, ...(agent.displayName && { displayName: agent.displayName }) };
   }

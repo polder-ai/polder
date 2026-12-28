@@ -655,7 +655,7 @@ export class MessageComponent {
     });
   });
 
-  /** Under a fixed answer: the sources that gave no answer (#537). */
+  /** Under a fixed answer: the sources, or files of the chat, that could not be used (#537). */
   protected readonly missingText = computed<I18nText | null>(() => {
     const missing = this.message().missingSources;
     if (!missing?.length) {
@@ -663,7 +663,11 @@ export class MessageComponent {
     }
     const lang = this.language.lang();
     const translate = (key: string): string => this.i18n.translate<string>(key);
-    const names = missing.map((id) => sourceNameText(translate, id, this.agents()));
+    const names = missing.map((id) =>
+      id === 'conversation' || id === 'incognito'
+        ? translate('chat.message.chatFiles')
+        : sourceNameText(translate, id, this.agents()),
+    );
     return i18nText('chat.message.missingSources', {
       sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
     });

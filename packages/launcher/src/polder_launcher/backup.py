@@ -19,16 +19,23 @@ first: every document it names was stored before, so its file is still to come. 
 index could be torn by a job that writes it, so it is left out, and the copy of ``project.db`` asks
 the filesystem agent to build it again from the stored text (``project_state.compaction``).
 
-The backup is plain files, not encrypted. The folder must be new or empty, and may not lie in the
-data folder or the installation. ``polder-backup.json`` is written last: a folder without it is not
-a finished backup. When something fails, everything written is removed. Nothing here uses the
-network or talks to the running Polder.
+A copied database is rewritten (``VACUUM INTO``), because SQLite leaves the text of deleted chats
+and documents in the free space of the file.
+
+The backup is plain files, not encrypted. Each one gets a new folder of its own, private to the
+user before anything is written, in the folder the user names: so a shared folder does not open it
+to others, and a backup never touches another one. The named folder may not lie in the data folder,
+the installation, or a folder Polder indexes, which would make every private project searchable for
+everybody. ``polder-backup.json`` is written last: a folder without it is not a finished backup.
+When something fails, the new folder is removed. Nothing here uses the network or talks to the
+running Polder.
 """
 
 from __future__ import annotations
 
 import contextlib
 import importlib.metadata
+import itertools
 import json
 import os
 import re
@@ -36,7 +43,7 @@ import shutil
 import sqlite3
 import stat
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,16 +55,19 @@ import yaml
 from polder_launcher.layout import ENV_FILE, Installation, LauncherError, env_file_value
 from polder_sdk import paths
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
+from polder_sdk.runfile import restrict_to_owner
 
 MANIFEST_NAME = "polder-backup.json"
 MANIFEST_FORMAT = 1
 FILESYSTEM = "filesystem"
-#: What a file manager puts in a folder somebody only looked at: such a folder is still empty.
-_FILE_MANAGER_FILES = frozenset({".DS_Store", "desktop.ini", "Thumbs.db"})
+#: The folder of one backup, in the folder the user names: ``polder-backup-20260131-0930``.
+FOLDER_NAME = "polder-backup-{:%Y%m%d-%H%M}"
 #: The configuration files an administrator writes in a checkout (all ignored by Git), by agent.
 _AGENT_FILES = ("config.yaml", "domains.yaml", "libreoffice.json", "ocr.json")
 #: A variable that names a configuration file elsewhere: POLDER_CONFIG, POLDER_JIRA_CONFIG.
 _CONFIG_VARIABLE = re.compile(r"POLDER_(?:[A-Z0-9_]+_)?CONFIG")
+#: A name in ``.env``; :func:`polder_launcher.layout.env_file_value` reads its value.
+_ENV_NAME = re.compile(r"^\s*(?:export\s+|\$env:)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=", re.MULTILINE)
 #: A project id, as ``polder_agent_filesystem.projects.is_valid_id`` takes it: anything else in the
 #: projects folder (a folder being deleted, somebody's own file) is not a project.
 _PROJECT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
@@ -110,6 +120,10 @@ class Sources:
     branding: Path
     projects: Path
     uploads_db: Path
+    #: Folders the agents index: a backup in one of them would be searchable.
+    indexed: tuple[Path, ...]
+    #: Variables that name a configuration file that is not there, as ``NAME (path)``.
+    config_missing: tuple[str, ...]
 
 
 @dataclass
@@ -128,10 +142,15 @@ class Result:
 # ---------------------------------------------------------------------------
 
 
-def _variable(installation: Installation, name: str) -> str:
-    """An environment variable as run-all sees it: the shell's, else the one in ``.env``."""
-    value = installation.env.get(name, "").strip()
-    return value or env_file_value(installation.root / ENV_FILE, name).strip()
+def _environment(installation: Installation) -> dict[str, str]:
+    """The variables the services get from run-all: the shell's, and those only in ``.env``."""
+    file = installation.root / ENV_FILE
+    try:
+        text = file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    values = {name: env_file_value(file, name) for name in _ENV_NAME.findall(text)}
+    return values | installation.env
 
 
 def _yaml_section(file: Path, name: str) -> dict[str, Any]:
@@ -144,12 +163,12 @@ def _yaml_section(file: Path, name: str) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-def _state_path(
-    installation: Installation, value: object, *, base: Path, target: Path | None, what: str
+def _configured_path(
+    env: Mapping[str, str], value: object, *, base: Path, target: Path | None, what: str
 ) -> Path:
-    """A configured path of something Polder writes, resolved as the services do it."""
+    """A configured path, resolved as the services do it; ``target``: see ``paths.relocate``."""
     try:
-        text = str(resolve_env_refs(str(value), installation.env))
+        text = str(resolve_env_refs(str(value), env))
         return Path(paths.relocate(text, checkout_base=base, target=target, folder="data"))
     except (UnresolvedEnvVarError, paths.DataDirError) as exc:
         raise BackupError(f"cannot tell where {what} is: {exc}") from exc
@@ -157,7 +176,7 @@ def _state_path(
 
 def find_sources(installation: Installation) -> Sources:
     """Where the data of ``installation`` is, from its configuration files."""
-    root, env = installation.root, installation.env
+    root, env = installation.root, _environment(installation)
     config_dir = paths.config_dir(env)
 
     def in_config(name: str) -> list[Path]:
@@ -166,9 +185,9 @@ def find_sources(installation: Installation) -> Sources:
     def first(candidates: Sequence[Path]) -> Path:
         return next((c for c in candidates if c.is_file()), candidates[-1])
 
-    named = _variable(installation, "POLDER_CONFIG")
+    named = env.get("POLDER_CONFIG", "").strip()
     platform = first(
-        [Path(named).expanduser()]
+        [_named_file(root, named)]
         if named
         else [
             *in_config(paths.PLATFORM_CONFIG_NAME),
@@ -176,50 +195,85 @@ def find_sources(installation: Installation) -> Sources:
             root / "polder.example.yaml",
         ]
     )
-    database = _variable(installation, "POLDER_THREADS_DATABASE_PATH") or _yaml_section(
+    database = env.get("POLDER_THREADS_DATABASE_PATH", "").strip() or _yaml_section(
         platform, "threads"
     ).get("databasePath", "data/threads.db")
 
-    agent_dir = root / "agents" / FILESYSTEM
-    named = _variable(installation, "POLDER_FILESYSTEM_CONFIG")
-    agent = first(
-        [Path(named).expanduser()]
-        if named
-        else [
-            *in_config(f"agents/{FILESYSTEM}/{paths.AGENT_CONFIG_NAME}"),
-            agent_dir / paths.AGENT_CONFIG_NAME,
-            agent_dir / "config.example.yaml",
-        ]
-    )
-    index = paths.agent_index_dir(FILESYSTEM, env)
+    def agent_config(name: str) -> Path:
+        named = env.get(f"POLDER_{name.upper().replace('-', '_')}_CONFIG", "").strip()
+        agent_dir = root / "agents" / name
+        return first(
+            [_named_file(root, named)]
+            if named
+            else [
+                *in_config(f"agents/{name}/{paths.AGENT_CONFIG_NAME}"),
+                agent_dir / paths.AGENT_CONFIG_NAME,
+                agent_dir / "config.example.yaml",
+            ]
+        )
+
+    agent = agent_config(FILESYSTEM)
 
     def agent_path(section: str, default: str) -> Path:
-        value = _yaml_section(agent, section).get("dir") or default
-        what = f"{section}.dir in {agent}"
-        return _state_path(installation, value, base=agent.parent, target=index, what=what)
+        return _configured_path(
+            env,
+            _yaml_section(agent, section).get("dir") or default,
+            base=agent.parent,
+            target=paths.agent_index_dir(FILESYSTEM, env),
+            what=f"{section}.dir in {agent}",
+        )
 
+    def indexed() -> Iterator[Path]:
+        # Every root, also one that is turned off: it can be turned on again.
+        inputs = agent.parent if config_dir is None else root / "agents" / FILESYSTEM
+        for entry in _yaml_section(agent, "sources").get("roots") or []:
+            if isinstance(entry, dict) and entry.get("path"):
+                what = f"a folder under sources.roots in {agent}"
+                yield _configured_path(env, entry["path"], base=inputs, target=None, what=what)
+        for folder in sorted((root / "agents").glob("*/")):
+            if folder.name == FILESYSTEM:
+                continue
+            file = agent_config(folder.name)
+            yield _configured_path(
+                env,
+                _yaml_section(file, "pipeline").get("exports_dir") or "exports",
+                base=file.parent,
+                target=paths.agent_index_dir(folder.name, env),
+                what=f"pipeline.exports_dir in {file}",
+            )
+
+    config_files, config_missing = _config_files(root, env, config_dir)
     branding = paths.branding_dir(env)
     return Sources(
-        database=_state_path(
-            installation,
+        database=_configured_path(
+            env,
             database,
             base=root,
             target=paths.db_dir(env),
             what=f"threads.databasePath in {platform}",
         ),
         config_dir=config_dir,
-        config_files=tuple(_config_files(installation, config_dir)),
+        config_files=tuple(config_files),
         branding=branding if branding is not None else root / "data" / "branding",
         projects=agent_path("projects", "data/projects"),
         uploads_db=agent_path("uploads", "data/uploads") / "uploads.db",
+        indexed=tuple(indexed()),
+        config_missing=tuple(config_missing),
     )
 
 
+def _named_file(root: Path, value: str) -> Path:
+    """A file named by a variable; the services start in ``root``."""
+    return root / Path(value).expanduser()
+
+
 def _config_files(
-    installation: Installation, config_dir: Path | None
-) -> Iterator[tuple[Path, str]]:
-    """Configuration outside ``<data>/config``: in the checkout, and named by a variable."""
-    root = installation.root
+    root: Path, env: Mapping[str, str], config_dir: Path | None
+) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Configuration outside ``<data>/config``, with its place in the backup: in the checkout, and
+    named by a variable. Also the variables whose file is not there."""
+    found: list[tuple[Path, str]] = []
+    missing: list[str] = []
     local = [(root / paths.PLATFORM_CONFIG_NAME, paths.PLATFORM_CONFIG_NAME)]
     local.append((root / ENV_FILE, ENV_FILE))
     for agent in sorted((root / "agents").glob("*/")):
@@ -227,12 +281,21 @@ def _config_files(
     for source, place in local:
         # The data directory's own file wins, as it does for the services.
         if source.is_file() and not (config_dir is not None and (config_dir / place).exists()):
-            yield source, place
-    for name in sorted(installation.env):
-        if _CONFIG_VARIABLE.fullmatch(name) and installation.env[name].strip():
-            source = Path(installation.env[name].strip()).expanduser()
-            if source.is_file():
-                yield source, f"from-environment/{name}/{source.name}"
+            found.append((source, place))
+    for name in sorted(env):
+        if not _CONFIG_VARIABLE.fullmatch(name) or not env[name].strip():
+            continue
+        source = _named_file(root, env[name].strip())
+        if not source.is_file():
+            missing.append(f"{name} ({source})")
+            continue
+        found.append((source, f"from-environment/{name}/{source.name}"))
+        if name != "POLDER_CONFIG":  # an agent also reads the other files next to its own
+            beside = [source.with_name(file) for file in _AGENT_FILES if file != source.name]
+            found += [
+                (file, f"from-environment/{name}/{file.name}") for file in beside if file.is_file()
+            ]
+    return found, missing
 
 
 # ---------------------------------------------------------------------------
@@ -242,18 +305,25 @@ def _config_files(
 
 def _inside(path: Path, folder: Path) -> bool:
     """Whether the resolved ``path`` is ``folder`` or lies in it (by file identity, so another
-    spelling of the same folder counts too)."""
-    if not folder.exists():
+    spelling of the same folder counts too; by name when ``folder`` is not there now, such as a
+    disk that is not connected)."""
+    with contextlib.suppress(OSError, RuntimeError):
+        if path.is_relative_to(folder.resolve()):
+            return True
+    try:
+        wanted = folder.stat()
+    except OSError:
         return False
     for candidate in (path, *path.parents):
         with contextlib.suppress(OSError):
-            if candidate.exists() and candidate.samefile(folder):
+            if os.path.samestat(candidate.stat(), wanted):
                 return True
     return False
 
 
 def check_target(raw: str, installation: Installation, sources: Sources) -> Path:
-    """The absolute folder for the backup; raises :class:`BackupError` when it cannot be used."""
+    """The absolute folder that gets the folder of the backup; raises :class:`BackupError` when it
+    cannot be used."""
     if not raw.strip():
         raise BackupError("name a folder for the backup")
     try:
@@ -272,16 +342,37 @@ def check_target(raw: str, installation: Installation, sources: Sources) -> Path
             f"{target} lies in the folder Polder is installed in ({installation.root}), which an "
             "update replaces. Choose another folder, with its full path"
         )
+    for folder in sources.indexed:
+        if _inside(target, folder):
+            raise BackupError(
+                f"{target} lies in a folder that Polder indexes ({folder}). Everybody who may "
+                "search it could then find your chats and projects. Choose a folder outside it"
+            )
     try:
         if target.exists() and not target.is_dir():
             raise BackupError(f"{target} is a file, not a folder")
-        if target.is_dir():
-            held = [entry for entry in os.listdir(target) if entry not in _FILE_MANAGER_FILES]
-            if held:
-                raise BackupError(f"{target} is not empty. Name a new or an empty folder")
     except OSError as exc:
         raise BackupError(f"cannot look at {target}: {exc.strerror or exc}") from exc
     return target
+
+
+def _new_folder(parent: Path) -> tuple[Path, list[str]]:
+    """A new folder for one backup in ``parent`` (made when it is missing), private to the user,
+    and why others may still get at it: a USB stick often has no permissions at all."""
+    paths.ensure_private_dir(parent)
+    name = FOLDER_NAME.format(datetime.now())
+    for number in itertools.count(1):
+        folder = parent / (name if number == 1 else f"{name}-{number}")
+        try:
+            folder.mkdir(mode=paths.PRIVATE_MODE)  # never an existing one: another backup's
+            break
+        except FileExistsError:
+            continue
+    problem = restrict_to_owner(folder, folder=True)  # Windows only
+    problems = [problem] if problem else paths.private_dir_problems(folder)
+    if sys.platform != "win32" and stat.S_IMODE(folder.stat().st_mode) & 0o077:
+        problems.append(f"other users of this computer can read {folder}")
+    return folder, problems
 
 
 # ---------------------------------------------------------------------------
@@ -306,9 +397,15 @@ class _KeepsChanging(Exception):
     """Polder writes to the database faster than it can be copied in steps."""
 
 
-def copy_database(source: Path, target: Path, after: Callable[[sqlite3.Connection], None]) -> None:
+def copy_database(source: Path, target: Path, after: Callable[[sqlite3.Connection], None]) -> str:
     """Copy a database that may be in use to the new file ``target``, as one file without a
-    write-ahead log. ``after`` may change the copy."""
+    write-ahead log and without the remains of deleted rows. ``after`` may change the copy.
+
+    First page by page, in steps that let Polder write, to a file next to ``target``; that copy is
+    then written again without its free space. Returns why the second step failed, for a database
+    with damage in it (``target`` is then the first copy), else ``""``.
+    """
+    raw = target.with_name(f"{target.name}.raw")
     last = sys.maxsize
     restarts = waits = 0
     in_steps = True
@@ -328,8 +425,8 @@ def copy_database(source: Path, target: Path, after: Callable[[sqlite3.Connectio
     with contextlib.closing(
         sqlite3.connect(_database_uri(source), uri=True, timeout=_BUSY_S)
     ) as live:
-        os.close(_private_file(target))
-        with contextlib.closing(sqlite3.connect(target)) as copy:
+        os.close(_private_file(raw))
+        with contextlib.closing(sqlite3.connect(raw)) as copy:
             try:
                 live.backup(copy, pages=_STEP_PAGES, progress=progress, sleep=_STEP_PAUSE_S)
             except _KeepsChanging:
@@ -338,6 +435,24 @@ def copy_database(source: Path, target: Path, after: Callable[[sqlite3.Connectio
             copy.execute("PRAGMA journal_mode=DELETE")
             after(copy)
             copy.commit()
+            os.close(_private_file(target))
+            try:
+                copy.execute("VACUUM INTO ?", (str(target),))
+                damage = ""
+            except sqlite3.DatabaseError as exc:
+                # A value that is there twice where an index allows one is damage too.
+                if not _is_damage(exc) and not isinstance(exc, sqlite3.IntegrityError):
+                    raise
+                damage = str(exc)
+    if damage:
+        raw.replace(target)
+    else:
+        raw.unlink()
+    return damage
+
+
+def _is_damage(exc: sqlite3.Error) -> bool:
+    return (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in _DAMAGED
 
 
 def _build_index_again(copy: sqlite3.Connection) -> None:
@@ -371,6 +486,17 @@ class _Backup:
         self.result.parts.append(part)
         return part
 
+    def _folder(self, folder: Path) -> None:
+        """Make ``folder`` in the backup, and what is missing above it, private like the backup. On
+        Windows a new folder takes over the access list of the one it is in."""
+        if folder.is_dir():
+            return
+        self._folder(folder.parent)
+        if sys.platform == "win32":
+            folder.mkdir()
+        else:
+            folder.mkdir(mode=paths.PRIVATE_MODE)
+
     def _count(self, part: Part, place: str) -> None:
         size = (self.target / place).stat().st_size
         self.files.append({"path": place, "bytes": size})
@@ -386,7 +512,7 @@ class _Backup:
         except FileNotFoundError:
             return
         with reader:
-            target.parent.mkdir(parents=True, exist_ok=True)
+            self._folder(target.parent)
             with os.fdopen(_private_file(target), "wb") as writer:
                 shutil.copyfileobj(reader, writer, 1024 * 1024)
         self._count(part, place)
@@ -400,8 +526,13 @@ class _Backup:
     ) -> None:
         target = self.target / place
         self.current = source
-        target.parent.mkdir(parents=True, exist_ok=True)
-        copy_database(source, target, after)
+        self._folder(target.parent)
+        damage = copy_database(source, target, after)
+        if damage:
+            self.result.problems.append(
+                f"the database {source} is damaged ({damage}). It was copied as it is, and may "
+                "still hold text that was deleted"
+            )
         self._count(part, place)
 
     def tree(self, part: Part, source: Path, place: str, *, follow_files: bool = False) -> None:
@@ -443,9 +574,10 @@ class _Backup:
             if not database.exists():  # deleted while the backup ran, or never finished
                 shutil.rmtree(self.target / place, ignore_errors=True)
                 return
-            if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) not in _DAMAGED:
+            if not _is_damage(exc):
                 raise
-            (self.target / place / _PROJECT_DB).unlink(missing_ok=True)
+            for name in (_PROJECT_DB, f"{_PROJECT_DB}.raw"):
+                (self.target / place / name).unlink(missing_ok=True)
             self.result.problems.append(
                 f"the database of project {source.name} is damaged ({exc}): only its files are in "
                 "the backup"
@@ -471,15 +603,6 @@ class _Backup:
             json.dump(content, out, indent=2, ensure_ascii=False)
             out.write("\n")
 
-    def remove(self, *, folder: bool) -> None:
-        """Remove what was written, and the target itself when this backup made it."""
-        for name in ("db", "config", "branding", "index"):
-            shutil.rmtree(self.target / name, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            (self.target / MANIFEST_NAME).unlink(missing_ok=True)
-            if folder:
-                self.target.rmdir()
-
 
 def _version() -> str:
     try:
@@ -488,18 +611,34 @@ def _version() -> str:
         return "unknown"
 
 
-def make_backup(installation: Installation, folder: str) -> Result:
-    """Write the backup of ``installation`` into ``folder``.
+def make_backup(
+    installation: Installation, folder: str, warn: Callable[[str], None] = lambda _text: None
+) -> Result:
+    """Write the backup of ``installation`` into a new folder in ``folder``. ``warn`` hears that
+    others can read that folder, before anything is written to it.
 
     Raises:
         BackupError: nothing was backed up (and nothing is left behind); the message says why.
     """
     sources = find_sources(installation)
-    target = check_target(folder, installation, sources)
-    existed = target.is_dir()
-    backup = _Backup(target)
+    parent = check_target(folder, installation, sources)
+    existed = parent.is_dir()
     try:
-        paths.ensure_private_dir(target)
+        target, exposed = _new_folder(parent)
+    except OSError as exc:
+        raise BackupError(f"cannot make a folder in {parent}: {exc.strerror or exc}") from exc
+    backup = _Backup(target)
+
+    def remove() -> None:
+        """Only the folder this backup made, and the one it is in when that is new and empty."""
+        shutil.rmtree(target, ignore_errors=True)
+        if not existed:
+            with contextlib.suppress(OSError):
+                parent.rmdir()
+
+    try:
+        for text in exposed:
+            warn(text)
         if sources.database.is_file():
             part = backup.part(
                 "chats, settings, roles, and project names",
@@ -514,6 +653,9 @@ def make_backup(installation: Installation, folder: str) -> Result:
             backup.tree(config, sources.config_dir, "config", follow_files=True)
         for source, place in sources.config_files:
             backup.file(config, source, f"config/{place}")
+        backup.result.problems += [
+            f"a configuration file is not there: {named}" for named in sources.config_missing
+        ]
         branding = backup.part("the uploaded logo", "branding", sources.branding)
         backup.tree(branding, sources.branding, "branding")
         backup.projects(sources.projects)
@@ -528,23 +670,13 @@ def make_backup(installation: Installation, folder: str) -> Result:
             data = installation.data_dir or installation.root / "data"
             raise BackupError(f"there is nothing to back up: no Polder data in {data}")
         backup.manifest(installation)
-        backup.result.warnings += _privacy_warnings(target)
     except (OSError, sqlite3.Error) as exc:
-        backup.remove(folder=not existed)
+        remove()
         copying = f" while copying {backup.current}" if backup.current is not None else ""
         raise BackupError(
             f"no backup was made: {exc}{copying}. What was already written to {target} is removed"
         ) from exc
     except BaseException:  # also Ctrl+C: half a copy of the chats must not stay behind
-        backup.remove(folder=not existed)
+        remove()
         raise
     return backup.result
-
-
-def _privacy_warnings(target: Path) -> list[str]:
-    """Whether others on this computer can read the backup: an existing folder keeps its
-    permissions, and a USB stick often has none."""
-    problems = paths.private_dir_problems(target)
-    if sys.platform != "win32" and stat.S_IMODE((target / MANIFEST_NAME).stat().st_mode) & 0o077:
-        problems.append(f"other users of this computer can read {target}")
-    return problems

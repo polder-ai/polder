@@ -238,16 +238,19 @@ describe('MessageComponent', () => {
     });
 
     it.each([
-      ['en', 'No response from Files and Jira. The answer may be there: try again later.'],
+      [
+        'en',
+        'Could not use Files, Jira, and the files of this chat. The answer may be there: try again later.',
+      ],
       [
         'nl',
-        'Geen antwoord van Bestanden en Jira. Het antwoord staat daar misschien: probeer het later opnieuw.',
+        'Kon Bestanden, Jira en de bestanden van deze chat niet gebruiken. Het antwoord staat daar misschien: probeer het later opnieuw.',
       ],
-    ] as const)('names the sources that did not respond in %s (#537)', async (lang, text) => {
+    ] as const)('names the sources that could not be used in %s (#537)', async (lang, text) => {
       const line = () =>
         (fixture.nativeElement as HTMLElement).querySelector('[data-testid="msg-missing"]');
       TestBed.inject(LanguageService).set(lang);
-      const missingSources = ['filesystem', 'jira'];
+      const missingSources = ['filesystem', 'jira', 'conversation'];
       render({ answerCode: 'no_results', missingSources });
       await fixture.whenStable();
       fixture.detectChanges();

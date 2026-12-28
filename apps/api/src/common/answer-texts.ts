@@ -135,12 +135,13 @@ export function cutOffText(language: Language): string {
 }
 
 /**
- * The note under an answer that lacks the hits of a source (#537): it did not answer in time, or
- * failed. Without a verb for the sources, so it reads right for one and for several.
+ * The note under an answer that lacks the hits of a source (#537): it did not answer in time,
+ * failed, or answered with text the gateway could not redact (ADR 0028). The words fit each case,
+ * and one source as well as several.
  */
 const MISSING_SOURCES_TEXTS: Readonly<Record<Language, string>> = {
-  en: 'No response from {sources}; this answer may be incomplete, and a count or total may be too low.',
-  nl: 'Geen antwoord van {sources}; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
+  en: 'Could not use {sources}; this answer may be incomplete, and a count or total may be too low.',
+  nl: 'Kon {sources} niet gebruiken; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
 };
 
 /**
@@ -152,6 +153,12 @@ export const SOURCE_NAMES: Readonly<Record<Language, Readonly<Record<string, str
   nl: { confluence: 'Confluence', jira: 'Jira', filesystem: 'Bestanden' },
 };
 
+/** The files of the chat, in or outside an incognito session, within the note. */
+const CHAT_FILES: Readonly<Record<Language, string>> = {
+  en: 'the files of this chat',
+  nl: 'de bestanden van deze chat',
+};
+
 /** The note of MISSING_SOURCES_TEXTS, as its own paragraph; '' when no source is missing. */
 export function missingSourcesText(
   language: Language,
@@ -159,10 +166,12 @@ export function missingSourcesText(
 ): string {
   if (!missing?.length) return '';
   const own = SOURCE_NAMES[language];
-  const names = missing.map(({ id, displayName }) =>
+  const names = missing.map(({ id, displayName }) => {
+    // Reserved ids (RESERVED_SOURCE_IDS): no agent has them.
+    if (id === 'conversation' || id === 'incognito') return CHAT_FILES[language];
     // One line: NOTE_PATTERNS matches the note as a single paragraph.
-    (Object.hasOwn(own, id) ? own[id] : (displayName ?? id)).replace(/\s+/g, ' '),
-  );
+    return (Object.hasOwn(own, id) ? own[id] : (displayName ?? id)).replace(/\s+/g, ' ');
+  });
   const list = new Intl.ListFormat(language, { type: 'conjunction' }).format(names);
   return `\n\n${MISSING_SOURCES_TEXTS[language].replace('{sources}', () => list)}`;
 }

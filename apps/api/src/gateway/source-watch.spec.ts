@@ -13,9 +13,10 @@ function setup(pauseAfterTimeouts = 3) {
     { extraWaitMs: 10, pauseAfterTimeouts, pauseMs: PAUSE_MS },
     () => clock.now,
   );
-  /** One search of `jira` after the previous ones, `ms` long. */
-  const search = (outcome: SearchOutcome, ms = 10) => {
-    const attempt = watch.begin('jira');
+  let asked = 0;
+  /** One search of `jira` after the previous ones, `ms` long, for a new question by default. */
+  const search = (outcome: SearchOutcome, ms = 10, question = `question ${++asked}`) => {
+    const attempt = watch.begin('jira', question);
     clock.now += ms;
     return { ...attempt, change: watch.end(attempt, outcome) };
   };
@@ -41,12 +42,56 @@ describe('SourceWatch', () => {
 
   it('counts searches that hung at the same time once', () => {
     const { watch, clock } = setup();
-    const attempts = [1, 2, 3, 4].map(() => watch.begin('jira'));
+    const attempts = [1, 2, 3, 4].map((n) => watch.begin('jira', `q${n}`));
     for (const attempt of attempts) {
       clock.now += 10;
       watch.end(attempt, 'timeout');
     }
     expect(watch.isPaused('jira')).toBe(false);
+  });
+
+  it('counts a question that is asked again and again once', () => {
+    const { watch, search } = setup();
+    for (let i = 0; i < 5; i++) search('timeout', 10, i % 2 ? 'How many?' : ' How many? ');
+    expect(watch.isPaused('jira')).toBe(false);
+    search('timeout');
+    expect(search('timeout').change).toBe('paused');
+  });
+
+  it("one user's slow questions do not pause a source that answers others meanwhile", () => {
+    const { watch, clock, search } = setup();
+    for (let i = 0; i < 5; i++) {
+      const slow = watch.begin('jira', `slow ${i}`);
+      search('answered');
+      clock.now += 10;
+      watch.end(slow, 'timeout');
+    }
+    expect(watch.isPaused('jira')).toBe(false);
+    // The last slow one began before an answer, so it does not count either: three more do.
+    for (let i = 0; i < 2; i++) search('timeout');
+    expect(watch.isPaused('jira')).toBe(false);
+    search('timeout');
+    expect(watch.isPaused('jira')).toBe(true);
+  });
+
+  it('keeps no text of a question', () => {
+    const { watch } = setup();
+    const attempt = watch.begin('jira', 'secret words');
+    watch.end(attempt, 'timeout');
+    expect(attempt.question).not.toContain('secret');
+  });
+
+  it('knows whether the last search was answered', () => {
+    const { watch, search } = setup();
+    expect(watch.hasAnsweredLast('jira')).toBe(false);
+    search('answered');
+    search('cancelled');
+    expect(watch.hasAnsweredLast('jira')).toBe(true);
+    for (const outcome of ['down', 'failed', 'timeout'] as const) {
+      search('answered');
+      search(outcome);
+      expect(watch.hasAnsweredLast('jira')).toBe(false);
+    }
   });
 
   it('a cancelled search is no timeout, and does not break the row either', () => {
@@ -66,10 +111,10 @@ describe('SourceWatch', () => {
     clock.now += 1;
     expect(watch.isPaused('jira')).toBe(false);
 
-    const probe = watch.begin('jira');
+    const probe = watch.begin('jira', 'probe');
     expect(probe.probe).toBe(true);
     expect(watch.isPaused('jira')).toBe(true);
-    expect(watch.begin('jira').probe).toBe(false);
+    expect(watch.begin('jira', 'other').probe).toBe(false);
 
     expect(watch.end(probe, 'answered')).toBe('resumed');
     expect(watch.isPaused('jira')).toBe(false);

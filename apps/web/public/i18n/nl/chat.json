@@ -260,7 +260,8 @@
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
     "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt.",
     "picked": "Gekozen bronnen: {{ sources }}",
-    "missingSources": "Geen antwoord van {{ sources }}. Het antwoord staat daar misschien: probeer het later opnieuw."
+    "missingSources": "Kon {{ sources }} niet gebruiken. Het antwoord staat daar misschien: probeer het later opnieuw.",
+    "chatFiles": "de bestanden van deze chat"
   },
   "filter": {
     "documents": "Documenten",

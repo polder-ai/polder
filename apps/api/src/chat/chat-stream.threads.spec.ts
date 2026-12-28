@@ -752,8 +752,8 @@ describe('ChatStreamService threads integration', () => {
 
   describe('a missing source (#537)', () => {
     const NOTES = {
-      en: '\n\nNo response from Jira; this answer may be incomplete, and a count or total may be too low.',
-      nl: '\n\nGeen antwoord van Jira; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
+      en: '\n\nCould not use Jira; this answer may be incomplete, and a count or total may be too low.',
+      nl: '\n\nKon Jira niet gebruiken; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
     };
 
     async function ask(
