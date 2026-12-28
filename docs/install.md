@@ -315,7 +315,7 @@ App Control settings**. If it is on and blocks Polder, the choices are:
   versions you cannot turn it on again afterwards without reinstalling Windows.
 - Do not run Polder on this computer. [ADR 0014](adr/0014-signing-and-distribution.md) says
   that machines with Smart App Control on, and some managed machines, may not be able to run
-  Polder. Signed Windows builds are planned for 0.1.1, once the project is accepted.
+  Polder. Signed Windows builds are planned, once the project is accepted.
 
 On a computer that your organization manages, ask your administrator before you change either
 setting.
