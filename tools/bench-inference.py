@@ -37,7 +37,8 @@ More modes, one measurement each (see docs/operations/maintenance.md):
                      request the time to the first token, the generation speed, and whether it
                      failed or was cut short. The answers are streamed, so the table also has the
                      time on this side of the connection: "wall TTFT" holds the wait for a free
-                     slot, which the server's own time leaves out (#482). Exit 1 when one failed.
+                     slot, which the server's own time leaves out (#482). --repeats rounds, one
+                     by default. Exit 1 when one failed.
     --prefix-reuse   per repeat two requests with the same system prompt (the first --sizes
                      value) and different questions, prompt cache on (#434): the time to the
                      first token cold and warm, and how many tokens the second one reused.
@@ -51,7 +52,17 @@ the clock on this side only:
 
     --parallel N     N synthetic questions with snippets to POST /synthesize/stream at once (#529).
     --rewrite        --repeats follow-ups to POST /rewrite, one after the other (#433): the wait
-                     at p50 and p95, and how many ran into --rewrite-timeout-ms.
+                     at p50 and p95, how many ran into --rewrite-timeout-ms, and whether the p95
+                     stays within --max-wait-s.
+
+A setting that needs a restart takes two runs, and the second gives the verdict (#512, #529):
+
+    --json FILE      (--parallel, --alternate) store the numbers of this run.
+    --compare FILE   (--parallel, --alternate) compare this run with such a file, made with the
+                     same options, and say whether this one is better or as fast. A difference
+                     below --margin counts as none.
+
+A verdict is part of the output and never changes the exit code.
 
 Exit codes: 0 done; 1 a request failed or the server reported no usable timings (no block is
 printed); 2 wrong usage; 3 the server is unreachable, still loading, or wants a key; 130 Ctrl+C.
@@ -78,7 +89,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
@@ -119,6 +130,11 @@ CONTEXT_MARGIN = 0.03
 CACHE_HIT_SHARE = 0.05
 #: Concurrent answers --parallel may send.
 MAX_PARALLEL = 16
+#: --compare: a smaller share, or a smaller time, is noise and not a difference.
+DEFAULT_MARGIN = 0.10
+NOISE_S = 0.1
+#: The version of the file --json writes and --compare reads.
+SAVED_FORMAT = 1
 #: --alternate: the fewest turns per conversation (the second is the first that can reuse any).
 MIN_ALTERNATE_TURNS = 2
 #: --parallel with --fusion-url: the snippets of one question, as many as the gateway keeps after
@@ -128,6 +144,8 @@ CHARS_PER_TOKEN = 4
 #: --rewrite: requests without --repeats (three give no p95), and what /rewrite accepts.
 DEFAULT_REWRITE_REPEATS = 20
 DEFAULT_REWRITE_TIMEOUT_MS = 1000
+#: The longest p95 wait of a rewrite that passes: "1 second or less" in #433.
+DEFAULT_MAX_WAIT_S = 1.0
 MIN_REWRITE_TIMEOUT_MS = 100
 MAX_REWRITE_TIMEOUT_MS = 10_000
 #: The gateway sends the start of an earlier answer to /rewrite, at most this many characters.
@@ -260,14 +278,27 @@ def _bounded_int(name: str, low: int, high: int) -> Callable[[str], int]:
     return parse
 
 
-def _timeout(text: str) -> float:
+def _seconds(name: str) -> Callable[[str], float]:
+    def parse(text: str) -> float:
+        try:
+            seconds = float(text)
+        except ValueError:
+            raise UsageError(f"{name} takes a number of seconds, not {text!r}") from None
+        if not 0 < seconds <= MAX_TIMEOUT_S or not math.isfinite(seconds):
+            raise UsageError(f"{name} must be above 0 and at most {MAX_TIMEOUT_S:g} seconds")
+        return seconds
+
+    return parse
+
+
+def _margin(text: str) -> float:
     try:
-        seconds = float(text)
+        share = float(text)
     except ValueError:
-        raise UsageError(f"--timeout takes a number of seconds, not {text!r}") from None
-    if not 0 < seconds <= MAX_TIMEOUT_S or not math.isfinite(seconds):
-        raise UsageError(f"--timeout must be above 0 and at most {MAX_TIMEOUT_S:g} seconds")
-    return seconds
+        raise UsageError(f"--margin takes a share such as 0.1, not {text!r}") from None
+    if not 0 <= share < 1:
+        raise UsageError("--margin must be at least 0 and below 1")
+    return share
 
 
 def _profile_arg(text: str) -> str:
@@ -323,8 +354,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             f"Requests per size; the median counts (default: {DEFAULT_REPEATS}). With "
-            f"--alternate: turns per conversation. With --rewrite: requests (default: "
-            f"{DEFAULT_REWRITE_REPEATS})."
+            f"--alternate: turns per conversation. With --parallel: rounds (default: 1). With "
+            f"--rewrite: requests (default: {DEFAULT_REWRITE_REPEATS})."
         ),
     )
     parser.add_argument(
@@ -338,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--timeout",
-        type=_timeout,
+        type=_seconds("--timeout"),
         default=DEFAULT_TIMEOUT_S,
         help=f"Seconds one request may take (default: {DEFAULT_TIMEOUT_S:g}).",
     )
@@ -405,6 +436,38 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--max-wait-s",
+        type=_seconds("--max-wait-s"),
+        default=None,
+        help=(
+            "With --rewrite: the verdict passes when the p95 wait is at most this many seconds "
+            f"(default: {DEFAULT_MAX_WAIT_S:g})."
+        ),
+    )
+    parser.add_argument(
+        "--json",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="With --parallel or --alternate: store the numbers of this run for --compare.",
+    )
+    parser.add_argument(
+        "--compare",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help=(
+            "With --parallel or --alternate: compare with the --json file of an earlier run with "
+            "the same options, and print a verdict on the setting of this run."
+        ),
+    )
+    parser.add_argument(
+        "--margin",
+        type=_margin,
+        default=DEFAULT_MARGIN,
+        help=f"With --compare: a smaller share is no difference (default: {DEFAULT_MARGIN:g}).",
+    )
+    parser.add_argument(
         "--label",
         type=_label_arg,
         default=None,
@@ -426,8 +489,16 @@ def check_mode(args: argparse.Namespace) -> None:
         raise UsageError("--url names the inference server; it is not used with --fusion-url")
     if args.rewrite_timeout_ms is not None and not args.rewrite:
         raise UsageError("--rewrite-timeout-ms belongs to --rewrite")
+    if args.max_wait_s is not None and not args.rewrite:
+        raise UsageError("--max-wait-s belongs to --rewrite")
+    if (args.json or args.compare) and not (args.parallel or args.alternate):
+        raise UsageError("--json and --compare need --parallel N or --alternate")
+    if args.json and not args.json.parent.is_dir():
+        raise UsageError("--json: the folder of the file does not exist")
     if args.repeats is None:
-        args.repeats = DEFAULT_REWRITE_REPEATS if args.rewrite else DEFAULT_REPEATS
+        args.repeats = (
+            DEFAULT_REWRITE_REPEATS if args.rewrite else 1 if args.parallel else DEFAULT_REPEATS
+        )
     if args.alternate and args.repeats < MIN_ALTERNATE_TURNS:
         raise UsageError(f"--alternate needs --repeats {MIN_ALTERNATE_TURNS} or more")
 
@@ -1166,6 +1237,143 @@ def measure(
     return results
 
 
+# --- --json and --compare: one setting against another (#512, #529) ------------------------------
+
+
+@dataclass(frozen=True)
+class SavedRun:
+    """The numbers of one run that a run with another server setting is compared with."""
+
+    mode: str
+    label: str
+    #: The options and the server that must be equal for a fair comparison.
+    settings: dict[str, Any]
+    #: Name of each compared time, and its seconds.
+    times: dict[str, float]
+    measured_at: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.label or "the earlier run"
+
+
+def save_run(path: Path, run: SavedRun) -> None:
+    document = {"format": SAVED_FORMAT, **dataclasses.asdict(run)}
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+def load_run(path: Path) -> SavedRun:
+    """The run in ``path``; UsageError when it is not a file that --json wrote."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise UsageError("--compare: cannot read the file, or it is not JSON") from None
+    if not isinstance(document, dict) or document.get("format") != SAVED_FORMAT:
+        raise UsageError("--compare: not a file that --json of this tool wrote")
+    times, settings = document.get("times"), document.get("settings")
+    if (
+        not isinstance(settings, dict)
+        or not isinstance(times, dict)
+        or not times
+        or not all(
+            isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+            for value in times.values()
+        )
+    ):
+        raise UsageError("--compare: the file holds no usable numbers")
+    return SavedRun(
+        mode=str(document.get("mode")),
+        label=_label(str(document.get("label") or "")),
+        settings=settings,
+        times={str(name): float(value) for name, value in times.items()},
+        measured_at=_label(str(document.get("measured_at") or "")),
+    )
+
+
+def check_comparable(mode: str, settings: Mapping[str, Any], earlier: SavedRun | None) -> None:
+    """Refuse, before anything is measured, a comparison of two different measurements."""
+    if earlier is None:
+        return
+    if earlier.mode != mode:
+        raise UsageError(f"--compare: that file is of another mode ({_label(earlier.mode)})")
+    names = sorted({*settings, *earlier.settings})
+    changed = [name for name in names if settings.get(name) != earlier.settings.get(name)]
+    if changed:
+        raise UsageError(f"--compare: that run had another {_label(', '.join(changed))}")
+
+
+def slower(now: float, before: float, margin: float) -> bool:
+    """Whether ``now`` is longer than ``before`` by more than the noise."""
+    return now - before > max(margin * before, NOISE_S)
+
+
+def format_comparison(run: SavedRun, earlier: SavedRun, margin: float) -> list[str]:
+    """Each time in both runs, and the verdict on the setting of this run. ASCII only.
+
+    --alternate asks whether a setting that takes less memory costs time, so as fast is enough.
+    --parallel asks whether more answers at once help, so the longest wait for the first text must
+    get shorter and nothing else longer.
+    """
+    lines = [f"  compared with {earlier.name} ({earlier.measured_at or 'no date'}):"]
+    width = max(len(name) for name in run.times)
+    for name, now in run.times.items():
+        before = earlier.times.get(name)
+        if before is None:
+            raise UsageError("--compare: the file lacks a number of this mode")
+        change = f" ({(now / before - 1) * 100:+.0f}%)" if before > 0 else ""
+        lines.append(f"    {name:<{width}}  {before:.2f} s -> {now:.2f} s{change}")
+    label = run.label or "this run"
+    longer = [name for name, now in run.times.items() if slower(now, earlier.times[name], margin)]
+    if longer:
+        verdict = f"NOT BETTER: {label} takes longer than {earlier.name} ({'; '.join(longer)})"
+    elif run.mode == MODE_ALTERNATE:
+        verdict = f"AS FAST: {label} costs no time against {earlier.name}"
+    elif slower(earlier.times[LONGEST_WAIT], run.times[LONGEST_WAIT], margin):
+        verdict = f"BETTER: {label} has a shorter longest wait than {earlier.name}"
+    else:
+        verdict = f"NOT BETTER: {label} makes no difference against {earlier.name}"
+    lines.append(f"  verdict: {verdict}")
+    return lines
+
+
+def finish_comparison(
+    args: argparse.Namespace,
+    mode: str,
+    settings: dict[str, Any],
+    times: dict[str, float],
+    earlier: SavedRun | None,
+) -> None:
+    """Store this run for --json, and print the comparison for --compare."""
+    now = datetime.now().astimezone().isoformat(timespec="minutes")
+    run = SavedRun(mode, args.label, settings, times, now)
+    if args.json:
+        save_run(args.json, run)
+        print()
+        print("  numbers stored for --compare")
+    if earlier is not None:
+        print()
+        for line in format_comparison(run, earlier, args.margin):
+            print(line)
+
+
+MODE_PARALLEL = "parallel"
+MODE_FUSION_PARALLEL = "fusion-parallel"
+MODE_ALTERNATE = "alternate"
+LONGEST_WAIT = "longest wait for the first text"
+LAST_ANSWER = "until the last answer is complete"
+AVERAGE_ANSWER = "until an answer is complete, on average"
+LATER_TURN = "wait for the first text, median of the later turns"
+
+
+def parallel_times(rounds: Sequence[Sequence[tuple[float, float]]]) -> dict[str, float]:
+    """The compared times, medians over the rounds, from (first text, total) of every answer."""
+    return {
+        LONGEST_WAIT: statistics.median(max(first for first, _ in r) for r in rounds),
+        LAST_ANSWER: statistics.median(max(total for _, total in r) for r in rounds),
+        AVERAGE_ANSWER: statistics.median(statistics.mean(t for _, t in r) for r in rounds),
+    }
+
+
 # --- --parallel: concurrent answers (#464) -------------------------------------------------------
 
 
@@ -1237,6 +1445,15 @@ def measure_parallel(
     ]
 
 
+def slot_wait(results: Sequence[ParallelResult]) -> str:
+    """The longest time an answer stood in line for a slot (#482); empty when none ran."""
+    waits = [(r.wall_ttft_s - r.run.ttft_s, r.index) for r in results if r.run is not None]
+    if not waits:
+        return ""
+    wait, index = max(waits)
+    return f"  longest wait for a slot: {max(0.0, wait):.2f} s (request {index})"
+
+
 def format_parallel(results: Sequence[ParallelResult]) -> list[str]:
     """One row per concurrent answer, ASCII only; "wall" is the time on this side (#482)."""
     lines = ["  request  prompt_n  gen_n  gen tok/s  TTFT s  wall TTFT s  wall total s  status"]
@@ -1263,6 +1480,8 @@ def parallel_block(
         f"    concurrent: {concurrent}",
         f"    prompt_tokens_target: {target}",
     ]
+    if len(results) > concurrent:
+        lines.append(f"    rounds: {len(results) // concurrent}")
     if label:
         lines.append(f"    variant: {_yaml_text(label)}")
     lines.append("    results:")
@@ -1494,14 +1713,16 @@ def format_fusion_parallel(results: Sequence[FusionAnswer | str]) -> list[str]:
 
 
 def fusion_parallel_block(
-    results: Sequence[FusionAnswer | str], size: int, label: str
+    results: Sequence[FusionAnswer | str], concurrent: int, size: int, label: str
 ) -> list[str]:
     """The `fusion_parallel` block for ``measured:``, indented two spaces."""
     lines = [
         "  fusion_parallel:",
-        f"    concurrent: {len(results)}",
+        f"    concurrent: {concurrent}",
         f"    snippet_tokens_target: {size}",
     ]
+    if len(results) > concurrent:
+        lines.append(f"    rounds: {len(results) // concurrent}")
     if label:
         lines.append(f"    variant: {_yaml_text(label)}")
     lines.append("    results:")
@@ -1591,6 +1812,18 @@ def measure_rewrite(
         errors=tuple(errors),
         waits=tuple(waits),
     )
+
+
+def rewrite_verdict(result: RewriteResult, max_wait_s: float) -> str:
+    """Whether a follow-up waits at most ``max_wait_s`` for its rewrite, at p95 (#433)."""
+    p95 = result.wait(0.95)
+    if p95 is None or result.errors or result.busy:
+        return "NONE: a request failed or fusion was busy; measure again on an idle system"
+    if not result.rewritten:
+        return "FAIL: not one question was rewritten in time"
+    if p95 > max_wait_s:
+        return f"FAIL: the p95 wait of {p95:.2f} s is above {max_wait_s:g} s"
+    return f"PASS: the p95 wait of {p95:.2f} s is at most {max_wait_s:g} s"
 
 
 def rewrite_block(result: RewriteResult, label: str) -> list[str]:
@@ -1716,6 +1949,9 @@ PASTE_NOTE = "# Paste under `measured:` (or in the issue) with the date and llam
 def _run_fusion(args: argparse.Namespace) -> int:
     """--parallel or --rewrite against the fusion service."""
     base_url = check_url(args.fusion_url, args.allow_remote, "--fusion-url")
+    settings = {"concurrent": args.parallel, "size": args.sizes[0], "rounds": args.repeats}
+    earlier = load_run(args.compare) if args.compare else None
+    check_comparable(MODE_FUSION_PARALLEL, settings, earlier)
     fusion = FusionServer(base_url, args.timeout)
     fusion.health()
     where = "loopback" if is_loopback_url(base_url) else "remote"
@@ -1734,6 +1970,8 @@ def _run_fusion(args: argparse.Namespace) -> int:
             if exc.status not in REWRITE_MISSES:
                 raise
         result = measure_rewrite(fusion, args.repeats, timeout_ms, run_id)
+        print()
+        print(f"  verdict: {rewrite_verdict(result, args.max_wait_s or DEFAULT_MAX_WAIT_S)}")
         block = rewrite_block(result, args.label)
         failed = bool(result.errors) or not result.waits
     else:
@@ -1741,11 +1979,21 @@ def _run_fusion(args: argparse.Namespace) -> int:
         fusion.synthesize_stream(
             QUESTION_TEXT, fusion_snippets(WARMUP_PASSAGES, f"Benchmark {run_id} warm-up.")
         )
-        answers = measure_fusion_parallel(fusion, size, args.parallel, run_id)
+        rounds = [
+            measure_fusion_parallel(fusion, size, args.parallel, f"{run_id}-{number}")
+            for number in range(1, args.repeats + 1)
+        ]
+        answers = [answer for one in rounds for answer in one]
         for line in format_fusion_parallel(answers):
             print(line)
-        block = fusion_parallel_block(answers, size, args.label)
+        block = fusion_parallel_block(answers, args.parallel, size, args.label)
         failed = any(isinstance(answer, str) for answer in answers)
+        if not failed:
+            pairs = [
+                [(a.wall_ttft_s, a.wall_total_s) for a in one if not isinstance(a, str)]
+                for one in rounds
+            ]
+            finish_comparison(args, MODE_FUSION_PARALLEL, settings, parallel_times(pairs), earlier)
     print()
     print(PASTE_NOTE)
     for line in block:
@@ -1843,16 +2091,37 @@ def _run_mode(
     if args.alternate:
         return _run_alternate(args, server, calibration, info, run_id)
     size = args.sizes[0]
+    settings = {
+        "concurrent": args.parallel,
+        "size": size,
+        "rounds": args.repeats,
+        "output tokens": args.output_tokens,
+        "model": info.model,
+    }
+    earlier = load_run(args.compare) if args.compare else None
+    check_comparable(MODE_PARALLEL, settings, earlier)
     step = plan([size], calibration, info.n_ctx, args.output_tokens)[0]
     if isinstance(step, Skipped):
         raise BenchError(f"size {size} does not fit one slot: {step.reason}")
     if args.parallel:
-        results = measure_parallel(
-            server, step.n_passages, args.parallel, args.output_tokens, run_id
-        )
+        rounds = [
+            measure_parallel(
+                server, step.n_passages, args.parallel, args.output_tokens, f"{run_id}-{number}"
+            )
+            for number in range(1, args.repeats + 1)
+        ]
+        results = [
+            dataclasses.replace(result, index=index)
+            for index, result in enumerate((r for one in rounds for r in one), start=1)
+        ]
         print()
         for line in format_parallel(results):
             print(line)
+        if wait := slot_wait(results):
+            print(wait)
+        if all(r.run is not None for r in results):
+            pairs = [[(r.wall_ttft_s, r.wall_total_s) for r in one] for one in rounds]
+            finish_comparison(args, MODE_PARALLEL, settings, parallel_times(pairs), earlier)
         print()
         print(PASTE_NOTE)
         for line in parallel_block(results, args.parallel, size, args.label):
@@ -1880,6 +2149,14 @@ def _run_alternate(
 ) -> int:
     """--alternate, with the first two --sizes values as the first prompts."""
     sizes = (args.sizes * 2)[:2]
+    settings = {
+        "sizes": list(sizes),
+        "turns": args.repeats,
+        "output tokens": args.output_tokens,
+        "model": info.model,
+    }
+    earlier = load_run(args.compare) if args.compare else None
+    check_comparable(MODE_ALTERNATE, settings, earlier)
     growth = conversation_growth(calibration, args.repeats, args.output_tokens)
     passages: list[int] = []
     for step in plan(sizes, calibration, info.n_ctx, growth):
@@ -1892,6 +2169,8 @@ def _run_alternate(
     results = measure_alternating(
         server, (passages[0], passages[1]), args.repeats, args.output_tokens, run_id
     )
+    later = statistics.median(r.wall_ttft_s for r in results if r.turn > 1)
+    finish_comparison(args, MODE_ALTERNATE, settings, {LATER_TURN: later}, earlier)
     print()
     print(PASTE_NOTE)
     for line in alternating_block(results, args.label):

@@ -143,6 +143,50 @@ Measure a baseline on a quiet machine with the profile's default settings, then 
 the pull request that records it. Measure again, and commit the new file, when a change is meant
 to move retrieval.
 
+### Compare two settings
+
+To judge a setting, measure without it, store the report, and compare the second run with that
+report instead of the baseline of the profile:
+
+```bash
+uv run python tools/eval_retrieval.py --set large --agent filesystem --profile <profile-id> \
+  --endpoint filesystem=http://127.0.0.1:<port> --json context-off.json
+# change the setting, rebuild the index if it needs that, restart the agent
+uv run python tools/eval_retrieval.py --set large --agent filesystem --profile <profile-id> \
+  --endpoint filesystem=http://127.0.0.1:<port> --baseline context-off.json --max-kind-drop 0.02
+```
+
+The run ends with one line per agent, `VERDICT <agent>: PASS` or `FAIL`, and exits 1 on a `FAIL`:
+
+- `--max-kind-drop 0.02` fails when Recall@10 of any question kind fell more than 2 points.
+  `--max-drop` looks at the mean of the agent only, where one kind can hide behind another.
+- `--expect-gain exact-term` wants Recall@10 or MRR of that kind to rise and neither to fall. When
+  the first run was perfect already, no gain can show, and the line says so.
+
+Two runs with other questions, or with questions that were not scored, do not pass. In the small
+sets of Jira and Confluence one question moves a kind by far more than 2 points, so there the limit
+means that no question may lose a document.
+
+### Search times
+
+Every report has the time of the searches per agent, on the clock of the tool: the first search of
+the run, the median, the p95 and the slowest
+([#537](https://github.com/polder-ai/polder/issues/537)). The first one says something about a cold
+start only in a run right after the agent started. Measure three states, and name them with `--label`:
+
+```bash
+# cold: the first run after a start
+uv run python tools/eval_retrieval.py <options as above> --label cold
+# warm: the set five times
+uv run python tools/eval_retrieval.py <options as above> --label warm --rounds 5
+# while `polder-filesystem-rebuild-index --force-full` runs in another terminal
+uv run python tools/eval_retrieval.py <options as above> --label index-run --rounds 3
+```
+
+`--rounds` adds searches for the times; the scores come from the first round. Jira and Confluence
+have ten questions each, so without more rounds their p95 is the slowest search. With
+`--max-search-seconds` the run also says per agent whether a search took longer than that, or failed.
+
 ### Run it on a Mac
 
 The evaluation agents run next to a running Polder: they use its embedding server and its
@@ -556,7 +600,11 @@ Measure how often it happens before you switch it on, with the setting off:
 1. Ask the questions of the release set and of the large set through the gateway. The citation
    check reads both, and its report has a **Repeated snippets** line: the share of runs and of
    questions whose snippets held a repeat, and how many places those repeats took. Retrieval
-   hardly changes between runs, so one run is enough for this count. Index the corpus of the set
+   hardly changes between runs, so one run is enough for this count. The line after it is the
+   verdict: `TRY` the setting when at least 5% of the questions had a repeat (`--repeat-threshold`),
+   else `LEAVE` it off. The report also counts the snippets with the same text that the rule keeps
+   apart, such as a Word file and its PDF with another date: many of those are a reason to look at
+   the rule itself. Index the corpus of the set
    you ask: the sample corpus for the release set, [the large set](#the-large-set) for the other.
 
     ```bash

@@ -614,6 +614,132 @@ def test_write_then_compare_a_baseline(tmp_path, capsys):
     assert "| general | 1 | 1.000 (+0.000) | 1.000 (+0.000) | 0.500 (-0.500) |" in captured.out
 
 
+def _earlier(tmp_path: Path, answers: dict[str, list[dict[str, Any]]]) -> str:
+    """The report of an earlier run with these answers, to compare with."""
+    path = tmp_path / "earlier.json"
+    code, _ = _run(tmp_path, FakeAgents(answers), "--json", str(path))
+    assert code == 0
+    return str(path)
+
+
+LATE = {**ANSWERS, "And its size?": [_fs_hit(f"x{n}.md") for n in range(10)] + [_fs_hit("b.md")]}
+
+
+def test_a_kind_that_drops_fails_although_the_others_make_up_for_it(tmp_path, capsys):
+    """Catches a verdict on the mean of the agent only (#297, #478)."""
+    before = _earlier(tmp_path, ANSWERS)
+    options = ("--baseline", before, "--max-kind-drop", "0.02")
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), *options)
+    assert code == 0
+    assert "VERDICT filesystem: PASS: no kind fell more than 0.02" in capsys.readouterr().out
+
+    code, _ = _run(tmp_path, FakeAgents(LATE), *options)
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "VERDICT filesystem: FAIL: recall@10 fell too far:" in out
+    assert "follow-up 1.000 -> 0.000" in out
+
+
+def test_a_kind_that_must_improve(tmp_path, capsys):
+    options = ("--expect-gain", "follow-up", "--max-kind-drop", "0.02")
+    better = {**ANSWERS, "And its size?": [_fs_hit("b.md")]}
+    before = _earlier(tmp_path, ANSWERS)
+    code, _ = _run(tmp_path, FakeAgents(better), "--baseline", before, *options)
+    assert code == 0
+    assert "follow-up improved: recall@10 +0.000, mrr +0.500" in capsys.readouterr().out
+    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", before, *options)
+    assert code == 1
+    assert "follow-up did not improve: recall@10 +0.000, mrr +0.000" in capsys.readouterr().out
+
+    perfect = _earlier(tmp_path, better)
+    code, _ = _run(tmp_path, FakeAgents(better), "--baseline", perfect, *options)
+    assert code == 1
+    assert "the earlier run was perfect, so no gain can show" in capsys.readouterr().out
+
+
+def test_a_verdict_needs_a_comparable_report(tmp_path, capsys):
+    """Catches a pass because there was nothing to compare with."""
+    code, _ = _run(
+        tmp_path, FakeAgents(ANSWERS), "--baseline", str(tmp_path / "no.json"),
+        "--max-kind-drop", "0.02",
+    )  # fmt: skip
+    assert code == 2
+    assert "need a measured report to compare with" in capsys.readouterr().err
+
+    before = Path(_earlier(tmp_path, ANSWERS))
+    other = json.loads(before.read_text(encoding="utf-8"))
+    other["agents"]["filesystem"]["all"]["questions"] = 148
+    before.write_text(json.dumps(other), encoding="utf-8")
+    code, _ = _run(
+        tmp_path, FakeAgents(ANSWERS), "--baseline", str(before), "--max-kind-drop", "0.02"
+    )
+    assert code == 1
+    assert "VERDICT filesystem: FAIL: not comparable" in capsys.readouterr().out
+
+
+# --- Search times (#537) -----------------------------------------------------------------------
+
+
+def test_search_times_are_nearest_rank_and_keep_the_first():
+    rounds = [
+        [
+            er.QuestionResult(str(n), "jira", ["general"], "scored", search_s=float(seconds))
+            for n, seconds in enumerate(order)
+        ]
+        for order in ([20, *range(1, 11)], range(11, 20))
+    ]
+    rounds[1].append(er.QuestionResult("x", "jira", ["general"], "error", "HTTP 500"))
+    assert er.search_times(rounds) == {
+        "jira": {
+            "searches": 20, "failed": 1, "first_s": 20.0,
+            "p50_s": 10.0, "p95_s": 19.0, "max_s": 20.0,
+        }
+    }  # fmt: skip
+
+
+def test_rounds_add_search_times_but_no_scores(tmp_path, capsys):
+    class Slow(FakeAgents):
+        def __call__(self, url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
+            if len(self.requests) == 2:  # the first search of the second round
+                time.sleep(0.2)
+            return super().__call__(url, payload, timeout)
+
+    agents = Slow(ANSWERS)
+    options = ("--rounds", "3", "--label", "cold")
+    code, report = _run(tmp_path, agents, *options, "--max-search-seconds", "5")
+    assert code == 0
+    assert len(agents.requests) == 6
+    assert report["label"] == "cold"
+    assert report["agents"]["filesystem"]["all"]["questions"] == 2
+    times = report["search_times"]["filesystem"]
+    assert (times["searches"], times["failed"]) == (6, 0)
+    assert times["max_s"] >= 0.2 > times["p50_s"]
+    out = capsys.readouterr().out
+    assert "| Agent | Searches | Failed | First s | Median s | p95 s | Slowest s |" in out
+    assert "VERDICT filesystem: PASS: slowest search" in out
+
+    code, _ = _run(tmp_path, Slow(ANSWERS), *options, "--max-search-seconds", "0.1")
+    assert code == 1
+    assert "VERDICT filesystem: FAIL: slowest search" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        (("--rounds", "0"), "--rounds must be between"),
+        (("--rounds", "101"), "--rounds must be between"),
+        (("--rounds", "2", "--follow-up-mode", "rewritten"), "--rounds does not go with"),
+        (("--label", "two words"), "--label takes a short name"),
+    ],
+)
+def test_the_options_of_the_search_times_are_checked(tmp_path, capsys, options, message):
+    agents = FakeAgents(ANSWERS)
+    code, _ = _run(tmp_path, agents, *options)
+    assert code == 2
+    assert message in capsys.readouterr().err
+    assert agents.requests == []
+
+
 def test_a_report_never_names_a_document_outside_the_judgments(tmp_path, capsys):
     real = {**ANSWERS, "Where is A? 4711": [_fs_hit("Private/Salary review.md"), _fs_hit("a.md")]}
     code, report = _run(tmp_path, FakeAgents(real))

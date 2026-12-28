@@ -609,9 +609,35 @@ def test_the_report_gives_the_share_with_repeated_snippets(serve, tmp_path, caps
     printed = capsys.readouterr().out
     assert (
         "Repeated snippets: 25% of runs and 50% of questions read a snippet with the text and "
-        "title of an earlier one (1 in all)." in printed
+        "title of an earlier one (1 of 9 places). 4 more had the same text with another title"
+        in printed
     )
+    assert (overall["snippet_places"], overall["same_text_snippets"]) == (9, 5)
+    assert "Verdict on repeats: TRY rerank.dropRepeatedSnippets: 50.0%" in printed
     assert "noon" not in raw + printed
+
+
+def test_the_verdict_on_repeats_follows_the_threshold():
+    def verdict(rate, places=10):
+        overall = {"repeat_question_rate": rate, "snippet_places": places}
+        return ec.repeat_verdict(overall, ec.DEFAULT_REPEAT_THRESHOLD)
+
+    assert verdict(0.05).startswith("TRY rerank.dropRepeatedSnippets: 5.0% of the questions")
+    assert verdict(0.049).startswith("LEAVE rerank.dropRepeatedSnippets off: 4.9%")
+    assert verdict(None).startswith("NONE: ")
+    assert verdict(0.0, places=0).startswith("NONE: ")
+
+
+def test_snippets_of_the_users_own_files_take_no_part_in_the_count():
+    own = [_passage(sid, "a.pdf", source="project") for sid in ("a", "b")]
+    assert ec.same_text_snippets(own) == 0
+    assert ec.compared_snippets(own) == []
+
+
+@pytest.mark.parametrize("value", ["0", "1.1"])
+def test_a_repeat_threshold_outside_its_range_exits_2(value, capsys):
+    assert ec.main(["--repeat-threshold", value]) == 2
+    assert "--repeat-threshold must be above 0" in capsys.readouterr().err
 
 
 # --- Diagram questions (#519) --------------------------------------------------------------------

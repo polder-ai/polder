@@ -15,6 +15,7 @@ import http.client
 import importlib.util
 import itertools
 import json
+import re
 import secrets
 import socket
 import sys
@@ -899,7 +900,7 @@ def test_parallel_sends_concurrent_answers_and_reports_each(
         return doc
 
     fake = start_fake(body_hook=hold)
-    code, out, _err = run(capsys, fake.url, "--parallel", "3", "--sizes", "200")
+    code, out, _err = run(capsys, fake.url, "--parallel", "3", *ONE_ROUND)
 
     assert code == 0, out
     assert len(fake.chats()) == 1 + 3
@@ -915,12 +916,16 @@ def test_parallel_keeps_a_failed_answer_and_exits_1(
 ) -> None:
     """Catches --parallel stopping at the first error or exiting 0 when one answer failed."""
     fake = start_fake(fail_chat_from=2, chat_error="Context size has been exceeded.")
-    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    code, out, err = run(capsys, fake.url, "--parallel", "2", *ONE_ROUND)
 
     assert code == 1
     assert "Traceback" not in err
     assert "failed: /v1/chat/completions: HTTP 500: Context size has been exceeded." in out
     assert any(line.rstrip().endswith("  ok") for line in out.splitlines())
+
+
+#: The helper `run` asks for two repeats, which are rounds in this mode.
+ONE_ROUND = ("--sizes", "200", "--repeats", "1")
 
 
 def _mode_block(out: str, name: str) -> dict[str, Any]:
@@ -934,13 +939,18 @@ def test_parallel_wall_clock_holds_the_wait_for_a_slot(
 ) -> None:
     """Catches a time to first token without the wait that one slot costs (#482)."""
     fake = start_fake(one_slot=True, slot_hold_s=0.4)
-    code, out, _err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    code, out, _err = run(capsys, fake.url, "--parallel", "2", *ONE_ROUND)
 
     assert code == 0, out
     results = _mode_block(out, "inference_parallel")["results"]
     first, second = sorted(results, key=lambda r: r["wall_time_to_first_token_s"])
     # The server's own number is the same for both: it starts when a slot takes the request.
     assert first["time_to_first_token_s"] == second["time_to_first_token_s"]
+    # The line that names the wait itself.
+    wait = re.search(r"longest wait for a slot: ([0-9.]+) s \(request [12]\)", out)
+    assert wait is not None
+    longest = second["wall_time_to_first_token_s"] - second["time_to_first_token_s"]
+    assert float(wait[1]) == pytest.approx(longest, abs=0.011)
     # A wide margin: the two requests do not leave at exactly the same moment.
     assert second["wall_time_to_first_token_s"] > first["wall_time_to_first_token_s"] + 0.2
     # The first text stops the first clock, also when it is reasoning; the end of the answer the
@@ -967,7 +977,7 @@ def test_parallel_reports_a_broken_stream(
 ) -> None:
     """Catches a stream that breaks half-way and still counts as an answer."""
     fake = start_fake(stream_events=events)
-    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    code, out, err = run(capsys, fake.url, "--parallel", "2", *ONE_ROUND)
     assert code == 1
     assert "Traceback" not in err
     assert out.count("  failed: ") == 2
@@ -980,7 +990,7 @@ def test_a_stream_error_never_shows_the_key(
     monkeypatch.setenv("POLDER_LLAMA_API_KEY", KEY)
     events = ["data: " + json.dumps({"error": {"message": f"bad key {KEY}"}})]
     fake = start_fake(key=KEY, stream_events=events)
-    code, out, err = run(capsys, fake.url, "--parallel", "2", "--sizes", "200")
+    code, out, err = run(capsys, fake.url, "--parallel", "2", *ONE_ROUND)
     assert code == 1
     assert "bad key [key]" in out
     assert KEY not in out + err
@@ -1255,6 +1265,169 @@ def test_rewrite_defaults_and_failures(
     assert _mode_block(out, "fusion_rewrite")["wait_p95_s"] is None
 
 
+@pytest.mark.parametrize(
+    ("waits", "counts", "errors", "verdict"),
+    [
+        ((0.4,) * 19 + (3.0,), (19, 1, 0), (), "PASS: the p95 wait of 0.40 s is at most 1 s"),
+        ((0.4,) * 18 + (1.2,) * 2, (18, 2, 0), (), "FAIL: the p95 wait of 1.20 s is above 1 s"),
+        ((0.4,) * 20, (0, 0, 0), (), "FAIL: not one question was rewritten in time"),
+        ((0.4,) * 19, (19, 0, 1), (), "NONE: a request failed or fusion was busy"),
+        ((0.4,) * 19, (19, 0, 0), ("HTTP 502",), "NONE: a request failed or fusion was busy"),
+        ((), (0, 0, 0), (), "NONE: a request failed or fusion was busy"),
+    ],
+)
+def test_the_rewrite_verdict_follows_the_p95_wait(
+    waits: tuple[float, ...],
+    counts: tuple[int, int, int],
+    errors: tuple[str, ...],
+    verdict: str,
+) -> None:
+    """Catches a pass on the median, or on a run in which nothing was rewritten (#433)."""
+    rewritten, timeouts, busy = counts
+    result = bench.RewriteResult(1000, 20, rewritten, 0, timeouts, busy, errors, waits)
+    assert bench.rewrite_verdict(result, 1.0).startswith(verdict)
+
+
+def test_the_rewrite_limit_is_an_option(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = start_fusion(rewrite_delay_s=0.1)
+    options = ("--rewrite", "--repeats", "2", "--rewrite-timeout-ms", "5000")
+    assert "  verdict: PASS: " in run_fusion(capsys, fake.url, *options)[1]
+    code, out, _err = run_fusion(capsys, fake.url, *options, "--max-wait-s", "0.05")
+    assert "  verdict: FAIL: the p95 wait" in out
+    assert code == 0  # a verdict is a result, not a failure of the tool
+
+
+# --- --json and --compare (#512, #529) ---------------------------------------------------------
+
+
+def _saved(mode: str, label: str, times: dict[str, float]) -> Any:
+    return bench.SavedRun(mode, label, {"size": 4000}, times, "2026-12-28T20:00+01:00")
+
+
+def _parallel(longest: float, last: float, average: float) -> dict[str, float]:
+    return {
+        bench.LONGEST_WAIT: longest,
+        bench.LAST_ANSWER: last,
+        bench.AVERAGE_ANSWER: average,
+    }
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "verdict"),
+    [
+        # The waits of #464: the second answer starts far sooner, and all end sooner.
+        ((41.3, 66.0, 49.5), (16.8, 51.7, 51.2), "BETTER: two "),
+        # Sooner started, but an answer takes much longer on average.
+        ((41.3, 66.0, 49.5), (16.8, 64.0, 62.0), "NOT BETTER: two takes longer than one"),
+        ((41.3, 66.0, 49.5), (40.0, 65.0, 49.0), "NOT BETTER: two makes no difference"),
+    ],
+)
+def test_two_answers_at_once_must_shorten_the_wait_and_nothing_else_longer(
+    before: tuple[float, float, float], now: tuple[float, float, float], verdict: str
+) -> None:
+    mode = bench.MODE_FUSION_PARALLEL
+    lines = bench.format_comparison(
+        _saved(mode, "two", _parallel(*now)), _saved(mode, "one", _parallel(*before)), 0.1
+    )
+    assert lines[-1].startswith(f"  verdict: {verdict}")
+    assert "41.30 s -> " in lines[1]
+    assert all(line.isascii() for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "verdict"),
+    [
+        (2.0, 2.1, "AS FAST: ram-0 "),
+        (2.0, 1.0, "AS FAST: ram-0 "),
+        (2.0, 2.3, "NOT BETTER: ram-0 takes longer"),
+        (0.15, 0.24, "AS FAST: ram-0 "),  # 60%, but within what a clock can tell apart
+    ],
+)
+def test_less_cache_only_has_to_be_as_fast(before: float, now: float, verdict: str) -> None:
+    mode = bench.MODE_ALTERNATE
+    lines = bench.format_comparison(
+        _saved(mode, "ram-0", {bench.LATER_TURN: now}),
+        _saved(mode, "ram-1024", {bench.LATER_TURN: before}),
+        0.1,
+    )
+    assert lines[-1].startswith(f"  verdict: {verdict}")
+
+
+def test_parallel_times_are_medians_over_the_rounds() -> None:
+    rounds = [[(1.0, 4.0), (5.0, 8.0)], [(1.0, 5.0), (7.0, 9.0)], [(30.0, 40.0), (1.0, 90.0)]]
+    assert bench.parallel_times(rounds) == _parallel(7.0, 9.0, 7.0)
+
+
+def test_a_stored_fusion_run_is_compared_and_must_match(
+    start_fusion: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Catches rounds that do not run, and a comparison of two different measurements."""
+    stored = tmp_path / "one.json"
+    fake = start_fusion(hold_s=0.4)
+    options = ("--parallel", "2", "--sizes", "4000", "--repeats", "2")
+    code, out, _err = run_fusion(
+        capsys, fake.url, *options, "--label", "one", "--json", str(stored)
+    )
+    assert code == 0, out
+    assert "verdict" not in out
+    assert len(fake.of("/synthesize/stream")) == 1 + 2 * 2
+    block = _mode_block(out, "fusion_parallel")
+    assert (block["concurrent"], block["rounds"], len(block["results"])) == (2, 2, 4)
+
+    faster = start_fusion()
+    code, out, _err = run_fusion(
+        capsys, faster.url, *options, "--label", "two", "--compare", str(stored)
+    )
+    assert code == 0, out
+    assert "  verdict: BETTER: two has a shorter longest wait than one" in out
+    assert _mode_block(out, "fusion_parallel")["variant"] == "two"  # the block still parses
+
+    before = len(faster.seen)
+    other = ("--parallel", "2", "--sizes", "2000", "--repeats", "2")
+    code, _out, err = run_fusion(capsys, faster.url, *other, "--compare", str(stored))
+    assert code == 2
+    assert "that run had another size" in err
+    assert len(faster.seen) == before
+
+
+def test_alternate_is_compared_on_the_same_model_only(
+    start_fake: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    stored = tmp_path / "ram.json"
+    options = ("--alternate", "--sizes", "200,600", "--repeats", "2")
+    fake = start_fake()
+    code, _out, _err = run(capsys, fake.url, *options, "--label", "ram", "--json", str(stored))
+    assert code == 0
+    code, out, _err = run(capsys, fake.url, *options, "--label", "none", "--compare", str(stored))
+    assert code == 0
+    assert "  verdict: AS FAST: none costs no time against ram" in out
+
+    other = start_fake(model_path="/srv/example/models/Other-35B.gguf")
+    code, _out, err = run(capsys, other.url, *options, "--compare", str(stored))
+    assert code == 2
+    assert "that run had another model" in err
+    code, _out, err = run(capsys, fake.url, "--parallel", "2", *ONE_ROUND, "--compare", str(stored))
+    assert code == 2
+    assert "of another mode (alternate)" in err
+
+
+@pytest.mark.parametrize(
+    "text", ["{", "[]", '{"format": 9}', '{"format": 1, "settings": {}, "times": {"a": NaN}}']
+)
+def test_an_unusable_file_to_compare_with_is_a_usage_error(
+    text: str, start_fusion: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    path = tmp_path / "x.json"
+    path.write_text(text, encoding="utf-8")
+    fake = start_fusion()
+    code, _out, err = run_fusion(capsys, fake.url, "--parallel", "2", "--compare", str(path))
+    assert code == 2
+    assert "error: --compare: " in err
+    assert not fake.seen
+
+
 def test_rewrite_percentiles_are_nearest_rank() -> None:
     waits = tuple(float(n) for n in range(20, 0, -1))
     result = bench.RewriteResult(1000, 20, 20, 0, 0, 0, (), waits)
@@ -1273,6 +1446,10 @@ def test_rewrite_percentiles_are_nearest_rank() -> None:
         ),
         (["--rewrite-timeout-ms", "500"], "belongs to --rewrite"),
         (["--alternate", "--repeats", "1"], "--alternate needs --repeats 2"),
+        (["--max-wait-s", "1"], "--max-wait-s belongs to --rewrite"),
+        (["--json", "x.json"], "--json and --compare need"),
+        (["--prefix-reuse", "--compare", "x.json"], "--json and --compare need"),
+        (["--parallel", "2", "--json", "no/such/folder/x.json"], "the folder of the file"),
         (["--fusion-url", "http://192.0.2.10:8001", "--rewrite"], "not a loopback address"),
         (["--fusion-url", "ftp://127.0.0.1", "--rewrite"], "--fusion-url must look like"),
     ],
@@ -1334,6 +1511,8 @@ def test_label_lands_in_the_block(start_fake: Any, capsys: pytest.CaptureFixture
         ["--parallel", "2", "--alternate"],
         ["--rewrite", "--parallel", "2"],
         ["--rewrite-timeout-ms", "99"],
+        ["--parallel", "2", "--margin", "1"],
+        ["--rewrite", "--max-wait-s", "0"],
         ["--label", "has space"],
         ["--label", "-x"],
     ],

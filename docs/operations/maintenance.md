@@ -33,7 +33,7 @@ accept `--root` to point at another installation.
 | `config-snapshot.py` | Record the effective configuration of a machine | A YAML file |
 | `verify-embedding-parity.py` | Check a shared embedding server against the reference model | Nothing |
 | `bench-embedding.py` | Find the best thread count and batch size | Nothing |
-| `bench-inference.py` | Measure the inference server at RAG prompt sizes, or answers and rewrites through fusion | Nothing |
+| `bench-inference.py` | Measure the inference server at RAG prompt sizes, or answers and rewrites through fusion | Nothing; the numbers of a run with `--json` |
 | `checkpoint-dbs.py` | Fold the SQLite WAL back so the `.db` files are safe to copy | Databases |
 | `prune-media.py` | Delete orphaned images from the media stores | Media files (dry run by default) |
 | `media-stats.py` | Report image size and pixel distributions | Nothing |
@@ -214,6 +214,20 @@ prompt size (`--alternate` the first two) and print a block for `measured:` or t
 | `--alternate` | Does the server's prompt cache help two conversations that take turns? Per turn: time to first token, and the tokens reused | [#512](https://github.com/polder-ai/polder/issues/512) |
 | `--label NAME` | Names the server variant you started (for example `spec-ngram-mod`) in the output and every block, so two runs can be told apart | [#468](https://github.com/polder-ai/polder/issues/468) |
 
+`--parallel` also names the longest wait for a slot, and with `--repeats N` it runs N rounds.
+
+**Compare two settings.** Store the first run with `--json FILE`, change the setting, restart Polder,
+and run the same command with `--compare FILE`. The second run prints each time in both runs and a
+verdict on its own setting. It refuses a file of another mode, size, number of rounds, or model. A
+difference below 10% (`--margin`) or 0.1 second counts as none.
+
+| Mode | Verdict |
+|---|---|
+| `--parallel`, also with `--fusion-url` | `BETTER` when the longest wait for the first text got shorter, and neither the last answer nor an answer on average took longer. Else `NOT BETTER` |
+| `--alternate` | `AS FAST` when the later turns did not get slower, so the setting that takes less memory wins. Else `NOT BETTER` |
+
+A verdict does not change the exit code.
+
 The tool measures the server that runs; it does not start one. To compare a variant, add its flags
 to `extra_args` of `inference` in `tools/run-all.<profile>.yaml` (a copy of `tools/run-all.yaml`),
 restart Polder, and run the same command with `--label`.
@@ -253,8 +267,10 @@ in up to that many MiB. To see whether that pays on a machine
 set `"--cache-ram", "0"` in `extra_args` in the per-profile copy, restart Polder, and run it again:
 
 ```bash
-uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 --label cache-ram-1024
-uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 --label cache-ram-0
+uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 \
+    --label cache-ram-1024 --json cache-ram-1024.json
+uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 \
+    --label cache-ram-0 --compare cache-ram-1024.json
 ```
 
 Two conversations take turns, and each turn sends its whole conversation again. That is the pattern
@@ -299,8 +315,11 @@ follows from the model and `fusion.maxTokens`, not from `--output-tokens`.
 
 ```bash
 # 529: two questions at the same time through fusion
-uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 --sizes 4000
-uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 --sizes 12000
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 \
+    --sizes 4000 --repeats 5 --label one-answer --json one-answer.json
+# again after a restart with POLDER_FUSION_MAX_CONCURRENT_ANSWERS=2
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 \
+    --sizes 4000 --repeats 5 --label two-answers --compare one-answer.json
 # 433: how long a follow-up waits for its rewrite, with the shipped timeout and with a long one
 uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewrite
 uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewrite --rewrite-timeout-ms 10000
@@ -309,13 +328,16 @@ uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewr
 - **`--parallel N`** ([#529](https://github.com/polder-ai/polder/issues/529)) sends N questions, each
   with five snippets, to `POST /synthesize/stream`. Per question: the wall-clock time to the first
   text and to the end, the characters, and the characters per second after the first text. While
-  fusion writes one answer at a time, the second question waits for the first.
+  fusion writes one answer at a time, the second question waits for the first. Answers differ in
+  length, so use `--repeats 5` or more, and start Polder with a fixed `POLDER_FUSION_SEED`.
 - **`--rewrite`** ([#433](https://github.com/polder-ai/polder/issues/433)) sends `--repeats` follow-up
   questions (default 20) to `POST /rewrite`, one after the other, and reports the wait at p50 and p95.
   `timeouts` counts the ones that took longer than `--rewrite-timeout-ms` (default 1000, as
   `threads.followupRewrite.timeoutMs`); the web app would then search the question as typed. A
   timeout counts in the wait; a request that fusion refused as busy does not. Timeouts are a result: only
-  another failure, or a run in which every request was refused as busy, exits 1.
+  another failure, or a run in which every request was refused as busy, exits 1. The verdict is
+  `PASS` when the p95 wait is at most 1 second (`--max-wait-s`), and `NONE` when a request failed or
+  was refused: then something else used the model.
 
 ## Database checkpointing
 
