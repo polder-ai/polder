@@ -19,7 +19,8 @@ over HTTP on loopback (`127.0.0.1:8888` by default).
   `[image: name — OCR excerpt]`, puts the OCR text in place in the page text.
 - **Document context:** page labels and the ancestor chain. Labels go into every chunk header,
   and a small, capped ranking bonus rewards pages whose labels or ancestors the question names.
-- **Optional REST sync:** incremental sync through the Confluence REST API, off by default.
+- **Optional REST sync:** sync through the Confluence Cloud REST API (v2), off by default. It lists
+  the pages of a space, fetches only those that are new or changed, and removes those that are gone.
 
 Each page goes through: export parsing → text and image extraction → SQLite (with a text hash
 per page) → per-space shard rebuild in a subprocess. Ordinary rebuilds reuse the stored vectors of
@@ -179,8 +180,11 @@ and no page title is returned.
 - The shard rebuild does not carry a page's export URL or modification date into the chunks,
   so links are always built from `deeplink.base_url`, and hits carry no date yet.
 - The REST sync harvests no images, and re-syncing a page that a ZIP export enriched drops its
-  image markers. It removes a page that Confluence no longer finds (404 or 410) only when the list
-  of changed pages still names it; other deleted pages leave with the next export.
+  image markers.
+- The REST sync removes every page of a space that Confluence no longer lists for the account in
+  `api.username`: deleted, archived, or not visible to that account, also when the page came from an
+  export. Use an account that may see all pages you want to find. After a list that failed, or an
+  empty one, nothing is removed. Pages from an HTML export stay until the next export.
 - Answers report `research.qa_model_path` as the model, also when the inference server
   answered.
 

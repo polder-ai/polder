@@ -216,7 +216,8 @@ parsers:
   # the text that was read so far.
   file_timeout_s: 600
   file_memory_limit_mb: 2048
-  # OCR fallback for image-only documents (scans, screenshots, vector PDFs).
+  # OCR for documents without text (scans, screenshots, vector PDFs) and for the scanned
+  # pages of a PDF that has text on other pages.
   # Needs the Tesseract binary and the traineddata for each language. Without
   # the binary OCR is skipped with one warning per run; a language without
   # traineddata is left out with one warning. "Read scanned documents (OCR)" under
@@ -226,11 +227,11 @@ parsers:
     engine: "tesseract"                   # currently only tesseract
     tesseract_path: ""                    # "" = the one in the Polder bundle, else on PATH
     languages: ["eng", "nld"]             # Tesseract language codes, e.g. ["eng", "deu"]
-    max_pages: 10                         # OCR at most the first N pages of a PDF
+    max_pages: 10                         # OCR at most N pages of a PDF
     max_images: 20                        # OCR at most N embedded images per docx/xlsx
     dpi: 300                              # render resolution for PDF pages
     timeout_s: 60                         # per page or image
-    min_chars: 25                         # shorter OCR output counts as empty
+    min_chars: 25                         # shorter OCR output, or text of a page, counts as empty
     # Optional second pass with an Ollama vision model for images where
     # Tesseract finds almost nothing. Enabling it changes full_text, which
     # calls for a PARSER_VERSIONS bump and a re-ingest.

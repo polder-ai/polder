@@ -44,7 +44,12 @@ _RULE = re.compile(r"\|?[ \t]*:?-[-:| \t]*")
 _NO_HEADING = re.compile(r"[\d:=]")
 _YEAR = re.compile(r"(?:19|20)\d\d")
 # An amount or a number under a password heading is no password; under a PIN heading only a code is.
-_FIGURE = re.compile(r"[-+€$]?\d[\d.,]*")
+_FIGURE = re.compile(r"[-+€$]?\d[\d.,]*%?")
+# A letter with a digit, or a sign of a password: no ordinary word.
+_NO_WORD = re.compile(r"(?=.*\d)(?=.*[^\W\d_])|(?=.*[!@#$%^&?+=~])")
+# Several words with a figure or a sign are a passphrase, up to this length.
+_FIGURE_OR_SIGN = re.compile(r"[\d!@#$%^&?+=~]")
+_MAX_PASSPHRASE_CHARS = 64
 _PIN = re.compile(r"\d{4,}(?:[ -]\d{2,})*")
 
 
@@ -65,6 +70,9 @@ def _compiled(cfg: RedactionConfig) -> dict:
         "secret_column": _heading_pattern(cfg.secret_column_pattern),
         "pin_column": _heading_pattern(cfg.pin_column_pattern),
         "column_name": re.compile(cfg.column_name_pattern, re.I),
+        "login_heading": re.compile(cfg.login_heading_pattern, re.I),
+        "no_secret": re.compile(cfg.no_secret_pattern, re.I),
+        "remark": re.compile(cfg.remark_pattern, re.I),
     }
     _CACHE[key] = compiled
     return compiled
@@ -182,8 +190,80 @@ def _header(cells: list[str], c: dict) -> tuple[dict[int, bool], bool]:
     return columns, len(headings) == len(filled)
 
 
+def _bare(cell: str) -> str:
+    """A label without its colon and its bold: "**Password:**" -> "Password"."""
+    return cell.strip("*:= \t")
+
+
+def _is_login(cell: str, c: dict) -> bool:
+    return c["login_heading"].fullmatch(_bare(cell)) is not None
+
+
+def _labelled(values: list[str], in_form: bool, c: dict) -> dict[int, bool]:
+    """The cells of a row that stand right after a password label: "Password: | x".
+
+    ``{cell: whether an ordinary word there is a password}``: it is after a label with a colon, and
+    ``in_form``, below a row such as "Username | admin". Without a colon only a row of a label and
+    its value counts: "Password | OAuth2 | SAML2" compares login methods.
+    """
+    filled = [n for n, cell in enumerate(values) if cell]
+    cells: dict[int, bool] = {}
+    for place, n in enumerate(filled[:-1]):
+        has_colon = values[n].rstrip("* \t").endswith((":", "="))
+        if not has_colon and (place > 0 or len(filled) > 2):
+            continue
+        value = filled[place + 1]
+        if c["secret_column"].fullmatch(_bare(values[n])) and not values[value].endswith(":"):
+            cells[value] = has_colon or in_form
+    return cells
+
+
+class _Table:
+    """The password columns of the table that is being read, and how far its current row is."""
+
+    def __init__(self) -> None:
+        self.columns: dict[int, bool] = {}
+        self.is_logins = False
+        self.one_row = False
+        self._width = 0
+        self._seen = 0  # cells of the current row on the lines above this one
+
+    def start(self, columns: dict[int, bool], values: list[str], one_row: bool, c: dict) -> None:
+        self.columns, self.one_row = columns, one_row
+        self.is_logins = any(_is_login(value, c) for value in values)
+        self._width, self._seen = len(values), 0
+
+    def places(self, count: int) -> dict[int, bool]:
+        """Which of the ``count`` cells of the next line are in a password or PIN column.
+
+        A row with fewer cells than its header goes on in the next line: a cell of it has several
+        lines. The first cell of that line is the rest of the last one. A table can also leave
+        out the last cells of a row, so the place without that shift counts too.
+        """
+        shift = 0
+        if self._seen and self._seen + count - 1 <= self._width:
+            shift = self._seen - 1
+        self._seen = shift + count
+        if self._seen >= self._width:
+            self._seen = 0
+        if not self.columns:
+            return {}
+        found: dict[int, bool] = {}
+        for place in range(count):
+            column = place if place in self.columns else place + shift
+            if column in self.columns:
+                found[place] = self.columns[column]
+        return found
+
+    @property
+    def open_cell(self) -> int:
+        """The column whose cell goes on in a line without "|"; -1 when the row is complete."""
+        return self._seen - 1
+
+
 def _redact_columns(text: str, cfg: RedactionConfig, c: dict) -> tuple[str, int]:
-    """Hide the values under a password or PIN heading, in every row of the table.
+    """Hide the values under a password or PIN heading, in every row of the table, and those next
+    to a password label.
 
     A table is the lines up to a blank one; a cell of several lines puts lines without "|" in it. A
     header row counts for all rows below it when it is the first row, or when all its cells are
@@ -192,43 +272,80 @@ def _redact_columns(text: str, cfg: RedactionConfig, c: dict) -> tuple[str, int]
     """
     hits = 0
     lines = text.split("\n")
-    columns: dict[int, bool] = {}
-    one_row = False
+    table = _Table()
+    in_form = False  # the row above is "Username | admin"
     rows = 0  # above this line, without titles: those fill one cell, or repeat it
     for at, line in enumerate(lines):
         if not line.strip():
-            columns, rows = {}, 0
+            table, in_form, rows = _Table(), False, 0
             continue
-        if "|" not in line or _RULE.fullmatch(line.strip()):
+        if "|" not in line:
+            value = line.strip()
+            is_pin = table.columns.get(table.open_cell)
+            if is_pin is not None and _is_secret_cell(value, is_pin, table.is_logins, cfg, c):
+                lines[at] = line.replace(value, cfg.placeholder)
+                hits += 1
+            continue
+        if _RULE.fullmatch(line.strip()):
             continue
         cells = _CELL_BORDER.split(line)
         values = [cell.strip() for cell in cells]
         found, known = _header(values, c)
         is_first = rows == 0
-        rows += len(set(filter(None, values))) > 1
-        if found != columns and (known or not columns):
-            columns, one_row = found, not (known or is_first)
-            continue
-        for n, is_pin in columns.items():
-            value = values[n] if n < len(values) else ""
-            if _is_secret_cell(value, is_pin, cfg, c):
-                cells[n] = cells[n].replace(value, cfg.placeholder)
+        filled = [value for value in values if value]
+        rows += len(set(filled)) > 1
+        if found != table.columns and (known or not table.columns):
+            table.start(found, values, not (known or is_first), c)
+            if found:
+                in_form = False
+                continue
+        places = {n: (is_pin, table.is_logins) for n, is_pin in table.places(len(cells)).items()}
+        for n, is_word in _labelled(values, in_form, c).items():
+            places.setdefault(n, (False, is_word))
+        for n, (is_pin, is_login) in places.items():
+            if _is_secret_cell(values[n], is_pin, is_login, cfg, c):
+                cells[n] = cells[n].replace(values[n], cfg.placeholder)
                 hits += 1
         lines[at] = "|".join(cells)
-        if one_row:
-            columns = {}
+        in_form = in_form or (
+            len(filled) == 2
+            and _is_login(filled[0], c)
+            and len(filled[1].split()) == 1
+            and c["no_secret"].fullmatch(filled[1]) is None  # "username | string"
+        )
+        if table.one_row:
+            table = _Table()
     return "\n".join(lines), hits
 
 
-def _is_secret_cell(value: str, is_pin: bool, cfg: RedactionConfig, c: dict) -> bool:
-    """Whether a cell under a password or PIN heading holds one, not a remark or an amount."""
+def _is_secret_cell(
+    value: str, is_pin: bool, is_login: bool, cfg: RedactionConfig, c: dict
+) -> bool:
+    """Whether a cell under a password or PIN heading holds one, not a remark or an amount.
+
+    ``is_login``: the table is a list of logins, so also a short word or number is one.
+    """
     if is_pin:
         return _PIN.fullmatch(value) is not None
-    return (
-        len(value) >= cfg.min_secret_len
-        and len(value.split()) == 1
-        and value != cfg.placeholder
-        and not _FIGURE.fullmatch(value)
-        and not c["column_name"].match(value)
-        and not _looks_benign(value, c)
-    )
+    if not value or value == cfg.placeholder or c["column_name"].match(value):
+        return False
+    if is_login and value.isdigit():
+        return len(value) >= cfg.min_pin_len
+    if _FIGURE.fullmatch(value) or _looks_benign(value, c):
+        return False
+    if len(value.split()) > 1:
+        return (
+            is_login
+            and len(value) <= _MAX_PASSPHRASE_CHARS
+            and not value.startswith("(")
+            and not c["remark"].match(value)
+            and _FIGURE_OR_SIGN.search(value) is not None
+        )
+    if len(value) >= cfg.min_secret_len:
+        return True
+    if len(value) < cfg.min_cell_secret_len:
+        return False
+    if _NO_WORD.match(value):
+        return True
+    is_word = any(map(str.isalpha, value)) and not value.startswith("(")
+    return is_login and is_word and c["no_secret"].fullmatch(value) is None

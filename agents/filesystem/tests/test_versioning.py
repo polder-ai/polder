@@ -172,8 +172,8 @@ def test_table_redaction_is_in_the_one_bump_of_every_extension():
         assert bumped == [PARSER_VERSIONS[ext]], ext
 
 
-def test_the_xls_bump_covers_the_libreoffice_route():
-    """With method "libreoffice" an .xls goes through parse_xlsx, whose rows changed."""
+def test_the_xls_bump_covers_the_rows_of_both_readers():
+    """The built-in reader and parse_xlsx (method "libreoffice") write the same rows."""
     entry = PARSER_VERSION_HISTORY["xls"][PARSER_VERSIONS["xls"]]
-    assert "parsers.xls.method 'libreoffice'" in entry
+    assert "whichever reader reads the file" in entry
     assert "a cell for every column" in entry

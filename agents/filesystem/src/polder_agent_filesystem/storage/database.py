@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS files (
     -- Runs in a row in which the classifier failed on this file (an unreachable server does
     -- not count); NULL after a classification or a new parse.
     classification_attempts INTEGER,
+    -- 1 when the last parse left out pages or pictures because OCR was not available.
+    ocr_missing INTEGER,
     embedding_version INTEGER,
     embedded_text_hash TEXT,
     status TEXT NOT NULL DEFAULT 'active',
@@ -282,15 +284,17 @@ class Database:
         if "file_created" not in cols:
             conn.execute("ALTER TABLE files ADD COLUMN file_created REAL")
             logger.info("Migration: added files.file_created")
-        if "classification_attempts" not in cols:
+        for name in ("classification_attempts", "ocr_missing"):
+            if name in cols:
+                continue
             try:
-                conn.execute("ALTER TABLE files ADD COLUMN classification_attempts INTEGER")
+                conn.execute(f"ALTER TABLE files ADD COLUMN {name} INTEGER")
             except sqlite3.OperationalError as e:
                 # Another process opening the same old database won the race (see below).
                 if "duplicate column" not in str(e).lower():
                     raise
             else:
-                logger.info("Migration: added files.classification_attempts")
+                logger.info("Migration: added files.%s", name)
         run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pipeline_runs)")}
         for name, sql_type in _PIPELINE_RUN_COLUMNS:
             if name in run_cols:
@@ -420,8 +424,9 @@ class Database:
         """Ids of the files that OCR may read better than the last run without OCR did.
 
         Files of ``extensions`` that failed with one of ``messages`` (a scan, or no text found),
-        and files with an image that has no text yet. A missing file with such an image counts
-        too: it is read again when it is back.
+        files with text whose last parse left out scanned pages or pictures (``ocr_missing``), and
+        files with an image that has no text yet. A missing file counts too, unless it failed: it
+        is read again when it is back.
 
         ``off_since`` is when OCR was switched off after it had been on. A file with an image that
         was parsed since then counts too, whatever ``media`` holds: that text can come from
@@ -429,10 +434,18 @@ class Database:
         of it (the image marker), not the text itself.
         """
         exts, texts = tuple(extensions), tuple(messages)
+        # A dry run opens the database as it is, perhaps from before this column. Every file in it
+        # then has an older parser version, and is read again for that.
+        columns = {r["name"] for r in self._query("PRAGMA table_info(files)")}
+        left_out = (
+            "UNION SELECT id FROM files WHERE status IN ('active', 'missing') AND ocr_missing = 1 "
+            if "ocr_missing" in columns
+            else ""
+        )
         rows = self._query(
             "SELECT id FROM files WHERE status = 'error' "
             f"AND extension IN ({', '.join('?' * len(exts))}) "
-            f"AND error_message IN ({', '.join('?' * len(texts))}) "
+            f"AND error_message IN ({', '.join('?' * len(texts))}) {left_out}"
             "UNION SELECT f.id FROM files f "
             "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
             "JOIN media m ON m.media_id = r.media_id "
@@ -782,8 +795,12 @@ class Database:
         size_bytes: int,
         mtime: float,
         content_hash: str,
+        *,
+        ocr_missing: bool = False,
     ) -> None:
         """Store parse output; nulls the embed sentinel so re-embed triggers.
+
+        ``ocr_missing``: the text lacks what only OCR can read, see :meth:`files_to_read_with_ocr`.
 
         New text starts with no failed classification attempts, and with no classification
         version (issue #400): the new hash and the reset are one UPDATE, so a run that ends
@@ -798,7 +815,7 @@ class Database:
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
             "classification_attempts = NULL, classification_version = NULL, "
-            "last_seen_at = ? WHERE id = ?",
+            "ocr_missing = ?, last_seen_at = ? WHERE id = ?",
             (
                 full_text,
                 compute_text_hash(full_text),
@@ -807,6 +824,7 @@ class Database:
                 size_bytes,
                 mtime,
                 content_hash,
+                int(ocr_missing),
                 _now_iso(),
                 file_id,
             ),

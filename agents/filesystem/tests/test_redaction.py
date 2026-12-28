@@ -732,6 +732,94 @@ def test_ordinary_rows_near_a_password_heading_are_not_redacted(text, cfg):
     assert redact_text(text, cfg) == (text, 0)
 
 
+@pytest.mark.parametrize(
+    ("text", "secrets"),
+    [
+        # Short, but no ordinary word: in any column under a password heading.
+        ("Klant | Wachtwoord\nA | Welk0m\nB | p@ss", ["Welk0m", "p@ss"]),
+        ("Kamer | API key\nHal | k3yab", ["k3yab"]),
+        # In a list of logins also a short word, a number, and several words.
+        ("Username | Password\nadmin | geheim\nroot | toor", ["geheim", "toor"]),
+        ("Server | IP | Wachtwoord\nx | 192.0.2.1 | 123456", ["123456"]),
+        ("Host | Community string\nswitch | public", ["public"]),
+        (
+            "Gebruiker | Wachtwoord\na | Welkom bij 2026!\nb | Zomertijd in 2026",
+            ["Welkom bij 2026!", "Zomertijd in 2026"],
+        ),
+        # Next to a label with a colon, and in a form with the user name above the password.
+        ("Password: | geheim", ["geheim"]),
+        ("**Wachtwoord:** |  | 123456", ["123456"]),
+        ("User: | admin | Password: | blue horse 7", ["blue horse 7"]),
+        ("Username | admin\nPassword | geheim", ["geheim"]),
+        ("Server | db01\nPoort | 5432\nWachtwoord | geheim", ["geheim"]),
+        ("Password | hunter2", ["hunter2"]),
+        # A cell of several lines moves the rest of its row to the next line.
+        (
+            "Naam | Rol | Wachtwoord | Notitie\na | lezer\nen schrijver | Zomertijd2026 | x\n"
+            "b | lezer | Wintertijd2026 | y",
+            ["Zomertijd2026", "Wintertijd2026"],
+        ),
+        (
+            "Host | Wachtwoord | Notitie\na | Zomer26\nHerfst26\nWinter26 | x\nb | Lente26 | y",
+            ["Zomer26", "Herfst26", "Winter26", "Lente26"],
+        ),
+        ("Naam | Rol | Pincode\na | lezer\nen meer | 8812", ["8812"]),
+        # A table that leaves out the last cells of a row.
+        (
+            "Username | Password | Notes\na | Zomer26\nb | Winter26\nc | Lente26 | x",
+            ["Zomer26", "Winter26", "Lente26"],
+        ),
+    ],
+)
+def test_a_short_value_in_a_password_cell_is_redacted(text, secrets, cfg):
+    out, hits = redact_text(text, cfg)
+
+    expected = text
+    for secret in secrets:
+        expected = expected.replace(secret, "******")
+    assert (out, hits) == (expected, len(secrets))
+    assert redact_text(out, cfg) == (out, 0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # What a comparison or a policy says about passwords.
+        "Feature | Password | Passkey\nPhishing | weak | strong\nCost | none | high",
+        "Method | Password | OAuth2\nLogin | yes | yes\nMinimum | 12 characters | n/a",
+        "Password | OAuth2 | SAML2",
+        "Category | Password\nStrength | medium",
+        # Documentation of a setting or a field.
+        "username | string\npassword | string",
+        "username | string | The name\npassword | text | The secret",
+        "Username | The name of the account\nPassword | Has 12 characters or more",
+        "Password: | min. 12 characters",
+        # A list of logins that holds no password.
+        "Username | Password\nadmin | none\nroot | n.v.t.\nguest | -\nx | (geen)",
+        "Username | Password\nadmin | kluis\nroot | staat in de kluis\nguest | zie kluis 3",
+        "Username | Password\nadmin | *****\nroot | 1.250,00\nguest | ${DB_PASS}",
+        "Password: | User: | admin",
+        # Labels without a value of their own.
+        "Wachtwoord | \nGebruikersnaam | admin",
+        "Router | Password | x\nSwitch | geheim | y",
+        "Sleutel: | K12a",
+    ],
+)
+def test_short_values_that_are_no_password_are_not_redacted(text, cfg):
+    assert redact_text(text, cfg) == (text, 0)
+
+
+def test_KNOWN_LIMIT_a_word_or_words_without_a_figure(cfg):
+    """DELIBERATE. "medium" under "Password" says how strong it is unless the table is a list of
+    logins, and "correct horse battery staple" reads like "staat in de kluis"."""
+    for text in (
+        "Klant | Wachtwoord\nA | geheim",
+        "Password | geheim",
+        "Username | Password\nadmin | correct horse battery staple",
+    ):
+        assert redact_text(text, cfg) == (text, 0), "behaviour changed — update the docs"
+
+
 def test_a_label_halfway_a_form_hides_one_row_at_most(cfg):
     """A category "Wachtwoord" in a form looks like the header of a second column."""
     form = (
@@ -813,8 +901,19 @@ def test_text_after_a_label_in_bold_is_not_redacted(text, cfg):
         "**Password:** " + " " * 100_000 + "x",
         "**Password:** " + "1" * 100_000,
         "Pincode: " + " " * 100_000 + "x",
+        "User | " + "Password | " * 3_000 + "x\n" + "a | b\n" * 3_000,
+        "Password: | " * 60_000,
     ],
-    ids=["rows", "blanks", "columns", "bold blanks", "bold digits", "pin blanks"],
+    ids=[
+        "rows",
+        "blanks",
+        "columns",
+        "bold blanks",
+        "bold digits",
+        "pin blanks",
+        "split rows",
+        "labels",
+    ],
 )
 def test_a_large_table_or_a_long_run_does_not_make_redaction_slow(text, cfg):
     started = time.perf_counter()

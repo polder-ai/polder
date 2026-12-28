@@ -4,6 +4,8 @@
   ("Password (admin)", "Wachtwoord wifi", "**Password**"), and under a password or PIN heading the
   values in every row of the table are hidden. A password after a label in bold outside a table
   ("**Password:** value") is hidden too. An empty password cell no longer hides the first cell of
-  the next row, and a heading next to "Password", such as "Username", stays readable. Upgrading: the
+  the next row, and a heading next to "Password", such as "Username", stays readable. In such a
+  column, and next to such a label, passwords of four to seven characters are hidden as well, and in
+  a list of logins also words, numbers and passwords of several words. Upgrading: the
   next indexing run applies this to every file; the text from before stays in the database as the
   previous version until you run `polder-filesystem-purge-full-text --yes`.

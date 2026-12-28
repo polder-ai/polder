@@ -65,6 +65,9 @@ class MediaCounters:
     harvested: int = 0
     ocred: int = 0  # images actually sent through the OCR engine
     ocr_cache_hits: int = 0  # images whose OCR text came from the store
+    # Pages and pictures without a text layer that OCR would have read, had it been available. The
+    # pipeline remembers per file whether there were any, and reads those files again with OCR.
+    ocr_missing: int = 0
     dropped: dict[str, int] = field(default_factory=dict)
 
     # Fixed order, so the summary line reads the same from run to run.
@@ -89,6 +92,7 @@ class MediaCounters:
         self.harvested += other.harvested
         self.ocred += other.ocred
         self.ocr_cache_hits += other.ocr_cache_hits
+        self.ocr_missing += other.ocr_missing
         for reason, count in other.dropped.items():
             self.dropped[reason] = self.dropped.get(reason, 0) + count
 

@@ -1,4 +1,7 @@
-"""The REST sync only moves ``last_synced`` over pages it really stored (#532).
+"""The REST sync: which pages it fetches, which it removes, and when a sync counts as complete.
+
+``last_synced`` only moves over pages that were really stored (#532). What is new, changed or
+deleted follows from the complete list of the pages of a space, not from a filter in the request.
 
 Every request is mocked; the wiki is ``wiki.example.test``.
 """
@@ -58,9 +61,18 @@ def _spaces(httpx_mock: HTTPXMock, *keys: str) -> None:
     httpx_mock.add_response(url=SPACES, json={"results": results})
 
 
-def _listing(httpx_mock: HTTPXMock, space: str, *page_ids: str, following: str = "") -> None:
+LISTED = "2026-12-01T10:00:00.000Z"
+
+
+def _listing(
+    httpx_mock: HTTPXMock,
+    space: str,
+    *page_ids: str,
+    following: str = "",
+    modified: str | None = LISTED,
+) -> None:
     pages = [
-        {"id": pid, "title": f"Page {pid}", "version": {"createdAt": "2026-12-01T10:00:00Z"}}
+        {"id": pid, "title": f"Page {pid}", "version": {"createdAt": modified} if modified else {}}
         for pid in page_ids
     ]
     links = {"next": f"/wiki/api/v2/pages?cursor={following}"} if following else {}
@@ -113,7 +125,7 @@ def test_a_page_that_fails_is_asked_for_again(
 ) -> None:
     earlier = "2026-11-01T00:00:00+00:00"
     db.upsert_space("HANDBOOK", source="api")
-    db.update_space_synced_at("HANDBOOK", earlier, EXTRACTION_VERSION)
+    db.update_space_synced_at("HANDBOOK", earlier)
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", "2", "3")
     _page(httpx_mock, "1")
@@ -126,15 +138,12 @@ def test_a_page_that_fails_is_asked_for_again(
     assert db.get_space_last_synced("HANDBOOK") == earlier
     assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
 
-    # The next sync asks for the same period, gets the page, and moves on.
+    # The next sync gets that page only, and moves on.
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", "2", "3")
-    for pid in ("1", "2", "3"):
-        _page(httpx_mock, pid)
-    assert fetcher.fetch() == {"HANDBOOK": 3}
+    _page(httpx_mock, "2")
+    assert fetcher.fetch() == {"HANDBOOK": 1}
 
-    listings = [r for r in httpx_mock.get_requests() if r.url.path.endswith("/pages")]
-    assert [r.url.params["modified-from"] for r in listings] == [earlier, earlier]
     assert sorted(_stored(db, "HANDBOOK")) == ["1", "2", "3"]
     assert db.get_space_last_synced("HANDBOOK") != earlier
 
@@ -220,7 +229,7 @@ def test_a_known_space_that_the_api_does_not_list_is_a_failure(
     for key in ("GONE", "FIN"):
         db.upsert_space(key)
         db.upsert_page(key, f"{key}-1", "Page", "text", EXTRACTION_VERSION)
-    db.update_space_synced_at("GONE", "2026-11-01T00:00:00+00:00", EXTRACTION_VERSION)
+    db.update_space_synced_at("GONE", "2026-11-01T00:00:00+00:00")
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK")
 
@@ -266,21 +275,159 @@ def test_a_page_that_no_longer_exists_is_removed_and_no_failure(
 def test_one_full_sync_follows_a_new_extraction_version(
     httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database
 ) -> None:
-    synced = "2026-12-20T00:00:00+00:00"  # after the date of every page in the list
     db.upsert_space("HANDBOOK", source="api")
-    db.upsert_page("HANDBOOK", "1", "Page", "old", EXTRACTION_VERSION - 1, source="api")
-    # Read by a run with the new version that missed another page.
-    db.upsert_page("HANDBOOK", "2", "Page", "current", EXTRACTION_VERSION, source="api")
-    db.update_space_synced_at("HANDBOOK", synced, EXTRACTION_VERSION - 1)
+    versions = {"1": EXTRACTION_VERSION - 1, "2": EXTRACTION_VERSION}  # an unfinished sync read 2
+    for page_id, version in versions.items():
+        db.upsert_page("HANDBOOK", page_id, "Page", "old", version, "", LISTED, "api")
+    db.update_space_synced_at("HANDBOOK", "2026-12-20T00:00:00+00:00")
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", "2")
     _page(httpx_mock, "1")
 
     assert fetcher.fetch() == {"HANDBOOK": 1}
-    assert _stored(db, "HANDBOOK") == {"1": "Text of 1", "2": "current"}
+    assert _stored(db, "HANDBOOK") == {"1": "Text of 1", "2": "old"}
 
     _spaces(httpx_mock, "HANDBOOK")
-    _listing(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", "2")
     assert fetcher.fetch() == {"HANDBOOK": 0}
+
+
+# --- which pages are fetched: from the list, whatever the server does with a filter -------------
+
+
+def _page_requests(httpx_mock: HTTPXMock) -> list[str]:
+    return [
+        r.url.path.rsplit("/", 1)[1] for r in httpx_mock.get_requests() if "/pages/" in r.url.path
+    ]
+
+
+def test_only_documented_parameters_are_sent(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database
+) -> None:
+    """``modified-from`` is none: a server may ignore it (every page) or refuse it (no page)."""
+    db.upsert_space("HANDBOOK", source="api")
+    db.update_space_synced_at("HANDBOOK", "2026-11-01T00:00:00+00:00")
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", following="abc")
+    _listing(httpx_mock, "HANDBOOK", "2")
+    for page_id in ("1", "2"):
+        _page(httpx_mock, page_id)
+
+    fetcher.fetch()
+
     listings = [r for r in httpx_mock.get_requests() if r.url.path.endswith("/pages")]
-    assert ["modified-from" in r.url.params for r in listings] == [False, True]
+    assert [set(r.url.params) for r in listings] == [
+        {"space-id", "limit", "status", "sort"},
+        {"space-id", "limit", "status", "sort", "cursor"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("source", "modified", "listed", "fetched"),
+    [
+        ("api", LISTED, LISTED, False),
+        # Another version, also one that is older by its date: a version that was put back.
+        ("api", LISTED, "2026-12-24T10:00:00.000Z", True),
+        ("api", LISTED, "2026-10-01T10:00:00.000Z", True),
+        # From an export, whose dates have another form or are missing.
+        ("zip", "2026-12-01 11:00:00.000", LISTED, False),
+        ("zip", "", "2026-12-24T10:00:00.000Z", True),
+        # Without a date there is nothing to compare.
+        ("api", "", None, True),
+        ("zip", "", None, True),
+    ],
+)
+def test_a_page_is_fetched_when_its_version_changed(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database, source, modified, listed, fetched
+) -> None:
+    db.upsert_space("HANDBOOK")
+    db.upsert_page("HANDBOOK", "1", "Page", "old", EXTRACTION_VERSION, "", modified, source)
+    db.update_space_synced_at("HANDBOOK", "2026-12-20T00:00:00+00:00")
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", modified=listed)
+    if fetched:
+        _page(httpx_mock, "1")
+
+    assert fetcher.fetch() == {"HANDBOOK": int(fetched)}
+    assert _page_requests(httpx_mock) == ["1"] * fetched
+
+
+def test_a_page_the_database_missed_is_fetched_whatever_its_date(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, db: Database
+) -> None:
+    """For example a page that this account may see since today."""
+    db.upsert_space("HANDBOOK", source="api")
+    db.update_space_synced_at("HANDBOOK", "2026-12-20T00:00:00+00:00")
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", modified="2025-01-01T00:00:00.000Z")
+    _page(httpx_mock, "1")
+
+    assert fetcher.fetch() == {"HANDBOOK": 1}
+
+
+# --- pages that were deleted in Confluence ------------------------------------------------------
+
+
+@pytest.fixture
+def three_pages(db: Database) -> Database:
+    """Pages 1 and 2 from a sync and an export, and one of an HTML export (its id is a path)."""
+    db.upsert_space("HANDBOOK")
+    for page_id, source in (("1", "api"), ("2", "zip"), ("/exports/Old page.html", "zip")):
+        db.upsert_page("HANDBOOK", page_id, "P", "text", EXTRACTION_VERSION, "", LISTED, source)
+    db.update_space_synced_at("HANDBOOK", "2026-12-20T00:00:00+00:00")
+    return db
+
+
+@pytest.mark.parametrize("gone", ["1", "2"])
+def test_a_page_that_is_no_longer_listed_is_removed(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database, gone: str
+) -> None:
+    kept = {"1": "2", "2": "1"}[gone]
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", following="abc")
+    _listing(httpx_mock, "HANDBOOK", kept)  # on the second page of the list
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert sorted(_stored(three_pages, "HANDBOOK")) == ["/exports/Old page.html", kept]
+    assert three_pages.get_shard_stale("HANDBOOK") == 1  # its chunks leave with the next rebuild
+    assert fetcher.failed_sources == []
+
+
+def test_a_list_that_fails_halfway_removes_nothing(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", following="abc")
+    httpx_mock.add_response(url=re.compile(r".*[?&]cursor=abc.*"), status_code=500)
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(three_pages, "HANDBOOK")) == 3
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+    assert three_pages.get_space_last_synced("HANDBOOK") == "2026-12-20T00:00:00+00:00"
+
+
+def test_a_list_that_repeats_its_page_is_no_complete_list(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
+) -> None:
+    """A server or proxy that ignores the cursor would keep the sync going for ever."""
+    _spaces(httpx_mock, "HANDBOOK")
+    for _ in range(2):
+        _listing(httpx_mock, "HANDBOOK", "1", following="abc")
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(three_pages, "HANDBOOK")) == 3
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+
+
+def test_an_empty_list_does_not_empty_a_space(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK")
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(three_pages, "HANDBOOK")) == 3

@@ -91,6 +91,10 @@ CFB_MAX_DIR_ENTRIES = 8192
 #: bounds a sheet at about 55 MB whatever the size limit of the file; 5 million is above
 #: any sheet that was typed or exported for reading.
 XLS_MAX_SHEET_CELLS = 5_000_000
+#: A sheet keeps its empty cells, so a value stays in its column, when at least this share of
+#: the cells in the rows and columns it uses is filled. In a sheet with a few cells far apart
+#: they would only be separators. Also for .xlsx (``parser_registry``).
+MIN_GRID_FILL = 0.2
 #: Sheets (BOUNDSHEET records, of any kind) in a workbook. Each costs a name and an offset
 #: while the workbook is read, and a header in the text; real workbooks hold a few dozen,
 #: and 4,096 keeps the sheet table under 1 MB.
@@ -1368,8 +1372,9 @@ def _cell_text(book: _Workbook, ref: int, limit: int) -> str:
 
 def _sheet_rows(book: _Workbook, cells: _Cells, budget: int) -> tuple[list[str], int]:
     """The rows of a sheet as ``_read_xlsx_text`` writes them: rows in order, cells in
-    column order (a cell written twice keeps its last value), empty cells left out. At
-    most ``budget`` characters of cell text; returns the rows and what is left of it."""
+    column order (a cell written twice keeps its last value), with a cell for every column
+    the sheet uses, unless the sheet is mostly empty (:data:`MIN_GRID_FILL`). At most
+    ``budget`` characters of cell text; returns the rows and what is left of it."""
     deadline = book.deadline
     rows, cols, refs = cells.rows, cells.cols, cells.refs
     out: list[str] = []
@@ -1405,6 +1410,10 @@ def _sheet_rows(book: _Workbook, cells: _Cells, budget: int) -> tuple[list[str],
         order[fill[n]] = i
         fill[n] += 1
     del fill, rank
+    columns = sorted(set(cols))  # at most 256
+    used_rows = sum(starts[n + 1] > starts[n] for n in range(len(present)))
+    if len(refs) < MIN_GRID_FILL * used_rows * len(columns):
+        columns = []
     for n in range(len(present)):
         if n % 4096 == 0:
             deadline.check()
@@ -1414,18 +1423,19 @@ def _sheet_rows(book: _Workbook, cells: _Cells, budget: int) -> tuple[list[str],
                 deadline.check()
             latest[cols[order[k]]] = order[k]
         texts: list[str] = []
-        for j, col in enumerate(sorted(latest)):
+        for j, col in enumerate(columns or sorted(latest)):
             if j % 64 == 63:
                 deadline.check()
-            text = _cell_text(book, refs[latest[col]], budget)
+            cell = latest.get(col)
+            text = "" if cell is None else _cell_text(book, refs[cell], budget)
             if len(text) > budget:  # checked before the cell is taken
                 text = text[:budget]
             budget -= len(text)
-            if text:
+            if text or columns:
                 texts.append(text)
             if not budget:
                 break
-        if texts:
+        if any(texts):
             out.append(" | ".join(texts))
         if not budget:
             break

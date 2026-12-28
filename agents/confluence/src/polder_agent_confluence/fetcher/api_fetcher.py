@@ -5,8 +5,13 @@ Enable it with: polder-confluence-pipeline --sync-api [--space SPACE_KEY]
 
 Uses the Confluence REST API v2:
 - GET /wiki/api/v2/spaces
-- GET /wiki/api/v2/pages?space-id={id}&modified-from={date}&cursor={cursor}
+- GET /wiki/api/v2/pages?space-id={id}&status=current&sort=id&cursor={cursor}
 - GET /wiki/api/v2/pages/{id}?body-format=storage
+
+Every sync lists all pages of a space, without their text (250 per request), and then fetches only
+the pages that are new or whose version differs from the stored one. The list has no documented
+filter on the modification date, and it is what tells which pages were deleted. A page that is not
+in a complete list is removed; after a list that failed halfway nothing is.
 
 Auth: Basic auth with api.username and api.token from config.yaml (typically the
 ${POLDER_CONFLUENCE_API_USER} and ${POLDER_CONFLUENCE_API_TOKEN} environment references).
@@ -27,8 +32,8 @@ KNOWN LIMITATION: this path harvests no images at all.
     passing the resulting lookup into ``extract_page_text``. That changes ``full_text``, so
     it belongs in a bundled EXTRACTION_VERSION bump, never on its own.
 
-After an EXTRACTION_VERSION bump the next sync of a space asks for all of its pages once, and
-skips those that are already stored with the new version and did not change since the last sync.
+After an EXTRACTION_VERSION bump the next sync of a space fetches all of its pages once, except
+those that are already stored with the new version.
 """
 
 import logging
@@ -40,7 +45,7 @@ from urllib.parse import parse_qs, urlparse
 from polder_agent_confluence.config import Settings
 from polder_agent_confluence.fetcher.base import BaseFetcher
 from polder_agent_confluence.processor.content_extractor import extract_page_text
-from polder_agent_confluence.storage.database import Database
+from polder_agent_confluence.storage.database import Database, StoredPage
 from polder_agent_confluence.storage.versioning import EXTRACTION_VERSION
 
 if TYPE_CHECKING:
@@ -121,97 +126,102 @@ class ApiFetcher(BaseFetcher):
         return {space_key: count}
 
     def sync_space(self, space_key: str, space_id: str, space_name: str = "") -> int:
-        """Incrementally sync one space. Returns number of pages synced.
+        """Bring one space up to date. Returns the number of pages fetched and stored.
 
-        ``last_synced`` only moves when every changed page was stored, and then to the time this
-        sync started (#532). With a page missing it stays, the next sync asks for the same
-        period again, and the space is reported in ``failed_sources``. A page that no longer
-        exists is removed, and is no failure.
+        Pages that are no longer in the space are removed. ``last_synced`` only moves when every
+        changed page was stored, and then to the time this sync started (#532). With a page
+        missing it stays, the next sync fetches that page again, and the space is reported in
+        ``failed_sources``. A page that no longer exists is removed, and is no failure.
         """
         started_at = datetime.now(UTC).isoformat()
         self.db.upsert_space(space_key, name=space_name, source="api")
         last_synced = self.db.get_space_last_synced(space_key)
-        upgrade = (
-            last_synced is not None
-            and self.db.get_space_synced_version(space_key) != EXTRACTION_VERSION
-        )
 
+        listed = self._list_pages(space_id)  # complete, or it raises and nothing is touched
+        self._remove_deleted(space_key, set(listed))
+        stored = self.db.get_stored_pages(space_key)
+        changed = [
+            page
+            for page_id, page in listed.items()
+            if _needs_fetch(stored.get(page_id), _modified(page), last_synced)
+        ]
         logger.info(
-            "Space %s: last_synced=%s — fetching %s pages",
+            "Space %s: last_synced=%s, %d pages, fetching %d new or changed",
             space_key,
             last_synced or "never",
-            "all (new extraction version)" if upgrade else "modified",
+            len(listed),
+            len(changed),
         )
 
         pages_synced = 0
         pages_failed = 0
-        cursor = None
+        for page in changed:
+            page_id = str(page["id"])
+            try:
+                full_content = self._get_page_content(page_id)
+            except _PageGoneError:
+                removed = self.db.delete_page(space_key, page_id)
+                logger.info("Page %s no longer exists%s", page_id, ", removed" if removed else "")
+                continue
+            if full_content is None:
+                logger.warning("Could not fetch content for page %s", page_id)
+                pages_failed += 1
+                continue
 
-        while True:
-            page_batch, next_cursor = self._get_pages_page(
-                space_id=space_id,
-                modified_from=None if upgrade else last_synced,
-                cursor=cursor,
+            self.db.upsert_page(
+                space_key=space_key,
+                page_id=page_id,
+                title=page.get("title", "(no title)"),
+                full_text=extract_page_text(full_content),
+                extraction_version=EXTRACTION_VERSION,
+                last_modified=_modified(page),
+                source="api",
             )
-
-            for page_stub in page_batch:
-                page_id = str(page_stub["id"])
-                last_modified = page_stub.get("version", {}).get("createdAt", "")
-                title = page_stub.get("title", "(no title)")
-                if (
-                    upgrade
-                    and self.db.get_page_extraction_version(space_key, page_id)
-                    == EXTRACTION_VERSION
-                    and _is_before(last_modified, last_synced)
-                ):
-                    continue
-
-                # For incremental: always fetch full content (API doesn't include body in list)
-                try:
-                    full_content = self._get_page_content(page_id)
-                except _PageGoneError:
-                    removed = self.db.delete_page(space_key, page_id)
-                    logger.info(
-                        "Page %s no longer exists%s", page_id, ", removed" if removed else ""
-                    )
-                    continue
-                if full_content is None:
-                    logger.warning("Could not fetch content for page %s", page_id)
-                    pages_failed += 1
-                    continue
-
-                full_text = extract_page_text(full_content)
-                self.db.upsert_page(
-                    space_key=space_key,
-                    page_id=page_id,
-                    title=title,
-                    full_text=full_text,
-                    extraction_version=EXTRACTION_VERSION,
-                    last_modified=last_modified,
-                    source="api",
-                )
-                pages_synced += 1
-                time.sleep(self.settings.api.request_delay_seconds)
-
-            if not next_cursor:
-                break
-            cursor = next_cursor
+            pages_synced += 1
+            time.sleep(self.settings.api.request_delay_seconds)
 
         if pages_failed:
             self.failed_sources.append(f"{space_key} (REST API)")
             logger.error(
-                "Space %s: %d page(s) could not be fetched; %d stored. The next sync asks for "
-                "all pages changed since %s again",
+                "Space %s: %d page(s) could not be fetched; %d stored. The next sync tries them "
+                "again",
                 space_key,
                 pages_failed,
                 pages_synced,
-                last_synced or "the beginning",
             )
             return pages_synced
 
-        self.db.update_space_synced_at(space_key, started_at, EXTRACTION_VERSION)
+        self.db.update_space_synced_at(space_key, started_at)
         logger.info("Space %s synced: %d pages", space_key, pages_synced)
         return pages_synced
+
+    def _list_pages(self, space_id: str) -> dict[str, dict]:
+        """All current pages of a space by id, without their text. Raises when a request fails."""
+        listed: dict[str, dict] = {}
+        cursor: str | None = None
+        followed: set[str] = set()
+        while True:
+            batch, cursor = self._get_pages_page(space_id=space_id, cursor=cursor)
+            listed.update((str(page["id"]), page) for page in batch)
+            if not cursor:
+                return listed
+            if cursor in followed:
+                raise RuntimeError("the list of pages does not end: its next page is the same")
+            followed.add(cursor)
+
+    def _remove_deleted(self, space_key: str, listed: set[str]) -> None:
+        """Remove the stored pages that are not in the complete list of the space.
+
+        Pages from an HTML export stay: their id is a path, so the list says nothing about them.
+        As after an export, an empty list removes nothing (``prune_pages``): that is more likely an
+        account without access than a space without its home page.
+        """
+        if listed:
+            others = {pid for pid in self.db.get_stored_pages(space_key) if not pid.isdecimal()}
+            listed |= others
+        removed = self.db.prune_pages(space_key, listed)
+        if removed:
+            logger.info("Space %s: %d page(s) no longer in Confluence, removed", space_key, removed)
 
     def _get_client(self):
         """Lazy-initialize httpx client with Basic auth."""
@@ -261,7 +271,6 @@ class ApiFetcher(BaseFetcher):
     def _get_pages_page(
         self,
         space_id: str,
-        modified_from: str | None,
         cursor: str | None,
     ) -> tuple[list[dict], str | None]:
         """Fetch one page of results from the pages endpoint.
@@ -277,9 +286,13 @@ class ApiFetcher(BaseFetcher):
         )
         def _fetch():
             client = self._get_client()
-            params: dict = {"space-id": space_id, "limit": 50, "status": "current"}
-            if modified_from:
-                params["modified-from"] = modified_from
+            # In a fixed order: a page that is edited meanwhile then keeps its place in the list.
+            params: dict = {
+                "space-id": space_id,
+                "limit": 250,
+                "status": "current",
+                "sort": "id",
+            }
             if cursor:
                 params["cursor"] = cursor
 
@@ -334,6 +347,25 @@ def _next_cursor(data: dict) -> str | None:
     if not link:
         return None
     return parse_qs(urlparse(link).query).get("cursor", [None])[0]
+
+
+def _modified(page: dict) -> str:
+    """When the version of a listed page was made; "" when the list does not say."""
+    return str((page.get("version") or {}).get("createdAt") or "")
+
+
+def _needs_fetch(stored: StoredPage | None, modified: str, last_synced: str | None) -> bool:
+    """Whether the text of a listed page has to be fetched.
+
+    A page from an earlier sync has the time of its version as Confluence gave it, so any other
+    time is another version. A page from an export has a time of another form, or none: it is
+    fetched when it changed after the last sync, or when there was none.
+    """
+    if stored is None or stored.extraction_version != EXTRACTION_VERSION or not modified:
+        return True
+    if stored.source == "api":
+        return stored.last_modified != modified
+    return not _is_before(modified, last_synced)
 
 
 def _is_before(moment: str, limit: str | None) -> bool:

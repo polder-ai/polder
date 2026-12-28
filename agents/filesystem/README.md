@@ -79,9 +79,15 @@ next run reads the files again whose text came from OCR, once.
 
 An administrator can switch OCR off and on in the web app (**Administration > Settings**). The choice
 is `ocr.json` next to `config.yaml`; `parsers.ocr.enabled: false` in `config.yaml` always wins. When
-OCR becomes available, the next run reads the files again that failed as a scan or without text, and
-the files with an image that has no text. When it goes, text that OCR read before stays, also when an
-update parses unchanged files again; it goes when the file itself changes.
+OCR becomes available, the next run reads the files again that failed as a scan or without text, the
+files whose scanned pages or pictures were left out, and the files with an image that has no text.
+When it goes, text that OCR read before stays, also when an update parses unchanged files again; it
+goes when the file itself changes.
+
+**Scanned pages in a PDF.** A PDF without any text is read with OCR as a whole. In a PDF that has text,
+OCR reads the pages that have fewer letters than `parsers.ocr.min_chars` and whose pictures cover at
+least half of the page; their text stands under `[page N (OCR)]`. `parsers.ocr.max_pages` is the most
+pages OCR reads of one PDF, in both cases.
 
 Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
@@ -96,7 +102,7 @@ agent sets `HF_HUB_OFFLINE=1`.
 |---|---|---|
 | `.docx` | `#` to `######` lines, from the outline level or the heading style, also of a style based on one | One `a \| b` line per row, empty cells kept |
 | `.pdf` | The bookmarks: a line that equals a bookmark title gets `#` to `######`; a title that is not a line of its page follows `[page N]` | One `a \| b` line per row, empty cells kept |
-| `.xlsx` | `[sheet: name]` | One line per row, with a cell for every column the sheet uses. A sheet with fewer than one in five cells filled is written without its empty cells |
+| `.xlsx`, `.xls` | `[sheet: name]` | One line per row, with a cell for every column the sheet uses. A sheet with fewer than one in five cells filled is written without its empty cells |
 | `.html`, `.htm` | `[h1]` to `[h4]`, each at the start of a block | One line per row; a cell that spans columns or rows is repeated |
 
 Bold or large text is never taken for a heading.
@@ -937,10 +943,18 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 ## Limitations
 
 - Secret redaction catches machine-shaped secrets (PEM blocks, JWTs, connection strings, labeled
-  key/value pairs, the values under a password or PIN heading in a table). A password written in
-  prose far from its label is not caught, and neither is one of fewer than eight characters or of
-  several words, or one that is not in the column of its heading because its row leaves out an empty
-  cell (`.xls`) or has a cell of several lines: exclude such files with `sources.exclude_patterns`.
+  key/value pairs, and in a table the values under a password or PIN heading or next to a password
+  label). What stays visible, so exclude files with it with `sources.exclude_patterns`:
+  - a password written in prose far from its label;
+  - outside tables, one of fewer than eight characters or of several words;
+  - in a table, one of fewer than four characters; several words without a figure or a sign
+    ("correct horse battery staple"); and a short word such as "summer", unless the table also has a
+    heading for the user, the account or the server, or the label ends in a colon;
+  - one that is not in the column of its heading: in a sheet with fewer than one in five cells filled,
+    or below a cell that holds an empty line.
+
+  The reverse also happens: in a list of logins, a short remark under the password heading that is not
+  a known one ("none", "vault") is hidden.
 - File permissions are not read yet: every indexed document is visible to every caller of the
   agent. Index only what all intended users may see, and keep the agent behind the gateway.
 - Classification quality depends on the taxonomy: keywords that occur inside unrelated words
@@ -956,8 +970,10 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
   [Parse limits and failed files](#parse-limits-and-failed-files)).
 - A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
   find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
-- OCR needs Tesseract; without it those files are skipped with a warning. A PDF is read with OCR only
-  when none of its pages has text: a scanned page between pages with text is not read.
+- OCR needs Tesseract; without it scans are skipped with a warning. A picture on a page that has text,
+  or one that covers less than half of its page, is not read as text of the page.
+- An HTML file that has headings, paragraphs, lists or tables gives the text in those; words that
+  stand outside them, for example straight in a `<div>`, are left out.
 - A PDF table that continues on the next page without its header, and one with values that line up in
   no way, stays plain text (see [Headings and tables](#headings-and-tables)).
 

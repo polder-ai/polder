@@ -1,10 +1,11 @@
 """Offline OCR fallback (Tesseract via pytesseract) for image-only documents.
 
-Invoked by parser_registry only when the normal extraction chain produced no
-text: scanned PDFs, vector-only PDFs (text converted to curves), and docx/xlsx
-files whose content is embedded screenshots. Engine availability is probed
-once per process and cached; a missing Tesseract binary logs a single warning
-and disables OCR for the run instead of failing the pipeline.
+Invoked by parser_registry only where the normal extraction chain produced no
+text: scanned PDFs, vector-only PDFs (text converted to curves), scanned pages in
+a PDF with text, and docx/xlsx files whose content is embedded screenshots.
+Engine availability is probed once per process and cached; a missing Tesseract
+binary logs a single warning and disables OCR for the run instead of failing the
+pipeline.
 
 The program is looked up in this order: ``parsers.ocr.tesseract_path``, the Tesseract a Polder
 bundle ships (with its own language data), ``PATH`` (``polder_sdk.tesseract``).

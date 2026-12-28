@@ -455,6 +455,10 @@ class DomainClassifier:
 
         try:
             raw = self._ask_backend(user_message)
+            if self.stop.is_set():  # the run ended meanwhile: nobody uses this answer
+                return ClassificationResult(
+                    domain=self.domains.fallback_domain, confidence=None, method="fallback"
+                )
             result = self._postprocess(file_id, relpath, raw, input_hash)
         except Exception as e:
             # The message can quote model output, and model output can quote the document: it

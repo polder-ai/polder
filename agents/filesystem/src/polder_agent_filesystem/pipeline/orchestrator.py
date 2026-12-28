@@ -32,10 +32,11 @@ conversions and end, and the classify phase takes no further result. What finish
 stop is stored as usual; a file parsed in this run whose classification was not stored yet is
 left for the next run to classify (``mark_classification_pending``), as after an unreachable
 classifier, and the run is recorded as ``interrupted``. Both are written before the run waits
-for the classifier calls already under way (those cannot be interrupted; the calls not started
-yet are dropped), so a server that is killed while it waits has recorded them already. A parse
-process ended by a ``SIGTERM`` to the server's process group does not count its file as failed
-when the stop event is set at the same time (``processor/isolation.py``).
+for the classifier calls already under way, so a server that is killed while it waits has recorded
+them already. Those calls cannot be interrupted: after ``CALL_GRACE_S`` the run leaves them, also
+after Ctrl+C or a failure, and their answers are not used. The calls not started yet are dropped.
+A parse process ended by a ``SIGTERM`` to the server's process group does not count its file as
+failed when the stop event is set at the same time (``processor/isolation.py``).
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
@@ -46,8 +47,10 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterable
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -111,6 +114,10 @@ INTERRUPTED = "interrupted"
 #: Seconds at most between two looks at the ``stop`` event while a classifier call is awaited.
 _STOP_POLL_S = 0.1
 
+#: Seconds a run that ends early waits for the classifier calls under way; it then leaves them. Less
+#: than the server's shutdown waits for the run (``scheduler.STOP_WAIT_S``).
+CALL_GRACE_S = 3.0
+
 
 class RunStopped(Exception):
     """The run's ``stop`` event was set; raised between two files."""
@@ -119,6 +126,51 @@ class RunStopped(Exception):
 def _raise_if_stopped(stop: threading.Event | None) -> None:
     if stop is not None and stop.is_set():
         raise RunStopped
+
+
+class _Calls[Item, Answer]:
+    """One call per item, a few at a time, in threads that do not keep the process alive.
+
+    The interpreter waits at exit for the threads of a ``ThreadPoolExecutor``, whatever its
+    ``shutdown`` was told, so a slow classifier would hold up Ctrl+C there.
+    """
+
+    def __init__(self, call: Callable[[Item], Answer], items: Iterable[Item], workers: int) -> None:
+        self._call = call
+        tasks: list[tuple[Future[Answer], Item]] = [(Future(), item) for item in items]
+        self.futures = [future for future, _ in tasks]
+        self._tasks = deque(tasks)
+        self._threads = [
+            threading.Thread(target=self._work, name=f"classify-{n}", daemon=True)
+            for n in range(min(workers, len(tasks)))
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def _work(self) -> None:
+        while True:
+            try:
+                future, item = self._tasks.popleft()
+            except IndexError:
+                return
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(self._call(item))
+            except BaseException as e:  # raised again where the result is asked for
+                future.set_exception(e)
+
+    def end(self, grace_s: float) -> int:
+        """Drop the calls not started yet, and wait ``grace_s`` for the others.
+
+        Returns how many calls are still under way; nobody waits for those any more.
+        """
+        for future in self.futures:
+            future.cancel()
+        deadline = time.monotonic() + grace_s
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return sum(thread.is_alive() for thread in self._threads)
 
 
 @dataclass
@@ -425,8 +477,9 @@ class PipelineOrchestrator:
 
         Whether the last run had OCR is remembered (``agent_state``, key ``ocr``); a database
         that remembers nothing counts as read without it. From off to on, the parser version is
-        forgotten of the files that failed as a scan or without text, of the files with an image
-        that has no text, and of the files with an image that were parsed while OCR was off (key
+        forgotten of the files that failed as a scan or without text, of the files whose scanned
+        pages or pictures were left out (``ocr_missing``), of the files with an image that has no
+        text, and of the files with an image that were parsed while OCR was off (key
         ``ocr_off_since``). From on to off nothing is read again, so text that OCR read stays (see
         also :meth:`_keep_ocr_text`).
 
@@ -797,6 +850,7 @@ class PipelineOrchestrator:
                     sf.size_bytes,
                     sf.mtime,
                     item.content_hash,
+                    ocr_missing=media_stats.ocr_missing > 0,
                 )
                 # Refs are rewritten on every successful parse (also with an
                 # empty list), so a document that lost its screenshots stops
@@ -830,8 +884,8 @@ class PipelineOrchestrator:
         progress.update("classify", 0, len(to_classify), result.files_failed)
         if to_classify:
             classifier = self._get_classifier()
-            # Ends a wait for a busy server. An event of its own, set before the pool is waited for
-            # (finally below): Ctrl-C and a failure set no ``stop``, and the wait takes minutes.
+            # Ends a wait for a busy server. An event of its own, set before the calls are waited
+            # for (finally below): Ctrl-C and a failure set no ``stop``, and the wait takes minutes.
             ending = threading.Event()
             classifier.stop = ending
             max_workers = max(1, self.settings.classifier.max_concurrent_classify)
@@ -862,8 +916,7 @@ class PipelineOrchestrator:
                 return item, cls
 
             def _stop_now() -> None:
-                # Recorded before the pool waits for the calls under way (finally below): a
-                # classifier call can take minutes, longer than a shutdown waits.
+                # Recorded before the run waits for the calls under way (finally below).
                 if stop is not None and stop.is_set():
                     self._stopped(part, result)
                     raise RunStopped
@@ -879,10 +932,9 @@ class PipelineOrchestrator:
                 return future.result()
 
             announced = False
-            pool = ThreadPoolExecutor(max_workers=max_workers)
+            calls = _Calls(_classify, to_classify, max_workers)
             try:
-                futures = [pool.submit(_classify, item) for item in to_classify]
-                for i, future in enumerate(futures, start=1):
+                for i, future in enumerate(calls.futures, start=1):
                     item, cls_result = _outcome(future)
                     file_id = item.file_id
                     assert file_id is not None  # checked in _classify
@@ -956,10 +1008,17 @@ class PipelineOrchestrator:
                     progress.update("classify", i, total_cls, result.files_failed)
             finally:
                 # After a stop, Ctrl-C or a failure the calls not started yet are dropped, and so
-                # are the waits for a busy server; a call under way is waited for (it cannot be
-                # interrupted).
+                # are the waits for a busy server; a call under way cannot be interrupted. Its file
+                # has no classification, so the next run classifies it.
                 ending.set()
-                pool.shutdown(wait=True, cancel_futures=True)
+                left = calls.end(CALL_GRACE_S)
+                if left:
+                    logger.warning(
+                        "%d classifier call(s) did not end within %.0f s: the run ends without "
+                        "their answers",
+                        left,
+                        CALL_GRACE_S,
+                    )
 
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().

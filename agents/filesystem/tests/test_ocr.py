@@ -460,6 +460,232 @@ def test_ocr_reads_at_most_max_pages(tmp_path, parsers, monkeypatch):
 # --- the time budget ---------------------------------------------------------------------------
 
 
+# --- scanned pages between pages with text ------------------------------------------------------
+
+PROSE = "The contract with Example Company runs until the end of the year."
+
+
+def _picture(c, x: float, y: float, width: float, height: float) -> None:
+    from reportlab.lib.utils import ImageReader
+
+    c.drawImage(ImageReader(io.BytesIO(_png_bytes())), x, y, width, height)
+
+
+def _text(c) -> None:
+    c.drawString(50, 700, PROSE)
+
+
+def _scan(c) -> None:
+    _picture(c, 0, 0, 600, 800)
+
+
+def _stamped_scan(c) -> None:
+    _scan(c)
+    c.drawString(280, 20, "P. 7")
+
+
+def _scan_in_strips(c) -> None:
+    for n in range(8):
+        _picture(c, 0, n * 100, 600, 100)
+
+
+def _scan_in_a_form(c) -> None:
+    """A tiny form with the picture, drawn 600 x 800 times as large."""
+    c.beginForm("scan")
+    _picture(c, 0, 0, 1, 1)
+    c.endForm()
+    c.saveState()
+    c.scale(600, 800)
+    c.doForm("scan")
+    c.restoreState()
+
+
+def _logo(c) -> None:
+    _picture(c, 50, 700, 200, 60)
+
+
+def _logo_in_a_form(c) -> None:
+    c.beginForm("logo")
+    _picture(c, 0, 0, 600, 800)
+    c.endForm()
+    c.saveState()
+    c.scale(0.2, 0.2)
+    c.doForm("logo")
+    c.restoreState()
+
+
+def _text_over_a_picture(c) -> None:
+    _scan(c)
+    _text(c)
+
+
+def _drawing(c) -> None:
+    c.line(10, 10, 500, 700)
+
+
+def _pdf(path: Path, *pages, bookmark: int | None = None) -> Path:
+    from reportlab.pdfgen import canvas
+
+    c = canvas.Canvas(str(path), pagesize=(600, 800))
+    for number, draw in enumerate(pages, start=1):
+        draw(c)
+        if number == bookmark:
+            c.bookmarkPage("b")
+            c.addOutlineEntry("Annex", "b")
+        c.showPage()
+    c.save()
+    return path
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [
+        (_scan, "[page 2 (OCR)]\nREAD"),
+        (_scan_in_strips, "[page 2 (OCR)]\nREAD"),
+        (_scan_in_a_form, "[page 2 (OCR)]\nREAD"),
+        (_stamped_scan, "[page 2 (OCR)]\nP. 7\nREAD"),
+        (_text_over_a_picture, f"[page 2]\n{PROSE}"),
+        (_logo, None),
+        (_logo_in_a_form, None),
+        (_drawing, None),
+        (lambda c: None, None),
+    ],
+    ids=[
+        "scan",
+        "strips",
+        "form",
+        "stamp",
+        "searchable scan",
+        "logo",
+        "logo in a form",
+        "drawing",
+        "blank",
+    ],
+)
+@pytest.mark.usefixtures("no_fitz")
+def test_only_a_scanned_page_between_pages_with_text_is_read(
+    tmp_path, parsers, monkeypatch, page, expected
+):
+    f = _pdf(tmp_path / "mixed.pdf", _text, page, _text)
+    fake = FakeOcr("READ from the scanned page")
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    middle = [] if expected is None else [expected.replace("READ", fake.text)]
+    assert text.split("\n\n") == [f"[page 1]\n{PROSE}", *middle, f"[page 3]\n{PROSE}"]
+    assert fake.calls == (expected is not None and "OCR" in expected)
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_stamp_that_ocr_reads_too_is_written_once(tmp_path, parsers, monkeypatch):
+    f = _pdf(tmp_path / "mixed.pdf", _text, _stamped_scan)
+    fake = FakeOcr("A letter about the billing system\np.  7")
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    assert extract_text(str(f), "pdf", parsers).endswith(f"[page 2 (OCR)]\n{fake.text}")
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_pdf_with_text_on_every_page_is_not_opened_again(tmp_path, parsers, monkeypatch):
+    f = _pdf(tmp_path / "text.pdf", _text, _text)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr())
+    monkeypatch.setattr(parser_registry, "_open_pdfium", lambda path: pytest.fail("opened"))
+
+    assert "[page 2]" in extract_text(str(f), "pdf", parsers)
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_page_only_pdfium_can_decode_is_no_scan(tmp_path, parsers, monkeypatch):
+    from pypdf import PageObject
+
+    f = _pdf(tmp_path / "mixed.pdf", _text, _text_over_a_picture)
+    real = PageObject.extract_text
+    monkeypatch.setattr(
+        PageObject, "extract_text", lambda page: "" if page.page_number == 1 else real(page)
+    )
+    fake = FakeOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert text == f"[page 1]\n{PROSE}\n\n[page 2]\n{PROSE}"
+    assert fake.calls == 0
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_scanned_pages_count_for_the_page_limit_not_their_place(tmp_path, parsers, monkeypatch):
+    parsers.ocr.max_pages = 2
+    f = _pdf(tmp_path / "mixed.pdf", _text, _text, _text, _scan, _scan, _scan)
+    fake = FakeOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert fake.calls == 2
+    assert "[page 4 (OCR)]" in text
+    assert "[page 5 (OCR)]" in text
+    assert "[page 6" not in text
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_a_scanned_page_keeps_its_bookmark(tmp_path, parsers, monkeypatch):
+    f = _pdf(tmp_path / "mixed.pdf", _text, _scan, bookmark=2)
+    fake = FakeOcr()
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    text = extract_text(str(f), "pdf", parsers)
+
+    assert text.endswith(f"[page 2 (OCR)]\n# Annex\n{fake.text}")
+
+
+@pytest.mark.parametrize("harvest", [False, True])
+def test_the_picture_of_a_scanned_page_is_read_once_and_marked_there(
+    tmp_path, parsers, monkeypatch, harvest
+):
+    if harvest:
+        pytest.importorskip("fitz")
+    f = _pdf(tmp_path / "mixed.pdf", _text, _noisy_scan, _text)
+    fake = FakeOcr(SCAN)
+    monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+    media = MediaConfig(dir=str(tmp_path / "media")) if harvest else None
+
+    first, second, *marker, third = extract_text(str(f), "pdf", parsers, media).split("\n\n")
+
+    assert (first, third) == (f"[page 1]\n{PROSE}", f"[page 3]\n{PROSE}")
+    assert marker == []
+    assert second.startswith("[page 2 (OCR)]\nFirstscanword")
+    assert ("\n[image: page2-image1.png — Firstscanword" in second) is harvest
+    assert fake.calls == 1
+
+
+def _noisy_scan(c) -> None:
+    from reportlab.lib.utils import ImageReader
+
+    c.drawImage(ImageReader(io.BytesIO(_noisy_png())), 0, 0, 600, 800)
+
+
+@pytest.mark.usefixtures("no_fitz")
+def test_scanned_pages_without_ocr_are_counted_and_the_text_is_kept(tmp_path, parsers):
+    parsers.ocr.enabled = False
+    f = _pdf(tmp_path / "mixed.pdf", _text, _scan, _logo, _stamped_scan)
+
+    parsed = parser_registry.extract_document(str(f), "pdf", parsers)
+
+    assert parsed.text == f"[page 1]\n{PROSE}\n\n[page 4]\nP. 7"
+    assert parsed.media_stats.ocr_missing == 2
+
+
+def test_the_pictures_of_a_letterhead_scan_without_ocr_are_counted(tmp_path, parsers):
+    parsers.ocr.enabled = False
+    f = tmp_path / "scan.docx"
+    _letterhead_scan(f, _header)
+    assert parser_registry.extract_document(str(f), "docx", parsers).media_stats.ocr_missing == 1
+
+    _letterhead_scan(f, _header, _paragraph)  # OCR would not read this one either
+    assert parser_registry.extract_document(str(f), "docx", parsers).media_stats.ocr_missing == 0
+
+
 class Clock:
     def __init__(self):
         self.now = 1000.0

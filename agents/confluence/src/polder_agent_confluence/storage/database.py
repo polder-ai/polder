@@ -8,6 +8,7 @@ import hashlib
 import logging
 import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,9 +33,7 @@ CREATE TABLE IF NOT EXISTS spaces (
     -- Above 0: pages were removed and the shard still holds their chunks (#532).
     shard_stale     INTEGER NOT NULL DEFAULT 0,
     -- Fingerprint of the XML export these pages came from; '' while one is being read.
-    last_export     TEXT NOT NULL DEFAULT '',
-    -- EXTRACTION_VERSION of the last complete REST sync; NULL: never, or before it was kept.
-    synced_version  INTEGER
+    last_export     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS pages (
@@ -153,6 +152,15 @@ def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+@dataclass(frozen=True)
+class StoredPage:
+    """What the REST sync compares a page in the list of Confluence with."""
+
+    source: str
+    last_modified: str
+    extraction_version: int | None
+
+
 def _synced_after(page: sqlite3.Row, as_of: datetime | None) -> bool:
     """Whether the REST sync stored this page after ``as_of``."""
     if as_of is None or page["source"] != "api":
@@ -210,7 +218,6 @@ class Database:
         # Columns from after the first release, for a database from before them.
         self._add_space_column(conn, "shard_stale", "INTEGER NOT NULL DEFAULT 0")
         self._add_space_column(conn, "last_export", "TEXT NOT NULL DEFAULT ''")
-        self._add_space_column(conn, "synced_version", "INTEGER")
         conn.commit()
         logger.info("Database initialized: %s", self.db_path)
 
@@ -259,29 +266,16 @@ class Database:
         )
         conn.commit()
 
-    def update_space_synced_at(
-        self, space_key: str, synced_at: str, extraction_version: int | None = None
-    ) -> None:
+    def update_space_synced_at(self, space_key: str, synced_at: str) -> None:
         """Record that everything modified before ``synced_at`` (ISO 8601) is in the database.
 
-        The next sync asks for pages modified since then, so pass the time the sync *started*: a
-        page edited while it ran would otherwise be skipped until its next edit.
-        ``extraction_version`` is the version all those pages were extracted with.
+        Pass the time the sync *started*: a page edited while it ran is not in the database yet.
         """
         conn = self._get_conn()
         conn.execute(
-            "UPDATE spaces SET last_synced_at = ?, synced_version = ? WHERE space_key = ?",
-            (synced_at, extraction_version, space_key),
+            "UPDATE spaces SET last_synced_at = ? WHERE space_key = ?", (synced_at, space_key)
         )
         conn.commit()
-
-    def get_space_synced_version(self, space_key: str) -> int | None:
-        """The ``extraction_version`` of the last complete REST sync, or None."""
-        conn = self._get_conn()
-        row = conn.execute(
-            "SELECT synced_version FROM spaces WHERE space_key = ?", (space_key,)
-        ).fetchone()
-        return row["synced_version"] if row else None
 
     def set_space_export(self, space_key: str, fingerprint: str) -> None:
         """Record which XML export the pages of a space came from; "" for none, or not all yet."""
@@ -450,7 +444,7 @@ class Database:
         refused: no caller has a legitimate reason to empty a whole space, and
         a parser that suddenly recognizes nothing must not wipe the corpus.
         """
-        keep = [p for p in dict.fromkeys(keep_page_ids) if p]
+        keep = {p for p in keep_page_ids if p}
         if not keep:
             logger.warning(
                 "prune_pages(%s) received an empty keep list: skipped, because "
@@ -460,16 +454,13 @@ class Database:
             return 0
 
         conn = self._get_conn()
-        placeholders = ",".join("?" * len(keep))
-        params = [space_key, *keep]
         stale = [
             (row["id"], row["page_id"])
             for row in conn.execute(
-                f"SELECT id, page_id, source, ingested_at FROM pages WHERE space_key = ? "
-                f"AND page_id NOT IN ({placeholders})",
-                params,
+                "SELECT id, page_id, source, ingested_at FROM pages WHERE space_key = ?",
+                (space_key,),
             ).fetchall()
-            if not _synced_after(row, as_of)
+            if row["page_id"] not in keep and not _synced_after(row, as_of)
         ]
         if not stale:
             return 0
@@ -571,14 +562,19 @@ class Database:
                 )
         return len(stale)
 
-    def get_page_extraction_version(self, space_key: str, page_id: str) -> int | None:
-        """The version a stored page was extracted with; None when it is not stored."""
-        conn = self._get_conn()
-        row = conn.execute(
-            "SELECT extraction_version FROM pages WHERE space_key = ? AND page_id = ?",
-            (space_key, page_id),
-        ).fetchone()
-        return row["extraction_version"] if row else None
+    def get_stored_pages(self, space_key: str) -> dict[str, StoredPage]:
+        """What the database knows of the pages of a space, by page id, without their text."""
+        rows = self._get_conn().execute(
+            "SELECT page_id, source, last_modified, extraction_version FROM pages "
+            "WHERE space_key = ?",
+            (space_key,),
+        )
+        return {
+            row["page_id"]: StoredPage(
+                row["source"], row["last_modified"] or "", row["extraction_version"]
+            )
+            for row in rows
+        }
 
     def upsert_page(
         self,

@@ -248,6 +248,62 @@ def test_a_picture_read_without_ocr_is_read_again_when_ocr_is_back(env, ocr):
     assert _to_read(settings, db) == {"scan.pdf", "empty.docx"}
 
 
+def _pdf_with_a_scanned_page(path: Path) -> None:
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    page = canvas.Canvas(str(path))
+    page.drawString(50, 700, "The contract runs until the end of the year.")
+    page.showPage()
+    page.drawImage(ImageReader(_picture()), 0, 0, *page._pagesize)
+    page.save()
+
+
+def _letterhead_with_a_small_picture(path: Path) -> None:
+    import docx
+    from PIL import Image
+
+    document = docx.Document()
+    document.sections[0].header.paragraphs[0].text = "Example Company"
+    data = io.BytesIO()
+    Image.new("RGB", (40, 40), "white").save(data, "PNG")  # too small for the harvest
+    data.seek(0)
+    document.add_picture(data)
+    document.save(str(path))
+
+
+@pytest.mark.parametrize("media_on", [True, False])
+def test_a_file_whose_scanned_part_was_left_out_is_read_again(env, ocr, media_on):
+    """It has text and no stored image, so only what the parse left out says that OCR can help."""
+    settings, db = env
+    if not media_on:
+        settings.media.max_per_doc = settings.media.max_per_doc_pdf = 0
+    root = Path(settings.sources.roots[0].path)
+    _pdf_with_a_scanned_page(root / "mixed.pdf")
+    _letterhead_with_a_small_picture(root / "letterhead.docx")
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert _to_read(settings, db) == set()
+
+    ocr.available = True
+    assert _to_read(settings, db) >= {"mixed.pdf", "letterhead.docx"}
+    assert "plain.docx" not in _to_read(settings, db)
+
+    settings.parsers.ocr = OcrConfig(enabled=True, tesseract_path=str(root / "no-such-program"))
+    PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert _to_read(settings, db) == set()  # once, whatever came of it
+
+
+def test_a_dry_run_on_a_database_without_the_column_still_plans(env, ocr):
+    settings, db = env
+    db._execute("ALTER TABLE files DROP COLUMN ocr_missing")
+
+    ocr.available = True
+    assert _to_read(settings, db) == {"scan.pdf", "empty.docx", "letter.docx"}
+
+    db._run_migrations()
+    assert db.files_to_read_with_ocr(("pdf",), (SCANNED_MESSAGE,))
+
+
 def test_a_dry_run_after_the_switch_stores_nothing(env, ocr):
     settings, db = env
     before = _rows(db)

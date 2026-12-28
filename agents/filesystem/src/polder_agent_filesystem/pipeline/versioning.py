@@ -178,16 +178,17 @@ _DOCX_LETTERHEAD_OCR_BUMP = (
 _TABLE_REDACTION = (
     "secret redaction reads table rows (issue #297): a password, an access code, a PIN or an SNMP "
     "community string is also replaced in the next filled cell of its row ('Pincode |  | 8812'), "
-    "and an empty cell after such a label no longer hides the first cell of the next row. "
+    "and an empty cell after such a label no longer hides the first cell of the next row. Under a "
+    "password heading and next to a password label in a table, values of fewer than eight "
+    "characters and of several words are replaced too, unless they read as a word or a remark. "
     "Operator note: as with the labeled forms of 2026-11-13, the old full_text moves into "
     "file_versions; 'polder-filesystem-purge-full-text --yes' removes it."
 )
 _TABLE_REDACTION_BUMP = "2026-12-27 — " + _TABLE_REDACTION
 
 _XLS_TABLE_BUMP = _TABLE_REDACTION_BUMP + (
-    " Also in this bump: with parsers.xls.method 'libreoffice', and for an .xls that is really an "
-    ".xlsx, a row has a cell for every column its sheet uses, as in version 7 of xlsx; the "
-    "built-in reader's rows are unchanged."
+    " Also in this bump: a row has a cell for every column its sheet uses, as in version 7 of "
+    "xlsx, whichever reader reads the file."
 )
 
 # Shared start of the entries of the 0.2.0 round (issues #297, #352, #472): one bump per extension.
@@ -200,8 +201,8 @@ _PDF_STRUCTURE_BUMP = _STRUCTURE + (
     "finds the price in a row with several numbers (issue #352); a table whose columns are not "
     "certain keeps its plain lines. Also in this bump (issue #472): pages are rendered for OCR, "
     "and pages pypdf cannot decode are read, with pdfium instead of PyMuPDF, so scans need no "
-    "AGPL extra; rendered page images get new ids and are read with OCR once more. And "
-    + _TABLE_REDACTION
+    "AGPL extra; rendered page images get new ids and are read with OCR once more. The scanned "
+    "pages of a PDF that has text on other pages are read with OCR too. And " + _TABLE_REDACTION
 )
 
 # .doc reaches parse_docx on the same two routes as in _DOCX_BODY_ORDER_BUMP.
@@ -221,7 +222,8 @@ _XLSX_STRUCTURE_BUMP = _STRUCTURE + (
 _HTML_STRUCTURE_BUMP = _STRUCTURE + (
     "every '[h1]' to '[h4]' starts a new block, and a table is a block of its own with one "
     "'a | b' line per row (a cell that spans columns or rows is repeated) instead of one line "
-    "per cell. Also in this bump: " + _TABLE_REDACTION
+    "per cell. A title no longer replaces the text of a page without structural tags. Also in "
+    "this bump: " + _TABLE_REDACTION
 )
 
 # Version per file extension: bump the single extension whose parser changed.

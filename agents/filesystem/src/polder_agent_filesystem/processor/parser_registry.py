@@ -157,6 +157,11 @@ PAGE_RENDER_DEFAULT_DPI = 300
 # "page number" and "one line", which is where a page stops being empty.
 PAGE_RENDER_MIN_INK = 0.0005
 
+# Share of a page that its pictures must cover for the page to count as a scan. A scanner fills the
+# page, but a receipt or a small book on an A4 page fills about half of it; the logo, photo or
+# signature on a page without text stays well below.
+SCAN_MIN_COVERAGE = 0.5
+
 # Cap on the page numbers spelled out in the fallback log line; the count in
 # front of them is the number that matters.
 _MAX_LOGGED_PAGES = 20
@@ -168,12 +173,6 @@ _MAX_BOOKMARKS = 5000
 # A longer bookmark is a paragraph somebody marked, not a heading.
 _MAX_BOOKMARK_CHARS = 300
 _MAX_HEADING_LEVEL = 6
-
-# --- Spreadsheet rows --------------------------------------------------------
-
-# Below this share of filled cells a sheet is a drawing or scattered notes, not a table: its
-# empty cells would bury the text in separators, so they are left out.
-_MIN_GRID_FILL = 0.2
 
 # --- HTML tables -------------------------------------------------------------
 
@@ -1278,14 +1277,86 @@ def _parse_pdf_with_pdfium(
         return [], False
 
 
+def _picture_coverage(page: Any) -> float:
+    """Share of a pdfium page that its pictures cover, at most 1.0.
+
+    A scan can be cut into strips, so the areas are added up. A picture inside a form has its
+    position relative to that form.
+    """
+    import pypdfium2.raw as pdfium_c
+
+    left, bottom, right, top = page.get_cropbox()
+    area = (right - left) * (top - bottom)
+    covered = 0.0
+    if area <= 0:
+        return covered
+    for picture in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+        x0, y0, x1, y1 = picture.get_bounds()
+        form = picture.container
+        while form is not None:
+            x0, y0, x1, y1 = form.get_matrix().on_rect(x0, y0, x1, y1)
+            form = form.container
+        width = min(x1, right) - max(x0, left)
+        height = min(y1, top) - max(y0, bottom)
+        covered += max(width, 0.0) * max(height, 0.0) / area
+        if covered >= 1.0:
+            return 1.0
+    return covered
+
+
+def _letters(text: str) -> int:
+    """How many letters and digits a text has."""
+    return sum(map(str.isalnum, text))
+
+
+def _missed_pages(
+    path: Path, page_texts: dict[int, str], sparse: list[int], min_chars: int
+) -> tuple[dict[int, str], list[int]]:
+    """The ``sparse`` pages (almost no text according to pypdf) of a PDF, looked at with pdfium.
+
+    Returns the text of the pages that only pdfium can decode, and the numbers of the scanned
+    pages.
+    """
+    decoded: dict[int, str] = {}
+    scans: list[int] = []
+    try:
+        pdf = _open_pdfium(path)
+        try:
+            for page_no in sparse:
+                if deadline_passed():
+                    break
+                try:
+                    page = pdf[page_no - 1]
+                    try:
+                        text = page_texts.get(page_no, "")
+                        if not text and (text := _pdfium_text(page)):
+                            decoded[page_no] = text
+                        if (
+                            _letters(text) < min_chars
+                            and _picture_coverage(page) >= SCAN_MIN_COVERAGE
+                        ):
+                            scans.append(page_no)
+                    finally:
+                        page.close()
+                except Exception as e:  # one damaged page must not cost the others
+                    logger.debug("pdfium cannot read page %d of %s: %s", page_no, path, e)
+        finally:
+            pdf.close()
+    except Exception as e:
+        logger.debug("pdfium cannot open %s: %s", path, e)
+    return decoded, scans
+
+
 def _ocr_pdf(
     path: Path,
     cfg: ParserExtensionConfig,
     ocr_cfg: OcrConfig,
     pre_ocr_by_page: dict[int, str] | None = None,
+    pages: list[int] | None = None,
 ) -> list[tuple[int, str]]:
     """Render PDF pages and OCR them (scans and vector-only PDFs alike).
 
+    ``pages`` are the pages to read, by default all; at most ``ocr_cfg.max_pages`` are read.
     Pages whose embedded image was already OCR'd during the media harvest are
     reused from ``pre_ocr_by_page`` — for a scanned PDF that is literally the
     same bitmap, and re-rendering it at 300 dpi would double the OCR bill of
@@ -1303,15 +1374,19 @@ def _ocr_pdf(
     try:
         pdf = _open_pdfium(path)
         try:
-            pages = min(len(pdf), cfg.max_pages, ocr_cfg.max_pages)
-            for page_no in range(1, pages + 1):
+            wanted = pages or list(range(1, min(len(pdf), cfg.max_pages) + 1))
+            if len(wanted) > ocr_cfg.max_pages:
+                logger.info(
+                    "OCR page cap reached (%d of %d): %s", ocr_cfg.max_pages, len(wanted), path
+                )
+            for page_no in wanted[: ocr_cfg.max_pages]:
                 text = pre_ocr.get(page_no, "")
                 if not text:
                     if deadline_passed():
                         logger.info(
                             "OCR out of time at page %d of %d, keeping the text so far: %s",
                             page_no,
-                            pages,
+                            len(pdf),
                             path,
                         )
                         break
@@ -1339,6 +1414,45 @@ def _ocr_pdf(
     return blocks if total >= ocr_cfg.min_chars else []
 
 
+def _with_scanned_pages(
+    path: Path,
+    cfg: ParserExtensionConfig,
+    ocr_cfg: OcrConfig | None,
+    page_texts: dict[int, str],
+    page_count: int,
+    page_ocr: dict[int, str],
+    counters: MediaCounters,
+) -> list[tuple[int, str]]:
+    """The page blocks of a PDF that has text, with the text of its scanned pages.
+
+    A scanned page is one with fewer letters than OCR text needs to count (``ocr.min_chars``; a
+    scan can carry a stamped page number) and pictures that fill it. Only those are read with OCR,
+    under the limits of a PDF that is a scan as a whole. The PDF is opened again only when it has
+    a page with so little text. Without OCR the scanned pages are counted (``ocr_missing``), so
+    that the file is read again once OCR is available.
+    """
+    blocks = {n: f"[page {n}]\n{text}" for n, text in page_texts.items()}
+    if ocr_cfg is None:
+        return sorted(blocks.items())
+    few = ocr_cfg.min_chars
+    sparse = [n for n in range(1, page_count + 1) if _letters(page_texts.get(n, "")) < few]
+    if not sparse:
+        return sorted(blocks.items())
+    decoded, scans = _missed_pages(path, page_texts, sparse, few)
+    texts = page_texts | decoded
+    blocks |= {n: f"[page {n}]\n{text}" for n, text in decoded.items()}
+    if scans and _ocr_engine_or_none(ocr_cfg) is None:
+        counters.ocr_missing += len(scans)
+    elif scans:
+        for page_no, block in _ocr_pdf(path, cfg, ocr_cfg, page_ocr, scans):
+            marker, _, read = block.partition("\n")
+            own = texts.get(page_no, "")
+            if own and _title_key(own) not in _title_key(read):
+                read = f"{own}\n{read}"
+            blocks[page_no] = f"{marker}\n{read}"
+    return sorted(blocks.items())
+
+
 def _ocr_zip_images(
     path: Path,
     member_prefix: str,
@@ -1346,6 +1460,7 @@ def _ocr_zip_images(
     pre_ocr_by_member: dict[str, str] | None = None,
     max_pixels: int | None = None,
     max_bytes: int | None = None,
+    counters: MediaCounters | None = None,
 ) -> str:
     """OCR embedded raster images of an OOXML container (word/media, xl/media).
 
@@ -1358,10 +1473,10 @@ def _ocr_zip_images(
     between a 100 MP page scan and a full decode inside a parse worker, and
     ``max_bytes`` (default: media.max_bytes's default) the only thing between a
     zip-bomb member and its inflation.
+
+    Without OCR the pictures are counted in ``counters.ocr_missing``.
     """
-    engine = get_ocr_engine(ocr_cfg)
-    if engine is None or not engine.available():
-        return ""
+    engine = _ocr_engine_or_none(ocr_cfg)
     byte_cap = max_bytes if max_bytes is not None else MediaConfig().max_bytes
     pre_ocr = pre_ocr_by_member or {}
     parts: list[str] = []
@@ -1372,6 +1487,10 @@ def _ocr_zip_images(
                 for n in sorted(zf.namelist())
                 if n.startswith(member_prefix) and n.lower().endswith(_RASTER_EXTS)
             ]
+            if engine is None:
+                if counters is not None:
+                    counters.ocr_missing += len(names)
+                return ""
             for i, name in enumerate(names):
                 if i >= ocr_cfg.max_images:
                     logger.info("OCR image cap reached (%d): %s", ocr_cfg.max_images, path)
@@ -1499,10 +1618,13 @@ def parse_pdf(
     page_texts: dict[int, str] = {}
     unreadable_pages: list[int] = []
     image_only_pages = 0  # pages with no text layer that list an image
+    counters = counters if counters is not None else MediaCounters()
+    page_count = 0
     for i, page in enumerate(reader.pages):
         if i >= cfg.max_pages:
             logger.info("PDF page cap reached (%d): %s", cfg.max_pages, path)
             break
+        page_count = i + 1
         try:
             text = page.extract_text() or ""
         except Exception as e:  # pypdf raises assorted per-page errors
@@ -1516,12 +1638,12 @@ def parse_pdf(
             image_only_pages += 1
 
     page_texts = pdf_tables.add_tables(path, page_texts, stop=deadline_passed)
-    blocks = [(page_no, f"[page {page_no}]\n{text}") for page_no, text in page_texts.items()]
-    if not blocks:
+    blocks: list[tuple[int, str]] = []
+    if not page_texts:
         fallback_blocks, looks_scanned = _parse_pdf_with_pdfium(path, cfg)
         if fallback_blocks:
             logger.info("Recovered text via pdfium fallback (pypdf found none): %s", path)
-            blocks = fallback_blocks
+            page_texts = {n: block.partition("\n")[2] for n, block in fallback_blocks}
         else:
             if not looks_scanned:
                 logger.info(
@@ -1542,6 +1664,8 @@ def parse_pdf(
                 # Pages with pictures and no text, and nothing to read the pictures: a scan.
                 # Reported as such instead of as an empty file (#355).
                 raise ScannedContentError(SCANNED_MESSAGE)
+    if page_texts:
+        blocks = _with_scanned_pages(path, cfg, ocr_cfg, page_texts, page_count, page_ocr, counters)
     if unreadable_pages:
         # One summary line per file instead of one per bad page — malformed
         # filters (e.g. corrupt Ascii85 streams) can affect dozens of pages
@@ -1611,6 +1735,7 @@ def parse_docx(
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
             max_bytes=media_cfg.max_bytes if media_cfg else None,
+            counters=counters,
         )
         if ocr_text:
             text = f"{text}\n\n{ocr_text}" if text else ocr_text
@@ -1622,11 +1747,11 @@ def _sheet_lines(rows: list[dict[int, str]]) -> list[str]:
     """The filled rows of a sheet (text by column) as ``a | b`` lines.
 
     A row has a cell for every column the sheet uses, so a value stays in its column when a
-    neighbor is empty. In a sheet that is mostly empty (see _MIN_GRID_FILL) only the filled
+    neighbor is empty. In a sheet that is mostly empty (legacy_office.MIN_GRID_FILL) only the filled
     cells are written.
     """
     columns = sorted({column for row in rows for column in row})
-    if sum(len(row) for row in rows) < _MIN_GRID_FILL * len(rows) * len(columns):
+    if sum(len(row) for row in rows) < legacy_office.MIN_GRID_FILL * len(rows) * len(columns):
         return [" | ".join(row[column] for column in sorted(row)) for row in rows]
     return [" | ".join(row.get(column, "") for column in columns) for row in rows]
 
@@ -1740,6 +1865,7 @@ def parse_xlsx(
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
             max_bytes=media_cfg.max_bytes if media_cfg else None,
+            counters=counters,
         )
         if text:
             logger.info("Recovered text via OCR of embedded images: %s", path)
@@ -2028,7 +2154,10 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
     soup = BeautifulSoup(text, "html.parser")
 
     # Read the title BEFORE stripping <head> — it lives inside it.
-    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
+    title_tag = soup.title
+    title = (title_tag.string or "").strip() if title_tag is not None else ""
+    if title_tag is not None and title:
+        title_tag.decompose()  # without a <head> it would count as text of the page
 
     for tag in soup(["script", "style", "noscript", "head", "meta", "link"]):
         tag.decompose()
@@ -2101,9 +2230,9 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
     end_table()
     end_text()
 
-    if not blocks:
-        # No structural tags — fall back to the whole visible body.
-        return _html_text(soup)
+    if not blocks or blocks == [f"[title] {title}"]:
+        # No structural tags — fall back to the whole visible body, under the title.
+        blocks.append(_html_text(soup))
     return "\n\n".join(b.strip() for b in blocks if b.strip())
 
 

@@ -43,7 +43,7 @@ logger = logging.getLogger("filesystem.scheduler")
 REBUILD_MODULE = "polder_agent_filesystem.cli.rebuild_index"
 
 #: Seconds a server shutdown waits for a stopped pipeline run to end. A parse ends within about
-#: a second; only a classifier call that is under way can take longer.
+#: a second, and a classifier call under way is left after ``orchestrator.CALL_GRACE_S``.
 STOP_WAIT_S = 10.0
 
 #: error_message of a run whose index rebuild was not started because the agent was stopping.
@@ -302,8 +302,8 @@ class PipelineScheduler:
             return True
         logger.warning(
             "The pipeline run did not stop within %.0f s (it waits for work it cannot "
-            "interrupt, such as a classifier call); the database stays open, and the agent "
-            "exits once the run has returned, or when it is stopped hard",
+            "interrupt, such as reading a file on a slow share); the database stays open, and "
+            "the agent exits once the run has returned, or when it is stopped hard",
             timeout_s,
         )
         return False

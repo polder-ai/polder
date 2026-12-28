@@ -158,9 +158,10 @@ class ParserExtensionConfig:
 
 @dataclass
 class OcrConfig:
-    """OCR fallback for image-only documents (scans, screenshots, vector PDFs).
+    """OCR for documents without text (scans, screenshots, vector PDFs), and for the scanned pages
+    of a PDF that has text on other pages.
 
-    Only consulted when the normal extraction chain yields no text. A missing
+    Only consulted where the normal extraction chain yields no text. A missing
     Tesseract binary logs one warning and skips OCR; it never fails the run. Of
     ``languages`` the installed ones are used, with one warning about the others.
     """
@@ -172,11 +173,11 @@ class OcrConfig:
     engine: str = "tesseract"  # currently only "tesseract"
     tesseract_path: str = ""  # "" = the one in the Polder bundle, else through PATH
     languages: list[str] = field(default_factory=lambda: ["eng", "nld"])
-    max_pages: int = 10  # OCR at most the first N pages of a PDF
+    max_pages: int = 10  # OCR at most N pages of a PDF
     max_images: int = 20  # OCR at most N embedded images per docx/xlsx
     dpi: int = 300  # render resolution for PDF pages
     timeout_s: int = 60  # per-page/image Tesseract timeout
-    min_chars: int = 25  # OCR output shorter than this counts as empty
+    min_chars: int = 25  # OCR output, or the text layer of a page, shorter than this is empty
     # Optional VLM second pass (Ollama vision model) over images whose
     # Tesseract result is too short to be useful. Tesseract ALWAYS stays the
     # first pass; the VLM only runs where it failed. Off by default: enabling it
@@ -453,6 +454,26 @@ class RedactionConfig:
     )
     pin_column_pattern: str = r"toegangscodes?|pin[ _-]?codes?|(?-i:(?<!\w)PINs?)"
     column_name_pattern: str = _COLUMN_NAME
+    # In such a column a value of min_cell_secret_len characters is hidden too, when it cannot be an
+    # ordinary word ("hunter2"). A word ("geheim"), a number, or several words with a figure or a
+    # sign in them are hidden only next to a column or a row with one of these headings (a list of
+    # logins, not a comparison of login methods) and after a label with a colon ("Password: | x").
+    min_cell_secret_len: int = 4
+    login_heading_pattern: str = (
+        r"(?:user|account|login|log-?in|host|server)[ _-]?names?|"
+        r"(?:gebruikers|account|inlog|host|server)na(?:am|men)|gebruikers?|users?|accounts?|"
+        r"logins?|hosts?|servers?|ip(?:[ -]?(?:adres|address))?"
+    )
+    # Short words in such a cell that say something about the password, or are a data type.
+    no_secret_pattern: str = (
+        r"n\.?v\.?t\.?|none|geen|leeg|empty|blank|unknown|idem|same|todo|default|expired|"
+        r"weak|strong|zwak|sterk|vault|kluis|keepass|ldap|saml|oauth|string|text|varchar|char"
+    )
+    # How several words begin that are a remark, also with a figure in them ("min. 12 characters").
+    remark_pattern: str = (
+        r"(?:min|max|at least|ten ?minste|see|zie|ask|vraag|via|since|sinds|until|tot|expire|"
+        r"verloopt|changed|gewijzigd|\d+ (?:char|teken))"
+    )
     log_hits: bool = True  # counts and pattern names only, never the match
 
 

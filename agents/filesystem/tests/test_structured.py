@@ -246,6 +246,25 @@ def test_html_keeps_title_and_headings_drops_script(tmp_path, parsers):
     assert "color:red" not in text  # style stripped
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<head><title>Price list</title></head>", "[title] Price list"),
+        ("<title>Price list</title>Grain<br>14.00", "[title] Price list\n\nGrain 14.00"),
+        (
+            "<html><head><title>Price list</title></head><body><div>Grain</div></body></html>",
+            "[title] Price list\n\nGrain",
+        ),
+        ("<title>Price list</title><p>Grain</p>", "[title] Price list\nGrain"),
+    ],
+    ids=["title only", "loose text", "div", "paragraph"],
+)
+def test_a_title_does_not_stand_in_for_the_text_of_the_page(tmp_path, parsers, html, expected):
+    f = tmp_path / "prices.html"
+    f.write_text(html, encoding="utf-8")
+    assert extract_text(str(f), "html", parsers) == expected
+
+
 def test_html_cp1252_without_bom_decodes(tmp_path, parsers):
     f = tmp_path / "legacy.htm"
     f.write_bytes("<html><body><p>Caf\xe9 menu</p></body></html>".encode("cp1252"))

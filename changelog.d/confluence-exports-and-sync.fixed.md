@@ -9,3 +9,7 @@
   failed, unless a known space has pages from an export. A page that no longer exists is removed
   instead of failing the space on every sync, and after an upgrade that reads pages in a new way one
   sync reads all of them again.
+- The Confluence REST sync removes pages that were deleted in Confluence; before, they stayed
+  searchable until the next export. It also no longer depends on an undocumented request parameter
+  to find the changed pages: it compares the list of all pages with what it has, and fetches the
+  difference.
