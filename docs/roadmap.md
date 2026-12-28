@@ -39,7 +39,7 @@ In the repository today:
 - [x] English UI with an i18n layer (Dutch included)
 
 What shipped in 0.1.0 is listed under [0.1.0-rc.1](#010-rc1-release-candidate) and
-[0.1.0](#010-final-release) below, and what comes next under [0.1.1](#011-fixes).
+[0.1.0](#010-final-release) below, and the fixes after it under [0.1.1](#011-fixes).
 
 ## Beta: Polder for people who are not developers
 
@@ -434,7 +434,7 @@ checks of the CPU profiles, and listening to the upload labels with a Windows sc
           ([#288](https://github.com/polder-ai/polder/issues/288))
     - [x] System profiles for CPU-only machines with 32 GB or more, `cpu-32gb` and `cpu-48gb`,
           measured on one fast machine ([#429](https://github.com/polder-ai/polder/issues/429), whose
-          last checks are in 0.1.1)
+          last checks are in the backlog)
     - [x] Two long answers at once both finish: the 64 GB profiles run llama-server with two slots,
           each with its own share of the context ([#464](https://github.com/polder-ai/polder/issues/464))
     - [x] Measure and use KV-cache reuse of the fixed system prompt for a faster first token
@@ -494,8 +494,8 @@ checks of the CPU profiles, and listening to the upload labels with a Windows sc
 
 Released on 2026-12-28. [Milestone](https://github.com/polder-ai/polder/milestone/9).
 
-Bugs found while finishing 0.1.0, and the checks that did not block it. What is still open below
-needs another computer or a third party, and did not block 0.1.1 either.
+Bugs found while finishing 0.1.0, and the checks that did not block it. What still needs another
+computer or a third party moved to the [backlog](#backlog) on 2026-12-28.
 
 - [x] Indexing and search:
     - [x] Vectors of another embedding model are never reused
@@ -515,22 +515,10 @@ needs another computer or a third party, and did not block 0.1.1 either.
           ([#513](https://github.com/polder-ai/polder/issues/513))
     - [x] A decline in the model's own words gets no warning about a missing source
           ([#519](https://github.com/polder-ai/polder/issues/519); the prompt part is in the backlog)
-- [ ] Profiles:
-    - [ ] CPU-only profiles: the Dutch evaluation of `cpu-32gb`, and a computer with 32 or 48 GB
-          ([#429](https://github.com/polder-ai/polder/issues/429))
+- [x] Profiles:
     - [x] The memory figures of `cpu-48gb` and `cpu-32gb` and the fit check cover what was measured
           ([#496](https://github.com/polder-ai/polder/issues/496))
-- [ ] Windows:
-    - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
-          are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
-          no hidden PowerShell, `whoami`, or `icacls` runs
-          ([#453](https://github.com/polder-ai/polder/issues/453))
-    - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
-          ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
-          launch ([#287](https://github.com/polder-ai/polder/issues/287))
-    - [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
-          active antivirus; it waits for such a test computer
-          ([#278](https://github.com/polder-ai/polder/issues/278))
+- [x] Windows:
     - [x] Chat upload labels checked with NVDA or Narrator
           ([#516](https://github.com/polder-ai/polder/issues/516))
     - [x] Doctor accepts or repairs a data folder that a first start as administrator made
@@ -590,6 +578,8 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Bounded concurrency with backpressure, request deadlines, and schema-constrained decoding for
           every structured LLM output ([#300](https://github.com/polder-ai/polder/issues/300))
     - [ ] System profile for NVIDIA GPUs ([#286](https://github.com/polder-ai/polder/issues/286))
+    - [ ] CPU-only profiles on a computer that really has 32 or 48 GB, and on a processor without
+          AVX-512 ([#429](https://github.com/polder-ai/polder/issues/429))
     - [ ] More runtimes as plugins (vLLM, MLX, LM Studio) ([#301](https://github.com/polder-ai/polder/issues/301))
     - [ ] Load a LoRA adapter per domain pack; training stays outside Polder ([#439](https://github.com/polder-ai/polder/issues/439))
 - [ ] Organizations and operations:
@@ -611,6 +601,16 @@ current milestone first when there is room. Every open issue carries an effort e
     - [ ] Notifications from the status icon: Polder stopped unexpectedly, indexing finished with errors
           ([#412](https://github.com/polder-ai/polder/issues/412))
     - [ ] The logo icon follows a moved database or a data folder on a UNC path ([#411](https://github.com/polder-ai/polder/issues/411))
+    - [ ] Confirm on Windows, with the antivirus on, that the Start menu shortcut and the gateway
+          are no longer flagged. The fixes shipped in rc.1: the shortcut is left alone at start, and
+          no hidden PowerShell, `whoami`, or `icacls` runs
+          ([#453](https://github.com/polder-ai/polder/issues/453))
+    - [ ] Signed Windows builds through SignPath Foundation, once the project meets its requirements
+          ([ADR 0014](adr/0014-signing-and-distribution.md)). macOS builds stay unsigned until
+          launch ([#287](https://github.com/polder-ai/polder/issues/287))
+    - [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
+          active antivirus; it waits for such a test computer
+          ([#278](https://github.com/polder-ai/polder/issues/278))
 - [ ] Security and repository hygiene:
     - [ ] A better OpenSSF Scorecard result. The OpenSSF Best Practices badge is passing since
           2026-12-13 and shown in the README; left is a Scorecard score of 7 or higher, then its
