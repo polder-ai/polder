@@ -348,6 +348,7 @@ press Enter. On macOS, open Terminal and run `cd` followed by a space and your i
 | `status` | Shows what runs and whether it answers. |
 | `doctor` | Checks what Polder needs and says how to fix each problem. |
 | `logs` | Shows the last lines Polder wrote. |
+| `backup` | Copies your chats, settings, and project files to a folder: see [Back up your data](#back-up-your-data). |
 
 **On Windows**
 
@@ -533,12 +534,72 @@ One icon runs per user and install folder; a second `tray` command ends at once.
 port and talks only to Polder on your own computer. If the icon does not appear, or an error
 interrupts it, the file `logs/tray/tray.log` in the [data folder](#where-your-data-lives) says why.
 
+## Back up your data
+
+`backup` copies what Polder cannot make again to a new or empty folder. Polder may keep running, and
+nothing is sent anywhere. Give the full path of the folder, in quotes. A folder on another disk or a
+USB stick is best: these lines are examples.
+
+**On Windows**
+
+```powershell
+.\Polder.cmd backup "$HOME\Polder backup"
+```
+
+**On macOS**
+
+```bash
+./Polder.command backup "/Volumes/My disk/Polder backup"
+```
+
+| In the backup | Not in the backup |
+|---|---|
+| Chats, roles, saved settings, and the names of projects (`db/`) | The models: Polder downloads them again |
+| The configuration (`config/`) and the logo (`branding/`) | The search index of your documents, Confluence, and Jira: indexing builds it again |
+| The files you added to projects, to chats, and to your inbox (`index/filesystem/projects/`) | Your own documents folder, and the exports of Confluence and Jira: copy those yourself |
+| The list of files that Polder added to your documents folder (`index/filesystem/uploads/`) | Incognito chats, which are never kept, and the logs |
+
+- **The backup is not encrypted.** Whoever can open the folder can read your chats and documents, and
+  the files in `config` can hold passwords and keys. Use a disk that is encrypted, and not a folder
+  that OneDrive or iCloud Drive copies to the internet.
+- `polder-backup.json` in the folder lists what is in the backup. Polder writes it last: a folder
+  without it is not a finished backup.
+- Polder refuses a folder that has files in it, and a folder inside its own data or install folder.
+
+### Put a backup back
+
+The backup has the same folders as the [data folder](#where-your-data-lives). Use the version of
+Polder that made the backup, or a newer one. `polder-backup.json` names that version.
+
+**On a new computer**, or after you lost the data folder: install Polder, but do not start it yet.
+Make the data folder, and copy everything in the backup into it. Then start Polder. The setup wizard
+opens, because the models have to be downloaded again.
+
+**In place of the data you have now:**
+
+1. Stop Polder.
+2. Make a new folder outside the data folder, for example `Polder old`. Move these folders from the
+   data folder into it: `db`, `config`, `branding`, and, from `index/filesystem`, `projects` and
+   `uploads`. A folder that is not there does not matter.
+3. Copy the same folders from the backup to the places they came from. Copy `projects` and `uploads`
+   one by one: do not copy `index` itself over the `index` in the data folder.
+4. Start Polder. When all is well, delete `Polder old`.
+
+What you did after the backup was made is not in it. At its start Polder builds the search index of
+each project again; until that is done, a question about the project finds nothing. If your documents
+are not indexed yet, choose **Administration > Documents folder > Index the documents**.
+
+In a Git checkout the backup has the same folders, but the files belong in other places. `parts` in
+`polder-backup.json` names the place each folder came from.
+
 ## Update
 
 1. Stop the running Polder: `.\Polder.cmd stop` (Windows) or `./Polder.command stop` (macOS) in the
    **old** install folder. Quit the status icon too (its menu's **Quit**), so the new version can
    show its own.
-2. Optional but wise: copy your data folder somewhere safe.
+2. Optional but wise: [make a backup](#back-up-your-data) with the old version, when it has the
+   `backup` command (0.2.0 and later). With an older version, copy the data folder somewhere safe
+   while Polder is stopped. You can leave out its `models` folder, which is most of its size.
 3. Download, verify, and extract the new version into a **new** folder, as above.
 4. On macOS, remove the quarantine mark from the new folder too, after you verified the checksum
    of the new ZIP: see [macOS: Gatekeeper and quarantine](#macos-gatekeeper-and-quarantine).
@@ -559,7 +620,7 @@ What an update keeps, and what the new version builds again:
 | `state.json`: the chosen system profile | Kept. |
 | `config/`: `polder.yaml` and the agents' configuration | Kept. A setting the new version adds takes its default until you set it. |
 | `models/` | Kept. A profile that now runs another model asks for it in the setup wizard (see below). |
-| `db/threads.db`: chats, roles, saved settings, projects | Kept. The new version adds what it needs to the database when it starts. |
+| `db/threads.db`: chats, roles, saved settings, projects | Kept. The new version adds what it needs to the database when it starts, and first puts a copy in `db/before-update/`. When that copy cannot be made, for example because the disk is full, Polder does not start and changes nothing. |
 | `index/`: the extracted text and the search index | Kept, and searchable at once. The next indexing run reads again only the files whose reader changed, and the index rebuild after it embeds only their text again. |
 
 Indexing after an update to 0.1.0:
@@ -617,6 +678,38 @@ Updating to 0.1.0 from an earlier version needs the same step on a computer that
 22 GB, instead of Qwen3.5-4B. Until it is there, indexing sorts files into domains by keywords
 only, and the next index run classifies the rest
 ([#288](https://github.com/polder-ai/polder/issues/288)).
+
+### Go back to the previous version
+
+A new version can change the database with your chats, and an older version cannot use the changed one.
+
+**Back to 0.2.0 or later:** stop Polder, quit its icon, and start the old version from its own folder.
+If the database did not change in between, that is all. If it did, the old version refuses to start,
+changes nothing, and says "was used by a newer Polder" with the name of the copy to use. Then do the
+steps below.
+
+**Back to 0.1.1 or 0.1.0:** do the steps below before you start it, because it does not check the
+database. The copy to use is `threads-000015.db`.
+
+1. Stop Polder and quit its icon.
+2. Open the folder `db` in your [data folder](#where-your-data-lives). Rename `threads.db`, for example
+   to `threads-new.db`.
+3. Open the folder `before-update` in it. Copy the file that the message names to the folder `db`, and
+   rename the copy to `threads.db`.
+4. Start the old version from its own folder.
+
+What this means for your data:
+
+- **Chats, settings, and projects from after the update** are not in the copy. They are still in
+  `threads-new.db`: to use the new version again, stop Polder and give that file its old name back.
+- **The files of projects stay.** Polder never deletes the files of a project that its database does
+  not know. It writes a line about them in the log.
+- **The configuration stays as it is.** If the old version stops on a setting that it does not know,
+  copy the folder `config` from the backup you made before the update.
+- **The search index stays.** If a search finds nothing, index the documents again.
+
+`before-update` keeps the last three copies. They hold your chats from before each update, also the ones
+you deleted since. When the new version works well, you can delete the folder.
 
 ## Uninstall
 

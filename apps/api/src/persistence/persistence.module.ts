@@ -5,7 +5,8 @@
  * minimal; raw `Repository<T>` instances are sufficient.
  *
  * Startup self-check: when the configured DB file is missing on disk we
- * fail fast with a clear instruction to run the migration script.
+ * fail fast with a clear instruction to run the migration script. A database that a newer version
+ * used is refused, and one with pending migrations is copied first (migration-copy.ts).
  * Tests inject an in-memory DataSource via `forTesting()` to bypass this.
  */
 
@@ -36,6 +37,7 @@ import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
 import { UploadEntity } from './entities/upload.entity';
 import { MessageFeedbackEntity } from './entities/message-feedback.entity';
+import { migrateDatabase } from './migration-copy';
 
 export const DATA_SOURCE = Symbol('POLDER_DATA_SOURCE');
 export const USER_REPOSITORY = Symbol('POLDER_USER_REPOSITORY');
@@ -80,40 +82,37 @@ export class PersistenceModule implements OnApplicationShutdown {
                   `(parent directory: ${dirname(dbPath)}), or set persistence.autoMigrate: true`,
               );
             }
-            if (dbPath !== ':memory:') {
-              // autoMigrate creates the SQLite file through the migration runner
-              // below; this creates its folder private when it is missing (so
-              // better-sqlite3 can open the file), and warns when an existing
-              // folder is open to others. On Windows it throws when a new folder
-              // cannot be made private, unless persistence.allowUnlimitedDataFolder.
+            const makeFolder = (dir: string): void =>
               ensurePrivateDataDir(
-                dirname(dbPath),
+                dir,
                 process.platform,
                 process.env,
                 runWithoutShell,
                 persistence?.allowUnlimitedDataFolder === true,
               );
-            }
+            // autoMigrate creates the SQLite file through the migration runner below; this
+            // creates its folder private when it is missing (so better-sqlite3 can open the
+            // file), and warns when an existing folder is open to others. On Windows it throws
+            // when a new folder cannot be made private, unless
+            // persistence.allowUnlimitedDataFolder.
+            if (dbPath !== ':memory:') makeFolder(dirname(dbPath));
 
             const ds = new DataSource(buildDataSourceOptions());
             await ds.initialize();
-
-            if (autoMigrate) {
-              try {
-                const applied = await ds.runMigrations({ transaction: 'each' });
-                if (applied.length === 0) {
-                  logger.log('no pending migrations');
-                } else {
-                  logger.log(
-                    `applied ${applied.length} migration(s): ` +
-                      applied.map((m) => m.name).join(', '),
-                  );
-                }
-              } catch (err) {
-                const message = err instanceof Error ? err.message : String(err);
-                logger.error(`auto-migration failed: ${message}`);
-                throw err;
-              }
+            try {
+              // Refuses a database of a newer version, and copies the database before a
+              // migration (migration-copy.ts, #536).
+              await migrateDatabase(ds, {
+                dbPath,
+                autoMigrate,
+                makeFolder,
+                log: (message) => logger.log(message),
+                warn: (message) => logger.warn(message),
+              });
+            } catch (err) {
+              logger.error(err instanceof Error ? err.message : String(err));
+              await ds.destroy();
+              throw err;
             }
 
             return ds;

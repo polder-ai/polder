@@ -314,8 +314,8 @@ a new version over the old install folder.
 1. **Stop Polder and close its icon.** Click the icon, choose **Quit**, and pick the option that
    stops Polder (**Stop Polder** on macOS, **Yes** on Windows). The icon belongs to the old
    folder; the new version shows its own icon when it starts.
-2. **Optional, but wise: copy your data folder.** Open the folder that holds it, and copy
-   the folder named `Polder` to a safe place:
+2. **Optional, but wise: copy your data folder.** Polder is stopped now, so a plain copy is complete.
+   Open the folder that holds it, and copy the folder named `Polder` to a safe place:
 
     **On Windows**
 
@@ -326,7 +326,8 @@ a new version over the old install folder.
     In Finder, choose **Go**, then **Go to Folder...** (Shift-Command-G). Type
     `~/Library/Application Support` and press Return.
 
-    The copy can be more than 20 GB, because the models are in it.
+    The copy can be more than 20 GB, because the models are in it. To save room, open the folder
+    `Polder` and copy everything in it except the folder `models`.
 
 3. **Download, check, and extract the new version** into a **new** folder, as in
    [Install](#install), steps 1 to 3.
@@ -363,6 +364,52 @@ a new version over the old install folder.
 
 Updating from 0.1.0-beta.3 to 0.1.0-beta.4 can need one more step for a model; see
 [Update](install.md#update).
+
+### Go back to the old version
+
+You need the old install folder for this, or the ZIP of the old version. Stop Polder, close its icon,
+and start Polder from the old folder. If it opens, you are done.
+
+An update can change the database with your chats. Then the old version does not start, and its window
+says "was used by a newer Polder", with the name of a copy that Polder made before the update. Version
+0.1.1 and older do not say this: do these steps first, with the copy `threads-000015.db`.
+
+1. **Stop Polder and close its icon**, as in step 1 above.
+2. **Open the data folder** (step 2 above) and in it the folder `db`. Rename the file `threads.db` to
+   `threads-new.db`. Windows can show the names without `.db`.
+3. **Put the copy back.** Open the folder `before-update`, copy the file that the window names, and
+   paste it in the folder `db`. Rename it to `threads.db`.
+4. **Start Polder from the old folder.**
+
+Chats and settings from after the update are not in the copy; they are still in `threads-new.db`. The
+files you added to projects stay where they are. More about this is in the
+[install guide](install.md#go-back-to-the-previous-version).
+
+## Make a backup
+
+A backup holds your chats, settings, and the files you added to projects and chats. It does not hold
+the models, the search index, or your own documents folder.
+
+**Needs a pasted line**, in the install folder. Polder may keep running. The line makes
+the folder between the quotes; you can type another new folder there, such as one on a USB stick:
+
+**On Windows**
+
+```powershell
+.\Polder.cmd backup "$HOME\Polder backup"
+```
+
+**On macOS**
+
+```bash
+./Polder.command backup "/Volumes/My disk/Polder backup"
+```
+
+Without a terminal: stop Polder, and copy the data folder as in step 2 of [Update](#update-polder).
+
+The backup is not encrypted: whoever can open it can read your chats and documents, and its folder
+`config` can hold passwords. Keep it on a disk that only you use. To put it back, move and copy a few
+folders by clicking: see [Put a backup back](install.md#put-a-backup-back).
 
 ## Report a problem
 

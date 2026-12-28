@@ -16,6 +16,8 @@
     polder doctor                                check what Polder needs; plain-language fixes
     polder diagnostics [--markdown] [--out FILE] a redacted report to paste into a bug report;
                                                  never sent anywhere
+    polder backup FOLDER                         copy your chats, settings, and project files to a
+                                                 new or empty folder, also while Polder runs
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
     polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
@@ -51,7 +53,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from polder_launcher import doctor, shortcut, tray
+from polder_launcher import backup, doctor, shortcut, tray
 from polder_launcher.client import (
     ChannelError,
     ControlClient,
@@ -1174,6 +1176,40 @@ def cmd_diagnostics(args: argparse.Namespace, ctx: Context) -> int:
     return code
 
 
+def _size(count: int) -> str:
+    """A number of bytes for people: ``812 KB``, ``1.4 GB``."""
+    if count < 1_000_000:
+        return f"{max(1, round(count / 1000)) if count else 0} KB"
+    if count < 1_000_000_000:
+        return f"{count / 1_000_000:.1f} MB"
+    return f"{count / 1_000_000_000:.1f} GB"
+
+
+def cmd_backup(args: argparse.Namespace, ctx: Context) -> int:
+    """Copy what Polder cannot make again to a folder of the user's choice (#536)."""
+    installation = ctx.load()
+    ctx.out(f"Making a backup of Polder in {installation.data_dir or installation.root}...")
+    result = backup.make_backup(installation, args.folder)
+    for part in result.parts:
+        if part.files:
+            files = "1 file" if part.files == 1 else f"{part.files} files"
+            ctx.out(f"  {part.name}: {files}, {_size(part.bytes)}")
+    ctx.out("Not in the backup:")
+    for text in backup.LEFT_OUT:
+        ctx.out(f"  {text}")
+    for text in result.warnings:
+        ctx.out(f"Warning: {text}")
+    ctx.out(
+        "This backup is not encrypted. It holds your chats and the documents of your projects, and "
+        "its config folder can hold passwords and keys. Keep it where only you can read it."
+    )
+    for text in result.problems:
+        ctx.out(f"The backup is not complete: {text}")
+    ctx.out(f"The backup is in {result.target}")
+    ctx.out('To put it back, see "Put a backup back" in the install guide (docs/install.md).')
+    return EXIT_FAILED if result.problems else EXIT_OK
+
+
 def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
     installation = ctx.load()
@@ -1352,6 +1388,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify", action="store_true", help="also hash the model files (slow; reads each file)"
     )
     report.set_defaults(handler=cmd_diagnostics)
+
+    copy = sub.add_parser(
+        "backup",
+        help="copy your chats, settings, and project files to a new or empty folder",
+        description=(
+            "Copy what Polder cannot make again to FOLDER: chats, settings, configuration, the "
+            "logo, and the files of projects. Not the models, the logs, the search index, or "
+            "incognito chats. Polder may keep running. The backup is not encrypted, and nothing "
+            "is sent anywhere."
+        ),
+    )
+    copy.add_argument(
+        "folder", metavar="FOLDER", help="a new or empty folder outside Polder, with its full path"
+    )
+    copy.set_defaults(handler=cmd_backup)
 
     link = sub.add_parser(
         "shortcut", help="(Windows) add Polder to the Start menu, so Windows search finds it"

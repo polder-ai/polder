@@ -72,6 +72,7 @@ the computer's administrators.
 | `state.json`: the chosen system profile and a fingerprint of the hardware it was chosen for (OS, CPU and GPU names, memory) | `tools/setup.py`, after a successful run with a profile (`python -m polder_sdk.profile record`) | `data/state.json` | `<data>/state.json` | none (under a kilobyte) |
 | `index-state.json`: when run-all last started an index run (`index_started_at`); the setup wizard and `polder doctor` read it | `tools/run-all.py`, when an index request starts an agent or finds one running; never on a refused request | `data/index-state.json`, next to `state.json` | `<data>/index-state.json` | none (under a kilobyte) |
 | `threads.db` (chat threads, roles, saved settings, audit log, ratings of answers, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads-<number>.db` in `before-update/`: a copy of `threads.db` from before an update changed it, readable only by you; the last three stay, and they also hold chats you deleted since (see [Go back to the previous version](install.md#go-back-to-the-previous-version)) | the API gateway, on the first start of a version that changes the database | `data/before-update/` | `<data>/db/before-update/` | at most three times `threads.db` |
 | `admin-token` (single-user mode only; see [Settings and the admin token](operations/settings.md)) | the API gateway, on first start | `data/` | `<data>/admin-token` | none (a few bytes) |
 | The uploaded logo: one folder with a random name, holding the logo and its icons as PNG files (see [The logo](operations/settings.md#the-logo)); a new upload replaces it | the API gateway, when an admin uploads a logo | `data/branding/` | `<data>/branding/` | none (at most about 8 MB) |
 | `logo-<id>.ico`: the uploaded logo as a Windows icon, for the status icon and the Start menu shortcut; `.\Polder.cmd shortcut` removes the ones of earlier logos | the launcher (Windows), when the status icon starts or `.\Polder.cmd shortcut` runs while a logo is uploaded | none | `<data>/launcher/` | none (under 50 KB each) |
@@ -115,9 +116,25 @@ In the table above that is the Projects row. These rules follow from it:
   document are in `threads.db`. The filesystem agent only knows ids. Deleting a project in the
   web app removes both sides. If you delete a project's folder by hand, the project stays in the
   list and its documents show as failed with "The stored file is missing on the server".
+- **Files without a name stay.** After you put an older `threads.db` back, the files of newer projects
+  have no name in it. Polder does not show those projects and does not delete them. At each start the
+  gateway logs their ids ("the agent has projects this database does not know"). The uploads are in
+  `files/` in the folder with that id. When you do not need them, stop Polder and delete the folder.
 
 Everything in the project folder is plain, so keep the data directory private to your operating
 system account.
+
+## What a backup holds
+
+`polder backup <folder>` copies what Polder cannot make again: `threads.db`, the configuration, the
+uploaded logo, the project folders without their search index, and `uploads.db`, the list of files that
+Polder put in your documents folder. In a checkout that includes `.env`, `polder.yaml`, and the
+`config.yaml`, `domains.yaml`, `libreoffice.json`, and `ocr.json` of each agent. The folders are always
+those of the data directory.
+
+It never holds the models, the logs, the search indexes and databases of the agents, incognito
+sessions, `admin-token`, `state.json`, or the copies in `before-update/`. The backup is not encrypted.
+See [Back up your data](install.md#back-up-your-data) for the command and the way back.
 
 ## Ratings of answers
 

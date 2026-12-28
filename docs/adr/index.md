@@ -38,5 +38,6 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0029](0029-bundled-tesseract.md) | The release bundle ships Tesseract, compiled from pinned source | Proposed |
 | [0030](0030-chat-commands.md) | Commands in the chat box | Proposed |
 | [0031](0031-answer-feedback.md) | Feedback on answers | Proposed |
+| [0032](0032-backup-and-the-way-back.md) | Backup, and the way back after an update | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

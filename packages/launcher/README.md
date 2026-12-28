@@ -10,6 +10,7 @@ uv run polder logs -f    # follows the log
 uv run polder stop       # stops cleanly and reports
 uv run polder doctor     # checks what Polder needs and says how to fix it
 uv run polder diagnostics  # a redacted report for a bug report; never sent anywhere
+uv run polder backup DIR   # copies chats, settings, and project files to a new or empty folder
 ```
 
 `polder` starts one supervisor, `tools/run-all.py --detached`, and talks to it through the
