@@ -161,10 +161,12 @@ The run ends with one line per agent, `VERDICT <agent>: PASS` or `FAIL`, and exi
 - `--max-kind-drop 0.02` fails when Recall@10 of any question kind fell more than 2 points.
   `--max-drop` looks at the mean of the agent only, where one kind can hide behind another.
 - `--expect-gain exact-term` wants Recall@10 or MRR of that kind to rise and neither to fall. When
-  the first run was perfect already, no gain can show, and the line says so.
+  the first run was perfect already, no gain can show, and the line says so. The line also names how
+  many questions of that kind there are: with one question the verdict is `FAIL`, and with two or three
+  a `PASS` is weak evidence.
 
-Two runs with other questions, or with questions that were not scored, do not pass. In the small
-sets of Jira and Confluence one question moves a kind by far more than 2 points, so there the limit
+Two runs with other settings (`--fetch-k`, `--follow-up-mode`), with other questions, or with questions
+that were not scored, do not pass. In the small sets of Jira and Confluence one question moves a kind by far more than 2 points, so there the limit
 means that no question may lose a document.
 
 ### Search times
@@ -186,6 +188,7 @@ uv run python tools/eval_retrieval.py <options as above> --label index-run --rou
 `--rounds` adds searches for the times; the scores come from the first round. Jira and Confluence
 have ten questions each, so without more rounds their p95 is the slowest search. With
 `--max-search-seconds` the run also says per agent whether a search took longer than that, or failed.
+An agent that does not answer at all gets a `FAIL` too.
 
 ### Run it on a Mac
 

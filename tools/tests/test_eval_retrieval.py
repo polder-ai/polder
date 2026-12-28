@@ -355,7 +355,7 @@ class FakeAgents:
         return er.HttpResult(self.status, {"hits": self.answers.get(payload["query"], [])})
 
 
-def _write_set(tmp_path: Path) -> Path:
+def _write_set(tmp_path: Path, follow_ups: int = 1) -> Path:
     sets = tmp_path / "sets"
     (sets / "filesystem" / "corpus").mkdir(parents=True, exist_ok=True)
     for name in ("a.md", "b.md"):
@@ -374,6 +374,9 @@ def _write_set(tmp_path: Path) -> Path:
             },
         ],
     }
+    data["questions"] += [
+        {**data["questions"][1], "id": f"follow-{n}"} for n in range(1, follow_ups)
+    ]
     (sets / "filesystem" / er.SET_FILE).write_text(yaml.safe_dump(data), encoding="utf-8")
     return sets
 
@@ -385,11 +388,13 @@ ANSWERS = {
 }
 
 
-def _run(tmp_path: Path, transport: Any, *extra: str) -> tuple[int, dict[str, Any]]:
+def _run(
+    tmp_path: Path, transport: Any, *extra: str, follow_ups: int = 1
+) -> tuple[int, dict[str, Any]]:
     out = tmp_path / "report.json"
     code = er.main(
         [
-            "--sets", str(_write_set(tmp_path)), "--profile", "test-profile",
+            "--sets", str(_write_set(tmp_path, follow_ups)), "--profile", "test-profile",
             "--endpoint", "filesystem=http://127.0.0.1:9001", "--json", str(out), *extra,
         ],
         transport=transport,
@@ -614,10 +619,10 @@ def test_write_then_compare_a_baseline(tmp_path, capsys):
     assert "| general | 1 | 1.000 (+0.000) | 1.000 (+0.000) | 0.500 (-0.500) |" in captured.out
 
 
-def _earlier(tmp_path: Path, answers: dict[str, list[dict[str, Any]]]) -> str:
+def _earlier(tmp_path: Path, answers: dict[str, list[dict[str, Any]]], follow_ups: int = 1) -> str:
     """The report of an earlier run with these answers, to compare with."""
     path = tmp_path / "earlier.json"
-    code, _ = _run(tmp_path, FakeAgents(answers), "--json", str(path))
+    code, _ = _run(tmp_path, FakeAgents(answers), "--json", str(path), follow_ups=follow_ups)
     assert code == 0
     return str(path)
 
@@ -643,18 +648,31 @@ def test_a_kind_that_drops_fails_although_the_others_make_up_for_it(tmp_path, ca
 def test_a_kind_that_must_improve(tmp_path, capsys):
     options = ("--expect-gain", "follow-up", "--max-kind-drop", "0.02")
     better = {**ANSWERS, "And its size?": [_fs_hit("b.md")]}
-    before = _earlier(tmp_path, ANSWERS)
-    code, _ = _run(tmp_path, FakeAgents(better), "--baseline", before, *options)
-    assert code == 0
-    assert "follow-up improved: recall@10 +0.000, mrr +0.500" in capsys.readouterr().out
-    code, _ = _run(tmp_path, FakeAgents(ANSWERS), "--baseline", before, *options)
-    assert code == 1
-    assert "follow-up did not improve: recall@10 +0.000, mrr +0.000" in capsys.readouterr().out
 
-    perfect = _earlier(tmp_path, better)
-    code, _ = _run(tmp_path, FakeAgents(better), "--baseline", perfect, *options)
+    def verdict(answers: dict[str, Any], baseline: str) -> tuple[int, str]:
+        run = _run(tmp_path, FakeAgents(answers), "--baseline", baseline, *options, follow_ups=2)
+        return run[0], capsys.readouterr().out
+
+    before = _earlier(tmp_path, ANSWERS, follow_ups=2)
+    code, out = verdict(better, before)
+    assert code == 0
+    assert "follow-up improved: recall@10 +0.000, mrr +0.500 (2 questions)" in out
+    code, out = verdict(ANSWERS, before)
     assert code == 1
-    assert "the earlier run was perfect, so no gain can show" in capsys.readouterr().out
+    assert "follow-up did not improve: recall@10 +0.000, mrr +0.000 (2 questions)" in out
+
+    code, out = verdict(better, _earlier(tmp_path, better, follow_ups=2))
+    assert code == 1
+    assert "the earlier run was perfect, so no gain can show" in out
+
+
+def test_one_question_is_too_few_for_a_gain(tmp_path, capsys):
+    better = {**ANSWERS, "And its size?": [_fs_hit("b.md")]}
+    before = _earlier(tmp_path, ANSWERS)
+    code, _ = _run(tmp_path, FakeAgents(better), "--baseline", before, "--expect-gain", "follow-up")
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "VERDICT filesystem: FAIL: follow-up has 1 question, too few for a verdict" in out
 
 
 def test_a_verdict_needs_a_comparable_report(tmp_path, capsys):
@@ -675,6 +693,35 @@ def test_a_verdict_needs_a_comparable_report(tmp_path, capsys):
     )
     assert code == 1
     assert "VERDICT filesystem: FAIL: not comparable" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("options", "why"),
+    [
+        (("--fetch-k", "30"), "another fetch_k"),
+        (("--follow-up-mode", "standalone"), "another follow_up_mode"),
+    ],
+)
+def test_a_verdict_needs_the_same_settings(tmp_path, capsys, options, why):
+    """Catches a gain that comes from more hits, or from better worded questions."""
+    before = _earlier(tmp_path, ANSWERS)
+    code, _ = _run(
+        tmp_path, FakeAgents(ANSWERS), "--baseline", before, "--max-kind-drop", "0.02", *options
+    )
+    assert code == 1
+    out = capsys.readouterr().out
+    assert f"VERDICT filesystem: FAIL: not comparable: the earlier run had {why}" in out
+
+
+def test_a_verdict_needs_the_same_questions(tmp_path, capsys):
+    """Catches a set with as many questions, but not the same ones."""
+    before = Path(_earlier(tmp_path, ANSWERS))
+    before.write_text(before.read_text(encoding="utf-8").replace('"plain"', '"old"'), "utf-8")
+    code, _ = _run(
+        tmp_path, FakeAgents(ANSWERS), "--baseline", str(before), "--max-kind-drop", "0.02"
+    )
+    assert code == 1
+    assert "FAIL: not comparable: other or unscored questions" in capsys.readouterr().out
 
 
 # --- Search times (#537) -----------------------------------------------------------------------
@@ -721,6 +768,17 @@ def test_rounds_add_search_times_but_no_scores(tmp_path, capsys):
     code, _ = _run(tmp_path, Slow(ANSWERS), *options, "--max-search-seconds", "0.1")
     assert code == 1
     assert "VERDICT filesystem: FAIL: slowest search" in capsys.readouterr().out
+
+
+def test_an_agent_that_is_down_fails_the_search_time(tmp_path, capsys):
+    """Catches a missing verdict line, which reads as if nothing was wrong (#537)."""
+
+    def down(url: str, payload: dict[str, Any], timeout: float) -> er.HttpResult:
+        raise er.AgentDown("connection refused")
+
+    code, _ = _run(tmp_path, down, "--max-search-seconds", "30")
+    assert code == 1
+    assert "VERDICT filesystem: FAIL: not one search was answered" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

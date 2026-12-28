@@ -205,26 +205,27 @@ is ASCII only, and `utf8` would add a byte order mark).
 ### Concurrent answers, prefix reuse, and server variants
 
 More modes each answer one question with one command. They use the first `--sizes` value as the
-prompt size (`--alternate` the first two) and print a block for `measured:` or the issue.
+prompt size (`--alternate` all of them, in turn) and print a block for `measured:` or the issue.
 
 | Mode | Question | Issue |
 |---|---|---|
 | `--parallel N` | Do N long answers at the same time all finish? Per answer: time to first token (from the server and on the clock of the tool), total time, generation speed, and `ok`, `cut short`, or `failed` with the server's error. Exits 1 when one failed | [#464](https://github.com/polder-ai/polder/issues/464) |
 | `--prefix-reuse` | Does llama.cpp reuse the system prompt? Per repeat two questions behind the same system prompt with the prompt cache on: time to first token cold and warm, and the tokens the warm one reused | [#434](https://github.com/polder-ai/polder/issues/434) |
-| `--alternate` | Does the server's prompt cache help two conversations that take turns? Per turn: time to first token, and the tokens reused | [#512](https://github.com/polder-ai/polder/issues/512) |
+| `--alternate` | Does the memory for old prompts (`--cache-ram`) help conversations that take turns? One conversation more than the server has slots. Per turn: time to first token, and the tokens reused | [#512](https://github.com/polder-ai/polder/issues/512) |
 | `--label NAME` | Names the server variant you started (for example `spec-ngram-mod`) in the output and every block, so two runs can be told apart | [#468](https://github.com/polder-ai/polder/issues/468) |
 
 `--parallel` also names the longest wait for a slot, and with `--repeats N` it runs N rounds.
 
 **Compare two settings.** Store the first run with `--json FILE`, change the setting, restart Polder,
 and run the same command with `--compare FILE`. The second run prints each time in both runs and a
-verdict on its own setting. It refuses a file of another mode, size, number of rounds, or model. A
-difference below 10% (`--margin`) or 0.1 second counts as none.
+verdict on its own setting. It refuses a file of another mode, size, number of rounds, or model, and
+with `--fusion-url` also of another profile. Fusion does not name its model, so the tool then asks the
+local inference server; without a name it measures nothing. A difference below 10% (`--margin`) or 0.1 second counts as none.
 
 | Mode | Verdict |
 |---|---|
 | `--parallel`, also with `--fusion-url` | `BETTER` when the longest wait for the first text got shorter, and neither the last answer nor an answer on average took longer. Else `NOT BETTER` |
-| `--alternate` | `AS FAST` when the later turns did not get slower, so the setting that takes less memory wins. Else `NOT BETTER` |
+| `--alternate` | `AS FAST` when the later turns did not get slower, so the setting that takes less memory wins. Else `NOT BETTER`. `NONE` when there are not more conversations than slots |
 
 A verdict does not change the exit code.
 
@@ -273,8 +274,13 @@ uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6
     --label cache-ram-0 --compare cache-ram-1024.json
 ```
 
-Two conversations take turns, and each turn sends its whole conversation again. That is the pattern
-in which this cache has the best chance to help. Compare `later_turns`: more `cached_tokens` and a
+Conversations take turns, and each turn sends its whole conversation again. This cache is only read
+for a prompt that is no longer in a slot. A server with a slot per conversation keeps every prompt in
+its slot, and then both runs measure the same. The tool therefore asks the server how many slots it
+has, takes one conversation more, and says so in the output: three conversations on the two slots of
+`apple-silicon-64gb` and `amd-unified-64gb`. Every turn then finds its slot taken by another
+conversation. With `--conversations N` you choose the number yourself; when it is not more than the
+number of slots, there is no verdict. Compare `later_turns`: more `cached_tokens` and a
 shorter `wall_time_to_first_token_s` mean that it does. The wall-clock time also holds the time to
 load a prompt back from the cache.
 
@@ -336,8 +342,9 @@ uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewr
   `threads.followupRewrite.timeoutMs`); the web app would then search the question as typed. A
   timeout counts in the wait; a request that fusion refused as busy does not. Timeouts are a result: only
   another failure, or a run in which every request was refused as busy, exits 1. The verdict is
-  `PASS` when the p95 wait is at most 1 second (`--max-wait-s`), and `NONE` when a request failed or
-  was refused: then something else used the model.
+  `PASS` when the p95 wait is at most 1 second (`--max-wait-s`) and at least half of the questions were
+  rewritten: an empty answer is fast too. It is `NONE` when a request failed or was refused, because
+  then something else used the model, and with fewer than 20 requests, which have no p95.
 
 ## Database checkpointing
 

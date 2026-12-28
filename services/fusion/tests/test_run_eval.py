@@ -372,6 +372,50 @@ def test_numbers_that_no_source_holds_count_as_invented(
     assert result.forbidden_hits == invented
 
 
+@pytest.mark.parametrize(
+    ("answer", "invented"),
+    [
+        # Leading zeros.
+        ("Sprint 07 duurt 030 dagen, dat is 0,5 punt.", ["0,5"]),
+        # The same date in another way, and dates that only look the same.
+        ("Het geldt vanaf 01-07-2025.", []),
+        ("Het geldt vanaf 2025-07-01, dus 1/7/25 of 1.7.2025.", []),
+        ("It applies from July 1st, 2025, and from 07/01/2025.", []),
+        ("Het geldt vanaf 01-08-2025.", ["08"]),
+        ("Het geldt vanaf 1 juli 2026.", ["2026"]),
+        ("Op 05.04.2025 en op 2 mei.", ["05", "04", "2"]),
+        ("De controle is op 15 maart 2024.", []),
+        ("De controle is op 15-3-2024.", []),
+        # An article and its paragraph.
+        ("Artikel 9, lid 2, en lid 2 van artikel 9.", []),
+        ("Section 9, paragraph 2.", []),
+        ("Artikel 9, lid 4.", ["9", "4"]),
+        ("Artikel 3.1 staat er ook.", []),
+        # How many sources there are, but not more than that.
+        ("De 2 bronnen zeggen dit; 1 van de 2 gegeven bronnen niet.", []),
+        ("The 2 sources agree.", []),
+        ("De 5 bronnen zeggen dit.", ["5"]),
+        ("Er zijn 2 servers.", ["2"]),
+        # The numbers of a list.
+        ("Dit staat vast: (2) de boete, (3) de termijn.", []),
+        ("(12) De boete.\n- 4. De termijn.\n### 5. Kop\nStap 6: klaar.", []),
+        ("De termijn is (45) dagen.", ["45"]),
+    ],
+)
+def test_a_known_number_in_another_form_is_not_invented(
+    runner: ModuleType, answer: str, invented: list[str]
+) -> None:
+    """Catches a model that is called a liar for writing the same number in another way."""
+    item = {
+        "question": "Wat gebeurt er in sprint 7, na 30 dagen?",
+        "snippets": [
+            {"title": "Voorbeeldwet 9.2", "text": "Dit geldt vanaf 1 juli 2025."},
+            {"title": "Artikel 3, lid 1", "text": "De controle is op 2024-03-15."},
+        ],
+    }
+    assert runner.invented_numbers(answer, item) == invented
+
+
 def test_a_count_note_needs_more_than_the_word_for_sources(runner: ModuleType) -> None:
     """The one name for the sources is for declines: "bronnen" alone is no note on a count."""
     groups = runner.load_answer_patterns("nl")

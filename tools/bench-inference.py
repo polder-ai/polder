@@ -42,8 +42,11 @@ More modes, one measurement each (see docs/operations/maintenance.md):
     --prefix-reuse   per repeat two requests with the same system prompt (the first --sizes
                      value) and different questions, prompt cache on (#434): the time to the
                      first token cold and warm, and how many tokens the second one reused.
-    --alternate      two conversations that take turns, prompt cache on, --repeats turns each
-                     (#512): per turn the time to the first token and the tokens reused.
+    --alternate      conversations that take turns, prompt cache on, --repeats turns each (#512):
+                     per turn the time to the first token and the tokens reused. One conversation
+                     more than the server has slots, so that each turn finds its slot taken and
+                     only a prompt kept outside the slots can be reused. --conversations overrides
+                     the number; without more conversations than slots there is no verdict.
     --label NAME     names the server variant under test (for example spec-ngram-mod, #468) in
                      the output and the block; start the server with that variant first.
 
@@ -53,14 +56,17 @@ the clock on this side only:
     --parallel N     N synthetic questions with snippets to POST /synthesize/stream at once (#529).
     --rewrite        --repeats follow-ups to POST /rewrite, one after the other (#433): the wait
                      at p50 and p95, how many ran into --rewrite-timeout-ms, and whether the p95
-                     stays within --max-wait-s.
+                     stays within --max-wait-s. A PASS needs enough requests and rewrites.
 
 A setting that needs a restart takes two runs, and the second gives the verdict (#512, #529):
 
     --json FILE      (--parallel, --alternate) store the numbers of this run.
     --compare FILE   (--parallel, --alternate) compare this run with such a file, made with the
-                     same options, and say whether this one is better or as fast. A difference
-                     below --margin counts as none.
+                     same options, model, and (with --fusion-url) profile, and say whether
+                     this one is better or as fast. A difference below --margin counts as none.
+
+With --fusion-url, --json and --compare ask the local inference server for the name of its model,
+because fusion does not tell it.
 
 A verdict is part of the output and never changes the exit code.
 
@@ -137,6 +143,8 @@ NOISE_S = 0.1
 SAVED_FORMAT = 1
 #: --alternate: the fewest turns per conversation (the second is the first that can reuse any).
 MIN_ALTERNATE_TURNS = 2
+#: --alternate: conversations the option accepts, one letter each.
+MAX_CONVERSATIONS = 26
 #: --parallel with --fusion-url: the snippets of one question, as many as the gateway keeps after
 #: reranking by default, and what a token is taken for (fusion has no tokenizer to ask).
 FUSION_SNIPPETS = 5
@@ -146,6 +154,10 @@ DEFAULT_REWRITE_REPEATS = 20
 DEFAULT_REWRITE_TIMEOUT_MS = 1000
 #: The longest p95 wait of a rewrite that passes: "1 second or less" in #433.
 DEFAULT_MAX_WAIT_S = 1.0
+#: The fewest waits that have a p95 of their own: with fewer, the nearest rank is the slowest.
+MIN_REWRITE_WAITS = 20
+#: The least share of the follow-ups that must be rewritten: an empty answer can be fast too.
+MIN_REWRITTEN_SHARE = 0.5
 MIN_REWRITE_TIMEOUT_MS = 100
 MAX_REWRITE_TIMEOUT_MS = 10_000
 #: The gateway sends the start of an earlier answer to /rewrite, at most this many characters.
@@ -405,9 +417,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--alternate",
         action="store_true",
         help=(
-            "Two conversations that take turns, prompt cache on: per turn the time to first token "
-            "and the tokens reused (#512). They start with the first and the second --sizes value "
-            "(or both with the only one) and grow by a question and an answer per turn."
+            "Conversations that take turns, one more than the server has slots, prompt cache on: "
+            "per turn the time to first token and the tokens reused (#512). They start with the "
+            "--sizes values in turn and grow by a question and an answer per turn."
         ),
     )
     mode.add_argument(
@@ -416,6 +428,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "With --fusion-url: send follow-up questions to POST /rewrite one after the other and "
             "report the wait at p50 and p95 and the timeouts (#433)."
+        ),
+    )
+    parser.add_argument(
+        "--conversations",
+        type=_bounded_int("--conversations", 2, MAX_CONVERSATIONS),
+        default=None,
+        metavar="N",
+        help=(
+            "With --alternate: this many conversations (default: the slots of the server plus "
+            "one). There is no verdict unless there are more than slots."
         ),
     )
     parser.add_argument(
@@ -491,6 +513,8 @@ def check_mode(args: argparse.Namespace) -> None:
         raise UsageError("--rewrite-timeout-ms belongs to --rewrite")
     if args.max_wait_s is not None and not args.rewrite:
         raise UsageError("--max-wait-s belongs to --rewrite")
+    if args.conversations is not None and not args.alternate:
+        raise UsageError("--conversations belongs to --alternate")
     if (args.json or args.compare) and not (args.parallel or args.alternate):
         raise UsageError("--json and --compare need --parallel N or --alternate")
     if args.json and not args.json.parent.is_dir():
@@ -601,6 +625,8 @@ class ServerInfo:
     n_ctx: int | None
     model: str
     build: str
+    #: How many requests the server works on at once, each with a prompt cache of its own.
+    slots: int | None = None
 
 
 class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
@@ -896,12 +922,16 @@ class LlamaServer(_Server):
         n_ctx = settings.get("n_ctx") if isinstance(settings, dict) else None
         if isinstance(n_ctx, bool) or not isinstance(n_ctx, int) or n_ctx <= 0:
             n_ctx = None
+        slots = document.get("total_slots")
+        if isinstance(slots, bool) or not isinstance(slots, int) or slots <= 0:
+            slots = None
         path = document.get("model_path")
         build = document.get("build_info")
         return ServerInfo(
             n_ctx=n_ctx,
             model=model_name(path) if isinstance(path, str) else UNKNOWN,
             build=(_label(build) or UNKNOWN) if isinstance(build, str) else UNKNOWN,
+            slots=slots,
         )
 
     def tokenize(self, text: str) -> int:
@@ -1296,6 +1326,8 @@ def check_comparable(mode: str, settings: Mapping[str, Any], earlier: SavedRun |
         return
     if earlier.mode != mode:
         raise UsageError(f"--compare: that file is of another mode ({_label(earlier.mode)})")
+    if UNKNOWN in (settings.get("model"), earlier.settings.get("model")):
+        raise UsageError("--compare: the model of this run or of that one is not known")
     names = sorted({*settings, *earlier.settings})
     changed = [name for name in names if settings.get(name) != earlier.settings.get(name)]
     if changed:
@@ -1342,8 +1374,13 @@ def finish_comparison(
     settings: dict[str, Any],
     times: dict[str, float],
     earlier: SavedRun | None,
+    *,
+    no_verdict: str = "",
 ) -> None:
-    """Store this run for --json, and print the comparison for --compare."""
+    """Store this run for --json, and print the comparison for --compare.
+
+    ``no_verdict``: why the times say nothing about the setting; it replaces the verdict.
+    """
     now = datetime.now().astimezone().isoformat(timespec="minutes")
     run = SavedRun(mode, args.label, settings, times, now)
     if args.json:
@@ -1352,7 +1389,10 @@ def finish_comparison(
         print("  numbers stored for --compare")
     if earlier is not None:
         print()
-        for line in format_comparison(run, earlier, args.margin):
+        lines = format_comparison(run, earlier, args.margin)
+        if no_verdict:
+            lines[-1] = f"  verdict: NONE: {no_verdict}"
+        for line in lines:
             print(line)
 
 
@@ -1577,12 +1617,12 @@ def prefix_block(result: PrefixResult, repeats: int, label: str) -> list[str]:
     return lines
 
 
-# --- --alternate: two conversations that take turns (#512) ---------------------------------------
+# --- --alternate: conversations that take turns (#512) -------------------------------------------
 
 
 @dataclass(frozen=True)
 class AlternatingTurn:
-    """One turn of one of the two conversations."""
+    """One turn of one of the conversations."""
 
     conversation: str
     turn: int
@@ -1606,14 +1646,31 @@ def conversation_growth(calibration: Calibration, turns: int, output_tokens: int
     return turns * (output_tokens + question)
 
 
-def measure_alternating(
-    server: LlamaServer, passages: tuple[int, int], turns: int, output_tokens: int, run_id: str
-) -> list[AlternatingTurn]:
-    """A1, B1, A2, B2, ...: every turn sends its whole conversation again, prompt cache on.
+def cache_not_tested(conversations: int, slots: int | None) -> str:
+    """Why --alternate says nothing about the memory for old prompts, or "" when it does (#512).
 
-    The next prompt of a conversation then starts with all of its previous one, the case in which
-    a prompt that is kept outside the slot can help. The two share no first line, so nothing is
-    reused across them.
+    With a slot per conversation, every prompt is still in its slot and that memory is not read.
+    """
+    if slots is None:
+        return "the server does not say how many slots it has"
+    if conversations <= slots:
+        return (
+            f"{conversations} conversations fit in {slots} slots, so no prompt had to come from "
+            "outside its slot; use more --conversations"
+        )
+    return ""
+
+
+def measure_alternating(
+    server: LlamaServer, passages: Sequence[int], turns: int, output_tokens: int, run_id: str
+) -> list[AlternatingTurn]:
+    """A1, B1, C1, A2, B2, ...: every turn sends its whole conversation again, prompt cache on.
+
+    The next prompt of a conversation then starts with all of its previous one. The server gives a
+    prompt that matches no slot the slot that was used longest ago. With more conversations than
+    slots that is always the slot of the conversation whose turn is next, so its prompt has to come
+    from the memory outside the slots or be read again. The conversations share no first line, so
+    nothing is reused across them.
     """
     chats = [build_messages(n, f"Benchmark {run_id} talk {i}.") for i, n in enumerate(passages, 1)]
     results: list[AlternatingTurn] = []
@@ -1624,7 +1681,7 @@ def measure_alternating(
             answer = server.chat_stream(chat, output_tokens, cache_prompt=True)
             chat.append({"role": "assistant", "content": answer.text})
             result = AlternatingTurn(
-                "AB"[number - 1], turn, parse_timings(answer.body), answer.wall_ttft_s
+                chr(ord("A") + number - 1), turn, parse_timings(answer.body), answer.wall_ttft_s
             )
             results.append(result)
             print(
@@ -1636,14 +1693,17 @@ def measure_alternating(
     return results
 
 
-def alternating_block(results: Sequence[AlternatingTurn], label: str) -> list[str]:
+def alternating_block(
+    results: Sequence[AlternatingTurn], label: str, slots: int | None
+) -> list[str]:
     """The `inference_alternating` block for ``measured:``: medians, then every turn."""
     first = [r for r in results if r.turn == 1]
     later = [r for r in results if r.turn > 1]
     lines = ["  inference_alternating:"]
     if label:
         lines.append(f"    variant: {_yaml_text(label)}")
-    lines.append("    conversations: 2")
+    lines.append(f"    conversations: {len(first)}")
+    lines.append(f"    slots: {'null' if slots is None else slots}")
     lines.append(f"    turns: {max(r.turn for r in results)}")
     for name, group in (("first_turn", first), ("later_turns", later)):
         tokens = round(statistics.median(r.prompt_tokens for r in group))
@@ -1821,9 +1881,19 @@ def rewrite_verdict(result: RewriteResult, max_wait_s: float) -> str:
         return "NONE: a request failed or fusion was busy; measure again on an idle system"
     if not result.rewritten:
         return "FAIL: not one question was rewritten in time"
+    if result.rewritten < MIN_REWRITTEN_SHARE * result.requests:
+        return f"FAIL: only {result.rewritten} of {result.requests} questions were rewritten"
     if p95 > max_wait_s:
         return f"FAIL: the p95 wait of {p95:.2f} s is above {max_wait_s:g} s"
-    return f"PASS: the p95 wait of {p95:.2f} s is at most {max_wait_s:g} s"
+    if len(result.waits) < MIN_REWRITE_WAITS:
+        return (
+            f"NONE: {len(result.waits)} requests are too few for a p95; "
+            f"use --repeats {MIN_REWRITE_WAITS} or more"
+        )
+    return (
+        f"PASS: the p95 wait of {p95:.2f} s is at most {max_wait_s:g} s "
+        f"({result.rewritten} of {result.requests} questions rewritten)"
+    )
 
 
 def rewrite_block(result: RewriteResult, label: str) -> list[str]:
@@ -1946,11 +2016,34 @@ def machine_facts() -> tuple[str, str]:
 PASTE_NOTE = "# Paste under `measured:` (or in the issue) with the date and llama.cpp build."
 
 
+def _model_behind_fusion(args: argparse.Namespace, fusion_url: str, profile: str) -> str:
+    """The model of the local inference server, which fusion does not name; else ``unknown``.
+
+    A fusion service on another machine has an inference server of its own.
+    """
+    url = default_url(TOOLS_DIR, profile) if is_loopback_url(fusion_url) else None
+    if url is None:
+        return UNKNOWN
+    try:
+        return LlamaServer(url, args.timeout).props().model
+    except BenchError:
+        return UNKNOWN
+
+
 def _run_fusion(args: argparse.Namespace) -> int:
     """--parallel or --rewrite against the fusion service."""
     base_url = check_url(args.fusion_url, args.allow_remote, "--fusion-url")
     settings = {"concurrent": args.parallel, "size": args.sizes[0], "rounds": args.repeats}
     earlier = load_run(args.compare) if args.compare else None
+    if args.json or args.compare:
+        profile, _source = resolve_profile_id(args.profile or "", *_profile_inputs())
+        model = _model_behind_fusion(args, base_url, profile)
+        if model == UNKNOWN:  # said before the measurement, not when it is compared
+            raise UsageError(
+                "--json and --compare need the name of the model, and the local inference server "
+                "does not tell it"
+            )
+        settings |= {"profile": profile, "model": model}
     check_comparable(MODE_FUSION_PARALLEL, settings, earlier)
     fusion = FusionServer(base_url, args.timeout)
     fusion.health()
@@ -2147,9 +2240,12 @@ def _run_alternate(
     info: ServerInfo,
     run_id: str,
 ) -> int:
-    """--alternate, with the first two --sizes values as the first prompts."""
-    sizes = (args.sizes * 2)[:2]
+    """--alternate, with the --sizes values in turn as the first prompts."""
+    count = args.conversations or min((info.slots or 1) + 1, MAX_CONVERSATIONS)
+    sizes = (args.sizes * count)[:count]
     settings = {
+        "conversations": count,
+        "slots": info.slots,
         "sizes": list(sizes),
         "turns": args.repeats,
         "output tokens": args.output_tokens,
@@ -2157,6 +2253,12 @@ def _run_alternate(
     }
     earlier = load_run(args.compare) if args.compare else None
     check_comparable(MODE_ALTERNATE, settings, earlier)
+    not_tested = cache_not_tested(count, info.slots)
+    slots = UNKNOWN if info.slots is None else info.slots
+    print(f"  {count} conversations take turns on a server with this many slots: {slots}")
+    if not_tested:
+        print(f"  no verdict on the memory for old prompts: {not_tested}")
+    print(flush=True)
     growth = conversation_growth(calibration, args.repeats, args.output_tokens)
     passages: list[int] = []
     for step in plan(sizes, calibration, info.n_ctx, growth):
@@ -2166,14 +2268,14 @@ def _run_alternate(
                 f"not fit one slot: {step.reason}"
             )
         passages.append(step.n_passages)
-    results = measure_alternating(
-        server, (passages[0], passages[1]), args.repeats, args.output_tokens, run_id
-    )
+    results = measure_alternating(server, passages, args.repeats, args.output_tokens, run_id)
     later = statistics.median(r.wall_ttft_s for r in results if r.turn > 1)
-    finish_comparison(args, MODE_ALTERNATE, settings, {LATER_TURN: later}, earlier)
+    finish_comparison(
+        args, MODE_ALTERNATE, settings, {LATER_TURN: later}, earlier, no_verdict=not_tested
+    )
     print()
     print(PASTE_NOTE)
-    for line in alternating_block(results, args.label):
+    for line in alternating_block(results, args.label, info.slots):
         print(line)
     return 0
 

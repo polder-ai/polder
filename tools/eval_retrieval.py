@@ -32,10 +32,11 @@ The JSON report doubles as the baseline format: ``--write-baseline`` stores it a
 ``eval/retrieval/baselines/<profile>.json``, and every later run on that profile prints the
 change against it. A placeholder baseline says ``"status": "not measured yet"``.
 
-Two verdicts compare a run with an earlier report of the same set (``--baseline``), per agent:
+Two verdicts compare a run with an earlier report (``--baseline``) per agent. The settings and
+the questions must be the same, or the verdict is FAIL.
 ``--max-kind-drop 0.02`` fails when Recall@10 of any question kind fell more than 0.02 (#297, #462),
 and ``--expect-gain exact-term`` also wants Recall@10 or MRR of that kind to rise and neither to
-fall (#478).
+fall (#478); it names how many questions of that kind there are, and needs two or more.
 
 The report also has the time of the searches per agent: the first one of the run, the median, the
 p95 and the slowest (#537). ``--rounds N`` asks the set N times for steadier times; the scores
@@ -129,6 +130,8 @@ _LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._=+-]{0,63}")
 VERDICT_MEASURE = "recall@10"
 GAIN_MEASURES: tuple[str, ...] = (VERDICT_MEASURE, "mrr")
 _EVEN = 1e-9
+#: --expect-gain: one question that got lucky is no gain.
+MIN_GAIN_QUESTIONS = 2
 RECALL_KS = (5, 10)
 MRR_K = 10
 NDCG_K = 10
@@ -798,6 +801,11 @@ def _change(rows: Sequence[Mapping[str, Any]], kind: str, measure: str) -> float
     return next((r["delta"] for r in rows if (r["kind"], r["measure"]) == (kind, measure)), None)
 
 
+def _question_ids(report: Mapping[str, Any], agent: str) -> list[str]:
+    """The ids of the questions ``report`` asked ``agent``, sorted."""
+    return sorted(str(q["id"]) for q in report.get("questions") or [] if q["agent"] == agent)
+
+
 def verdicts(
     report: Mapping[str, Any],
     baseline: Mapping[str, Any],
@@ -807,15 +815,22 @@ def verdicts(
 ) -> list[tuple[str, bool, str]]:
     """(agent, passed, why) per agent, for ``--max-kind-drop`` and ``--expect-gain``.
 
-    A run that cannot be compared does not pass: other questions, questions that were not
-    scored, or an agent or a kind that one of the two lacks.
+    A run that cannot be compared does not pass: other settings, other questions, questions that
+    were not scored, or an agent or a kind that one of the two lacks.
     """
+    settings, base_settings = report["settings"], baseline.get("settings") or {}
+    changed = [name for name in settings if settings[name] != base_settings.get(name)]
+    if changed:
+        why = f"not comparable: the earlier run had another {', '.join(changed)}"
+        return [(agent, False, why) for agent in report["agents"]]
     out = []
     for agent, now in report["agents"].items():
         base = (baseline.get("agents") or {}).get(agent) or {}
         groups = {"all": now["all"], **now["kinds"]}
         base_groups = {"all": base.get("all") or {}, **(base.get("kinds") or {})}
-        same = groups.keys() == base_groups.keys() and all(
+        same = _question_ids(report, agent) == _question_ids(baseline, agent)
+        same = same and groups.keys() == base_groups.keys()
+        same = same and all(
             group["questions"] == base_groups[kind].get("questions")
             and not group["not_scored"]
             and not base_groups[kind].get("not_scored")
@@ -840,8 +855,12 @@ def verdicts(
             changes = {m: _change(rows, expect_gain, m) for m in GAIN_MEASURES}
             known = {m: change for m, change in changes.items() if change is not None}
             shown = ", ".join(f"{m} {change:+.3f}" for m, change in known.items())
+            count = groups.get(expect_gain, {}).get("questions", 0)
+            shown = f"{shown} ({count} questions)"
             if not known:
                 problems.append(f"the set has no {expect_gain} question")
+            elif count < MIN_GAIN_QUESTIONS:
+                problems.append(f"{expect_gain} has {count} question, too few for a verdict")
             elif min(known.values()) < -_EVEN or max(known.values()) <= _EVEN:
                 top = all(base_groups[expect_gain].get(m) == 1.0 for m in known)
                 why = " (the earlier run was perfect, so no gain can show)" if top else ""
@@ -1061,7 +1080,8 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         default=None,
         metavar="KIND",
         help="verdict per agent: Recall@10 or MRR of this question kind must rise and neither "
-        f"may fall against the baseline ({', '.join(KINDS)})",
+        f"may fall against the baseline, over {MIN_GAIN_QUESTIONS} questions or more "
+        f"({', '.join(KINDS)})",
     )
     parser.add_argument(
         "--rounds",
@@ -1242,7 +1262,12 @@ def main(
             print(f"VERDICT {agent}: {'PASS' if passed else 'FAIL'}: {why}")
             code = code if passed else 1
     if args.max_search_seconds is not None:
-        for agent, times in report["search_times"].items():
+        for agent in report["agents"]:
+            times = report["search_times"].get(agent)
+            if times is None:  # an agent that is down has no times, and must not go unnoticed
+                print(f"VERDICT {agent}: FAIL: not one search was answered")
+                code = 1
+                continue
             passed = times["max_s"] <= args.max_search_seconds and not times["failed"]
             print(
                 f"VERDICT {agent}: {'PASS' if passed else 'FAIL'}: slowest search "

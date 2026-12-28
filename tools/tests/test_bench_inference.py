@@ -80,6 +80,7 @@ class FakeLlama:
     n_ctx: int | None = 8192
     model_path: str | None = "/srv/example/models/Example-4B-Q4_K_M.gguf"
     build_info: str | None = "b0001-abcdef0"
+    total_slots: int | None = 1
     props_status: int = 200
     key: str | None = None
     #: Chat request number (0 = the warm-up) from which the server answers with `chat_status`.
@@ -148,6 +149,8 @@ class FakeLlama:
                 doc["model_path"] = self.model_path
             if self.build_info is not None:
                 doc["build_info"] = self.build_info
+            if self.total_slots is not None:
+                doc["total_slots"] = self.total_slots
             return 200, doc, ""
         if path == "/tokenize":
             words = len(str(body.get("content", "")).split())
@@ -1029,7 +1032,7 @@ def test_alternate_grows_two_conversations_in_turn_with_the_cache_on(
 
     block = _mode_block(out, "inference_alternating")
     assert block["variant"] == "ram-0"
-    assert (block["conversations"], block["turns"]) == (2, 3)
+    assert (block["conversations"], block["slots"], block["turns"]) == (2, 1, 3)
     assert [(r["conversation"], r["turn"]) for r in block["results"]] == [
         ("A", 1), ("B", 1), ("A", 2), ("B", 2), ("A", 3), ("B", 3),
     ]  # fmt: skip
@@ -1038,6 +1041,50 @@ def test_alternate_grows_two_conversations_in_turn_with_the_cache_on(
     assert block["later_turns"]["cached_tokens"] == 450  # the median of 300, 400, 500, 600
     assert block["later_turns"]["wall_time_to_first_token_s"] >= 0
     assert "prompt cache on" in out
+
+
+def test_alternate_takes_one_conversation_more_than_the_server_has_slots(
+    start_fake: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Catches two conversations on two slots, where each one keeps its slot (#512)."""
+    fake = start_fake(total_slots=2)
+    code, out, _err = run(capsys, fake.url, "--alternate", "--sizes", "200,600")
+    assert code == 0, out
+    assert "3 conversations take turns on a server with this many slots: 2" in out
+    assert "no verdict" not in out
+    block = _mode_block(out, "inference_alternating")
+    assert (block["conversations"], block["slots"]) == (3, 2)
+    assert [r["conversation"] for r in block["results"]] == ["A", "B", "C"] * 2
+    first = [r["prompt_tokens"] for r in block["results"][:3]]
+    assert first[0] == first[2] < first[1]  # the sizes are used in turn
+
+
+@pytest.mark.parametrize(
+    ("slots", "options", "why"),
+    [
+        (2, ("--conversations", "2"), "2 conversations fit in 2 slots"),
+        (None, (), "the server does not say how many slots it has"),
+    ],
+)
+def test_alternate_gives_no_verdict_when_every_conversation_can_keep_its_slot(
+    slots: int | None,
+    options: tuple[str, ...],
+    why: str,
+    start_fake: Any,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Catches "AS FAST" for a memory that no prompt had to come from (#512)."""
+    stored = str(tmp_path / "ram.json")
+    fake = start_fake(total_slots=slots)
+    argv = ("--alternate", *options)
+    code, out, _err = run(capsys, fake.url, *argv, "--json", stored)
+    assert code == 0, out
+    assert f"no verdict on the memory for old prompts: {why}" in out
+    code, out, _err = run(capsys, fake.url, *argv, "--compare", stored)
+    assert code == 0, out
+    assert f"  verdict: NONE: {why}" in out
+    assert "AS FAST" not in out
 
 
 def test_alternate_refuses_a_conversation_that_outgrows_the_slot(
@@ -1271,6 +1318,10 @@ def test_rewrite_defaults_and_failures(
         ((0.4,) * 19 + (3.0,), (19, 1, 0), (), "PASS: the p95 wait of 0.40 s is at most 1 s"),
         ((0.4,) * 18 + (1.2,) * 2, (18, 2, 0), (), "FAIL: the p95 wait of 1.20 s is above 1 s"),
         ((0.4,) * 20, (0, 0, 0), (), "FAIL: not one question was rewritten in time"),
+        # An empty answer is fast too, and a few requests have no p95.
+        ((0.4,) * 20, (9, 0, 0), (), "FAIL: only 9 of 20 questions were rewritten"),
+        ((0.4,) * 20, (10, 0, 0), (), "PASS: "),
+        ((0.4,) * 19, (19, 0, 0), (), "NONE: 19 requests are too few for a p95"),
         ((0.4,) * 19, (19, 0, 1), (), "NONE: a request failed or fusion was busy"),
         ((0.4,) * 19, (19, 0, 0), ("HTTP 502",), "NONE: a request failed or fusion was busy"),
         ((), (0, 0, 0), (), "NONE: a request failed or fusion was busy"),
@@ -1291,10 +1342,10 @@ def test_the_rewrite_verdict_follows_the_p95_wait(
 def test_the_rewrite_limit_is_an_option(
     start_fusion: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    fake = start_fusion(rewrite_delay_s=0.1)
-    options = ("--rewrite", "--repeats", "2", "--rewrite-timeout-ms", "5000")
+    fake = start_fusion(rewrite_delay_s=0.02)
+    options = ("--rewrite", "--repeats", "20", "--rewrite-timeout-ms", "5000")
     assert "  verdict: PASS: " in run_fusion(capsys, fake.url, *options)[1]
-    code, out, _err = run_fusion(capsys, fake.url, *options, "--max-wait-s", "0.05")
+    code, out, _err = run_fusion(capsys, fake.url, *options, "--max-wait-s", "0.01")
     assert "  verdict: FAIL: the p95 wait" in out
     assert code == 0  # a verdict is a result, not a failure of the tool
 
@@ -1360,10 +1411,20 @@ def test_parallel_times_are_medians_over_the_rounds() -> None:
     assert bench.parallel_times(rounds) == _parallel(7.0, 9.0, 7.0)
 
 
+def _behind_fusion(monkeypatch: pytest.MonkeyPatch, llama: Any) -> None:
+    """Let the tool find ``llama`` as the local inference server."""
+    monkeypatch.setattr(bench, "default_url", lambda *_args: llama.url)
+
+
 def test_a_stored_fusion_run_is_compared_and_must_match(
-    start_fusion: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    start_fusion: Any,
+    start_fake: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
     """Catches rounds that do not run, and a comparison of two different measurements."""
+    _behind_fusion(monkeypatch, start_fake())
     stored = tmp_path / "one.json"
     fake = start_fusion(hold_s=0.4)
     options = ("--parallel", "2", "--sizes", "4000", "--repeats", "2")
@@ -1390,6 +1451,35 @@ def test_a_stored_fusion_run_is_compared_and_must_match(
     assert code == 2
     assert "that run had another size" in err
     assert len(faster.seen) == before
+
+
+def test_a_fusion_run_is_compared_on_the_same_model_and_profile_only(
+    start_fusion: Any,
+    start_fake: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Catches a verdict on two slots that is really one on another model (#529)."""
+    stored = tmp_path / "one.json"
+    fusion = start_fusion()
+    options = ("--parallel", "2", "--profile")
+    _behind_fusion(monkeypatch, start_fake())
+    code, out, _err = run_fusion(capsys, fusion.url, *options, "big", "--json", str(stored))
+    assert code == 0, out
+    settings = json.loads(stored.read_text(encoding="utf-8"))["settings"]
+    assert (settings["profile"], settings["model"]) == ("big", "Example-4B-Q4_K_M.gguf")
+
+    asked = len(fusion.seen)
+    code, _out, err = run_fusion(capsys, fusion.url, *options, "small", "--compare", str(stored))
+    assert (code, "that run had another profile" in err) == (2, True), err
+    _behind_fusion(monkeypatch, start_fake(model_path="/srv/example/models/Other-35B.gguf"))
+    code, _out, err = run_fusion(capsys, fusion.url, *options, "big", "--compare", str(stored))
+    assert (code, "that run had another model" in err) == (2, True), err
+    _behind_fusion(monkeypatch, start_fake(props_status=404))
+    code, _out, err = run_fusion(capsys, fusion.url, *options, "big", "--json", str(stored))
+    assert (code, "need the name of the model" in err) == (2, True), err
+    assert len(fusion.seen) == asked  # refused before anything is measured
 
 
 def test_alternate_is_compared_on_the_same_model_only(
@@ -1447,6 +1537,7 @@ def test_rewrite_percentiles_are_nearest_rank() -> None:
         (["--rewrite-timeout-ms", "500"], "belongs to --rewrite"),
         (["--alternate", "--repeats", "1"], "--alternate needs --repeats 2"),
         (["--max-wait-s", "1"], "--max-wait-s belongs to --rewrite"),
+        (["--parallel", "2", "--conversations", "3"], "--conversations belongs to --alternate"),
         (["--json", "x.json"], "--json and --compare need"),
         (["--prefix-reuse", "--compare", "x.json"], "--json and --compare need"),
         (["--parallel", "2", "--json", "no/such/folder/x.json"], "the folder of the file"),
