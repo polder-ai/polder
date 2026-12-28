@@ -63,12 +63,16 @@ export const FUSION_BUSY_MESSAGE =
   'The answer model is busy with other questions. Try again in a moment.';
 
 /**
- * Fusion did not ask its model: too many questions already wait for it (HTTP 429, #300).
+ * Fusion did not ask its model: too many questions already wait for it (HTTP 429, #300), or too
+ * many of this user are there, and the gateway did not send this one (user-share.ts).
  * `retryAfterS` is fusion's `Retry-After`: the seconds after which trying again makes sense.
  */
 export class FusionBusyError extends Error {
-  constructor(readonly retryAfterS?: number) {
-    super('fusion is busy (HTTP 429)');
+  constructor(
+    readonly retryAfterS?: number,
+    message = 'fusion is busy (HTTP 429)',
+  ) {
+    super(message);
     this.name = 'FusionBusyError';
   }
 }

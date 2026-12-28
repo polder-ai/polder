@@ -858,6 +858,25 @@ describe('validate()', () => {
     });
   });
 
+  describe('questions of one user at fusion (api.services.fusion.maxQuestionsPerUser)', () => {
+    const singleUser = { keycloak: { enabled: false }, allowAnonymousIdentity: true };
+
+    it('is bounded with sign-in only', () => {
+      expect(validate(loadRaw(), 'dev', ROOT).fusion.maxQuestionsPerUser).toBe(3);
+      const raw = withFusionClient({ maxQuestionsPerUser: 5 });
+      expect(validate(raw, 'dev', ROOT).fusion.maxQuestionsPerUser).toBe(5);
+      const { publicUrl: _url, ...api } = raw['api'] as Record<string, unknown>;
+      const single = validate({ ...raw, api, identity: singleUser }, 'dev', ROOT);
+      expect(single.fusion).not.toHaveProperty('maxQuestionsPerUser');
+    });
+
+    it.each([0, 1.5, '3'])('rejects %p', (value) => {
+      expect(() => validate(withFusionClient({ maxQuestionsPerUser: value }), 'dev', ROOT)).toThrow(
+        /api\.services\.fusion\.maxQuestionsPerUser must be/,
+      );
+    });
+  });
+
   describe('network exposure needs TLS', () => {
     it('refuses a non-loopback api.host without api.tls', () => {
       expect(() => validate(withApi({ host: '0.0.0.0' }), 'dev', ROOT)).toThrow(

@@ -30,7 +30,7 @@ function command(
 
 const COMMANDS = [
   command('jira', 'source', 'jira', 'jira'),
-  command('filesystem', 'source', 'documents', 'documenten', ['files']),
+  command('filesystem', 'source', 'documents', 'documenten', ['files', 'bestanden']),
   command('conversation', 'source', 'chat-files', 'chatbestanden'),
   command('calculate', 'action', 'calculate', 'bereken'),
 ];
@@ -78,6 +78,7 @@ describe('parsePrefixes', () => {
 
   it('needs the list of commands only for a text that can start with one', () => {
     expect(startsWithPrefix(' @bob hi')).toBe(true);
+    expect(startsWithPrefix("@jira's issues")).toBe(true);
     expect(startsWithPrefix('/etc/hosts')).toBe(false);
     expect(startsWithPrefix('hi @jira')).toBe(false);
   });
@@ -91,6 +92,14 @@ describe('nearMiss', () => {
     ['@document what?', '@document', 'filesystem'],
     ['@documnten what?', '@documnten', 'filesystem'],
     ['/calcualte the total', '/calcualte', 'calculate'],
+    ['/jira what?', '/jira', 'jira'],
+    ['/Bestanden: what?', '/bestanden', 'filesystem'],
+    ['@calculate the total', '@calculate', 'calculate'],
+    ["@jira's issues", "@jira's", 'jira'],
+    ['@JIRA\u2019s, what?', '@jira\u2019s', 'jira'],
+    ["@documents' dates", "@documents'", 'filesystem'],
+    ["/jira's issues", "/jira's", 'jira'],
+    ["@jir's issues", "@jir's", 'jira'],
   ])('finds the command in %j', (text, typed, id) => {
     const near = nearMiss(text, COMMANDS);
     expect([near?.typed, near?.command.id]).toEqual([typed, id]);
@@ -104,7 +113,9 @@ describe('nearMiss', () => {
     '@jira what?',
     '/jir what?',
     '/etc/hosts',
-    "@jir's",
+    "@bob's",
+    "@jira'something else",
+    "what is @jira's",
     'hi @jir',
   ])('finds nothing in %j', (text) => {
     expect(nearMiss(text, COMMANDS)).toBeNull();

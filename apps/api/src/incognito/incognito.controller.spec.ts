@@ -273,6 +273,7 @@ describe('/api/incognito over HTTP', () => {
     expect(ok.headers['cache-control']).toContain('no-store');
     expect(chat.stream).toHaveBeenCalledWith({ question: 'Q?', topK: 3 }, expect.any(String), {
       sessionId: sid,
+      userId: 'user-a',
       sources: ['filesystem'],
     });
   });

@@ -266,6 +266,8 @@ describe('POST /api/chat/stream — project questions', () => {
       metadata: { projectId, documentId },
     };
     expect(synthesizeStream.mock.calls[0][1]).toEqual([expected]);
+    // Whose question it is, for the bound per user (#300).
+    expect(synthesizeStream.mock.calls[0][6]).toBe(USER_A);
     const final = done(events);
     expect(final.snippets).toEqual([expected]);
     expect(final.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);

@@ -24,7 +24,8 @@
  * it read from the question (`questionFilters`, #479).
  *
  * Under a finished, stored answer the user can rate it (AnswerFeedbackComponent,
- * #299) while the `feedback` input is on. Those controls and the document-tool
+ * #299) while the `feedback` input is on; while it is off, take back a rating
+ * that was shared. Those controls and the document-tool
  * result card are chunks of their own, loaded with the first message that needs
  * them.
  *
@@ -69,6 +70,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -258,7 +260,11 @@ const MAX_STRIP_IMAGES = 6;
             @if (ratedAnswer(); as answer) {
               <ng-container
                 [ngComponentOutlet]="feedbackControls.type()"
-                [ngComponentOutletInputs]="{ answer, feedback: message().feedback ?? null }"
+                [ngComponentOutletInputs]="{
+                  answer,
+                  feedback: message().feedback ?? null,
+                  offered: feedback(),
+                }"
               />
             }
           </div>
@@ -485,10 +491,15 @@ export class MessageComponent {
     ),
   );
 
-  /** The stored answer the user can rate, or null: only one that finished. */
+  /** The rating was shared, also once it is taken back: the controls then say so. */
+  private readonly wasShared = linkedSignal<boolean, boolean>({
+    source: () => this.message().feedback?.shared === true,
+    computation: (shared, previous) => shared || previous?.value === true,
+  });
+  /** The stored answer whose rating the user can change, or null: only one that finished. */
   protected readonly ratedAnswer = computed<StoredAnswer | null>(() => {
     const m = this.message();
-    return this.feedback() && !m.streaming && !m.cancelled && !m.interrupted
+    return (this.feedback() || this.wasShared()) && !m.streaming && !m.cancelled && !m.interrupted
       ? (m.stored ?? null)
       : null;
   });

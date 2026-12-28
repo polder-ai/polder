@@ -2,7 +2,8 @@
  * Rating an answer (#299, ADR 0031): helpful or not, with an optional reason.
  *
  * A chunk of its own. MessageComponent shows it under a finished, stored answer while an
- * administrator has turned feedback on.
+ * administrator has turned feedback on. While it is off (`offered` false), only a shared answer has
+ * it, with one button: take the rating back.
  *
  *   - A rating is private. Sharing it is a second choice, made for this one answer: the user first
  *     reads exactly what an administrator gets to see (`feedback.preview`, from the gateway).
@@ -52,59 +53,81 @@ let nextId = 0;
   imports: [TranslocoPipe, I18nTextPipe],
   host: { 'aria-live': 'off', '[attr.aria-busy]': 'busy()' },
   template: `
-    <div class="row" role="group" [attr.aria-labelledby]="id + '-question'">
-      <span class="question" [id]="id + '-question'">{{
-        'chat.feedback.question' | transloco
-      }}</span>
-      @for (rating of ratings; track rating) {
-        <button
-          type="button"
-          class="thumb"
-          [attr.data-testid]="'feedback-' + rating"
-          [attr.aria-pressed]="feedback()?.rating === rating"
-          [attr.aria-label]="'chat.feedback.' + rating | transloco"
-          [attr.title]="'chat.feedback.' + rating | transloco"
-          (click)="rate(rating)"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            width="18"
-            height="18"
-            aria-hidden="true"
-            [class.down]="rating === 'down'"
-          >
-            <path
-              d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm0 0 4-7a2.5 2.5 0 0 1 2.5 2.5V9H19a2 2 0 0 1 2 2.3l-1.3 8a2 2 0 0 1-2 1.7H7"
-            />
-          </svg>
-        </button>
-      }
-    </div>
-
-    @if (feedback()?.rating === 'down') {
-      <div class="row" role="group" [attr.aria-labelledby]="id + '-reason'">
-        <span class="question" [id]="id + '-reason'">{{ 'chat.feedback.why' | transloco }}</span>
-        @for (reason of reasons; track reason) {
+    @if (offered()) {
+      <div class="row" role="group" [attr.aria-labelledby]="id + '-question'">
+        <span class="question" [id]="id + '-question'">{{
+          'chat.feedback.question' | transloco
+        }}</span>
+        @for (rating of ratings; track rating) {
           <button
             type="button"
-            class="reason"
-            [attr.data-testid]="'feedback-reason-' + reason"
-            [attr.aria-pressed]="feedback()?.reason === reason"
-            (click)="because(reason)"
+            class="thumb"
+            [attr.data-testid]="'feedback-' + rating"
+            [attr.aria-pressed]="feedback()?.rating === rating"
+            [attr.aria-label]="'chat.feedback.' + rating | transloco"
+            [attr.title]="'chat.feedback.' + rating | transloco"
+            (click)="rate(rating)"
           >
-            {{ 'chat.feedback.reason.' + reason | transloco }}
+            <svg
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              aria-hidden="true"
+              [class.down]="rating === 'down'"
+            >
+              <path
+                d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm0 0 4-7a2.5 2.5 0 0 1 2.5 2.5V9H19a2 2 0 0 1 2 2.3l-1.3 8a2 2 0 0 1-2 1.7H7"
+              />
+            </svg>
           </button>
         }
       </div>
+
+      @if (feedback()?.rating === 'down') {
+        <div class="row" role="group" [attr.aria-labelledby]="id + '-reason'">
+          <span class="question" [id]="id + '-reason'">{{ 'chat.feedback.why' | transloco }}</span>
+          @for (reason of reasons; track reason) {
+            <button
+              type="button"
+              class="reason"
+              [attr.data-testid]="'feedback-reason-' + reason"
+              [attr.aria-pressed]="feedback()?.reason === reason"
+              (click)="because(reason)"
+            >
+              {{ 'chat.feedback.reason.' + reason | transloco }}
+            </button>
+          }
+        </div>
+      }
     }
 
-    <p class="status" role="status" aria-live="polite" data-testid="feedback-status">
+    <p
+      #status
+      class="status"
+      role="status"
+      aria-live="polite"
+      tabindex="-1"
+      [id]="id + '-status'"
+      data-testid="feedback-status"
+    >
       @if (statusKey(); as key) {
         {{ key | transloco }}
       }
     </p>
 
-    @if (feedback()?.preview; as preview) {
+    @if (!offered()) {
+      @if (feedback()?.shared) {
+        <button
+          type="button"
+          class="pl-btn pl-btn--sm share"
+          data-testid="feedback-take-back"
+          [attr.aria-describedby]="id + '-status'"
+          (click)="takeBack()"
+        >
+          {{ 'chat.feedback.takeBack' | transloco }}
+        </button>
+      }
+    } @else if (feedback()?.preview; as preview) {
       <button
         #shareButton
         type="button"
@@ -308,11 +331,14 @@ export class AnswerFeedbackComponent {
   readonly answer = input.required<StoredAnswer>();
   /** The stored rating; null for none. */
   readonly feedback = input<MessageFeedback | null>(null);
+  /** Answers can be rated now; false leaves only taking back what is shared. */
+  readonly offered = input<boolean>(true);
 
   private readonly api = inject(FeedbackService);
   private readonly chat = inject(ChatService);
   private readonly injector = inject(Injector);
   private readonly shareButton = viewChild<ElementRef<HTMLElement>>('shareButton');
+  private readonly status = viewChild<ElementRef<HTMLElement>>('status');
   private readonly panel = viewChild<ElementRef<HTMLElement>>('panel');
 
   protected readonly id = `pl-feedback-${nextId++}`;
@@ -329,6 +355,7 @@ export class AnswerFeedbackComponent {
     const feedback = this.feedback();
     if (!feedback) return this.removed() ? 'chat.feedback.status.removed' : null;
     if (feedback.shared) return 'chat.feedback.status.shared';
+    if (!this.offered()) return null;
     return feedback.preview ? 'chat.feedback.status.private' : 'chat.feedback.status.neverShared';
   });
 
@@ -372,6 +399,12 @@ export class AnswerFeedbackComponent {
 
   protected async stopSharing(): Promise<void> {
     await this.setShared(false);
+  }
+
+  /** Removes the rating: the gateway changes none while ratings are off, so it goes as a whole. */
+  protected async takeBack(): Promise<void> {
+    // The button is gone then; its place in the page is not.
+    if (await this.save(null)) this.focusNext(this.status);
   }
 
   private setShared(shared: boolean): Promise<boolean> {

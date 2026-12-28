@@ -155,6 +155,11 @@ export interface FusionConfig {
    */
   streamIdleTimeoutMs: number;
   tokenBudgetPerSource: number;
+  /**
+   * Most questions of one user at fusion at once, waiting or being answered; the next one is told
+   * that the model is busy. Absent without sign-in, where it does not apply.
+   */
+  maxQuestionsPerUser?: number;
 }
 
 /**
@@ -641,7 +646,12 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     tls: { certPath: 'string', keyPath: 'string' },
     sources: { extraWaitMs: 'number', pauseAfterTimeouts: 'number', pauseMs: 'number' },
     services: {
-      fusion: { timeoutMs: 'number', streamTimeoutMs: 'number', streamIdleTimeoutMs: 'number' },
+      fusion: {
+        timeoutMs: 'number',
+        streamTimeoutMs: 'number',
+        streamIdleTimeoutMs: 'number',
+        maxQuestionsPerUser: 'number',
+      },
       rerank: { timeoutMs: 'number' },
       documentTools: { timeoutMs: 'number', pollIntervalMs: 'number' },
     },
@@ -1710,6 +1720,9 @@ export function validate(
     ...(allowAnonymousIdentity ? { allowAnonymousIdentity: true } : {}),
     ...(keycloak ? { keycloak } : {}),
   };
+  // Read either way, so that a wrong value stops the boot before sign-in is turned on.
+  const maxQuestionsPerUser = fusionClient.num('maxQuestionsPerUser', 3, POSITIVE_INT);
+  if (identity.keycloak?.enabled) fusion.maxQuestionsPerUser = maxQuestionsPerUser;
 
   // Fail closed when there is no authenticated subject. With OIDC sign-in off, AuthModule (and
   // with it the global AuthGuard) is never loaded, so /api/* is open and `req.userId` comes from

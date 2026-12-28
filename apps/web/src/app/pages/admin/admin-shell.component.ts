@@ -14,9 +14,10 @@
  * again what failed meanwhile (onGatewayReconnect).
  *
  * Up to 800 px the top bar is compact like the chat header (an icon-only back
- * link and 40 px icon buttons) and the sub-sidebar becomes a row of tabs above
- * the content, so the pages keep the full screen width; the group's heading
- * then leads its tabs in that row.
+ * link and 40 px icon buttons) and the sub-sidebar becomes tabs above the
+ * content, so the pages keep the full screen width; the group's heading then
+ * leads its tabs. The tabs wrap instead of scrolling: every page is in view,
+ * the open one too, on a phone of 360 px.
  *
  * The login overlay is mounted here as on the chat page, so a session that
  * ends while an admin works here asks for a manual login the same way.
@@ -89,10 +90,20 @@ import { ConnectivityService } from '../../services/connectivity.service';
             <span class="nav-heading" id="admin-nav-access">{{
               'shell.admin.access' | transloco
             }}</span>
-            <a routerLink="roles" routerLinkActive="active" class="nav-item">
+            <a
+              routerLink="roles"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              class="nav-item"
+            >
               {{ 'shell.admin.roles' | transloco }}
             </a>
-            <a routerLink="audit" routerLinkActive="active" class="nav-item">
+            <a
+              routerLink="audit"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              class="nav-item"
+            >
               {{ 'shell.admin.audit' | transloco }}
             </a>
           </div>
@@ -100,13 +111,28 @@ import { ConnectivityService } from '../../services/connectivity.service';
             <span class="nav-heading" id="admin-nav-platform">{{
               'shell.admin.platform' | transloco
             }}</span>
-            <a routerLink="settings" routerLinkActive="active" class="nav-item">
+            <a
+              routerLink="settings"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              class="nav-item"
+            >
               {{ 'shell.admin.settings' | transloco }}
             </a>
-            <a routerLink="indexing" routerLinkActive="active" class="nav-item">
+            <a
+              routerLink="indexing"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              class="nav-item"
+            >
               {{ 'shell.admin.indexing' | transloco }}
             </a>
-            <a routerLink="feedback" routerLinkActive="active" class="nav-item">
+            <a
+              routerLink="feedback"
+              routerLinkActive="active"
+              ariaCurrentWhenActive="page"
+              class="nav-item"
+            >
               {{ 'shell.admin.feedback' | transloco }}
             </a>
             @if (!auth.enabled()) {
@@ -249,35 +275,35 @@ import { ConnectivityService } from '../../services/connectivity.service';
         .admin-actions {
           gap: 0;
         }
-        /* The section nav becomes a scrollable row of tabs, so the pages
-           keep the full width. */
+        /* The section nav becomes tabs above the page, which keeps the full
+           width. They wrap: in a scrolling row the open page's tab could be
+           out of view, with nothing to say that there are more. */
         .admin-body {
           flex-direction: column;
         }
         .admin-nav {
           width: auto;
           flex-direction: row;
-          gap: 12px;
+          flex-wrap: wrap;
+          gap: 4px 16px;
           padding: 8px;
-          overflow-x: auto;
           border-right: 0;
           border-bottom: 1px solid var(--pl-border);
         }
         .nav-group {
           flex-direction: row;
+          flex-wrap: wrap;
           align-items: center;
-          flex-shrink: 0;
           gap: 4px;
         }
         .nav-heading {
-          padding: 0 4px 0 0;
+          padding: 0 4px;
         }
         .nav-item {
           display: inline-flex;
           align-items: center;
-          flex-shrink: 0;
           min-height: 40px;
-          white-space: nowrap;
+          box-sizing: border-box;
         }
         .admin-content {
           flex: 1 1 auto;

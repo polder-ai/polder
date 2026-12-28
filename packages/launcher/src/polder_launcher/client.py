@@ -10,6 +10,7 @@ never go through a proxy and never follow a redirect, and answers are read up to
 from __future__ import annotations
 
 import hmac
+import http.client
 import json
 import secrets
 import socket
@@ -189,6 +190,35 @@ class ControlClient:
         """Start an index run; with ``retry_failed`` it also parses the files that failed (#402)."""
         body = {"retry_failed": True} if retry_failed else None
         return self.request("POST", "/index", timeout_s=30.0, body=body)
+
+
+def agent_index_run(port: int, timeout_s: float = 2.0) -> dict[str, Any] | None:
+    """The current or last index run of the agent on this loopback port: ``index.run`` of its
+    ``GET /v1/status`` (ADR 0025), which takes no credential.
+
+    An empty dict before its first run, None without a usable answer.
+
+    Raises:
+        LookupError: the agent has no such route, so asking again is no use.
+    """
+    try:
+        with _OPENER.open(f"http://127.0.0.1:{port}/v1/status", timeout=timeout_s) as response:
+            raw = response.read(MAX_ANSWER_BYTES + 1)
+        body = json.loads(raw) if len(raw) <= MAX_ANSWER_BYTES else None
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if exc.code == 404:
+            raise LookupError("the agent has no index status") from exc
+        return None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    index = body.get("index") if isinstance(body, dict) else None
+    if not isinstance(index, dict) or "run" not in index:
+        return None
+    run = index["run"]
+    if run is None:
+        return {}
+    return run if isinstance(run, dict) and type(run.get("id")) in (int, str) else None
 
 
 def gateway_ready(url: str, timeout_s: float = 2.0) -> bool:

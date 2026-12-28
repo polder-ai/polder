@@ -209,7 +209,24 @@ describe('feedback HTTP API (#299)', () => {
       expect(await stored()).toEqual([]);
     });
 
-    it('follows the runtime setting at once, and shows no rating while it is off', async () => {
+    it('still shows the user what is shared, to take it back, and no private rating', async () => {
+      await start();
+      const { url, threadId } = await turn({ snippets: DOCS });
+      const off = () =>
+        app.get(SettingsService).update({ 'feedback.enabled': 'false' }, TEST_ACTOR);
+      await put(url, { rating: 'down', reason: 'wrong', shared: true });
+      await off();
+      // No preview: that is for sharing, which is off.
+      expect((await ownRatings(threadId))[1]).toEqual({
+        rating: 'down',
+        reason: 'wrong',
+        shared: true,
+      });
+      await http().delete(url).set('Host', HOST).set('x-test-user', 'ann').expect(204);
+      expect(await ownRatings(threadId)).toEqual([undefined, undefined]);
+    });
+
+    it('follows the runtime setting at once, and shows no private rating while it is off', async () => {
       await start({});
       const { url, threadId } = await turn();
       const settings = app.get(SettingsService);

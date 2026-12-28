@@ -7,3 +7,6 @@
 - `fusion.maxConcurrentAnswers` lets the model write more than one answer at the same time, up to
   the inference slots of the system profile (`llama.parallel`). The default stays one at a time
   (#529).
+- With sign-in, one user has at most three questions at the answer model at the same time
+  (`api.services.fusion.maxQuestionsPerUser`), so a user with many questions no longer fills the queue
+  for the others. The next one is told that the model is busy (#300).

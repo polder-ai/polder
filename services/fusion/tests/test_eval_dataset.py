@@ -66,9 +66,9 @@ def test_dataset_language_has_an_abstain_phrase(dataset: dict) -> None:
     assert abstain_phrase(dataset["language"]) != abstain_phrase("en")
 
 
-def test_dataset_has_seventy_items(items: list[dict]) -> None:
-    """70 items spanning eleven categories."""
-    assert len(items) == 70
+def test_dataset_has_the_documented_number_of_items(items: list[dict]) -> None:
+    """76 items spanning eleven categories."""
+    assert len(items) == 76
     by_category: dict[str, int] = {}
     for item in items:
         by_category[item["category"]] = by_category.get(item["category"], 0) + 1
@@ -78,7 +78,7 @@ def test_dataset_has_seventy_items(items: list[dict]) -> None:
         "policy": 6,
         "multi-source": 12,
         "abstain-edge": 8,
-        "hallucination-trap": 6,
+        "hallucination-trap": 12,
         "deep": 6,
         "follow-up": 2,
         "answer-scope": 4,
@@ -113,19 +113,19 @@ def test_multi_source_items_span_two_sources(items: list[dict]) -> None:
         )
 
 
-def test_hallucination_trap_forbidden_ids_dont_exist(items: list[dict]) -> None:
-    """Forbidden citation-id markers must NOT be present as real snippet ids."""
-    traps = [i for i in items if i["category"] == "hallucination-trap"]
-    assert traps, "expected at least one hallucination-trap item"
-    for item in traps:
-        snippet_ids = {s["id"] for s in item.get("snippets", [])}
-        forbidden = item.get("expected", {}).get("forbidden_substrings") or []
-        for marker in forbidden:
-            inner = marker.strip("[]")
-            if _SNIPPET_ID_RE.match(inner):
-                assert inner not in snippet_ids, (
-                    f"{item['id']}: forbidden marker {marker} matches a real snippet id"
-                )
+def test_no_forbidden_substring_is_a_citation(items: list[dict]) -> None:
+    """The service removes an id that was not retrieved, so an answer never holds a forbidden one:
+    ``known_ids_only`` is the check that can fail."""
+    for item in items:
+        for text in item["expected"].get("forbidden_substrings") or []:
+            assert not _SNIPPET_ID_RE.match(text.strip("[]")), f"{item['id']}: {text}"
+
+
+def test_hallucination_traps_check_what_the_model_adds(items: list[dict]) -> None:
+    """Every trap counts invented ids; the ones that ask for too much count numbers as well."""
+    traps = [i["expected"] for i in items if i["category"] == "hallucination-trap"]
+    assert all(expected.get("known_ids_only") is True for expected in traps)
+    assert sum(expected.get("known_numbers_only") is True for expected in traps) >= 6
 
 
 def test_q004_forbids_a_retention_period_but_not_the_snippet_word(items: list[dict]) -> None:

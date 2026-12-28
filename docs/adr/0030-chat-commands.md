@@ -60,9 +60,9 @@ The first reason that applies is given:
 | `role` | The user's role does not grant it | Blocks |
 | `agent_unavailable`, `model_unavailable` | The service does not answer now | Warns only |
 
-The last two only warn because they can be out of date. The gateway keeps the health of a service
-for 15 seconds (5 after a failure), and fusion looks for its model again only when a question
-arrives.
+The last two only warn because they can be out of date: the gateway keeps the health of a service
+for 15 seconds (5 after a failure). Fusion asks its inference server at that moment, so the answer
+does not depend on when the last question came.
 
 ### Picks
 
@@ -87,8 +87,10 @@ the chat exists.
 - **One refused pick refuses the question**, also next to picks that are allowed.
 - **The gateway never reads a prefix from the question.** A question that starts with `@jira` and
   has no `picks` is searched as typed. The web app removes the prefix before it sends the question,
-  and does not send one that starts with a name that is nearly a command (`@jir`): as text it would
-  search every source.
+  and does not send one that starts with a name that is nearly a command: as text it would search
+  every source. That is a typing error (`@jir`), a whole name with the other prefix (`/jira`), and a
+  name with an ending (`@jira's issues`). The last is not taken as a pick, because the rest of the
+  question would lose a word; the user chooses.
 - **The list is a hint.** The gateway does not trust it: the question routes and the action's own
   route check each request again.
 - **Picks are stored with the question** ([#458](https://github.com/polder-ai/polder/issues/458)),

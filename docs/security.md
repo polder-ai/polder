@@ -173,8 +173,8 @@ These answers can be rated but never shared. The gateway refuses it, whatever th
 
 Answers in an [incognito chat](incognito.md) cannot be rated at all.
 
-Turning ratings off keeps them, and the web app then shows none. A user can still take one back: by
-deleting the chat, or with the `DELETE` request of the rating, which keeps working.
+Turning ratings off keeps them, and hides the private ones. An answer that the user had shared still
+says so, with **Take back**: that removes the rating, also for the administrators.
 
 **The gateway's log does not name who shared a rating, at the normal log level.** The list for
 administrators has no name and no time either. With `POLDER_LOG_LEVEL=debug`, every rating is a log

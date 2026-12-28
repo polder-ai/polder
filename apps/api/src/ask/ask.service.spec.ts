@@ -214,7 +214,14 @@ describe('AskService', () => {
     expect(res.meta.fusionLatencyMs).toBe(250);
     expect(res.meta.agentLatencies['filesystem']).toBeNull();
     expect(res.meta.agentErrors?.['filesystem']).toMatch(/connection refused/);
-    expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined, false);
+    expect(fusion.synthesize).toHaveBeenCalledWith(
+      'q',
+      snippets,
+      'req-2',
+      undefined,
+      false,
+      undefined,
+    );
   });
 
   describe('uncited answers (issue #26)', () => {
@@ -339,7 +346,7 @@ describe('AskService', () => {
     const svc = new AskService(gateway, fusion, reranker, noopThreads);
     const res = await svc.ask({ question: 'q' }, 'req-rr');
     // Fusion received the reordered snippets in the rerankered order.
-    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined, false);
+    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined, false, undefined);
     // Response snippets reflect the post-rerank ordering, not the raw fan-out one.
     expect(res.snippets.map((s) => s.id)).toEqual(['jira-1', 'conf-1', 'fs-1']);
   });

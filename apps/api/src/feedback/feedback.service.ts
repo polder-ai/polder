@@ -13,6 +13,8 @@
  *   - A deleted chat takes its ratings along, shared or not. When a chat is pruned, the private
  *     ratings go and a shared one loses its user, thread and message (`detachGone`, also at
  *     startup). Both happen while feedback is off too.
+ *   - While feedback is off, a user still sees which of the own answers are shared, to take that
+ *     back. Private ratings and the preview for sharing stay hidden then.
  *
  * Nothing here is logged.
  */
@@ -152,10 +154,14 @@ export class FeedbackService implements OnModuleInit {
     rows: readonly MessageEntity[],
     messages: ThreadMessage[],
   ): Promise<void> {
-    if (!this.settings.effective().feedback.enabled) return;
-    const ratings = await this.rows.find({ where: { threadId: thread.id, userId: thread.userId } });
+    const enabled = this.settings.effective().feedback.enabled;
+    const ratings = await this.rows.find({
+      where: { threadId: thread.id, userId: thread.userId, ...(enabled ? {} : { shared: 1 }) },
+    });
     if (ratings.length === 0) return;
-    const snapshots = feedbackSnapshots(rows, await this.filesSince(thread.id));
+    const snapshots = enabled
+      ? feedbackSnapshots(rows, await this.filesSince(thread.id))
+      : new Map<string, FeedbackSnapshot | null>();
     const byMessage = new Map(ratings.map((r) => [r.messageId, r]));
     for (const message of messages) {
       const rating = byMessage.get(message.id);

@@ -436,8 +436,7 @@ Polder stops, so you can start it again from there.
 
 The icon shows a Windows notification for two things only: Polder stopped unexpectedly, and indexing
 finished with errors. The second gives the number of files Polder could not read, never their names,
-and covers the runs you start yourself: from the setup wizard, the administration pages,
-`.\Polder.cmd index`, or this menu. A run on a schedule or after an upload shows none. To switch
+and covers every run: one you start yourself, one on a schedule, and one after an upload. To switch
 notifications off or on again, choose **Show notifications** in the menu; a check mark means they
 are on.
 

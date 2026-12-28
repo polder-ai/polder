@@ -112,8 +112,11 @@ has (`NIF_INFO`):
   file, and a supervisor that was seen stopping never counts.
 - **Indexing finished with errors.** An entry of `index` in `GET /status` ended with an exit code
   other than 0 and 2 (2 means there was nothing to index), in the state `failed` or `interrupted`,
-  or with `files_failed` above 0. Runs that had ended before the tray's first look are skipped. The
-  text has a count, never a file name.
+  or with `files_failed` above 0. `index` lists only the runs that were started through run-all, so
+  every 15 seconds the tray also asks each agent for its last run (`GET /v1/status` on loopback).
+  That covers the runs on a schedule and after an upload; a run that both name is told once. Runs that
+  had ended before the tray's first look are skipped, and of several runs that end within those 15
+  seconds only the last counts. The text has a count, never a file name.
 
 "Show notifications" in the menu switches both off. The choice is in `tray.json` next to `run.json`
 (`{"notifications": false}`); without the file they are on.

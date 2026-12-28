@@ -244,6 +244,7 @@ export class AskService {
       requestId,
       threadSummary,
       inventory,
+      ctx.userId,
     );
 
     // Strictly `true`: a fusion service that predates the flag omits it.

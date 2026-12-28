@@ -58,8 +58,9 @@ the language of the page. A comma, colon, or question mark right after the name 
 `@jira, what is open?`
 
 A name that Polder does not know, such as `@bob`, is ordinary text and stays in your question. When it
-is nearly a name (`@jir`), Polder does not send the question and asks what you meant. If it is not a
-source or action, put a word in front of it.
+is nearly a name, Polder does not send the question and asks what you meant: `@jir`, the other prefix
+(`/jira`), or a name with an ending (`@jira's`). If it is not a source or action, put a word in front
+of it: `the @jira's`.
 
 ## When something cannot be used
 

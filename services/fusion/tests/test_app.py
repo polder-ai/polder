@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -191,6 +192,64 @@ def test_lazy_reprobe_recovers_after_startup(
         resp = client.post("/synthesize", json=_payload(["wiki-1"]))
         assert resp.status_code == 200
         assert client.get("/healthz").json()["modelLoaded"] is True
+
+
+def test_healthz_follows_the_inference_server(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    """No question is needed to see that the server came up late, stopped, or came back."""
+    stub = stub_cls(healthy=False)
+    with make_client(stub) as client:
+        for healthy in (False, True, False, True):
+            stub._healthy = healthy
+            body = client.get("/healthz").json()
+            assert (body["modelLoaded"], body["status"]) == (
+                healthy,
+                "ok" if healthy else "degraded",
+            )
+        assert stub.calls == []
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_healthz_does_not_wait_for_a_server_that_hangs(
+    make_client: Callable[..., TestClient],
+    stub_cls: type[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    known: bool,
+) -> None:
+    """The answer is "not loaded" within the limit, and a client made for the probe is closed."""
+    monkeypatch.setattr(fusion_app, "_HEALTH_TIMEOUT_S", 0.05)
+    closed: list[bool] = []
+
+    async def _hang() -> bool:
+        await asyncio.sleep(30)
+        return True
+
+    async def _aclose() -> None:
+        closed.append(True)
+
+    stub = stub_cls(healthy=known)
+    with make_client(stub) as client:
+        monkeypatch.setattr(stub, "health", _hang)
+        monkeypatch.setattr(stub, "aclose", _aclose)
+        assert client.get("/healthz").json()["modelLoaded"] is False
+        assert closed == ([] if known else [True])
+
+
+def test_healthz_does_not_ask_a_server_that_writes_an_answer(
+    make_client: Callable[..., TestClient], stub_cls: type[Any]
+) -> None:
+    """A server that does one thing at a time does not answer then, but its model is loaded."""
+    stub = stub_cls()
+
+    async def scenario() -> tuple[bool, bool]:
+        async with fusion_app.queue_mod.get_gate().slot(1):
+            during = (await fusion_app.healthz()).modelLoaded
+        return during, (await fusion_app.healthz()).modelLoaded
+
+    with make_client(stub):
+        stub._healthy = False
+        assert asyncio.run(scenario()) == (True, False)
 
 
 # --- fusion.inference_mode ----------------------------------------------------------------

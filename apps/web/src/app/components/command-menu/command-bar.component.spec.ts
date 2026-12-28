@@ -302,21 +302,26 @@ describe('commands in the chat box', () => {
       expect(sent).toEqual(['@bob what did he say?']);
     });
 
-    it.each(['@jir what is open?', '@jira @documnts what is open?'])(
-      'keeps %j, which is nearly a source, and asks what was meant',
-      async (text) => {
-        await build();
-        await send(text);
-        nothingSent();
-        expect(field().value).toBe(text);
-        expect(chips()).toEqual([]);
-        expect(notice()).toMatch(/^Not sent\. .*Did you mean @(jira|documents)\?/);
-      },
-    );
+    it.each([
+      '@jir what is open?',
+      '@jira @documnts what is open?',
+      '/jira what is open?',
+      '@jira /documents what is open?',
+      "@jira's open issues",
+    ])('keeps %j, which is nearly a source, and asks what was meant', async (text) => {
+      await build();
+      await send(text);
+      nothingSent();
+      expect(field().value).toBe(text);
+      expect(chips()).toEqual([]);
+      expect(notice()).toMatch(/^Not sent\. .*Did you mean @(jira|documents)\?/);
+    });
 
     it('says in the menu that a name is nearly one', async () => {
       await build();
       await type('@jirra');
+      expect(q('command-announcer')!.textContent).toContain('Did you mean @jira?');
+      await type('/jira');
       expect(q('command-announcer')!.textContent).toContain('Did you mean @jira?');
       await type('@bob');
       expect(q('command-announcer')!.textContent).toContain('It stays part of your question.');

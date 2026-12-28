@@ -267,6 +267,10 @@ api:
       streamTimeoutMs: 600000
       # Longest silence between two streamed chunks, in milliseconds.
       streamIdleTimeoutMs: 30000
+      # Most questions of one user at the answer model at once, waiting or being answered, so that
+      # one user cannot fill the queue (fusion.maxQueuedAnswers). The next one is told that the
+      # model is busy. Only with sign-in (identity.keycloak.enabled).
+      maxQuestionsPerUser: 3
     rerank:
       # One rerank call, in milliseconds; on a timeout the fan-out order is kept.
       timeoutMs: 5000

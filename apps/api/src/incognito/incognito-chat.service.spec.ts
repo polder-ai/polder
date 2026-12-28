@@ -95,6 +95,7 @@ describe('IncognitoChatService', () => {
     const events = await collect(
       make().stream({ question: 'What did I add?', topK: 4 }, 'req-1', {
         sessionId: SID,
+        userId: 'ann',
         sources: ['filesystem'],
       }),
     );
@@ -117,6 +118,8 @@ describe('IncognitoChatService', () => {
     expect(done.thread).toBeUndefined();
     expect(done.snippets.map((s) => s.source).sort()).toEqual(['filesystem', 'incognito']);
     expect(fusion.synthesizeStream.mock.calls[0][3]).toBe('Previous question: before?');
+    // Whose question it is, for the bound per user (#300).
+    expect(fusion.synthesizeStream.mock.calls[0][6]).toBe('ann');
     // The new question decides whether the history goes along (#420).
     expect(incognito.historySummary).toHaveBeenCalledWith(SID, 'What did I add?');
     expect(incognito.recordTurn).toHaveBeenCalledWith(

@@ -145,7 +145,12 @@ async def _acquire_inference_client() -> bool:
         logger.exception("fusion_client_init_failed")
         return False
 
-    if await _probe_inference(client):
+    try:
+        ready = await _probe_inference(client)
+    except asyncio.CancelledError:  # the time limit of /healthz
+        await _aclose_quietly(client)
+        raise
+    if ready:
         state.model = client
         state.model_load_error = None
         return True
@@ -236,6 +241,9 @@ _STOP = ["</answer>"]
 
 #: How long after its deadline a stream may still be sending, before it is cut off.
 _SEND_GRACE_S = 5.0
+
+#: Longest wait of ``/healthz`` for the inference server. Below the 2 s the gateway waits for it.
+_HEALTH_TIMEOUT_S = 1.0
 
 # Time-gate the disconnect poll so a stream does not pay a syscall per token. 50 ms keeps
 # cancellation responsive while smoothing variable token rates. /synthesize polls as often.
@@ -801,16 +809,38 @@ def _unavailable_reason() -> str:
     return state.model_load_error or _unreachable_message(settings)
 
 
+async def _model_ready() -> bool:
+    """Whether the inference server is ready now, asked at the moment of the call.
+
+    ``state.model`` alone does not say: it is set by the first probe that succeeds and stays set
+    when the server stops later, and it stays None until a question comes when the server was late.
+    Not asked while an answer is being written: the model is there, and a server that does one
+    thing at a time would not answer. The client is kept when the server is gone, because a
+    request may still use it; the next question reports its own failure.
+    """
+    client = state.model
+    if client is not None and queue_mod.get_gate().in_use:
+        return True
+    try:
+        async with asyncio.timeout(_HEALTH_TIMEOUT_S):
+            if client is None:
+                return await _ensure_inference_available() is not None
+            return await _probe_inference(client)
+    except TimeoutError:
+        return False
+
+
 @app.get("/healthz", response_model=HealthResponse)
-def healthz() -> HealthResponse:
-    """Liveness and readiness: reports whether the inference server answered its probe."""
+async def healthz() -> HealthResponse:
+    """Liveness (it answers), and readiness: whether the inference server is ready now."""
     logger.info("healthz_called")
+    ready = await _model_ready()
     # Only what the running service loaded: a health probe never reads the configuration again.
     settings = state.settings
     return HealthResponse(
-        status="ok" if state.model is not None else "degraded",
+        status="ok" if ready else "degraded",
         service="polder-fusion",
-        modelLoaded=state.model is not None,
+        modelLoaded=ready,
         seed=None if settings is None else settings.seed,
         temperature=None if settings is None else settings.temperature,
     )

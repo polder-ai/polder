@@ -293,6 +293,7 @@ export class IncognitoController {
     res.on('close', onClose);
     const events: Observable<StreamEvent> = this.chat.stream(ask, requestId, {
       sessionId,
+      userId,
       sources,
     });
     sub = events.subscribe({

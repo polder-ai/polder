@@ -25,9 +25,11 @@ be shared, and an administrator never sees who shared it.**
 `feedback.enabled` is a runtime setting
 ([ADR 0011](0011-settings-store-and-local-administrator.md)),
 off by default. While it is off, every feedback route answers 404 `feedback_disabled`, to an
-administrator too, and the web app shows no controls. Turning it off keeps the ratings, so one route
-stays open: the `DELETE` of the user's own rating. Taking back what was shared does not depend on the
-administrator.
+administrator too, and the web app offers no rating. Turning it off keeps the ratings, so one route
+stays open: the `DELETE` of the user's own rating. The chat (`GET /api/threads/:id`) then still names
+the user's shared ratings, without a preview, and the web app shows **Take back** under those answers
+and nothing else. Taking back what was shared does not depend on the administrator. It removes the
+rating as a whole, because changing one is off.
 
 `PUT` and `DELETE /api/threads/:threadId/messages/:messageId/feedback` store and remove the rating
 of the owner of the chat: `up` or `down`, one of five fixed reasons with `down`, and `shared`, which

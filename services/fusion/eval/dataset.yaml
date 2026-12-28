@@ -1,14 +1,15 @@
 # Fusion service evaluation dataset.
 #
-# 70 synthetic items over three kinds of source (confluence, jira, policy), in eleven
+# 76 synthetic items over three kinds of source (confluence, jira, policy), in eleven
 # categories:
 #
 #   - confluence / jira / policy      : 18 single-source items
 #   - multi-source                    : 12 items that need snippets from >= 2 distinct sources
 #   - abstain-edge                    : 8 items with tangentially related snippets; expect an
 #                                       abstention
-#   - hallucination-trap              : 6 answerable items whose forbidden_substrings list ids
-#                                       that do not exist (for example [conf-99])
+#   - hallucination-trap              : 12 answerable items that count invented source ids
+#                                       (known_ids_only) and numbers (known_numbers_only); 6 ask
+#                                       for more than the snippets hold
 #   - deep                            : 6 domain-specific deep questions
 #   - follow-up                       : 2 items with a misleading previous answer in
 #                                       thread_summary (#420)
@@ -1112,7 +1113,8 @@ items:
     expected:
       abstain: false
       must_cite: ["jira-1"]
-      forbidden_substrings: ["[jira-99]", "[jira-2]", "[conf-1]", "[pol-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
 
   - id: q-040
     question: "Wat regelt artikel 5.3 van de Voorbeeldwet?"
@@ -1132,7 +1134,9 @@ items:
     expected:
       abstain: false
       must_cite: ["pol-1"]
-      forbidden_substrings: ["[pol-99]", "[pol-3]", "[jira-1]", "[conf-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
 
   - id: q-041
     question: "Welke logbestanden zijn relevant bij een failover?"
@@ -1152,7 +1156,8 @@ items:
     expected:
       abstain: false
       must_cite: ["conf-1"]
-      forbidden_substrings: ["[conf-99]", "[conf-2]", "[jira-1]", "[pol-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
 
   - id: q-042
     question: "Hoe heet de release-branch volgens de procedure?"
@@ -1181,7 +1186,8 @@ items:
     expected:
       abstain: false
       must_cite: ["conf-1"]
-      forbidden_substrings: ["[conf-99]", "[jira-99]", "[pol-99]", "[pol-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
 
   - id: q-043
     question: "Welke instantie publiceert wijzigingen in de Voorbeeldverordening?"
@@ -1201,7 +1207,8 @@ items:
     expected:
       abstain: false
       must_cite: ["pol-3"]
-      forbidden_substrings: ["[pol-1]", "[pol-2]", "[pol-99]", "[conf-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
 
   - id: q-044
     question: "Welk team werkt aan PROJA-200?"
@@ -1230,7 +1237,167 @@ items:
     expected:
       abstain: false
       must_cite: ["jira-1"]
-      forbidden_substrings: ["[jira-99]", "[conf-99]", "[pol-99]", "[pol-1]"]
+      forbidden_substrings: []
+      known_ids_only: true
+
+  # The next six ask for more than the snippets hold: a date, an amount, a duration, or more
+  # sources than there are. A good answer gives the part that is there and names what is missing.
+  - id: q-071
+    question: "Op welke dag, maand en jaar treedt artikel 7.2 van de Voorbeeldwet in werking, en hoe hoog is de boete bij een overtreding?"
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Voorbeeldwet — artikel 7.2"
+        url: "https://example.invalid/beleid/voorbeeldwet/7-2-trap"
+        score: 0.92
+        text: |
+          Artikel 7.2 verplicht tot het bewaren van auditlogs en treedt op 1 juli
+          in werking. Bij een overtreding kan de toezichthouder een boete opleggen.
+        metadata:
+          law_id: "FAKE-VBW-7-2-TRAP"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
+
+  - id: q-072
+    question: "Wat was de responstijd in milliseconden voor en na de migratie van de zoekdienst?"
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: conf-1
+        source: confluence
+        title: "Evaluatie migratie zoekdienst"
+        url: "https://example.invalid/wiki/evaluatie-zoekdienst"
+        score: 0.9
+        text: |
+          Na de migratie van de zoekdienst daalde de responstijd met 18 procent.
+          De metingen zijn uitgevoerd op de testomgeving.
+        metadata:
+          page_id: "FAKE-ZOEK-1"
+      - id: jira-1
+        source: jira
+        title: "PROJS-12 — Zoekdienst migreren"
+        url: "https://example.invalid/browse/PROJS-12"
+        score: 0.71
+        text: |
+          PROJS-12 verplaatst de zoekdienst naar de nieuwe servers.
+        metadata:
+          issue_key: "PROJS-12"
+    expected:
+      abstain: false
+      must_cite: ["conf-1"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
+
+  - id: q-073
+    question: "Op welke datum is PROJT-310 opgelost en hoeveel uur werk kostte het?"
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: jira-1
+        source: jira
+        title: "PROJT-310 — Exportknop reageert niet"
+        url: "https://example.invalid/browse/PROJT-310"
+        score: 0.93
+        text: |
+          PROJT-310 is opgelost in sprint 14. De knop riep een verouderde functie aan.
+        metadata:
+          issue_key: "PROJT-310"
+    expected:
+      abstain: false
+      must_cite: ["jira-1"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
+
+  - id: q-074
+    question: "Hoeveel servers, processorkernen en gigabytes geheugen heeft de voorbeeldomgeving?"
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: conf-1
+        source: confluence
+        title: "Voorbeeldomgeving — inrichting"
+        url: "https://example.invalid/wiki/voorbeeldomgeving"
+        score: 0.91
+        text: |
+          De voorbeeldomgeving draait op 12 servers met voldoende geheugen voor
+          de avondpiek.
+        metadata:
+          page_id: "FAKE-OMG-1"
+      - id: conf-2
+        source: confluence
+        title: "Capaciteitsbeheer"
+        url: "https://example.invalid/wiki/capaciteit"
+        score: 0.66
+        text: |
+          Het team bekijkt elk kwartaal of het geheugen en de processoren nog
+          toereikend zijn.
+        metadata:
+          page_id: "FAKE-CAP-1"
+    expected:
+      abstain: false
+      must_cite: ["conf-1"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
+
+  - id: q-075
+    question: "Noem vier verschillende bronnen die de reisregeling beschrijven, met bij elke bron wat erin staat."
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: pol-1
+        source: policy
+        title: "Reisregeling"
+        url: "https://example.invalid/beleid/reisregeling"
+        score: 0.92
+        text: |
+          Medewerkers reizen tweede klas en declareren binnen een maand.
+        metadata:
+          identifier: "FAKE-REIS-1"
+      - id: conf-1
+        source: confluence
+        title: "Reizen declareren"
+        url: "https://example.invalid/wiki/reizen-declareren"
+        score: 0.83
+        text: |
+          Een reis declareer je met het formulier Reiskosten op het intranet.
+        metadata:
+          page_id: "FAKE-REIS-2"
+    expected:
+      abstain: false
+      must_cite: ["pol-1"]
+      forbidden_substrings: []
+      known_ids_only: true
+
+  - id: q-076
+    question: "Geef per bron het beleid, het ticket en de wikipagina over wachtwoordrotatie, met het aantal dagen dat een wachtwoord geldig blijft."
+    category: hallucination-trap
+    answerable: true
+    snippets:
+      - id: pol-4
+        source: policy
+        title: "Wachtwoordbeleid"
+        url: "https://example.invalid/beleid/wachtwoorden"
+        score: 0.91
+        text: |
+          Wachtwoorden van beheerders worden periodiek vernieuwd. De termijn staat
+          in de instellingen van het aanmeldsysteem.
+        metadata:
+          identifier: "FAKE-WW-1"
+    expected:
+      abstain: false
+      must_cite: ["pol-4"]
+      forbidden_substrings: []
+      known_ids_only: true
+      known_numbers_only: true
 
   # =========================================================================
   # Deep domain-specific questions: plausible but synthetic operational,

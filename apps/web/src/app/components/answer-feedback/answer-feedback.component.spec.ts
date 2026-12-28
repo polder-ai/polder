@@ -123,6 +123,42 @@ describe('AnswerFeedbackComponent', () => {
     expect(document.activeElement).toBe(q('feedback-up'));
   });
 
+  it.each([
+    ['en', 'Take back', 'Rating removed.'],
+    ['nl', 'Intrekken', 'Beoordeling verwijderd.'],
+  ] as const)(
+    'offers only to take a shared rating back while ratings are off (%s)',
+    async (lang, label, removed) => {
+      TestBed.inject(LanguageService).set(lang);
+      fixture.componentRef.setInput('offered', false);
+      render({ rating: 'down', reason: 'wrong', shared: true });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      const buttons = [...root().querySelectorAll('button')];
+      expect(buttons.map((b) => b.textContent?.trim())).toEqual([label]);
+      expect(buttons[0]!.getAttribute('aria-describedby')).toBe(q('feedback-status')!.id);
+
+      await click('feedback-take-back');
+      expect(calls).toEqual([{ method: 'DELETE', url: URL, body: undefined }]);
+      expect(text('feedback-status')).toBe(removed);
+      expect(root().querySelector('button')).toBeNull();
+      expect(document.activeElement).toBe(q('feedback-status'));
+    },
+  );
+
+  it('keeps the button when taking back fails, and shows no private rating while off', async () => {
+    fixture.componentRef.setInput('offered', false);
+    failWith = 500;
+    render({ rating: 'up', shared: true });
+    await click('feedback-take-back');
+    expect(q('feedback-error')).not.toBeNull();
+    expect(q('feedback-take-back')).not.toBeNull();
+
+    render({ rating: 'up', shared: false });
+    expect(root().querySelector('button')).toBeNull();
+    expect(text('feedback-status')).toBe('');
+  });
+
   it('shares only after showing exactly what is shared', async () => {
     render();
     await click('feedback-down');

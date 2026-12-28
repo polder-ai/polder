@@ -31,8 +31,9 @@ the diagnostics report (``polder diagnostics``) is redacted by ``tools/diagnosti
 Nothing is uploaded; the user reads the report and decides what to share.
 
 The Windows icon shows a notification for two things the user must act on (#412): Polder stopped
-unexpectedly, and indexing finished with errors. :class:`EventWatch` finds both in the polls the
-icon makes anyway, each once, and never names a document. The menu item "Show notifications"
+unexpectedly, and indexing finished with errors. :class:`EventWatch` finds both, each once, and
+never names a document: in the polls the icon makes anyway, and for the index runs nobody started by
+hand (on a schedule, after an upload) in the agents' own status. The menu item "Show notifications"
 switches them off (:class:`TraySettings`, ``tray.json`` next to the run file). macOS shows none
 yet: they would not carry Polder's name without a signed app bundle (ADR 0006).
 """
@@ -56,13 +57,20 @@ import unicodedata
 import webbrowser
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
 from xml.parsers.expat import ExpatError
 
 from polder_launcher import logo, shortcut
-from polder_launcher.client import ChannelError, ControlClient, Supervisor, SupervisorState
+from polder_launcher.client import (
+    ChannelError,
+    ControlClient,
+    Supervisor,
+    SupervisorState,
+    agent_index_run,
+)
 from polder_launcher.layout import (
     LOG_PATTERN,
     Installation,
@@ -122,6 +130,12 @@ STALE_POLLS = 2
 INDEX_ENDED = ("done", "finished", "failed", "interrupted")
 #: Exit codes of a pipeline without an error; 2 is "nothing to index" (no exports yet).
 INDEX_OK_CODES = (0, 2)
+#: How often the icon asks the agents for their last index run, for the runs run-all did not start.
+AGENT_RUNS_EVERY_S = 15.0
+#: run-all's name of an agent's service: ``<id>-agent``.
+AGENT_SERVICE_SUFFIX = "-agent"
+#: How long after a request for an index run the agent may still start it (run-all waits as long).
+INDEX_APPEAR = timedelta(minutes=5)
 #: ``FILE_ATTRIBUTE_REPARSE_POINT``: a junction, a symbolic link, or another reparse point.
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 #: The frameworks that say whether a macOS desktop session is there (see :func:`gui_session`).
@@ -464,9 +478,21 @@ class EventWatch:
 
     An index run counts once, by its service and start time. The first answer is the baseline:
     runs that had ended before this icon looked are old news.
+
+    run-all lists only the runs that were started through it. The others (on a schedule, after an
+    upload) are in the agent's own status, which is asked every :data:`AGENT_RUNS_EVERY_S`. The
+    agent names every run, so one that run-all lists too is told once, whichever says it first.
+    Of the runs that end between two questions only the last is seen.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        ask: Callable[[int], dict[str, Any] | None] = agent_index_run,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ask = ask
+        self._clock = clock
+        self._forget_agents()
         self._running: RunInfo | None = None  # the supervisor seen running, until it is gone
         self._stopping = False
         self._stale_polls = 0
@@ -483,6 +509,7 @@ class EventWatch:
         if found.state is SupervisorState.RUNNING:
             if not self._same_run(found.info):
                 self._stopping = False
+                self._forget_agents()
             self._running, self._stale_polls = found.info, 0
             if body is not None:
                 supervisor = body.get("supervisor")
@@ -490,6 +517,7 @@ class EventWatch:
                     self._stopping = True  # its index runs end because Polder stops
                 else:
                     self._index_runs(body)
+                    self._agent_runs(body)
             return
         if self._told is None:
             self._told = set()  # nothing runs: every index run from here on is new
@@ -526,6 +554,81 @@ class EventWatch:
             if notice is not None:
                 self._told.add(key)
                 self._notices.append(notice)
+
+    def _forget_agents(self) -> None:
+        """For a new supervisor: what its agents say first is the baseline again, because a run
+        that the previous stop interrupted is no news."""
+        self._ask_at: float | None = None
+        self._no_status: set[str] = set()  # services without the route
+        self._last_ended: dict[str, object] = {}  # per service: the id of its last ended run
+        self._claimed: dict[tuple[str, str], object] = {}  # run-all's entry -> the agent's id
+
+    def _agent_runs(self, body: Mapping[str, Any]) -> None:
+        now = self._clock()
+        if self._ask_at is not None and now < self._ask_at:
+            return
+        self._ask_at = now + AGENT_RUNS_EVERY_S
+        services = body.get("services")
+        for service in services if isinstance(services, list) else []:
+            if not isinstance(service, dict):
+                continue
+            name, port = str(service.get("name")), service.get("port")
+            answers = service.get("state") == "running" and service.get("health") == "ok"
+            if not (answers and name.endswith(AGENT_SERVICE_SUFFIX) and type(port) is int):
+                continue
+            if name in self._no_status:
+                continue
+            try:
+                run = self._ask(port)
+            except LookupError:
+                self._no_status.add(name)
+                continue
+            if run is not None:
+                self._agent_run(name, run, body)
+
+    def _agent_run(self, name: str, run: Mapping[str, Any], body: Mapping[str, Any]) -> None:
+        """The current or last run of agent ``name``; empty when it never ran."""
+        run_id = run.get("id")
+        # Also while it runs: a later run is then told apart from the one run-all started.
+        listed = self._listed(name, run, body)
+        ended = run.get("state") in INDEX_ENDED
+        first_look = name not in self._last_ended
+        if first_look or (ended and self._last_ended[name] != run_id):
+            self._last_ended[name] = run_id if ended else None
+            notice = index_notice(run) if ended and not first_look else None
+            assert self._told is not None  # _index_runs saw this answer first
+            key = listed or (name, f"run {run_id}")
+            if notice is not None and key not in self._told:
+                self._told.add(key)
+                self._notices.append(notice)
+
+    def _listed(
+        self, name: str, run: Mapping[str, Any], body: Mapping[str, Any]
+    ) -> tuple[str, str] | None:
+        """The key of run-all's entry for this run of the agent; None when run-all has none."""
+        started, ended = _time(run.get("started_at")), _time(run.get("ended_at"))
+        if ended is None and run.get("state") in INDEX_ENDED:
+            ended = started  # a killed run has no end; it is not the one that was just asked for
+        runs = body.get("index")
+        for entry in runs if isinstance(runs, list) else []:
+            if not isinstance(entry, dict) or entry.get("service") != name:
+                continue
+            key, at = (name, str(entry.get("at"))), _time(entry.get("at"))
+            if at is None or started is None:
+                continue
+            fits = started <= at + INDEX_APPEAR and (ended is None or ended >= at)
+            if fits and self._claimed.setdefault(key, run.get("id")) == run.get("id"):
+                return key
+        return None
+
+
+def _time(value: object) -> datetime | None:
+    """An ISO 8601 time with its offset, else None."""
+    try:
+        found = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return found if found is not None and found.tzinfo is not None else None
 
 
 @dataclass

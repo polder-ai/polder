@@ -179,6 +179,7 @@ describe('AskController — project questions', () => {
       expect.any(String),
       undefined,
       false,
+      expect.any(String),
     );
     expect(res.snippets).toEqual([expected]);
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);

@@ -111,6 +111,20 @@ describe('MessageComponent', () => {
       expect(el().querySelector('pl-answer-feedback')).toBeNull();
     });
 
+    it('offers to take back a shared rating while feedback is off, and stays to say so', async () => {
+      await import('./answer-feedback/answer-feedback.component');
+      const controls = () => el().querySelector('pl-answer-feedback');
+      await show({ stored, feedback: { rating: 'up', shared: false } }, false);
+      expect(controls()).toBeNull();
+      await show({ stored, feedback: { rating: 'up', shared: true } }, false);
+      expect(controls()!.querySelector('[data-testid="feedback-take-back"]')).not.toBeNull();
+      expect(controls()!.querySelector('[data-testid="feedback-up"]')).toBeNull();
+      const before = controls();
+      await show({ stored }, false);
+      expect(controls()).toBe(before);
+      expect(before!.querySelector('button')).toBeNull();
+    });
+
     it.each([
       ['that is not stored (incognito)', {}],
       ['that is still streaming', { stored, streaming: true }],

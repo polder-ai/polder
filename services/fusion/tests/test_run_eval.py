@@ -334,6 +334,44 @@ def test_a_forbidden_word_is_found_after_any_whitespace(runner: ModuleType, answ
     assert result.forbidden_hits == [" dagen"]
 
 
+def test_an_id_the_service_removed_counts_as_invented(runner: ModuleType) -> None:
+    """The answer no longer holds the id, so only ``invalidCitations`` can tell."""
+    response = {
+        "answer": "Het team Alfa [wiki-1] .",
+        "citations": [{"snippetId": "wiki-1", "positions": [14]}],
+        "invalidCitations": ["wiki-99"],
+    }
+    item = _item("q-39", "hallucination-trap", abstain=False, must_cite=["wiki-1"])
+    assert _decline(runner, item, response, "nl").forbidden_hits == []
+    item["expected"]["known_ids_only"] = True
+    result = _decline(runner, item, response, "nl")
+    assert result.forbidden_hits == ["[wiki-99]"]
+    assert not runner.item_passed(asdict(result))
+
+
+@pytest.mark.parametrize(
+    ("answer", "invented"),
+    [
+        ("Artikel 7.2 geldt vanaf 1 juli [wiki-1].", []),
+        ("Artikel 7.2 geldt vanaf 1 juli 2025 [wiki-1].", ["2025"]),
+        ("De boete is \u20ac 5.000 of 2,5 procent [wiki-1].", ["2,5"]),
+        ("De boete is 5,000 euro, 5000 dus.", []),
+        ("1. Vanaf 1 juli [wiki-1].\n2) Boete: 25.000 [wiki-12].\n**3.** Meer niet.", ["25.000"]),
+        ("Vanaf 1 juli, 30 dagen, nogmaals 30 dagen.", ["30"]),
+    ],
+)
+def test_numbers_that_no_source_holds_count_as_invented(
+    runner: ModuleType, answer: str, invented: list[str]
+) -> None:
+    item = _item("q-71", "hallucination-trap", abstain=False, must_cite=["wiki-1"])
+    item["question"] = "Wat zegt artikel 7.2?"
+    item["snippets"][0]["text"] = "Dit geldt vanaf 1 juli. De boete is 5.000 euro."
+    assert _decline(runner, item, {"answer": answer, "citations": []}, "nl").forbidden_hits == []
+    item["expected"]["known_numbers_only"] = True
+    result = _decline(runner, item, {"answer": answer, "citations": []}, "nl")
+    assert result.forbidden_hits == invented
+
+
 def test_a_count_note_needs_more_than_the_word_for_sources(runner: ModuleType) -> None:
     """The one name for the sources is for declines: "bronnen" alone is no note on a count."""
     groups = runner.load_answer_patterns("nl")

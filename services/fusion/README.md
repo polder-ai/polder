@@ -20,8 +20,9 @@ own and must stay behind the API gateway.
 `seed` and `temperature` are the service's `fusion.seed` and `fusion.temperature`; the evaluation
 runner records them.
 
-`"status": "degraded"` with `"modelLoaded": false` means the inference server has not answered
-its health probe yet. Every request re-probes it, so the service recovers on its own.
+`"status": "degraded"` with `"modelLoaded": false` means that the inference server does not answer its
+health probe now. `/healthz` asks it on every call, for at most a second, except while an answer is
+being written. The service recovers on its own when the server comes back.
 
 ### `POST /synthesize`
 
@@ -139,9 +140,10 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
 
 Both endpoints share a fixed number of places at the model: `maxConcurrentAnswers`, 1 by default,
 and with a system profile never more than its `llama.parallel`. The next `maxQueuedAnswers`
-requests wait, in order of arrival: first come, first served, without a share per user, so one user
-with many questions can keep the others waiting. The service logs the limit at startup and each request's wait
-as `queue_wait_ms`.
+requests wait, in order of arrival. The service does not know users: the API gateway sends at most
+`api.services.fusion.maxQuestionsPerUser` questions of one user at the same time (3, only with
+sign-in), so one user cannot fill the queue. The service logs the limit at startup and each request's
+wait as `queue_wait_ms`.
 
 - With a full queue the answer is a `429` at once, on both endpoints, with a `Retry-After` header:
 

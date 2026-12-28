@@ -68,12 +68,18 @@ class SynthesisGate:
         self.loop = _running_loop()
         self._places = asyncio.Semaphore(limit)
         self._waiting = 0
+        self._held = 0
         self._holds: deque[float] = deque(maxlen=_RECENT_HOLDS)
 
     @property
     def waiting(self) -> int:
         """How many requests wait for a place now."""
         return self._waiting
+
+    @property
+    def in_use(self) -> bool:
+        """Whether a request holds a place, so the model is working for this service now."""
+        return self._held > 0
 
     def locked(self) -> bool:
         """Whether a request that arrives now would have to wait."""
@@ -116,11 +122,13 @@ class SynthesisGate:
             await self._places.acquire()  # Free, so this does not suspend.
         # No await between getting the place and this try: a cancellation cannot lose it.
         held_from = time.monotonic()
+        self._held += 1
         try:
             yield held_from - started
             if answer:
                 self._holds.append(time.monotonic() - held_from)
         finally:
+            self._held -= 1
             self._places.release()
 
     async def _wait(self, timeout_s: float) -> None:

@@ -613,6 +613,7 @@ export class ChatStreamService {
               filteredSummary,
               controller.signal,
               inventory,
+              userId,
             )
             .subscribe({
               next: (chunk) => {

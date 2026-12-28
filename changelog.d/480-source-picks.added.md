@@ -8,5 +8,6 @@
 - In the question box, `@` opens a menu of the sources to search and `/` one of actions
   (`/calculate`, `/incognito`, `/retry-failed`, `/help`), in English and Dutch. A picked source
   shows as a chip, for one question or for the whole chat. A question that starts with a name that is
-  nearly a source or action (`@jir`), or whose picks the server cannot honor, is not sent: the text
-  stays, and Polder says why. See [Pick sources and start actions](docs/chat-commands.md) (#480).
+  nearly a source or action (`@jir`, `/jira`, `@jira's`), or whose picks the server cannot honor, is
+  not sent: the text stays, and Polder says why. See
+  [Pick sources and start actions](docs/chat-commands.md) (#480).

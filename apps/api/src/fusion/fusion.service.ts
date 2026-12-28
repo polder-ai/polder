@@ -18,10 +18,13 @@
  * `inventory` asks fusion to skip its relevance gate for a question about a
  * project's documents as a whole (#455). It is sent only when true, so every
  * other request stays as it was.
+ *
+ * With sign-in, a user has at most `maxQuestionsPerUser` questions at fusion at once
+ * (user-share.ts); the next one fails with FusionBusyError, as when fusion's queue is full.
  */
 
-import { Inject, Injectable } from '@nestjs/common';
-import type { Observable } from 'rxjs';
+import { Inject, Injectable, Optional } from '@nestjs/common';
+import { defer, finalize, type Observable } from 'rxjs';
 import type {
   FusionPersona,
   FusionResponse,
@@ -32,8 +35,11 @@ import type {
 import { type Language, SAVED_LANGUAGE } from '../common/answer-texts';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
+import type { FusionConfig } from '../config/configuration';
 
 import { FusionClient } from './fusion.client';
+import { FUSION_CONFIG } from './fusion.tokens';
+import { UserShare } from './user-share';
 
 /** `{ inventory: true }` when set, else nothing: the field is left out of the request. */
 function inventoryFlag(inventory: boolean | undefined): { inventory?: true } {
@@ -47,6 +53,8 @@ export interface FusionResult {
 
 @Injectable()
 export class FusionService {
+  private readonly share: UserShare;
+
   constructor(
     private readonly client: FusionClient,
     /** The effective assistant, read per request; the default serves hand-built specs. */
@@ -55,7 +63,13 @@ export class FusionService {
     /** The saved language, read per request; undefined while polder.yaml applies. */
     @Inject(SAVED_LANGUAGE)
     private readonly savedLanguage: () => Language | undefined = () => undefined,
-  ) {}
+    /** Absent in hand-built specs, which then have no bound per user. */
+    @Optional()
+    @Inject(FUSION_CONFIG)
+    config?: Pick<FusionConfig, 'maxQuestionsPerUser'>,
+  ) {
+    this.share = new UserShare(config?.maxQuestionsPerUser);
+  }
 
   /** The persona of this request: the assistant's name as it is now. */
   private persona(): FusionPersona {
@@ -68,20 +82,26 @@ export class FusionService {
     requestId?: string,
     threadSummary?: string,
     inventory?: boolean,
+    userId?: string,
   ): Promise<FusionResult> {
+    const release = this.share.take(userId);
     const start = Date.now();
-    const response = await this.client.synthesize(
-      {
-        question,
-        snippets,
-        threadSummary,
-        persona: this.persona(),
-        language: this.savedLanguage(),
-        ...inventoryFlag(inventory),
-      },
-      requestId,
-    );
-    return { response, fusionLatencyMs: Date.now() - start };
+    try {
+      const response = await this.client.synthesize(
+        {
+          question,
+          snippets,
+          threadSummary,
+          persona: this.persona(),
+          language: this.savedLanguage(),
+          ...inventoryFlag(inventory),
+        },
+        requestId,
+      );
+      return { response, fusionLatencyMs: Date.now() - start };
+    } finally {
+      release();
+    }
   }
 
   /** Streaming counterpart used by the chat SSE flow. */
@@ -92,8 +112,9 @@ export class FusionService {
     threadSummary?: string,
     upstreamSignal?: AbortSignal,
     inventory?: boolean,
+    userId?: string,
   ): Observable<FusionStreamChunk> {
-    return this.client.synthesizeStream(
+    const answer = this.client.synthesizeStream(
       {
         question,
         snippets,
@@ -105,5 +126,11 @@ export class FusionService {
       requestId,
       upstreamSignal,
     );
+    // The client sends nothing before the subscription, so a refused question never leaves. The
+    // place is free again when the stream ends, fails, or the reader goes away.
+    return defer(() => {
+      const release = this.share.take(userId);
+      return answer.pipe(finalize(release));
+    });
   }
 }

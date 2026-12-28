@@ -56,6 +56,8 @@ import { IncognitoService } from './incognito.service';
 export interface IncognitoStreamContext {
   /** The session (IncognitoService.sessionForQuestion checked that it is the caller's). */
   sessionId: string;
+  /** The caller, only to bound the questions of one user at fusion (fusion/user-share.ts). */
+  userId?: string;
   /** The agents the caller may read: AccessPolicyService.resolveSources(). */
   sources: AgentSource[] | undefined;
 }
@@ -265,6 +267,8 @@ export class IncognitoChatService {
             requestId,
             this.incognito.historySummary(ctx.sessionId, req.question),
             controller.signal,
+            undefined,
+            ctx.userId,
           )
           .subscribe({
             next: (chunk) => {

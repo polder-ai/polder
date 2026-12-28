@@ -388,6 +388,7 @@
     },
     "share": "Share with administrators…",
     "stopSharing": "Stop sharing",
+    "takeBack": "Take back",
     "panel": {
       "intro": "This is what the administrators will see. Check it for personal details.",
       "question": "Your question",

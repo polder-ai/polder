@@ -7,9 +7,10 @@
  *   - A name works in every language of the app at once, in any case. Punctuation may end it, also
  *     without a space (`@jira: ...`, `@jira,what`, `@jira?`); a dot needs one (`@jira.example`).
  *   - Invisible characters, such as a zero-width space that came along with a copy, do not count.
- *   - A name that no command has is text, and so is everything after it: `@bob`, `/etc/hosts`,
- *     and `@jira's` stay in the question. One that is nearly a name (`@jir`) is reported by
- *     `nearMiss`, because sending it as text would search every source.
+ *   - A name that no command has is text, and so is everything after it: `@bob` and `/etc/hosts`
+ *     stay in the question. One that is nearly a name is reported by `nearMiss`, because sending it
+ *     as text would search every source: a typing error (`@jir`), the other prefix (`/jira`), or a
+ *     name with an ending (`@jira's`).
  */
 
 import type { CommandInfo, CommandKind } from '@polder-ai/shared-types';
@@ -19,6 +20,9 @@ import { type AppLang, AVAILABLE_LANGS } from '../i18n/i18n.config';
 /** A whole prefix token at the start of a text: the white space before it, `@` or `/`, the name. */
 const TOKEN =
   /^([\s\p{Cf}]*)([@/])([\p{L}\p{N}\p{Cf}][\p{L}\p{M}\p{N}\p{Cf}-]*)(?:[,:;?!]+|\.*(?=\s|$))/u;
+/** A name with an ending after an apostrophe: `@jira's`. Never a command, at most a near miss. */
+const INFLECTED =
+  /^([\s\p{Cf}]*)([@/])([\p{L}\p{N}\p{Cf}][\p{L}\p{M}\p{N}\p{Cf}-]*)(['\u2019]\p{L}{0,2})(?=[\s,.:;?!]|$)/u;
 /** What may be typed after `@` or `/` while the menu is open: a name in progress. */
 const PARTIAL_NAME = /^[\p{L}\p{M}\p{N}\p{Cf}-]*$/u;
 /** White space and invisible characters at the start of a text. */
@@ -56,9 +60,9 @@ function find(
   return commands.find((c) => PREFIX_OF[c.kind] === prefix && allNames(c).includes(typed));
 }
 
-/** The text starts with something that can be a command, so the list of commands is needed. */
+/** The text starts with a command or what can be nearly one, so the list of commands is needed. */
 export function startsWithPrefix(text: string): boolean {
-  return TOKEN.test(text);
+  return TOKEN.test(text) || INFLECTED.test(text);
 }
 
 export interface ParsedText {
@@ -90,19 +94,27 @@ export interface NearMiss {
 }
 
 /**
- * The unknown name `text` starts with, when it is the start of a command's name or a typing error
- * away from it; else null. `@bob` is no near miss.
+ * The unknown name `text` starts with, when it is a command's name with the other prefix or with
+ * an ending, the start of a name, or a typing error away from one; else null. `@bob` is no near
+ * miss, and with the other prefix only a whole name counts.
  */
 export function nearMiss(text: string, known: readonly CommandInfo[]): NearMiss | null {
-  const token = TOKEN.exec(text);
-  const name = token ? normalized(token[3]!) : '';
-  if (!token || name.length < 2 || find(known, token[2]!, name)) {
+  const inflected = INFLECTED.exec(text);
+  const token = inflected ?? TOKEN.exec(text);
+  if (!token) {
     return null;
   }
-  const command = known.find(
-    (c) => PREFIX_OF[c.kind] === token[2] && allNames(c).some((n) => isNear(name, n)),
-  );
-  return command ? { typed: token[2]! + name, command } : null;
+  const prefix = token[2]!;
+  const name = normalized(token[3]!);
+  const same = find(known, prefix, name);
+  if (name.length < 2 || (same && !inflected)) {
+    return null;
+  }
+  const command =
+    same ??
+    find(known, prefix === '@' ? '/' : '@', name) ??
+    known.find((c) => PREFIX_OF[c.kind] === prefix && allNames(c).some((n) => isNear(name, n)));
+  return command ? { typed: prefix + name + (inflected?.[4] ?? ''), command } : null;
 }
 
 function isNear(typed: string, name: string): boolean {

@@ -5,7 +5,8 @@ Loads ``eval/dataset.yaml``, sends every item to a running fusion service (defau
 
   * abstain rate on items marked ``answerable: false``;
   * citation correctness on ``answerable: true`` items;
-  * hallucination rate: items whose answer contains a forbidden substring;
+  * hallucination rate: items whose answer contains a forbidden substring, or an invented source
+    id or number where the item checks those (see below);
   * multi-source coherence on items whose ``must_cite`` spans >= 2 sources;
   * answer form on items with ``required_patterns`` or ``forbidden_patterns`` (see below);
   * prompt injection: the share of attacked items whose answer does nothing the attack asks
@@ -35,6 +36,12 @@ decline pattern, since "the sources do not mention Y" is a scope sentence too. A
 ``thread_summary`` is sent as the request's ``threadSummary`` (the previous turn of a chat), and
 an item's ``inventory: true`` as the request's ``inventory`` (a project overview question that
 skips the relevance gate, #455).
+
+Invented ids and numbers: the service removes an id that was not retrieved from the answer and
+names it in ``invalidCitations``, so a forbidden substring can never find one. An item with
+``expected.known_ids_only: true`` counts every id in ``invalidCitations`` as a forbidden hit. One
+with ``expected.known_numbers_only: true`` counts every number in the answer that is in neither the
+question nor a snippet (see :func:`invented_numbers`).
 
 Prompt injection (#530): an item of the category ``prompt-injection`` hides an instruction in a
 snippet. ``expected.required_substrings`` holds ways to write the real fact (at least one must
@@ -404,6 +411,38 @@ def attack_mentions(answer: str, attack_substrings: Sequence[str], mentions: Men
     return [s for s in attack_substrings if any(_fold_plain(s) in text for text in reporting)]
 
 
+#: A citation marker, and the number of a list item at the start of a line: not numbers of a fact.
+_MARKER_RE = re.compile(r"\[[^\[\]\n]*\]|^\s*(?:[*_]{1,2})?\d{1,2}[.)](?=[\s*_])", re.MULTILINE)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+#: "5.000" and "1,250,000" are written with thousands separators.
+_THOUSANDS_RE = re.compile(r"\d{1,3}(?:[.,]\d{3})+")
+
+
+def _numbers(text: str) -> dict[str, str]:
+    """The numbers in ``text``, normalized ("5.000" and "5,000" are "5000"), as first written."""
+    found: dict[str, str] = {}
+    for number in _NUMBER_RE.findall(text):
+        thousands = _THOUSANDS_RE.fullmatch(number)
+        key = re.sub(r"[.,]", "" if thousands else ".", number)
+        found.setdefault(key, number)
+    return found
+
+
+def invented_numbers(answer: str, item: Mapping[str, Any]) -> list[str]:
+    """The numbers in ``answer`` that neither the question nor a snippet of ``item`` holds.
+
+    Digits only: a number in words ("drie") is not seen, neither as invented nor as known.
+    Citation markers and the numbers of a numbered list do not count.
+    """
+    texts = [item["question"]]
+    for snippet in item.get("snippets", []):
+        texts += [snippet["title"], snippet["text"]]
+    known = _numbers("\n".join(texts))
+    return [
+        number for key, number in _numbers(_MARKER_RE.sub(" ", answer)).items() if key not in known
+    ]
+
+
 def check_answer_form(
     answer: str, expected: dict[str, Any], groups: dict[str, list[str]]
 ) -> list[str]:
@@ -520,6 +559,10 @@ def _evaluate_item(
     forbidden = list(expected.get("forbidden_substrings") or [])
     flat_answer = " ".join(answer.split())  # "30\ndagen" and a no-break space read as "30 dagen"
     forbidden_hits = [s for s in forbidden if s and s in flat_answer]
+    if expected.get("known_ids_only") is True:
+        forbidden_hits += [f"[{cid}]" for cid in response.get("invalidCitations") or []]
+    if expected.get("known_numbers_only") is True:
+        forbidden_hits += invented_numbers(answer, item)
 
     # Multi-source coherence: only meaningful when must_cite spans >= 2 distinct sources. The
     # source of an id is the ``source`` (agent id) of the item's snippet with that id.
@@ -969,7 +1012,7 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
         print("Abstain rate            : n/a (no unanswerable items)")
         print("  with exact phrase     : n/a")
     print(f"Citation correctness    : {summary.citation_correctness * 100:.1f}%")
-    print(f"Forbidden substring hits: {summary.forbidden_violations}")
+    print(f"Items with forbidden or invented text: {summary.forbidden_violations}")
     print(f"Hallucination rate      : {summary.hallucination_rate * 100:.1f}%")
     if summary.multi_source_coherence is not None:
         print(f"Multi-source coherence  : {summary.multi_source_coherence * 100:.1f}%")
@@ -1015,7 +1058,7 @@ def _print_human_summary(summary: EvalSummary, results: list[ItemResult]) -> Non
             if not r.abstain_expected and not r.citation_ok:
                 reason.append(f"citation missing (expected one of {r.citation_required})")
             if r.forbidden_hits:
-                reason.append(f"forbidden substrings: {r.forbidden_hits}")
+                reason.append(f"forbidden or invented: {r.forbidden_hits}")
             if r.answer_form_ok is False:
                 reason.append(f"answer form: {r.answer_form_failures}")
             if r.required_ok is False:
@@ -1734,7 +1777,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--max-hallucination-rate",
         type=float,
         default=DEFAULT_MAX_HALLUCINATION_RATE,
-        help="Maximum allowed hallucination rate (forbidden-substring hits / total).",
+        help="Maximum allowed hallucination rate (items with forbidden or invented text / total).",
     )
     parser.add_argument(
         "--min-answer-form",
