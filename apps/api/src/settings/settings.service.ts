@@ -3,7 +3,7 @@
  *
  * Effective value of a key = its stored override (table `app_settings`) ?? polder.yaml ?? the
  * code default. The last two are already merged by the config loader (`branding`, `assistant`,
- * `language`, `projects.maxFileSizeMb`), so this service only layers the overrides on top.
+ * `language`, `projects.maxFileSizeMb`, `feedback.enabled`), so this service only layers the overrides on top.
  *
  *   - The overrides are read once at boot and kept in memory; every write goes through
  *     `update()`, which commits to the database first and then swaps the cache. One gateway
@@ -27,9 +27,9 @@
  *     queue, same lock, same audit as `update()`); LogoService deletes the old set after that
  *     commit. The id shows in the snapshot and the public branding as `logoId`.
  *
- * The values are product branding, the assistant persona, the language and the largest upload
+ * The values are product branding, the assistant persona, the language, the largest upload
  * (`projects.maxFileSizeMb`, read per upload by ProjectsService and sent on to the filesystem
- * agent): never question or answer text, nothing secret. The log names keys, not values.
+ * agent) and whether answers can be rated (`feedback.enabled`, FeedbackService): never question or answer text, nothing secret. The log names keys, not values.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -96,6 +96,7 @@ export class SettingsService implements OnModuleInit {
       projects: {
         maxFileSizeMb: cfg.getOrThrow<PolderConfig['projects']>('projects').maxFileSizeMb,
       },
+      feedback: { enabled: cfg.getOrThrow<PolderConfig['feedback']>('feedback').enabled },
     };
     this.current = this.defaults;
     this.locked = cfg.get<PolderConfig['settings']>('settings')?.locked === true;

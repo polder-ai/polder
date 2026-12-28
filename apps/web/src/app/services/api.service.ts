@@ -24,6 +24,7 @@ import {
   type AskRequest,
   type AskResponse,
   type CapabilitiesResponse,
+  type CommandsResponse,
   type CreateThreadRequest,
   type CreateThreadResponse,
   type CreateUploadResponse,
@@ -81,6 +82,11 @@ export class ApiService {
   /** GET /api/suggestions: what the example questions of the start screen can be about. */
   getSuggestions(): Observable<SuggestionsResponse> {
     return this.http.get<SuggestionsResponse>(`${this.baseUrl}/api/suggestions`);
+  }
+
+  /** GET /api/commands: the `@` sources and `/` actions of the chat box, for this user (#480). */
+  getCommands(): Observable<CommandsResponse> {
+    return this.http.get<CommandsResponse>(`${this.baseUrl}/api/commands`);
   }
 
   health(): Observable<HealthResponse> {
@@ -172,7 +178,8 @@ export class ApiService {
 
   /**
    * POST /api/incognito/sessions/:sid/chat/stream: a question in the session. The body
-   * carries the question only: no thread, no project, nothing that is saved.
+   * carries the question, and the pick of the session's files: no thread, no project,
+   * nothing that is saved.
    */
   streamIncognitoChat(
     sid: string,

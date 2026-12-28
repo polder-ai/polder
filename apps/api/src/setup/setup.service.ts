@@ -18,7 +18,7 @@
  *     the stored choice, read-only), stale after FIND_LIBREOFFICE_STALE_MS, also reused for
  *     FIND_LIBREOFFICE_REUSE_MS after it succeeded (dropped by setLibreOffice()); its result is
  *     checked field by field (toFindLibreOfficeResult).
- *   - downloadModels(), importPack(), setFolder(), setLibreOffice(), addStartMenuShortcut()
+ *   - downloadModels(), importPack(), setFolder(), setLibreOffice(), setOcr(), addStartMenuShortcut()
  *     (no arguments, Windows bundle only, #234): start a job (202
  *     `{id, kind, state}`). A `libreoffice` job's result is cut down to what the contract names
  *     (toLibreOfficeResult).
@@ -63,6 +63,8 @@ import type {
   SetupJobResult,
   SetupLibreOfficeRequest,
   SetupLibreOfficeResult,
+  SetupOcrRequest,
+  SetupOcrResult,
   SetupModelsDownloadRequest,
   SetupModelsImportRequest,
   SetupProgressState,
@@ -227,6 +229,15 @@ export class SetupService {
     // What a search found is out of date from now on.
     this.reusableJobs.delete('find-libreoffice');
     this.logger.log(`setup: LibreOffice ${request.enabled ? 'on' : 'off'} started (job ${ref.id})`);
+    return ref;
+  }
+
+  async setOcr(request: SetupOcrRequest): Promise<SetupJobRef> {
+    const channel = this.requireChannel();
+    const ref = toRef(
+      await this.guard('ocr', () => channel.startJob('ocr', { enabled: request.enabled })),
+    );
+    this.logger.log(`setup: OCR ${request.enabled ? 'on' : 'off'} started (job ${ref.id})`);
     return ref;
   }
 
@@ -589,6 +600,7 @@ function toJob(body: Record<string, unknown>): SetupJob {
     if (ref.kind === 'find-packs') mapped = toFindPacksResult(result);
     else if (ref.kind === 'find-libreoffice') mapped = toFindLibreOfficeResult(result);
     else if (ref.kind === 'libreoffice') mapped = toLibreOfficeResult(result);
+    else if (ref.kind === 'ocr') mapped = toOcrResult(result);
     else if (ref.kind === 'benchmark') mapped = toBenchmarkResult(result);
     else mapped = result as unknown as SetupJobResult;
   }
@@ -764,10 +776,20 @@ export function toLibreOfficeResult(
 ): SetupLibreOfficeResult | null {
   const choice = toChoice(result);
   if (choice === null) return null;
+  return { ...choice, ...toRestarted(result) };
+}
+
+/** The `ocr` result: the stored switch and the restarted services; null when it is no switch. */
+export function toOcrResult(result: Record<string, unknown>): SetupOcrResult | null {
+  const enabled = result['enabled'];
+  return typeof enabled === 'boolean' ? { enabled, ...toRestarted(result) } : null;
+}
+
+/** The names of the services run-all restarted; nothing from a run-all that does not say. */
+function toRestarted(result: Record<string, unknown>): { restarted?: string[] } {
   const restarted = result['restarted'];
-  if (!Array.isArray(restarted)) return choice;
+  if (!Array.isArray(restarted)) return {};
   return {
-    ...choice,
     restarted: restarted
       .filter((name): name is string => typeof name === 'string')
       .slice(0, 16)

@@ -2,7 +2,7 @@
 
 The scheduler is fully optional: with ``schedule.enabled: false`` in the configuration it
 never starts, and processing only happens through the ``polder-filesystem-pipeline`` command or
-the POST /api/run endpoint, for systems that cannot afford a nightly scan.
+the POST /v1/admin/run endpoint, for systems that cannot afford a nightly scan.
 
 The index rebuild always runs in a separate process (``python -m
 polder_agent_filesystem.cli.rebuild_index``), never in-process: embedding libraries are not
@@ -21,7 +21,6 @@ pending.
 
 import asyncio
 import logging
-import subprocess
 import sys
 import threading
 from collections.abc import Coroutine
@@ -34,9 +33,9 @@ from apscheduler.triggers.cron import CronTrigger
 from polder_agent_filesystem.config import Settings
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.progress import record_rebuild_exit
-from polder_agent_filesystem.processor.isolation import sigterm_reaches
 from polder_agent_filesystem.storage.database import Database
 from polder_agent_filesystem.storage.models import PipelineRunResult
+from polder_sdk.sigterm import run_child
 
 logger = logging.getLogger("filesystem.scheduler")
 
@@ -44,7 +43,7 @@ logger = logging.getLogger("filesystem.scheduler")
 REBUILD_MODULE = "polder_agent_filesystem.cli.rebuild_index"
 
 #: Seconds a server shutdown waits for a stopped pipeline run to end. A parse ends within about
-#: a second; only a classifier call that is under way can take longer.
+#: a second, and a classifier call under way is left after ``orchestrator.CALL_GRACE_S``.
 STOP_WAIT_S = 10.0
 
 #: error_message of a run whose index rebuild was not started because the agent was stopping.
@@ -89,16 +88,10 @@ def run_rebuild_subprocess(
 ) -> int:
     """Run the index rebuild synchronously in a separate process (fork-safety).
 
-    Inside :func:`~polder_agent_filesystem.processor.isolation.children_end_first_on_sigterm`
-    (the pipeline command) a ``SIGTERM`` to this process reaches the rebuild too, and ``SIGKILL``
-    follows when the rebuild has not ended within that block's grace.
+    A ``SIGTERM`` to this process alone ends the rebuild too, from the moment it is started
+    (:func:`polder_sdk.sigterm.run_child`).
     """
-    with subprocess.Popen(rebuild_command(config_path, extra_args)) as proc, sigterm_reaches(proc):
-        try:
-            return proc.wait()
-        except BaseException:  # as subprocess.run: Ctrl+C or an error does not leave it running
-            proc.kill()
-            raise
+    return run_child(rebuild_command(config_path, extra_args))
 
 
 class PipelineScheduler:
@@ -226,7 +219,7 @@ class PipelineScheduler:
         """Rebuild dirty shards in a subprocess.
 
         With ``run_id`` the rebuild records itself in that run's row (GET /status ``index``);
-        without it (POST /api/rebuild-index) it is not tracked.
+        without it (POST /v1/admin/rebuild-index) it is not tracked.
         """
         cmd = rebuild_command(self.settings.source_path or None, tracked_rebuild_args(run_id))
         logger.info("Rebuilding FAISS shards in a subprocess: %s", " ".join(cmd))
@@ -264,7 +257,7 @@ class PipelineScheduler:
         if not self.settings.schedule.enabled:
             logger.info(
                 "Scheduler disabled in the configuration (schedule.enabled: false); "
-                "manual runs only (polder-filesystem-pipeline or POST /api/run)"
+                "manual runs only (polder-filesystem-pipeline or POST /v1/admin/run)"
             )
             return
         cron_kwargs = _parse_cron(self.settings.schedule.cron)
@@ -309,8 +302,8 @@ class PipelineScheduler:
             return True
         logger.warning(
             "The pipeline run did not stop within %.0f s (it waits for work it cannot "
-            "interrupt, such as a classifier call); the database stays open, and the agent "
-            "exits once the run has returned, or when it is stopped hard",
+            "interrupt, such as reading a file on a slow share); the database stays open, and "
+            "the agent exits once the run has returned, or when it is stopped hard",
             timeout_s,
         )
         return False

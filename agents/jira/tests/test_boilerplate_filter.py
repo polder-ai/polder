@@ -1,7 +1,7 @@
 """Tests for the query-time corpus dedupe.
 
 House-style images — a logo that shows up in every issue — are dropped from
-the `images[]` payload of `/search` and `/ask` at QUERY time, so the threshold
+the `images[]` payload of `/v1/search` and `/v1/ask` at QUERY time, so the threshold
 stays tunable without re-ingest. The bytes and the `media`/`media_refs` rows
 must survive the filter untouched.
 
@@ -247,7 +247,7 @@ def test_cache_invalidates_on_the_database_mtime(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------
-# The /search endpoint
+# The /v1/search endpoint
 # --------------------------------------------------------------------------
 
 
@@ -266,7 +266,7 @@ def test_search_endpoint_strips_boilerplate_images(
     monkeypatch.setattr(search_mod, "search", lambda *a, **k: _hits())
 
     client = TestClient(create_app(settings, project_root=tmp_path))
-    body = client.post("/search", json={"query": "anything"}).json()
+    body = client.post("/v1/search", json={"query": "anything"}).json()
 
     assert [i["media_id"] for i in body["hits"][0]["images"]] == [SCREENSHOT]
     assert body["hits"][1]["images"] == []
@@ -288,13 +288,13 @@ def test_search_endpoint_keeps_everything_when_disabled(
     monkeypatch.setattr(search_mod, "search", lambda *a, **k: _hits())
 
     client = TestClient(create_app(settings, project_root=tmp_path))
-    body = client.post("/search", json={"query": "anything"}).json()
+    body = client.post("/v1/search", json={"query": "anything"}).json()
 
     assert [i["media_id"] for i in body["hits"][0]["images"]] == [LOGO, SCREENSHOT]
 
 
 # --------------------------------------------------------------------------
-# The /ask synthesis path
+# The /v1/ask synthesis path
 # --------------------------------------------------------------------------
 
 

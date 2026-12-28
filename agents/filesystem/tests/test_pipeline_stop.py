@@ -10,6 +10,10 @@ a fake classifier, no network.
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -109,8 +113,9 @@ def _change(path: Path, text: str) -> None:
         path.write_text(text, encoding="utf-8")
 
 
-def test_a_stop_during_a_classifier_call_records_the_run_before_it_waits(env):
+def test_a_stop_during_a_classifier_call_records_the_run_before_it_waits(env, monkeypatch):
     """Review M1: the stop is recorded while the call under way still runs, not after it."""
+    monkeypatch.setattr(orchestrator_module, "CALL_GRACE_S", 60.0)
     settings, db, root = env
     (root / "a.txt").write_text("Synthetic invoice, first version.", encoding="utf-8")
     (root / "b.txt").write_text("Synthetic invoice, another one.", encoding="utf-8")
@@ -159,6 +164,91 @@ def test_a_stop_during_a_classifier_call_records_the_run_before_it_waits(env):
     assert again.status == "done"
     assert again.files_resumed == 2
     assert all(row["classification_version"] is not None for row in _rows(db).values())
+
+
+def test_a_classifier_call_that_does_not_end_is_left_after_the_grace(env, monkeypatch, caplog):
+    monkeypatch.setattr(orchestrator_module, "CALL_GRACE_S", 0.2)
+    settings, db, root = env
+    (root / "a.txt").write_text("Synthetic invoice.", encoding="utf-8")
+    held = _Classifier(hold=True)
+    stop = threading.Event()
+    threading.Thread(target=lambda: held.entered.wait(60) and stop.set(), daemon=True).start()
+    try:
+        started = time.monotonic()
+        result = PipelineOrchestrator(settings, db, classifier=held).run(stop=stop)
+        assert not held.release.is_set()
+        assert time.monotonic() - started < 30  # the call goes on for 60 s
+    finally:
+        held.release.set()
+
+    assert result.status == "interrupted"
+    assert "1 classifier call(s) did not end" in caplog.text
+    assert _rows(db)["a.txt"] == {
+        "abspath": str(root / "a.txt"),
+        "status": "active",
+        "classification_version": None,
+        "error_message": None,
+    }
+    again = PipelineOrchestrator(settings, db, classifier=_Classifier()).run()
+    assert (again.status, again.files_resumed, again.files_failed) == ("done", 1, 0)
+
+
+def test_ctrl_c_ends_the_process_while_a_classifier_call_goes_on(tmp_path):
+    """The interpreter waits at exit for the threads of a ThreadPoolExecutor, hence a process."""
+    (tmp_path / "share").mkdir()
+    (tmp_path / "share" / "a.txt").write_text("Synthetic invoice.", encoding="utf-8")
+    script = textwrap.dedent("""
+        import _thread, sys, threading, time
+        from pathlib import Path
+        from polder_agent_filesystem.config import (
+            ParserExtensionConfig, ParsersConfig, Settings, SourceRootConfig, SourcesConfig,
+        )
+        from polder_agent_filesystem.pipeline import orchestrator
+        from polder_agent_filesystem.storage.database import Database
+
+        class Slow:
+            def classify_file(self, *args):
+                threading.Timer(0.2, _thread.interrupt_main).start()
+                time.sleep(300)
+
+        if __name__ == "__main__":
+            orchestrator.CALL_GRACE_S = 0.2
+            base = Path(sys.argv[1])
+            settings = Settings()
+            root = SourceRootConfig(key="share", path=str(base / "share"))
+            settings.sources = SourcesConfig(roots=[root])
+            settings.parsers = ParsersConfig(
+                extensions={"txt": ParserExtensionConfig(enabled=True)}, min_file_size_bytes=1
+            )
+            db = Database(base / "filesystem.db")
+            db.initialize()
+            try:
+                orchestrator.PipelineOrchestrator(settings, db, classifier=Slow()).run()
+            except KeyboardInterrupt:
+                print("interrupted")
+            finally:
+                db.close()
+        """)
+    program = tmp_path / "run_once.py"
+    program.write_text(script, encoding="utf-8")
+
+    done = subprocess.run(
+        [sys.executable, str(program), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        env=os.environ | {"PYTHONIOENCODING": "utf-8"},
+    )
+
+    assert done.stdout.strip() == "interrupted", done.stderr
+    db = Database(tmp_path / "filesystem.db")
+    db.initialize()
+    try:
+        row = _rows(db)["a.txt"]
+    finally:
+        db.close()
+    assert (row["status"], row["classification_version"]) == ("active", None)
 
 
 def test_a_stop_during_the_partition_hashes_no_further_file(env, monkeypatch):
@@ -302,7 +392,7 @@ def test_the_pipeline_command_does_not_exit_0_for_an_interrupted_run(tmp_path, m
 
 @pytest.mark.parametrize("retry_failed", [False, True])
 def test_the_scheduler_passes_retry_failed_to_the_run(tmp_path, monkeypatch, retry_failed):
-    """POST /api/run?retry_failed=true reaches the orchestrator (issue #402)."""
+    """POST /v1/admin/run?retry_failed=true reaches the orchestrator (issue #402)."""
     db = Database(tmp_path / "filesystem.db")
     db.initialize()
     scheduler = PipelineScheduler(Settings(), db)

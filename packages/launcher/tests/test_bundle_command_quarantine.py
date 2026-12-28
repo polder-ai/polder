@@ -802,7 +802,9 @@ def test_a_clean_folder_starts(tmp_path, shell):
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-@pytest.mark.parametrize("command", ["status", "index", "logs", "doctor", "diagnostics", "tray"])
+@pytest.mark.parametrize(
+    "command", ["status", "index", "logs", "doctor", "diagnostics", "backup", "tray"]
+)
 def test_other_commands_are_explained_before_the_python_runs_too(tmp_path, shell, command):
     # Each loads native modules of the Python, which macOS would refuse one dialog at a time.
     bundle = make_bundle(tmp_path, _ran(tmp_path), bundle_json="marked")

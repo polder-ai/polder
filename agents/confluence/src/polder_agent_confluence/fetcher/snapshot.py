@@ -23,6 +23,7 @@ incomplete copy would wipe the database.
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +36,9 @@ PDF_SUBDIR = "pdf"
 # Highest manifest schema version this code understands. The current manifest does not
 # carry a schema_version yet; when the field is absent, version 1 applies.
 SUPPORTED_SCHEMA_VERSION = 1
+
+# A dated snapshot directory, such as 20250815.
+_DATED_NAME_RE = re.compile(r"\d{8}")
 
 METHOD_XML = "xml"
 METHOD_PDF = "pdf"
@@ -116,6 +120,9 @@ def find_snapshot(exports_dir: Path | str) -> Snapshot | None:
        recent export;
     3. no manifest found: ``None`` (flat legacy layout).
 
+    A dated directory without a manifest that is newer than the snapshot found is reported: that
+    export is incomplete, and without a word about it the run would look up to date (#532).
+
     An unreadable manifest is not a silent miss: it raises a ``ManifestError``, so a broken
     export is not mistaken for "nothing to do".
     """
@@ -126,11 +133,26 @@ def find_snapshot(exports_dir: Path | str) -> Snapshot | None:
     if (exports_dir / MANIFEST_NAME).is_file():
         return _build_snapshot(exports_dir)
 
-    candidates = sorted(
-        (d for d in exports_dir.iterdir() if d.is_dir() and (d / MANIFEST_NAME).is_file()),
-        key=lambda d: d.name,
-        reverse=True,
+    directories = sorted(
+        (d for d in exports_dir.iterdir() if d.is_dir()), key=lambda d: d.name, reverse=True
     )
+    candidates = [d for d in directories if (d / MANIFEST_NAME).is_file()]
+    unfinished = [
+        d.name
+        for d in directories
+        if _DATED_NAME_RE.match(d.name)
+        and not (d / MANIFEST_NAME).is_file()
+        and (not candidates or d.name > candidates[0].name)
+    ]
+    if unfinished:
+        logger.warning(
+            "Newer export without %s in %s, not used: %s. The export may still be running, or "
+            "it failed; until it is complete, this run uses %s",
+            MANIFEST_NAME,
+            exports_dir,
+            ", ".join(unfinished),
+            f"snapshot {candidates[0].name}" if candidates else "the exports next to it",
+        )
     if not candidates:
         return None
 

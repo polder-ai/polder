@@ -5,10 +5,10 @@
  * `inventory` only when it is true (#455).
  */
 
-import { of } from 'rxjs';
-import type { Snippet } from '@polder-ai/shared-types';
+import { defer, EMPTY, NEVER, type Observable, of, throwError } from 'rxjs';
+import type { FusionStreamChunk, Snippet } from '@polder-ai/shared-types';
 
-import type { FusionClient } from './fusion.client';
+import { FusionBusyError, type FusionClient } from './fusion.client';
 import { FusionService } from './fusion.service';
 
 const snippets: Snippet[] = [
@@ -141,6 +141,80 @@ describe('FusionService', () => {
     for (const body of [c.synthesize.mock.calls[0]![0], c.synthesizeStream.mock.calls[0]![0]]) {
       expect('inventory' in (body as object)).toBe(false);
     }
+  });
+
+  describe('the questions of one user at once (#300)', () => {
+    const bounded = (c: FusionClient) =>
+      new FusionService(c, undefined, undefined, { maxQuestionsPerUser: 2 });
+    const stream = (svc: FusionService, user?: string) =>
+      svc.synthesizeStream('q', snippets, 'r', undefined, undefined, undefined, user);
+    /** Subscribes, and gives the error if the question was refused. */
+    function ask(svc: FusionService, user?: string): { error?: unknown; stop: () => void } {
+      const seen: { error?: unknown; stop: () => void } = { stop: () => undefined };
+      const sub = stream(svc, user).subscribe({ error: (e: unknown) => (seen.error = e) });
+      seen.stop = () => sub.unsubscribe();
+      return seen;
+    }
+
+    it('refuses the next one as busy, of that user only, and sends nothing', () => {
+      const c = client();
+      const sent = jest.fn();
+      c.synthesizeStream.mockReturnValue(defer(() => (sent(), NEVER)));
+      const svc = bounded(c);
+      ask(svc, 'ann');
+      ask(svc, 'ann');
+      const refused = ask(svc, 'ann').error;
+      expect(refused).toBeInstanceOf(FusionBusyError);
+      expect((refused as FusionBusyError).retryAfterS).toBe(30);
+      expect((refused as FusionBusyError).message).not.toContain('ann');
+      expect(sent).toHaveBeenCalledTimes(2);
+      expect(ask(svc, 'ben').error).toBeUndefined();
+    });
+
+    it.each<[string, () => Observable<FusionStreamChunk>, boolean]>([
+      ['ended', () => EMPTY, false],
+      ['failed', () => throwError(() => new Error('x')), false],
+      ['was left by its reader', () => NEVER, true],
+    ])('counts a stream until it %s', (_name, answer, leave) => {
+      const c = client();
+      c.synthesizeStream.mockImplementation(answer);
+      const svc = bounded(c);
+      for (let i = 0; i < 5; i++) {
+        const asked = ask(svc, 'ann');
+        expect(asked.error).not.toBeInstanceOf(FusionBusyError);
+        if (leave) asked.stop();
+      }
+    });
+
+    it('counts synchronous answers together with streams, also failed ones', async () => {
+      const c = client();
+      c.synthesizeStream.mockReturnValue(NEVER);
+      const svc = bounded(c);
+      const sync = () => svc.synthesize('q', snippets, 'r', undefined, undefined, 'ann');
+      ask(svc, 'ann');
+      c.synthesize.mockRejectedValueOnce(new Error('x'));
+      await expect(sync()).rejects.toThrow('x');
+      await expect(sync()).resolves.toBeDefined();
+      ask(svc, 'ann');
+      await expect(sync()).rejects.toBeInstanceOf(FusionBusyError);
+    });
+
+    it('has no bound without the setting (single-user mode)', () => {
+      const c = client();
+      c.synthesizeStream.mockReturnValue(NEVER);
+      const svc = new FusionService(c, undefined, undefined, {});
+      for (let i = 0; i < 20; i++) expect(ask(svc, 'ann').error).toBeUndefined();
+    });
+
+    it('never tells fusion who asks', async () => {
+      const c = client();
+      const svc = bounded(c);
+      await svc.synthesize('q', snippets, 'r', undefined, undefined, 'ann');
+      stream(svc, 'ann').subscribe();
+      expect(JSON.stringify([c.synthesize.mock.calls, c.synthesizeStream.mock.calls])).not.toMatch(
+        /ann/,
+      );
+    });
   });
 
   it('never sends the gender, and defaults to Berta', async () => {

@@ -508,6 +508,7 @@ EARLIER_FILES = {
     "beta4": FIXTURES / "filesystem-config.example.beta4.yaml",
     "rc1": FIXTURES / "filesystem-config.example.rc1.yaml",
     "0.1.0": FIXTURES / "filesystem-config.example.0.1.0.yaml",
+    "0.1.1": FIXTURES / "filesystem-config.example.0.1.1.yaml",
 }
 SAMPLE_PATH = "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"
 

@@ -37,8 +37,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
+from polder_agent_filesystem.classifier.busy import is_retryable_at_once
 from polder_agent_filesystem.classifier.ollama_backend import OllamaBackend
 from polder_agent_filesystem.config import ClassifierConfig, message_catalog
 from polder_sdk.inference_client import DEFAULT_HEALTH_TIMEOUT_S, InferenceClient
@@ -238,6 +239,8 @@ class OpenAIBackend:
         return text.strip()
 
     @retry(
+        # A busy server is not asked again here: DomainClassifier waits as long as it asks.
+        retry=retry_if_exception(is_retryable_at_once),
         stop=stop_after_attempt(4),
         wait=wait_exponential(multiplier=2, min=5, max=60),
         reraise=True,

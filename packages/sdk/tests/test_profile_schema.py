@@ -19,6 +19,8 @@ from typing import Any
 import pytest
 import yaml
 
+from polder_sdk.profile import FUSION_KEYS
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = REPO_ROOT / "profiles" / "schema.json"
 PROFILE_FILES = sorted(
@@ -168,6 +170,7 @@ def test_every_profile_validates_against_the_schema(path):
         (lambda d: d["profile"].update(fusion={"context_budget_tokens": 0}), "below the minimum"),
         (lambda d: d["profile"].update(fusion={"max_tokens": 0}), "below the minimum"),
         (lambda d: d["profile"].update(fusion={"max_tokens": "1536"}), "expected integer"),
+        (lambda d: d["profile"].update(fusion={"max_concurrent_answers": 0}), "below the minimum"),
         (lambda d: d["profile"].update(fusion={"temperature": 0.3}), "unknown key 'temperature'"),
         (lambda d: d["profile"].update(role="desktop"), "is not one of"),
         (lambda d: d["profile"].update(id="Bad_Id"), "does not match"),
@@ -282,6 +285,19 @@ def test_a_profile_prompt_budget_and_answer_limit_fit_its_context(path):
     assert budget + answer <= ctx - ctx // 8, f"{header['id']}: {budget} + {answer} in {ctx}"
     if ctx == default_ctx:
         assert "max_tokens" not in block, header["id"]
+
+
+@pytest.mark.parametrize("path", PROFILE_FILES, ids=lambda p: p.stem)
+def test_concurrent_answers_stay_within_the_slots(path):
+    """#529: more answers than llama.parallel would only wait in the inference server."""
+    header = _load(path)["profile"]
+    answers = (header.get("fusion") or {}).get("max_concurrent_answers", 1)
+
+    assert answers <= (header.get("llama") or {}).get("parallel", 1), header["id"]
+
+
+def test_the_schema_knows_every_fusion_key_of_a_profile():
+    assert set(_schema()["$defs"]["fusion"]["properties"]) == set(FUSION_KEYS)
 
 
 def test_models_name_only_existing_profiles():

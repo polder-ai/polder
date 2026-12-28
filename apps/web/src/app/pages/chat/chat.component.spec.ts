@@ -173,6 +173,7 @@ interface PageOptions {
   documentTools?: Partial<DocumentToolsService>;
   /** Returned by the next `streamChat` call, so a test can drive a stream. */
   stream?: Subject<StreamEvent>;
+  capabilities?: CapabilitiesResponse;
 }
 
 /**
@@ -237,7 +238,7 @@ class FakeViewport {
 function pageProviders(options: PageOptions = {}): (Provider | EnvironmentProviders)[] {
   const api: Partial<ApiService> = {
     getSuggestions: () => of({ topics: [] }),
-    getCapabilities: () => of<CapabilitiesResponse>({}),
+    getCapabilities: () => of<CapabilitiesResponse>(options.capabilities ?? {}),
     streamChat: () => (options.stream ?? new Subject<StreamEvent>()).asObservable(),
     listThreads: () => of<ListThreadsResponse>({ threads: [] }),
     getThread: (id: string) =>
@@ -538,6 +539,20 @@ describe('ChatPageComponent', () => {
 
       expect(panelTitle()).toBe('Onboarding handbook');
     });
+  });
+
+  it.each([
+    ['only while an administrator turned it on', { feedback: { enabled: true } }, true],
+    ['not by default', {}, false],
+  ] as const)('offers the rating of an answer (#299): %s', async (_name, capabilities, offered) => {
+    // Loaded before, so that only the page decides.
+    await import('../../components/answer-feedback/answer-feedback.component');
+    createPage(new FakeViewport(1200), { capabilities });
+    TestBed.inject(ThreadsService).selectThread('t-1');
+    await settle();
+    await settle();
+    expect(root().querySelectorAll('[data-testid="msg-assistant"]')).toHaveLength(1);
+    expect(root().querySelectorAll('pl-answer-feedback')).toHaveLength(offered ? 1 : 0);
   });
 
   describe('document tool jobs', () => {

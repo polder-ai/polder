@@ -99,6 +99,7 @@ export const SETUP_JOB_ERROR_CODES: readonly string[] = [
   'libreoffice_wrong_name',
   'models_config_error',
   'no_profiles',
+  'ocr_restart_failed',
   'pack_cannot_extract',
   'pack_cannot_open',
   'pack_checksum_mismatch',

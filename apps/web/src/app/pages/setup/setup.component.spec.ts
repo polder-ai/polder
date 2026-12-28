@@ -189,6 +189,7 @@ function appSettings(
       assistant: { name: 'Berta', gender: 'female' },
       language,
       projects: { maxFileSizeMb: 25 },
+      feedback: { enabled: false },
     },
     overridden,
     locked,
@@ -1565,6 +1566,13 @@ describe('SetupPageComponent', () => {
     expect(line()).toContain('AcmeGPT leest oudere Word- en Excel-bestanden (.doc, .xls)');
     expect(line()).toContain('Beheer > Instellingen > Oudere Office-bestanden');
     expect(line()).toContain('niet op Windows');
+
+    // The line about scans (#472), next to it.
+    const ocr = () => q('folder-ocr')!.textContent ?? '';
+    expect(ocr()).toContain('AcmeGPT kan ook gescande documenten lezen (OCR)');
+    TestBed.inject(TranslocoService).setActiveLang('en');
+    fixture!.detectChanges();
+    expect(ocr()).toContain('Administration > Settings > Read scanned documents (OCR)');
 
     // The line only informs: the wizard neither searches for LibreOffice nor switches it on.
     expect(gateway.calls.some((c) => c.path.startsWith('/api/setup/libreoffice'))).toBe(false);

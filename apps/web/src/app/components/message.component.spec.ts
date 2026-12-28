@@ -84,6 +84,102 @@ describe('MessageComponent', () => {
     expect(el.querySelector('[data-testid="msg-interrupted"]')).toBeNull();
   });
 
+  describe('chunks of its own', () => {
+    const el = () => fixture.nativeElement as HTMLElement;
+    const stored = { threadId: 't1', messageId: 'a1' };
+
+    async function show(message: Partial<ChatMessage>, feedback = true): Promise<void> {
+      fixture.componentRef.setInput('feedback', feedback);
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({ role: 'assistant', content: 'Done.', ...message }),
+      );
+      fixture.detectChanges();
+      // The controls load with a dynamic import: wait long enough to see them come.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      fixture.detectChanges();
+    }
+
+    it('offers the rating of a stored answer (#299)', async () => {
+      await show({ stored });
+      await vi.waitFor(() => {
+        fixture.detectChanges();
+        expect(el().querySelector('pl-answer-feedback')).not.toBeNull();
+      });
+      // The same message, now with feedback turned off.
+      await show({ stored }, false);
+      expect(el().querySelector('pl-answer-feedback')).toBeNull();
+    });
+
+    it('offers to take back a shared rating while feedback is off, and stays to say so', async () => {
+      await import('./answer-feedback/answer-feedback.component');
+      const controls = () => el().querySelector('pl-answer-feedback');
+      await show({ stored, feedback: { rating: 'up', shared: false } }, false);
+      expect(controls()).toBeNull();
+      await show({ stored, feedback: { rating: 'up', shared: true } }, false);
+      expect(controls()!.querySelector('[data-testid="feedback-take-back"]')).not.toBeNull();
+      expect(controls()!.querySelector('[data-testid="feedback-up"]')).toBeNull();
+      const before = controls();
+      await show({ stored }, false);
+      expect(controls()).toBe(before);
+      expect(before!.querySelector('button')).toBeNull();
+    });
+
+    it.each([
+      ['that is not stored (incognito)', {}],
+      ['that is still streaming', { stored, streaming: true }],
+      ['that was canceled', { stored, cancelled: true }],
+      ['that was interrupted', { stored, interrupted: true }],
+    ])('offers no rating of an answer %s', async (_name, message) => {
+      // The chunk is there: only the message can be the reason.
+      await import('./answer-feedback/answer-feedback.component');
+      await show(message);
+      expect(el().querySelector('pl-answer-feedback')).toBeNull();
+    });
+  });
+
+  it('names the picked sources of a question, and none for an ordinary one (#480)', () => {
+    fixture.componentRef.setInput(
+      'message',
+      makeMsg({ role: 'user', content: 'hi', ask: { picks: ['jira', 'filesystem'] } }),
+    );
+    fixture.detectChanges();
+    const el: HTMLElement = fixture.nativeElement;
+    const picks = () => el.querySelector('[data-testid="msg-picks"]')?.textContent?.trim();
+    expect(picks()).toBe('Picked sources: Jira and Documents');
+    fixture.componentRef.setInput('message', makeMsg({ role: 'user', content: 'hi' }));
+    fixture.detectChanges();
+    expect(picks()).toBeUndefined();
+  });
+
+  it.each([undefined, 'no_results' as const])(
+    'shows the filter of the question under the answer (#479), answer code %s',
+    (answerCode) => {
+      fixture.componentRef.setInput(
+        'message',
+        makeMsg({
+          role: 'assistant',
+          content: 'x',
+          ...(answerCode ? { answerCode } : {}),
+          questionFilters: [
+            {
+              source: 'filesystem',
+              applied: true,
+              dateFrom: '2024-01-01',
+              dateTo: '2024-12-31',
+              fileTypes: ['pdf'],
+            },
+          ],
+        }),
+      );
+      fixture.detectChanges();
+      const el: HTMLElement = fixture.nativeElement;
+      expect(el.querySelector('[data-testid="msg-filter"]')?.textContent).toBe(
+        'Documents: only PDF files from 2024',
+      );
+    },
+  );
+
   describe('configured names', () => {
     const authorSelector = '[data-testid="msg-author"]';
 
@@ -139,6 +235,30 @@ describe('MessageComponent', () => {
       expect(render({ answerCode: 'no_results' })?.textContent?.trim()).toBe(
         'No relevant information was found in the connected sources. Try rephrasing your question.',
       );
+    });
+
+    it.each([
+      [
+        'en',
+        'Could not use Files, Jira, and the files of this chat. The answer may be there: try again later.',
+      ],
+      [
+        'nl',
+        'Kon Bestanden, Jira en de bestanden van deze chat niet gebruiken. Het antwoord staat daar misschien: probeer het later opnieuw.',
+      ],
+    ] as const)('names the sources that could not be used in %s (#537)', async (lang, text) => {
+      const line = () =>
+        (fixture.nativeElement as HTMLElement).querySelector('[data-testid="msg-missing"]');
+      TestBed.inject(LanguageService).set(lang);
+      const missingSources = ['filesystem', 'jira', 'conversation'];
+      render({ answerCode: 'no_results', missingSources });
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(line()?.textContent).toBe(text);
+      // Any other answer names them in its own text.
+      render({ missingSources });
+      expect(line()).toBeNull();
+      localStorage.removeItem(LANG_STORAGE_KEY);
     });
 
     it('names the assistant in the identity answer once the name is known', () => {

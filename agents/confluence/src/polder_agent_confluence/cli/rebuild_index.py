@@ -15,8 +15,12 @@ leaves the environment alone. The pipeline runs it as
 
 Ordinary rebuilds are reconstruct-based: vectors of unchanged documents are read back out of the
 existing shard, so only the chunks of changed or new documents are embedded. The forced ones reuse
-nothing; use --force-full after changing embeddings.model. Every shard line reports the split as
-``N reused / M newly embedded``.
+nothing. Every shard line reports the split as ``N reused / M newly embedded``.
+
+A shard is dirty when it has new or changed documents, when pages it holds were removed, or when it
+was embedded with another model than ``embeddings.model`` (then every chunk is embedded again). A
+shard without a keyword index gets one, without embedding. A run that is killed leaves its shard
+dirty, so the next ordinary run ends with the same index as an uninterrupted one (#532).
 
 A failed shard does not stop the others; the command then exits 1 and names it.
 """
@@ -27,6 +31,7 @@ import logging
 import multiprocessing
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +164,73 @@ def _migrate_metadata(settings: Any, spaces: list[str]) -> None:
     )
 
 
+def _announce(rows: list[tuple[dict, Callable[..., None]]], embedding_version: int) -> None:
+    """Put in the database, before save(), that the shard may hold these documents (#532).
+
+    ``rows`` pairs each document row with the method that marks it. A row with an embedding
+    version and no text hash is one whose chunks may be in the shard while its text is not known
+    to be: the next run rebuilds such a shard, reusing its vectors. So the order is announce,
+    save, mark embedded, and a run that is killed at any point in between is repaired by the next:
+
+    - a new document is never taken for one that is not in the shard yet, nor forgotten when it
+      is deleted before the next run;
+    - a rebuild of documents that were all up to date (a forced one, or another model) leaves
+      one row open. Without it nothing would tell that the save stopped between two files.
+    """
+    dirty = False
+    for row, mark in rows:
+        version = row["embedding_version"]
+        if version is None:
+            mark(row["id"], embedding_version, None)
+        dirty = dirty or version is None or version < embedding_version
+        dirty = dirty or row["embedded_text_hash"] is None
+    if rows and not dirty:
+        row, mark = rows[0]
+        mark(row["id"], embedding_version, None)
+
+
+def _backfill_keyword_index(mgr: Any, space_key: str) -> None:
+    """Write the keyword index of an unchanged shard when it lacks one (#478).
+
+    A shard from before hybrid search, or one whose keyword index a crash left stale, gets
+    its keyword index here without embedding anything. A failure is logged and leaves the
+    shard as it is: the search then builds the keyword index in memory.
+    """
+    try:
+        written, message = mgr.ensure_keyword_index()
+    except Exception as exc:  # the dense shard is fine; never fail the shard for this
+        logger.warning("[%s] keyword index not written: %s", space_key, type(exc).__name__)
+        return
+    if written:
+        logger.info("[%s] %s", space_key, message)
+
+
+def _shards_to_visit(settings: Any, spaces: list[str]) -> dict[str, str]:
+    """Shards on disk that need this run although no document changed: ``{key: reason}``.
+
+    Looks at file names and the first bytes of each sidecar only: no model, no index. A sidecar
+    that names no model (from before #506) is no reason to embed everything again.
+    """
+    from polder_agent_confluence.rag.index_manager import _shard_paths
+    from polder_sdk.keyword_index import fts5_available
+    from polder_sdk.metadata import peek_embedding_model
+    from polder_sdk.shard_index import keyword_path
+
+    config = settings.embeddings
+    keyword = settings.search.hybrid.enabled and fts5_available()
+    reasons: dict[str, str] = {}
+    for key in spaces:
+        index_path, meta_path = _shard_paths(config, key)
+        if not index_path.exists():
+            continue
+        model = peek_embedding_model(meta_path)
+        if model is not None and model != config.model:
+            reasons[key] = f"embedded with {model}, the configured model is {config.model}"
+        elif keyword and not keyword_path(config, key).exists():
+            reasons[key] = "no keyword index yet"
+    return reasons
+
+
 def _process_space(
     db: Any,
     space_key: str,
@@ -177,101 +249,81 @@ def _process_space(
     status_label:
         "skip"        — nothing to do (already up to date)
         "incremental" — only new pages/attachments added
-        "rebuild"     — full shard rebuild (force, text change, version bump,
+        "rebuild"     — full shard rebuild (force, text change, removed pages,
+                        version bump, documents that are in the shard already,
                         or a shard that cannot be appended to)
     """
-    from polder_agent_confluence.rag.index_manager import IndexManager
+    from polder_agent_confluence.rag.index_manager import IndexManager, doc_key_for_record
     from polder_agent_confluence.storage.database import compute_text_hash
     from polder_agent_confluence.storage.versioning import EMBEDDING_VERSION
 
-    max_images = settings.media.max_per_source
+    # Before any page is read: pages removed after this keep the shard stale.
+    stale = db.get_shard_stale(space_key)
 
-    def _new_manager() -> "IndexManager":
-        return IndexManager(
-            settings.embeddings,
-            space_key=space_key,
-            max_images_per_chunk=max_images,
-        )
+    def _save_and_mark(mgr: "IndexManager", pages: list[dict], atts: list[dict]) -> None:
+        rows = [(p, db.mark_embedded) for p in pages]
+        rows += [(a, db.mark_attachment_embedded) for a in atts]
+        _announce(rows, EMBEDDING_VERSION)
+        mgr.save()
+        for row, mark in rows:
+            mark(row["id"], EMBEDDING_VERSION, compute_text_hash(row["full_text"]))
 
-    def _mark_all(pages: list[dict], atts: list[dict]) -> None:
-        for p in pages:
-            db.mark_embedded(p["id"], EMBEDDING_VERSION, compute_text_hash(p["full_text"]))
-        for a in atts:
-            db.mark_attachment_embedded(
-                a["id"],
-                EMBEDDING_VERSION,
-                compute_text_hash(a["full_text"]),
-            )
-
-    if force:
-        all_pages = db.get_pages_with_text_for_space(space_key)
-        all_atts = db.get_attachments_with_text_for_space(space_key)
-        if not all_pages and not all_atts:
+    def _rebuild(mgr: "IndexManager", reason: str, reuse: bool = True) -> tuple[str, int, int, int]:
+        pages = db.get_pages_with_text_for_space(space_key)
+        atts = db.get_attachments_with_text_for_space(space_key)
+        if not pages and not atts and (not stale or not mgr.index_path.exists()):
+            db.clear_shard_stale(space_key, stale)
             logger.info("[%s] no pages with full_text - skip", space_key)
             return "skip", 0, 0, 0
-        mgr = _new_manager()
-        mgr.rebuild_from(
-            _page_docs(db, all_pages) + [_attachment_to_doc(a) for a in all_atts],
-            reuse=False,
-        )
-        mgr.save()
-        _mark_all(all_pages, all_atts)
+        mgr.rebuild_from(_page_docs(db, pages) + [_attachment_to_doc(a) for a in atts], reuse=reuse)
+        _save_and_mark(mgr, pages, atts)
+        db.clear_shard_stale(space_key, stale)
         stats = mgr.last_rebuild_stats
         logger.info(
-            "[%s] rebuild (force): %d pages + %d attachments -> %d vectors (%s)",
+            "[%s] rebuild (%s): %d pages + %d attachments -> %d vectors (%s)",
             space_key,
-            len(all_pages),
-            len(all_atts),
+            reason,
+            len(pages),
+            len(atts),
             mgr.total_vectors,
             stats.as_log_fragment(),
         )
         return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
+
+    mgr = IndexManager(
+        settings.embeddings,
+        space_key=space_key,
+        max_images_per_chunk=settings.media.max_per_source,
+        hybrid=settings.search.hybrid.enabled,
+    )
+    if force:
+        return _rebuild(mgr, "force", reuse=False)
 
     # Incremental: only pages/attachments that need (re-)embedding
     candidates = db.get_pages_to_embed_for_space(space_key, EMBEDDING_VERSION)
     att_candidates = db.get_attachments_to_embed_for_space(space_key, EMBEDDING_VERSION)
 
-    mgr = _new_manager()
-    refusal = mgr.append_refusal()
-    if not candidates and not att_candidates and refusal is None:
+    # Pure append or full rebuild? A flat index has no point delete, so a shard with chunks that
+    # must go is rebuilt: those of removed pages, and the old ones of a candidate that was
+    # embedded before (its text changed, or EMBEDDING_VERSION went up).
+    if (refusal := mgr.append_refusal()) is not None:
+        return _rebuild(mgr, refusal)
+    if stale:
+        return _rebuild(mgr, "pages were removed")
+    if any(r["embedding_version"] is not None for r in (*candidates, *att_candidates)):
+        return _rebuild(mgr, "documents changed or an older embedding version")
+    if not candidates and not att_candidates:
+        _backfill_keyword_index(mgr, space_key)
         logger.info("[%s] up-to-date (%d vectors), skip", space_key, mgr.total_vectors)
         return "skip", mgr.total_vectors, 0, 0
 
-    # Decide: pure append or full rebuild?
-    # A candidate that was embedded before still has its old chunks in the shard
-    # (its text changed, or EMBEDDING_VERSION went up), and a flat index has no
-    # point delete: rebuild instead of appending.
-    already_in_shard = any(
-        r.get("embedding_version") is not None for r in (*candidates, *att_candidates)
-    )
+    docs = _page_docs(db, candidates) + [_attachment_to_doc(a) for a in att_candidates]
+    doc_keys = [key for d in docs if (key := doc_key_for_record(d["metadata"]))]
+    if mgr.holds_documents(doc_keys):
+        return _rebuild(mgr, "documents marked as new are in the shard already")
 
-    if refusal is not None or already_in_shard:
-        all_pages = db.get_pages_with_text_for_space(space_key)
-        all_atts = db.get_attachments_with_text_for_space(space_key)
-        mgr.rebuild_from(
-            _page_docs(db, all_pages) + [_attachment_to_doc(a) for a in all_atts],
-        )
-        mgr.save()
-        _mark_all(all_pages, all_atts)
-        stats = mgr.last_rebuild_stats
-        logger.info(
-            "[%s] rebuild (%s): %d dirty -> %d pages + %d attachments -> %d vectors (%s)",
-            space_key,
-            refusal or "documents changed or an older embedding version",
-            len(candidates) + len(att_candidates),
-            len(all_pages),
-            len(all_atts),
-            mgr.total_vectors,
-            stats.as_log_fragment(),
-        )
-        return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
-
-    # Pure append: all candidates are new (never embedded)
-    mgr.add_documents_incremental(
-        _page_docs(db, candidates) + [_attachment_to_doc(a) for a in att_candidates],
-    )
-    mgr.save()
-    _mark_all(candidates, att_candidates)
+    mgr.add_documents_incremental(docs)
+    _save_and_mark(mgr, candidates, att_candidates)
     stats = mgr.last_rebuild_stats
     logger.info(
         "[%s] incremental: +%d pages +%d attachments -> %d vectors (%s)",
@@ -348,7 +400,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
+        help="Embed every chunk of ALL shards again. Not needed after changing embeddings.model: "
+        "an ordinary run does that.",
     )
     parser.add_argument(
         "--migrate-metadata",
@@ -388,7 +441,9 @@ def main(argv: list[str] | None = None) -> None:
 
     # Decide which spaces to process
     if args.force_full:
-        spaces_to_process = db.get_all_known_spaces()
+        # With the dirty ones: a space whose pages are all removed has no page to be known by.
+        dirty = set(db.get_spaces_needing_embedding(EMBEDDING_VERSION))
+        spaces_to_process = sorted(dirty | set(db.get_all_known_spaces()))
         force_spaces = set(spaces_to_process)
         logger.info(
             "[plan] --force-full: rebuilding %d shards: %s",
@@ -404,7 +459,10 @@ def main(argv: list[str] | None = None) -> None:
             "force rebuild" if args.force else "incremental",
         )
     else:
-        dirty = db.get_spaces_needing_embedding(EMBEDDING_VERSION)
+        reasons = _shards_to_visit(settings, db.get_all_known_spaces())
+        for space_key, reason in reasons.items():
+            logger.info("[plan] %s: %s", space_key, reason)
+        dirty = set(db.get_spaces_needing_embedding(EMBEDDING_VERSION)) | set(reasons)
         force_spaces = set()
         spaces_to_process = sorted(dirty)
         if not spaces_to_process:

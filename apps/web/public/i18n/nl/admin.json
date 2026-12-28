@@ -316,6 +316,7 @@
     "title": "Indexeren",
     "intro": "Hoe ver het indexeren is en welke mappen de gedeelde index dekt. Deze pagina volgt de lopende indexering.",
     "retryHint": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je OCR of LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
+    "retryHintNoOcr": "Sommige bestanden konden de vorige keer niet worden gelezen. Ze worden overgeslagen tot ze veranderen. Lees ze opnieuw nadat je LibreOffice hebt ingesteld of een limiet hebt verhoogd.",
     "retryButton": "Mislukte bestanden opnieuw proberen ({{ count }})",
     "retryRunning": "Het indexeren loopt. Je kunt de mislukte bestanden opnieuw proberen als het klaar is.",
     "retryStarted": "Het indexeren is gestart: de mislukte bestanden worden opnieuw gelezen.",
@@ -347,9 +348,31 @@
     "files": "{{ done }} bestanden",
     "failedFiles": "Bestanden die niet verwerkt konden worden: {{ count }}",
     "unclassifiedFiles": "Bestanden die nog niet zijn ingedeeld: {{ count }}. De volgende indexering deelt ze in.",
-    "noOcr": "Deze versie van Polder leest geen scans: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
+    "noOcr": "Scans worden niet gelezen: tekstherkenning (OCR) staat uit of is hier niet beschikbaar, dus tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Een gescand bestand telt mee als een bestand dat niet verwerkt kon worden.",
+    "noOcrSwitchedOff": "Het lezen van scans (OCR) staat uit: tekst op gescande pagina's en in afbeeldingen wordt niet geïndexeerd. Je kunt het aanzetten onder Beheer > Instellingen.",
     "folders": "Mappen in de index",
     "noFolders": "Er is geen map ingesteld."
+  },
+  "ocr": {
+    "title": "Gescande documenten lezen (OCR)",
+    "intro": "{{ product }} leest de tekst in gescande pdf's en in afbeeldingen in Word- en Excel-bestanden. Het indexeren duurt daardoor langer.",
+    "after": "Zet je het aan, dan leest de volgende indexeerronde ook de scans die eerder geen tekst gaven, maar scans in een project moet je opnieuw toevoegen; zet je het uit, dan blijft tekst die al gelezen is staan tot het bestand opnieuw wordt gelezen.",
+    "stateLoading": "De huidige instelling wordt opgezocht…",
+    "stateUnknown": "De huidige instelling is niet bekend, omdat de documentenagent niet antwoordt.",
+    "stateOn": "Aan. Scans worden gelezen tijdens het indexeren.",
+    "stateNoProgram": "Aan, maar scans worden niet gelezen: op deze computer is geen Tesseract met een van de ingestelde talen gevonden.",
+    "stateOff": "Uit. Scans worden niet gelezen.",
+    "stateConfigOff": "Uit in de configuratie van de documentenagent (parsers.ocr.enabled: false). Wil je deze schakelaar gebruiken, wijzig dan eerst die regel en start {{ product }} opnieuw.",
+    "check": "Opnieuw controleren",
+    "turnOn": "Aanzetten",
+    "turnOff": "Uitzetten",
+    "outcome": {
+      "onRestarted": "Scans lezen staat aan. De documentenagent is opnieuw gestart; de wijziging geldt vanaf de volgende indexeerronde.",
+      "onLater": "Scans lezen staat aan. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
+      "offRestarted": "Scans lezen staat uit. De documentenagent is opnieuw gestart; de wijziging geldt vanaf de volgende indexeerronde.",
+      "offLater": "Scans lezen staat uit. De documentenagent leest de instelling bij zijn volgende start; start {{ product }} opnieuw om de instelling nu toe te passen.",
+      "restartFailed": "De instelling is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw om de instelling toe te passen."
+    }
   },
   "libreoffice": {
     "title": "Oudere Office-bestanden",
@@ -401,6 +424,50 @@
       "check_failed": "de controle van de netwerkblokkade kon niet worden uitgevoerd",
       "network_reachable": "een programma dat met de blokkade werd gestart, had toch netwerk",
       "check_did_not_run": "de netwerkblokkade voerde de controle niet uit"
+    }
+  },
+  "feedback": {
+    "title": "Feedback op antwoorden",
+    "switch": {
+      "title": "Antwoorden beoordelen",
+      "intro": "Gebruikers kunnen een antwoord als nuttig of niet nuttig beoordelen. Een beoordeling is privé, totdat de gebruiker die voor dat antwoord deelt. Je ziet dan de vraag, de titels van de geciteerde documenten, de beoordeling, de reden en de dag. Je ziet nooit het antwoord of wie het deelde. Antwoorden in projecten, incognitogesprekken en gesprekken met bestanden worden nooit gedeeld.",
+      "on": "Antwoorden beoordelen staat aan.",
+      "off": "Antwoorden beoordelen staat uit. Eerdere beoordelingen blijven bewaard.",
+      "turnOn": "Aanzetten",
+      "turnOff": "Uitzetten"
+    },
+    "list": {
+      "title": "Gedeelde beoordelingen",
+      "intro": "Kies de beoordelingen waarmee je de antwoorden wilt testen en geef aan wat een goed antwoord is. De export is een vragenset voor tools/eval_citations.py.",
+      "empty": "Er is nog geen beoordeling gedeeld.",
+      "loadFailed": "Gedeelde beoordelingen niet opgehaald: {{ reason }}",
+      "all": "Alles kiezen",
+      "cited": "Het antwoord citeerde:",
+      "citedNone": "Het antwoord citeerde geen documenten.",
+      "older": "Oudere beoordelingen"
+    },
+    "expect": {
+      "label": "Een goed antwoord…",
+      "answer": "citeert deze documenten",
+      "abstain": "zegt dat er niets is gevonden"
+    },
+    "expected": {
+      "label": "Titels of paden van de documenten",
+      "hint": "Eén per regel."
+    },
+    "expectedMissing": "Vul minstens één document in, of kies “zegt dat er niets is gevonden”.",
+    "expectedTooLong": "Vul hoogstens {{ items }} documenten in, elk van hoogstens {{ length }} tekens.",
+    "export": {
+      "button": "Exporteren ({{ count }})",
+      "done": "Geëxporteerde vragen: {{ count }}.",
+      "stale": "Minstens één gekozen beoordeling wordt niet meer gedeeld. De lijst is vernieuwd.",
+      "tooMany": "Kies hoogstens {{ count }} beoordelingen voor één export."
+    },
+    "remove": {
+      "button": "Verwijderen",
+      "label": "Verwijderen: {{ question }}",
+      "title": "Deze beoordeling verwijderen?",
+      "message": "De beoordeling verdwijnt uit deze lijst en kan niet meer worden geëxporteerd. De gebruiker houdt de beoordeling, maar alleen voor zichzelf."
     }
   }
 }

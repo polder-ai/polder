@@ -1,7 +1,6 @@
 """The agent contract v1 (ADR 0025) for the filesystem agent: request models and hit mapping.
 
-The ``/v1`` routes in :mod:`polder_agent_filesystem.server.app` run the same search, synthesis,
-media, status, and admin logic as the unversioned routes; this module only translates. The
+The routes are in :mod:`polder_agent_filesystem.server.app`; this module only translates. The
 contract is ``docs/contracts/agent-api.openapi.yaml``.
 
 How a hit from :func:`polder_agent_filesystem.rag.search.search` becomes a ``SearchHit``:
@@ -10,8 +9,8 @@ How a hit from :func:`polder_agent_filesystem.rag.search.search` becomes a ``Sea
   ``n`` the 1-based rank in the response.
 - ``document`` is a :class:`polder_sdk.document.Document`: ``id`` is opaque and stable:
   ``file:`` and the sha256 of the shard record's ``doc_key`` (``file:<abspath>``), so the
-  server path is not in the id, ``source_url`` and ``path`` follow the ``links`` setting as
-  on ``/search``, ``modified_at`` comes from the file's ``mtime`` (exact, UTC), and
+  server path is not in the id, ``source_url`` and ``path`` follow the ``links`` setting,
+  ``modified_at`` comes from the file's ``mtime`` (exact, UTC), and
   ``created_at`` from the date the shard records. A date without a time becomes midnight UTC of
   that date, the day the agent computed it in. A file share records no author and no access list
   this agent reads, so both are ``None``.
@@ -51,7 +50,7 @@ _IMAGE_SIZES = ("width", "height")
 #: ``abspath`` (hand-written fixtures; shards built by this agent always have both).
 _UNKNOWN_ID = "unknown"
 
-#: The search default of the unversioned routes, kept for /v1 so both answer alike.
+#: ``top_k`` of a request that names none.
 DEFAULT_TOP_K = 5
 
 #: Bounds from the contract's ``Shards`` schema.

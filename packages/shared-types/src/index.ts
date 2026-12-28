@@ -147,6 +147,13 @@ export interface Snippet {
    * chat's own project), uploadId for incognito.
    */
   metadata: Record<string, string | number | null>;
+  /**
+   * Set when a guard of the gateway changed the link or path (ADR 0028), so that two documents can
+   * look the same and the path leads nowhere. Equal for the snippets of one document within one
+   * answer and one source; it means nothing outside that answer and says nothing about the text
+   * that is gone.
+   */
+  documentKey?: string;
   /** Images that belong to this evidence chunk, served via the API media proxy. Absent for text-only snippets and for pre-existing persisted messages. */
   images?: SnippetImage[];
 }
@@ -211,6 +218,13 @@ export function isAskMode(value: unknown): value is AskMode {
   return typeof value === 'string' && (ASK_MODES as readonly string[]).includes(value);
 }
 
+/**
+ * A source the user picked for one question with `@` in the chat box (#480):
+ * an agent, or `conversation` for the files of the chat. `conversation` is no
+ * agent (RESERVED_SOURCE_IDS), so the two never collide.
+ */
+export type SourcePick = AgentSource | 'conversation';
+
 export interface AskRequest {
   question: string;
   /** Per-agent top-K override; defaults from the configuration when omitted. */
@@ -240,6 +254,35 @@ export interface AskRequest {
    * gateway ignores it.
    */
   language?: AppLanguage;
+  /**
+   * The sources the user picked for this question (#480). The gateway checks
+   * every pick again and searches exactly these: it refuses a pick, and never
+   * widens the search to the other sources. Before any SSE header:
+   *   - an unknown pick, or `picks` together with `sources`: 400
+   *     `invalid_request` (`field` `picks`);
+   *   - an agent the user's role does not grant: 403 `source_not_granted`
+   *     (AccessDeniedBody);
+   *   - together with `projectId`: 400 `project_sources_conflict`;
+   *   - `conversation` in a chat without files: 409 `source_pick_unavailable`.
+   * `conversation` is for POST /api/chat/stream and an incognito session
+   * only; POST /api/ask answers 400 `invalid_request`. The question itself
+   * never holds the typed prefix. Omitted: every source, as before.
+   */
+  picks?: SourcePick[];
+}
+
+/**
+ * The options a question was asked with, stored with the user message
+ * (ThreadMessage.ask, #458), so that a retry after a reload asks the same
+ * thing. Only what differs from an ordinary question is present.
+ */
+export interface StoredAsk {
+  /** `calculate`; absent for an ordinary question (AskMode `answer`). */
+  mode?: AskMode;
+  /** AskRequest.projectId. The project may be gone by now: asking again is then a 404 `project_not_found`. */
+  projectId?: string;
+  /** AskRequest.picks. */
+  picks?: SourcePick[];
 }
 
 export interface Citation {
@@ -277,6 +320,27 @@ export interface AskMeta {
 export const ANSWER_CODES = ['no_results', 'identity'] as const;
 export type AnswerCode = (typeof ANSWER_CODES)[number];
 
+/**
+ * A period or file type one agent read from the question and searched with
+ * (#479): the agent's AgentQuestionFilter, checked by the gateway
+ * (isAgentQuestionFilter), with the agent it came from. At least one of the
+ * dates and file types is set.
+ */
+export interface QuestionFilter {
+  source: AgentSource;
+  /**
+   * False when nothing matched the filter: the agent then searched everything,
+   * and its snippets are unfiltered.
+   */
+  applied: boolean;
+  /** `YYYY-MM-DD`, the first day (inclusive); null for an open start. */
+  dateFrom: string | null;
+  /** `YYYY-MM-DD`, the last day (inclusive); null for an open end. */
+  dateTo: string | null;
+  /** Extensions, lowercase without the dot; empty for every type. */
+  fileTypes: string[];
+}
+
 export interface AskResponse {
   answer: string;
   /** Set when `answer` is a fixed gateway answer rather than a model answer. */
@@ -297,6 +361,22 @@ export interface AskResponse {
    * asked (see FusionResponse.declined). Absent otherwise.
    */
   declined?: boolean;
+  /**
+   * The question filters the agents searched with, at most one per agent, in
+   * no particular order; also on a `no_results` answer. Absent when no agent
+   * read one, and from a gateway that predates it.
+   */
+  questionFilters?: QuestionFilter[];
+  /**
+   * The sources whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. Agents, and `conversation` or `incognito` for the files
+   * of the chat. A count or a total may then be too low. The answer text
+   * ends with a note that names them, also a `no_results` one, for which the
+   * web app shows its own text and so its own line. An agent that never ran
+   * since the gateway started is left out, unless the user picked it.
+   * Absent when none is missing, and from a gateway that predates it.
+   */
+  missingSources?: AgentSource[];
 }
 
 /** Capabilities surface — read by the web app on bootstrap. */
@@ -352,6 +432,12 @@ export interface CapabilitiesResponse {
    * says that). Absent from a gateway that predates it.
    */
   agents?: AgentInfo[];
+  /**
+   * Present only while users may rate answers (#299, off by default): the web
+   * app then shows the controls. Absent otherwise, and from a gateway that
+   * predates it.
+   */
+  feedback?: { enabled: true };
 }
 
 /**
@@ -484,6 +570,22 @@ export interface ThreadMessage {
    * before the flag existed.
    */
   uncited?: boolean;
+  /**
+   * On a `user` message: the options of the question (#458). Absent for an
+   * ordinary question and for messages persisted before it existed.
+   */
+  ask?: StoredAsk;
+  /**
+   * On an `assistant` message: AskResponse.questionFilters of the answer.
+   * Absent when there were none and for messages persisted before it existed.
+   */
+  questionFilters?: QuestionFilter[];
+  /**
+   * On an `assistant` message: the caller's own rating (#299). Absent without
+   * one. While feedback is off, only a shared rating is present, without its
+   * preview, so that the user can take it back.
+   */
+  feedback?: MessageFeedback;
 }
 
 export interface ListThreadsResponse {
@@ -643,6 +745,13 @@ export interface FusionRequest {
    * Anything but a boolean is a 422.
    */
   inventory?: boolean;
+  /**
+   * How long the caller waits for the answer, in whole milliseconds (1 or
+   * more, else a 422), counted from when fusion reads the request (#300).
+   * Fusion then stops waiting for the model or cancels it. Optional: absent,
+   * or longer than `fusion.requestDeadlineS`, that limit applies.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -805,6 +914,22 @@ export interface DoneEvent {
    * reloaded thread has the Markdown answer only.
    */
   calculation?: CalculationSummary;
+  /**
+   * The question filters the agents searched with, at most one per agent, in
+   * no particular order; also on a `no_results` answer. Absent when no agent
+   * read one, and from a gateway that predates it.
+   */
+  questionFilters?: QuestionFilter[];
+  /**
+   * The sources whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. Agents, and `conversation` or `incognito` for the files
+   * of the chat. A count or a total may then be too low. The answer text
+   * ends with a note that names them, also a `no_results` one, for which the
+   * web app shows its own text and so its own line. An agent that never ran
+   * since the gateway started is left out, unless the user picked it.
+   * Absent when none is missing, and from a gateway that predates it.
+   */
+  missingSources?: AgentSource[];
 }
 
 /* ------------------------------------------------------------------ */
@@ -1007,6 +1132,9 @@ export interface CalculationSummary {
  *     text than the answer model's context holds, even after fusion cut the
  *     snippets (fusion's `context_overflow`, #318); asking about fewer
  *     documents, or a larger context, helps, trying again does not;
+ *   - `fusion_busy` (source `fusion`, ends the stream): the answer model is
+ *     busy with other questions and was not asked (fusion's `busy`, #300);
+ *     trying again in a moment helps;
  *   - `stream_failed` (source `fatal`, ends the stream): setup or the agent
  *     fan-out failed;
  *   - `calculation_busy` (source `fatal`, ends the stream): the filesystem
@@ -1023,6 +1151,7 @@ export const STREAM_ERROR_CODES = [
   'fusion_error',
   'fusion_unavailable',
   'fusion_context_overflow',
+  'fusion_busy',
   'stream_failed',
   'calculation_busy',
   'calculation_time_limit',
@@ -1054,18 +1183,23 @@ export type StreamEvent = PhaseEvent | TokenEvent | DoneEvent | ErrorEvent;
 
 /**
  * Why the fusion model gave no answer (#318), on a FusionStreamChunk `error`
- * and as `detail.code` of a 502 from fusion's `POST /synthesize`:
+ * and as `detail.code` of a 502 or a 429 from fusion:
  *   - `context_overflow`: the prompt does not fit the model's context, even
  *     after fusion cut the snippets and tried again;
- *   - `inference_failed`: the model answered with an error, or took longer
- *     than fusion's `inferenceTimeoutS`;
- *   - `inference_unavailable`: the inference server went away.
+ *   - `inference_failed`: the model answered with an error, took longer than
+ *     fusion's `inferenceTimeoutS`, or the request reached its deadline;
+ *   - `inference_unavailable`: the inference server went away;
+ *   - `busy`: the model was not asked, because too many questions wait or no
+ *     turn came in time (#300). A 429 with `Retry-After` and
+ *     `detail.retryAfterS` from both endpoints, or an `error` event with
+ *     `retryAfterS` once the stream has started; never a 502.
  * Mirrors `FusionErrorCode` in services/fusion (schema.py).
  */
 export const FUSION_ERROR_CODES = [
   'context_overflow',
   'inference_failed',
   'inference_unavailable',
+  'busy',
 ] as const;
 export type FusionErrorCode = (typeof FUSION_ERROR_CODES)[number];
 
@@ -1089,6 +1223,8 @@ export interface FusionStreamChunk {
   message?: string;
   /** On an `error` the model caused; absent on other errors. */
   code?: FusionErrorCode;
+  /** On an `error` with code `busy`: whole seconds after which trying again makes sense. */
+  retryAfterS?: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1708,9 +1844,10 @@ import type { IndexStatus } from './index-status.js';
  * session's files (source `incognito`), and goes through rerank and fusion
  * like any other. There is no `sources`, `threadId` or `projectId`: the
  * gateway answers 400 `invalid_request` for any other field, persists no
- * thread and no message, and keeps the follow-up history in memory.
+ * thread and no message, and keeps the follow-up history in memory. The only
+ * pick is `conversation`: the session's files and no shared source.
  */
-export type IncognitoAskRequest = Pick<AskRequest, 'question' | 'topK'>;
+export type IncognitoAskRequest = Pick<AskRequest, 'question' | 'topK' | 'picks'>;
 
 /**
  * Where an upload to the documents folder or an incognito session is on its
@@ -2358,6 +2495,8 @@ export interface AccessAdminErrorBody {
  *     more text than the answer model's context holds (#318);
  *   - `fusion_failed` (502): POST /api/ask whose answer model failed or timed
  *     out, so there is no answer (never an empty one);
+ *   - `fusion_busy` (429): POST /api/ask while too many questions wait for the
+ *     answer model (#300); `Retry-After` says when to try again;
  *   - `document_tool_missing` (400): POST /api/documents/extract without `tool_id`;
  *   - `document_file_missing` (400): no file, or an empty one;
  *   - `document_too_large` (413): above documentTools.maxFileSizeMb;
@@ -2458,7 +2597,16 @@ export interface AccessAdminErrorBody {
  *     (`projects.calculation.enabled` off, no local model, or the agent not
  *     reachable); never answered as an ordinary question instead;
  *   - `calculation_busy` (429): POST /api/chat/stream with `mode: 'calculate'`
- *     while another calculation runs (one at a time); try again later.
+ *     while another calculation runs (one at a time); `Retry-After` says when
+ *     to try again;
+ *   - `source_pick_unavailable` (409): a picked source (AskRequest.picks) has
+ *     nothing to search, such as `conversation` in a chat without files;
+ *     never answered from the other sources instead; `field` is `picks`;
+ *   - `feedback_disabled` (404): any feedback route while feedback is off
+ *     (CapabilitiesResponse.feedback absent), except the DELETE of the
+ *     user's own rating;
+ *   - `feedback_message_not_found` (404): feedback on an unknown message, a
+ *     message of another user, or one that is not an answer.
  *     The file checks of POST /api/uploads answer with the `project_file_*`,
  *     `project_type_not_allowed`, `project_content_mismatch` and
  *     `project_agent_*` codes, as on /api/projects.
@@ -2474,6 +2622,7 @@ export const API_ERROR_CODES = [
   'fusion_unavailable',
   'fusion_context_overflow',
   'fusion_failed',
+  'fusion_busy',
   'document_tool_missing',
   'document_file_missing',
   'document_too_large',
@@ -2518,6 +2667,9 @@ export const API_ERROR_CODES = [
   'calculation_requires_project',
   'calculation_unavailable',
   'calculation_busy',
+  'source_pick_unavailable',
+  'feedback_disabled',
+  'feedback_message_not_found',
 ] as const;
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number];
 
@@ -2529,6 +2681,159 @@ export interface ApiErrorBody {
   message: string;
   /** The offending request field, when one is to blame. */
   field?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Commands in the chat box (#480): `@` picks a source, `/` starts an action.
+// ---------------------------------------------------------------------------
+
+/** A text in every language of the web app. */
+export type LocalizedText = Record<AppLanguage, string>;
+
+/** `source` is typed with `@` and ends up in AskRequest.picks; `action` is typed with `/`. */
+export const COMMAND_KINDS = ['source', 'action'] as const;
+export type CommandKind = (typeof COMMAND_KINDS)[number];
+
+/**
+ * Why a command cannot be used now:
+ *   - `role`: the user's role does not grant it;
+ *   - `agent_unavailable`: the agent does not answer (a warning: the user may
+ *     still pick it);
+ *   - `model_unavailable`: the answer model is not loaded (a warning as well);
+ *   - `projects_off`, `calculation_off`, `incognito_off`: switched off, or not
+ *     available on this installation;
+ *   - `single_user_only`: works only without sign-in (OIDC).
+ */
+export const COMMAND_UNAVAILABLE_REASONS = [
+  'role',
+  'agent_unavailable',
+  'model_unavailable',
+  'projects_off',
+  'calculation_off',
+  'incognito_off',
+  'single_user_only',
+] as const;
+export type CommandUnavailableReason = (typeof COMMAND_UNAVAILABLE_REASONS)[number];
+
+/** One entry of the menus and of `/help`. */
+export interface CommandInfo {
+  /** Stable id: a SourcePick for a `source`, the action's own id for an `action`. */
+  id: string;
+  kind: CommandKind;
+  /** The name to type after the prefix, without the prefix. */
+  names: LocalizedText;
+  /** Other names that work too, without the prefix. */
+  aliases: Record<AppLanguage, string[]>;
+  description: LocalizedText;
+  /** A complete example line, with the prefix. */
+  example: LocalizedText;
+  /** A UX hint, like every capability: the gateway checks each request again. */
+  available: boolean;
+  /** Present when `available` is false. */
+  reason?: CommandUnavailableReason;
+}
+
+/** Answer of GET /api/commands: the commands for THIS user, sent with `Cache-Control: no-store`. */
+export interface CommandsResponse {
+  commands: CommandInfo[];
+}
+
+// ---------------------------------------------------------------------------
+// Feedback on answers (#299): off by default, and it never leaves the machine.
+// ---------------------------------------------------------------------------
+
+export const FEEDBACK_RATINGS = ['up', 'down'] as const;
+export type FeedbackRating = (typeof FEEDBACK_RATINGS)[number];
+
+export const FEEDBACK_REASONS = [
+  'wrong',
+  'incomplete',
+  'wrong_source',
+  'no_answer',
+  'other',
+] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
+/** The caller's rating of one stored answer. No free text. */
+export interface MessageFeedback {
+  rating: FeedbackRating;
+  reason?: FeedbackReason;
+  /**
+   * True when the user chose to share the question and the cited titles with
+   * the administrators: a choice of its own, never implied by the rating.
+   */
+  shared: boolean;
+  /**
+   * In answers of the gateway only: exactly what an administrator sees next to the rating once it
+   * is shared, for the user to read first. Absent when the answer cannot be shared: it came from
+   * a project or from a chat with files, or the gateway does not know its origin.
+   */
+  preview?: FeedbackPreview;
+}
+
+/** What sharing a rating gives away. */
+export interface FeedbackPreview {
+  question: string;
+  /** Titles of the documents the answer cited. */
+  citedTitles: string[];
+}
+
+/** Body of PUT /api/threads/:id/messages/:mid/feedback. */
+export type MessageFeedbackRequest = Omit<MessageFeedback, 'preview'>;
+
+/** A shared rating as an administrator sees it: no user id and no answer text. */
+export interface FeedbackItem {
+  id: string;
+  rating: FeedbackRating;
+  reason?: FeedbackReason;
+  question: string;
+  /** Titles of the documents the answer cited. */
+  citedTitles: string[];
+  /** The agents those documents came from. */
+  sources: AgentSource[];
+  /**
+   * ISO 8601 date and time, always midnight UTC: the day only, so that the list does not say
+   * when the user was there (the request log can, see ADR 0031).
+   */
+  createdAt: string;
+}
+
+/**
+ * One page of GET /api/feedback (admin only): shared ratings only, the newest day first. The order
+ * within a day is random, so that it does not say who came first.
+ */
+export interface FeedbackListResponse {
+  items: FeedbackItem[];
+  /** Opaque; pass as `?cursor=` for the next, older page. Null on the last page. */
+  nextCursor: string | null;
+}
+
+/** One question of an evaluation set, in the format tools/eval_citations.py reads. */
+export interface EvalQuestion {
+  id: string;
+  question: string;
+  /** Titles or paths a good answer cites; never together with `expect` `abstain`. */
+  expected?: string[];
+  /** `answer` when absent. */
+  expect?: 'answer' | 'abstain';
+  /**
+   * The only agents to search, when the user picked them for the question (AskRequest.picks);
+   * absent: every granted one, as the question was asked.
+   */
+  sources?: AgentSource[];
+}
+
+/**
+ * Body of POST /api/feedback/export (admin only): per FeedbackItem.id what the
+ * administrator expects of the answer. The question comes from the stored item.
+ */
+export interface FeedbackExportRequest {
+  items: Pick<EvalQuestion, 'id' | 'expected' | 'expect'>[];
+}
+
+/** Answer of POST /api/feedback/export: a question set for tools/eval_citations.py. */
+export interface FeedbackExport {
+  questions: EvalQuestion[];
 }
 
 // ---------------------------------------------------------------------------
@@ -2550,6 +2855,7 @@ export const APP_SETTING_KEYS = [
   'assistant.gender',
   'language',
   'projects.maxFileSizeMb',
+  'feedback.enabled',
 ] as const;
 export type AppSettingKey = (typeof APP_SETTING_KEYS)[number];
 
@@ -2588,6 +2894,11 @@ export interface AppSettings {
    * every other key.
    */
   projects: { maxFileSizeMb: number };
+  /**
+   * Whether users may rate answers (#299, CapabilitiesResponse.feedback). Sent as `'true'` or
+   * `'false'` in AppSettingsUpdate.
+   */
+  feedback: { enabled: boolean };
 }
 
 /** Answer of GET and PUT /api/settings (admin only). */
@@ -2974,6 +3285,34 @@ export function isAgentTopic(value: unknown): value is AgentTopic {
   );
 }
 
+/** Most file types an AgentQuestionFilter may name. */
+export const AGENT_QUESTION_FILTER_MAX_FILE_TYPES = 20;
+
+/** A file type of an AgentQuestionFilter: a short extension, lowercase without the dot. */
+export const AGENT_QUESTION_FILTER_FILE_TYPE_PATTERN = /^[a-z0-9]{1,10}$/;
+
+/**
+ * Runtime guard for an untrusted `question_filter`. The web app shows it, so it is stricter than
+ * the wire: real days, the first not after the last, at most AGENT_QUESTION_FILTER_MAX_FILE_TYPES
+ * plain extensions, and at least one date or file type. Unknown keys are allowed.
+ */
+export function isAgentQuestionFilter(value: unknown): value is AgentQuestionFilter {
+  if (!isRecord(value)) return false;
+  const { applied, date_from, date_to, file_types } = value;
+  return (
+    typeof applied === 'boolean' &&
+    (date_from === null || isDay(date_from)) &&
+    (date_to === null || isDay(date_to)) &&
+    (date_from === null || date_to === null || date_from <= date_to) &&
+    Array.isArray(file_types) &&
+    file_types.length <= AGENT_QUESTION_FILTER_MAX_FILE_TYPES &&
+    file_types.every(
+      (t) => typeof t === 'string' && AGENT_QUESTION_FILTER_FILE_TYPE_PATTERN.test(t),
+    ) &&
+    (date_from !== null || date_to !== null || file_types.length > 0)
+  );
+}
+
 /** Runtime guard for an untrusted image entry of a hit. Unknown keys are allowed. */
 function isAgentSearchImage(value: unknown): value is AgentSearchImage {
   if (!isRecord(value)) return false;
@@ -3075,6 +3414,7 @@ export const SETUP_JOB_KINDS: readonly SetupJobKind[] = [
   'find-packs',
   'find-libreoffice',
   'libreoffice',
+  'ocr',
   'start-menu-shortcut',
   'benchmark',
 ];

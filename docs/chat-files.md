@@ -60,13 +60,43 @@ while the question waits for the file.
 ## Ask a question
 
 Every question in the chat searches the chat's files, in addition to the sources it would search
-anyway. This also holds when you have chosen a project under "Answer from": the answer then comes
-from that project and from the chat's files.
+anyway, unless you [pick sources](#search-only-the-sources-you-pick) for it. This also holds when
+you have chosen a project under "Answer from": the answer then comes from that project and from the
+chat's files.
 
 Rerank orders the passages from the chat's files but never drops them. A passage from a shared
 source with a higher score cannot push your file out of the answer. As with every answer, check
 what matters: a small local model can be wrong. See
 [Known issues](known-issues.md#answers-and-sources).
+
+### Search only the sources you pick
+
+A question can name the sources to search. Polder then searches those and nothing else. To ask only
+about the files of this chat:
+
+1. Type `@` at the start of your question. A menu opens above the question box.
+2. Choose **@chat-files** with the arrow keys and Enter, or click it. It appears as a chip in the
+   question box.
+3. Type your question and press Enter.
+
+You can also type `@chat-files` in front of the question yourself, without the menu.
+
+- With only the chat's files picked, no shared source is searched.
+- With another source picked, the chat's files are left out, unless you pick them too.
+
+Polder refuses a pick that it cannot search, and never searches other sources instead. In a chat
+without files it says that there is nothing to search. A source that your role does not grant is
+refused too. The refused question is not stored in the chat: it returns to the question box with
+its chips.
+
+A pick cannot be combined with a project under "Answer from". Choose "All sources" there first.
+
+[Pick sources and start actions](chat-commands.md) describes the other sources, the `/` actions,
+and how to keep a pick for the whole chat.
+
+For scripts, the pick is the field `picks` of `POST /api/chat/stream`, and the chat's files are
+`conversation`. `GET /api/commands` lists what you can pick. See
+[ADR 0030](adr/0030-chat-commands.md) for the names and the error codes.
 
 ## Analyze a PDF instead
 

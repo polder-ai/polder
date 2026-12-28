@@ -14,6 +14,12 @@ questions:
     relevant:
       "910002": 3
 
+  # The whole diagram is one chunk of the page (#462); the answer is only in its entities.
+  - id: conf-diagram-data-model
+    question: Which tables does the scheduler have, and how are they related?
+    relevant:
+      "920006": 3
+
   - id: conf-code-rw6001
     kinds: [exact-term]
     question: When does the API return RW-6001?

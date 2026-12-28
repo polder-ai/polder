@@ -36,7 +36,8 @@ uv sync --extra local-models             # optional: in-process embeddings and g
 ```
 
 OCR uses the Tesseract languages in `media.ocr_languages` (default `["eng"]`), so install the
-traineddata for each of them next to the binary. Without the binary, images are still stored,
+traineddata for each of them next to the binary. The Polder bundle ships Tesseract with `eng` and
+`nld`; `media.tesseract_path` names another one. Without the binary, images are still stored,
 just without OCR text.
 
 Models are never downloaded at runtime (`HF_HUB_OFFLINE=1`). Either point
@@ -74,9 +75,10 @@ cp agents/jira/config.example.yaml agents/jira/config.yaml
 | `keyword_routing` | Query keywords that select project shards; `fallback_all_projects` searches all shards when nothing matches |
 | `deeplink.base_url`, `deeplink.attachment_base_url` | Issue and attachment deep links, composed at query time |
 | `storage.database_path` | SQLite database |
-| `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server |
+| `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact issue keys, error codes and names, and reciprocal rank fusion merges it with dense search. `enabled: false` searches dense only; switching embeds nothing again. The other keys are explained in `config.example.yaml` |
+| `embeddings.*` | Embedding model, chunk size, shard directory, optional shared embedding server. `chunk_diagram_max_chars` (6000): a Mermaid diagram up to this size stays in one chunk; `0` splits it like other text |
 | `research.*` | Answer synthesis backend and limits |
-| `media.*` | Image harvest filters, OCR (`media.ocr_languages`), optional VLM second pass |
+| `media.*` | Image harvest filters, OCR (`media.ocr_languages`, `media.ocr_timeout_s`), optional VLM second pass |
 | `server.host`, `server.port` | Bind address (loopback) and port (default `127.0.0.1:9999`) |
 | `logging.*` | Log level, format, and rotating log file |
 
@@ -126,7 +128,7 @@ Pipeline options:
 ```bash
 uv run polder-jira-pipeline --no-rebuild     # ingestion only
 uv run polder-jira-pipeline --rebuild-only   # rebuild the shards only
-uv run polder-jira-pipeline --force-full     # embed everything again, after changing embeddings.model
+uv run polder-jira-pipeline --force-full     # embed everything again
 uv run polder-jira-pipeline --dry-run        # check config + database, writes nothing
 uv run polder-jira-rebuild-index --project PROJ --force   # embed one shard again
 uv run polder-jira-rebuild-index --migrate-metadata       # upgrade shard sidecars, no embedding
@@ -136,8 +138,8 @@ The pipeline runs the index rebuild as a subprocess
 (`python -m polder_agent_jira.cli.rebuild_index`), because the embedding libraries are not
 fork-safe on macOS. Ordinary rebuilds reuse the vectors of unchanged chunks from the previous
 shard and log the split as `N reused / M newly embedded`. `--force` and `--force-full` embed every
-chunk again, which can take long without a GPU. Run `--force-full` after you change
-`embeddings.model`: an ordinary run looks only at projects with new or changed issues.
+chunk again, which can take long without a GPU. After you change `embeddings.model`, an ordinary run
+embeds every shard of the previous model again.
 
 `--dry-run` opens the database through a read-only `file:...?mode=ro` URI: no schema, no
 migrations, and no `pipeline_runs` row, so the database file stays byte-identical.
@@ -153,7 +155,9 @@ Exit codes of `polder-jira-pipeline`:
 A run also exits `1` when only part of it failed. An export that cannot be read (a damaged ZIP,
 no `entities.xml`, or an `entities.xml` that is cut off) is logged and skipped without a change
 to the database, and the other exports are ingested and indexed. Every run reads every export
-again, so the exit code stays `1` until you replace or remove that file. A shard that fails to
+again, so the exit code stays `1` until you replace or remove that file. An issue that the database
+already holds in a later state (by its `updated` time) is left as it is, so an older backup next to a
+broken one puts nothing back. A shard that fails to
 build does not stop the other shards; the log names it at the end. The next run tries it again,
 but after a failed `--force-full` repeat that option.
 
@@ -171,32 +175,28 @@ non_image_mime=0, magic_mismatch=0), 1 missing from ZIP, 0 store errors
 
 ## Endpoints
 
-The server binds to loopback; the API gateway is the only intended client.
+The server binds to loopback; the API gateway is the only intended client. The agent manifest is
+[`agent.yaml`](agent.yaml). The `/v1` routes are the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)).
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /` | Minimal HTML page for asking and searching |
-| `GET /healthz` | Liveness and the shard inventory |
-| `POST /search` | Semantic search only, no LLM: `{"query": "...", "top_k": 5, "project_keys": ["OPS"]}` |
-| `POST /ask` | Search plus a synthesized answer with `[n]` citations: `{"question": "..."}` |
-| `GET /media/{media_id}` | Bytes of a harvested image; `?w=` asks for a thumbnail |
+| `GET /healthz` | Liveness: `status`, `agent`, `version`, `contract`, and the shard inventory |
+| `POST /v1/search` | Semantic search only, no LLM: `{"query": "...", "top_k": 5, "shards": ["OPS"]}`. `shards` are project keys: absent routes by keyword, `[]` searches all of them |
+| `POST /v1/ask` | Search plus a synthesized answer with `[n]` citations: `{"question": "..."}` |
+| `GET /v1/media/{media_id}` | Bytes of a harvested image; `?w=` asks for a thumbnail |
+| `GET /v1/topics` | What the shards are about (see below) |
 
-`/search` and `/ask` run their embedding, FAISS, and database work in a worker thread, so a
+`/v1/search` and `/v1/ask` run their embedding, FAISS, and database work in a worker thread, so a
 slow request does not block the others. Every hit and source carries an `images` list of
 `{media_id, file_name, mime, ...}`; entries with a known attachment id also get a
 `source_url` deep link to Jira.
 
-`GET /media/{media_id}` accepts only a 64-character lowercase sha256; anything else, and any
+`GET /v1/media/{media_id}` accepts only a 64-character lowercase sha256; anything else, and any
 unknown id, is the same `404`. Responses carry `etag`, `cache-control: public, max-age=31536000,
 immutable`, and `x-content-type-options: nosniff`.
-
-The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
-([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
-[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
-`POST /v1/ask` (a `shards` filter of project keys instead of `project_keys`, and a `Document` on
-every hit), `GET /v1/media/{media_id}`, and `GET /v1/topics`. `GET /healthz` also reports `agent`,
-`version`, and `contract`. The unversioned endpoints above stay until the API gateway calls only
-`/v1`.
 
 `GET /v1/topics` says what the shards are about, so the web app can propose example questions that
 have an answer: `{"topics": [{"shard": "OPS", "name": "Operations", "documents": 120, "latest":
@@ -223,14 +223,9 @@ unchanged need no bump.
 
 ## Known limitations
 
-- **Long paragraphs are truncated.** The chunker splits on blank lines and cuts any
-  paragraph longer than `embeddings.chunk_max_chars` at that length; the rest of the
-  paragraph is not embedded. Fixing it changes the chunk set, so it is deferred to the next
-  `EMBEDDING_VERSION`.
 - **No REST API sync.** Only system XML backups are ingested; the `api` section is a
   placeholder and must stay disabled.
-- **No authentication and unversioned endpoints.** The agent relies on the API gateway for
-  access control, and its endpoints move under `/v1/` with the HTTP contract.
+- **No authentication.** The agent relies on the API gateway for access control.
 - Elements in a Jira backup can appear in any order; attachments are resolved after the whole
   file is read. A backup made without attachment files still yields attachment records and
   deep links, but no images.

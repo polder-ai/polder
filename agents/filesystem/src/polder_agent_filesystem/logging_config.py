@@ -3,7 +3,7 @@
 import logging
 import sys
 import warnings
-from logging.handlers import QueueHandler, RotatingFileHandler
+from logging.handlers import QueueHandler
 from pathlib import Path
 
 # python-json-logger 3.x exposes the formatter at `pythonjsonlogger.json`;
@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - 2.x fallback
     from pythonjsonlogger import jsonlogger as json_logger  # type: ignore[no-redef]
 
 from polder_agent_filesystem.config import LoggingConfig
+from polder_sdk.log_files import SharedRotatingFileHandler
 
 
 def _quiet_noisy_libraries() -> None:
@@ -43,7 +44,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
     log_path = Path(config.file)
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    file_handler = RotatingFileHandler(
+    file_handler = SharedRotatingFileHandler(
         config.file,
         maxBytes=config.max_bytes,
         backupCount=config.backup_count,
@@ -72,6 +73,12 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
         )
     )
     logger.addHandler(console_handler)
+
+    # The shared library logs as polder_sdk.*, outside this logger: without handlers its warnings
+    # go to stderr only. Set, not added: a second call never doubles its lines.
+    sdk_logger = logging.getLogger("polder_sdk")
+    sdk_logger.setLevel(logger.level)
+    sdk_logger.handlers[:] = [file_handler, console_handler]
     _quiet_noisy_libraries()
 
     return logger
@@ -83,7 +90,7 @@ def setup_logging(config: LoggingConfig) -> logging.Logger:
 # WARNING+) and their WARNING records print bare to stderr. The Logging Cookbook
 # pattern: a QueueHandler in the child hands every record to a queue-like object
 # that sends it to the parent with the results; the parent replays it through its
-# own loggers, so the RotatingFileHandler keeps a single writer.
+# own loggers, so the file handler keeps a single writer.
 
 
 def init_worker_logging(queue, level: str) -> None:

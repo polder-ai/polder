@@ -20,8 +20,9 @@ own and must stay behind the API gateway.
 `seed` and `temperature` are the service's `fusion.seed` and `fusion.temperature`; the evaluation
 runner records them.
 
-`"status": "degraded"` with `"modelLoaded": false` means the inference server has not answered
-its health probe yet. Every request re-probes it, so the service recovers on its own.
+`"status": "degraded"` with `"modelLoaded": false` means that the inference server does not answer its
+health probe now. `/healthz` asks it on every call, for at most a second, except while an answer is
+being written. The service recovers on its own when the server comes back.
 
 ### `POST /synthesize`
 
@@ -106,11 +107,14 @@ Response (`FusionResponse`):
   uses its configured language (see [Configuration](#configuration)). Any other value is a `422`. The API gateway
   sends it while an admin has saved a language in the web app. The value only selects a shipped
   catalog; it never carries text into the prompt.
+- `timeoutMs` is optional: how long the caller waits, in whole milliseconds. Fusion stops at that
+  time or at `requestDeadlineS`, whichever comes first (see [Busy model](#busy-model)).
 - `snippets[].images` is passed through untouched; the prompt never includes it.
 - An `X-Request-ID` header is echoed into the logs.
 
-Status codes: `200` with an answer (empty when the model produced nothing usable or timed out),
-`422` for an invalid request, `503` when the inference server is unreachable.
+Status codes: `200` with an answer, `422` for an invalid request, `429` when the model is busy (see
+[Busy model](#busy-model)), `502` when the model gave no answer (`detail.code` says why), `503` when
+the inference server is unreachable.
 
 ### `POST /synthesize/stream`
 
@@ -129,11 +133,40 @@ Same request; the response is `text/event-stream` with one JSON event per `data:
   or tildes, until the line ends. Code itself is passed on at once, except a tail of up to five
   characters that may still grow into one of those entities. Hallucinated citation-shaped markers
   are not removed from the stream, only reported;
-- `{"type": "error", "message": "..."}` on failure, including an unreachable inference server.
+- `{"type": "error", "message": "...", "code": "..."}` on failure, including an unreachable
+  inference server (without a `code` when the model did not cause it).
 
-Both endpoints share one lock, so the service runs one completion at a time. When a streaming
-client disconnects, the upstream request to the inference server is closed before the next
-request starts.
+### Busy model
+
+Both endpoints share a fixed number of places at the model: `maxConcurrentAnswers`, 1 by default,
+and with a system profile never more than its `llama.parallel`. The next `maxQueuedAnswers`
+requests wait, in order of arrival. The service does not know users: the API gateway sends at most
+`api.services.fusion.maxQuestionsPerUser` questions of one user at the same time (3, only with
+sign-in), so one user cannot fill the queue. The service logs the limit at startup and each request's
+wait as `queue_wait_ms`.
+
+- With a full queue the answer is a `429` at once, on both endpoints, with a `Retry-After` header:
+
+  ```json
+  {"detail": {"code": "busy", "message": "...", "retryAfterS": 45}}
+  ```
+
+- A request waits at most `queueTimeoutS`, and never more than half of its own time. After that
+  `/synthesize` answers with the same `429`, and `/synthesize/stream`, which has started by then,
+  sends `{"type": "error", "code": "busy", "message": "...", "retryAfterS": 45}`. A stream can also
+  get this event when several requests arrive together and fill the queue.
+- `retryAfterS` is an estimate from 5 to 120 seconds: the average time of recent answers, times the
+  waiting requests, divided by the places. It is 30 until an answer has been completed.
+- `/rewrite` takes a place too. With `maxQueuedAnswers: 0` a question that arrives during one, even a
+  short one, therefore gets the `429`.
+- A request ends at its deadline, `requestDeadlineS` or its own `timeoutMs`, waiting included. The
+  model call is then cancelled, and the error is `inference_failed`: a `502`, or an `error` event,
+  possibly after a part of the answer. This also cuts an answer that is still being written, whatever
+  the gateway's `api.services.fusion.streamTimeoutMs` allows: raise `requestDeadlineS` too when your answers take
+  longer.
+- A client that stops reading its stream keeps its place until 5 seconds after the deadline at most.
+- When a client disconnects, waiting or not, its request ends. The upstream request to the inference
+  server is closed before the next one starts.
 
 ### `POST /rewrite`
 
@@ -144,8 +177,8 @@ The turns and the question go to the model as one JSON document marked as data; 
 constrained to `{"query": "..."}` (`response_format` with a JSON schema, temperature 0, at most
 96 tokens). The response is `{"query": "..."}`, or `{"query": null}` when the reply held none.
 
-The endpoint never waits for the model: 503 when the inference server is not ready or the lock
-is held by a synthesis, 504 after `timeoutMs` (the call is cancelled), 502 on a model error. The
+The endpoint never waits for the model: 503 when the inference server is not ready or every place
+is taken (see [Busy model](#busy-model)), 504 after `timeoutMs` (the call is cancelled), 502 on a model error. The
 gateway then searches the question as typed. Logs hold lengths only, never the question, the
 turns, or the query.
 
@@ -283,8 +316,8 @@ service desk."), an answer without the name, or a longer answer that only mentio
 
 Settings come from the `fusion` section of the platform config file (`polder.yaml`, see
 `polder_sdk.platform_config`), with `POLDER_FUSION_<SETTING>` environment variables taking
-precedence. The active system profile (`POLDER_PROFILE`) can set `contextBudgetTokens` and
-`maxTokens` for its context size; that value wins over the file, and the environment variable wins
+precedence. The active system profile (`POLDER_PROFILE`) can set `contextBudgetTokens`,
+`maxTokens`, and `maxConcurrentAnswers` for its hardware; that value wins over the file, and the environment variable wins
 over both. [`polder.example.yaml`](../../polder.example.yaml) in the repository root lists every
 setting with its default:
 
@@ -303,6 +336,10 @@ setting with its default:
 | `tokenBudgetPerSource` | `POLDER_FUSION_TOKEN_BUDGET_PER_SOURCE` | `2000` | Approximate token budget per snippet |
 | `minTokenBudgetPerSource` | `POLDER_FUSION_MIN_TOKEN_BUDGET_PER_SOURCE` | `200` | Shortest excerpt per snippet, in estimated tokens (at most `tokenBudgetPerSource`). When the budget cannot give every snippet this much, the lowest-ranked snippets are left out and listed in `droppedSnippetIds`. `1` turns this off |
 | `contextBudgetTokens` | `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` | `6000` (`12800` from the profiles with a 16384-token context) | Estimated token budget of the whole prompt: the system prompt, the snippet envelopes, the previous answer and the question count first, and the snippets share the rest equally (at least half of it). 6000 fits `ctx_size` 8192 with `maxTokens` 1024. A system profile can set it (`profile.fusion.context_budget_tokens`, see [profiles/README.md](../../profiles/README.md)) |
+| `maxConcurrentAnswers` | `POLDER_FUSION_MAX_CONCURRENT_ANSWERS` | `1` | Answers the model writes at the same time; with a system profile never more than its `llama.parallel` (1 when unset). A profile can set it (`profile.fusion.max_concurrent_answers`, see [profiles/README.md](../../profiles/README.md#answers-at-the-same-time)) |
+| `maxQueuedAnswers` | `POLDER_FUSION_MAX_QUEUED_ANSWERS` | `8` | Requests that may wait for their turn; the next one gets a `429`. `0`: nobody waits, also not for a short `/rewrite` |
+| `queueTimeoutS` | `POLDER_FUSION_QUEUE_TIMEOUT_S` | `300` | Longest wait for a turn (s), at most half of the request's time |
+| `requestDeadlineS` | `POLDER_FUSION_REQUEST_DEADLINE_S` | `600` | Most time one request may take (s), waiting included; a stream is cut then too |
 | `startupProbeDelaysS` | `POLDER_FUSION_STARTUP_PROBE_DELAYS_S` | `[1, 2, 4, 8, 8, 8, 8]` | Delays between startup probes (s) |
 | `minRerankScore` | `POLDER_FUSION_MIN_RERANK_SCORE` | none (off); `-5.0` in `polder.example.yaml` | Relevance gate: abstain below this best rerank score (see below) |
 

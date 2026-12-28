@@ -179,6 +179,7 @@ describe('AskController — project questions', () => {
       expect.any(String),
       undefined,
       false,
+      expect.any(String),
     );
     expect(res.snippets).toEqual([expected]);
     expect(res.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
@@ -220,17 +221,19 @@ describe('AskController — project questions', () => {
     });
 
     it('does not send it for the same question under All sources', async () => {
-      agents.confluence.mockResolvedValue([
-        {
-          id: 'conf-1',
-          source: 'confluence',
-          title: 'Synthetic page',
-          url: 'https://wiki.example.test/synthetic',
-          score: 0.8,
-          text: SYNTHETIC_TEXT,
-          metadata: {},
-        },
-      ]);
+      agents.confluence.mockResolvedValue({
+        snippets: [
+          {
+            id: 'conf-1',
+            source: 'confluence',
+            title: 'Synthetic page',
+            url: 'https://wiki.example.test/synthetic',
+            score: 0.8,
+            text: SYNTHETIC_TEXT,
+            metadata: {},
+          },
+        ],
+      });
 
       await controller.post({ question: OVERVIEW }, req(USER_A));
 

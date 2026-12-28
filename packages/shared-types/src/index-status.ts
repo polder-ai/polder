@@ -40,7 +40,20 @@ export interface IndexRun {
   /** Why the run failed or was interrupted; null otherwise. Plain text, at most 500 characters. */
   error: string | null;
   filesFailed: number;
+  /**
+   * Files this run could not classify, which the next run classifies (issue #401). Absent while
+   * the run is going, for a run of an earlier release, and from an older agent or gateway.
+   * `IndexStatus.filesUnclassified` is the count of now.
+   */
+  filesUnclassified?: number;
 }
+
+/**
+ * Whether reading scans (OCR) is switched on (issue #472). `off`: the administrator's switch can
+ * turn it on. `config_off`: the agent's own configuration says `parsers.ocr.enabled: false`,
+ * which the switch does not overrule.
+ */
+export type IndexOcrSwitch = 'on' | 'off' | 'config_off';
 
 export interface IndexStatus {
   /** The current phase; null unless a run is running. */
@@ -73,6 +86,13 @@ export interface IndexStatus {
    * them. Absent from an agent or gateway that predates it; 0 when none wait.
    */
   filesUnclassified?: number;
+  /**
+   * Whether the agent can read scans now: OCR is switched on and its program runs (issue #486).
+   * Absent from an agent or gateway that predates it.
+   */
+  ocrAvailable?: boolean;
+  /** `on` while `ocrAvailable` is false: no usable OCR program was found. Absent as above. */
+  ocrSwitch?: IndexOcrSwitch;
 }
 
 /**

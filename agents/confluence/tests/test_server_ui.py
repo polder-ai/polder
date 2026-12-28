@@ -76,6 +76,41 @@ def test_catalog_values_are_escaped_in_markup_and_inert_in_the_script() -> None:
     assert _ui_strings(page)["sources_heading"] == f"{_PAYLOAD}</script>{_IMG_PAYLOAD}"
 
 
+def test_the_page_script_asks_only_v1_routes() -> None:
+    script = _page(Settings()).split("<script>", 1)[1]
+    assert re.findall(r"""fetch\(["']([^"']+)""", script) == ["/v1/ask"]
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "### Leave\n\n",
+        "### Leave\nLabels: hr, policy\n\n",
+        "### Leave\nSection: Rules \u203a Days\nLabels: hr\nDate: 2026-03-01\n\n",
+        "",
+    ],
+)
+def test_the_preview_of_a_source_starts_with_its_text(header: str) -> None:
+    script = _page(Settings()).split("<script>", 1)[1]
+    found = re.search(r'function preview\(text\)\{return .*?\.replace\(/(.+?)/,""\)', script)
+    assert found, "preview() strips no header"
+    text = "First paragraph.\n\n### A heading of the page\n\nMore."
+    assert re.sub(found.group(1), "", header + text, count=1) == text
+
+
+@pytest.mark.parametrize("language", ["en", "nl"])
+def test_a_long_wait_and_a_lost_connection_have_their_own_message(language: str) -> None:
+    settings = Settings()
+    settings.language = language
+    page = _page(settings)
+    script = page.split("<script>", 1)[1]
+    strings = _ui_strings(page)
+
+    assert re.search(r"setTimeout\(\(\)=>\{statusEl\.textContent=T\.long_wait;\}", script)
+    assert "catch(e){showError(T.error_no_answer);}" in script
+    assert strings["long_wait"] != strings["error_no_answer"]
+
+
 def test_script_json_never_closes_the_script_element() -> None:
     text = script_json({"a": "</script><!-- & -->"})
     for char in "<>&":
@@ -104,7 +139,13 @@ def test_the_page_follows_the_configured_language(language: str) -> None:
     assert messages.get("server.ui.answer_heading") in page
     strings = _ui_strings(page)
     assert strings["sources_heading"] == messages.get("server.ui.sources_heading")
-    assert strings["queue_position"] == messages.get("server.ui.queue_position")
+    assert strings["timing_total"] == messages.get("server.ui.timing_total")
+
+
+def test_the_messages_of_a_request_are_dutch_on_a_dutch_page() -> None:
+    english, dutch = message_catalog("en"), message_catalog("nl")
+    for key in ("sending", "error_request_failed", "error_no_answer", "long_wait"):
+        assert dutch.get(f"server.ui.{key}") != english.get(f"server.ui.{key}")
 
 
 def test_the_page_title_comes_from_the_configuration() -> None:

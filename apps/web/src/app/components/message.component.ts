@@ -18,6 +18,17 @@
  * shows the gateway's text, which already carries it. A failed answer is not a
  * message: the chat's inline error block shows it (ChatService.errorState).
  *
+ * A question that was asked of picked sources only (#480) names them under its
+ * bubble: without that, the answer looks as if everything was searched. Above
+ * the sources of an answer, one line per source says which period or file type
+ * it read from the question (`questionFilters`, #479).
+ *
+ * Under a finished, stored answer the user can rate it (AnswerFeedbackComponent,
+ * #299) while the `feedback` input is on; while it is off, take back a rating
+ * that was shared. Those controls and the document-tool
+ * result card are chunks of their own, loaded with the first message that needs
+ * them.
+ *
  * Once the assistant's name is known, assistant messages carry it as a small
  * label above the answer. User messages have no label.
  *
@@ -59,19 +70,29 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
   viewChild,
 } from '@angular/core';
+import { NgComponentOutlet } from '@angular/common';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { answerCodeKey } from '../i18n/error-texts';
+import { type I18nText, i18nText, isI18nText } from '../i18n/i18n-text';
+import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { LanguageService } from '../i18n/language.service';
-import type { ChatMessage } from '../models/chat-message.model';
-import { CURRENT_ACCESS, sourceGranted } from '../services/access.util';
+import type { ChatMessage, StoredAnswer } from '../models/chat-message.model';
+import {
+  AGENT_REGISTRY,
+  CURRENT_ACCESS,
+  sourceGranted,
+  sourceNameText,
+} from '../services/access.util';
 import { ASSISTANT_NAME } from '../services/assistant.util';
+import { questionFilterText, searchedSourceName } from '../services/question-filter.util';
 import { answerSourceUrls, gateAnswerLinks } from './answer-markup.util';
 import {
   type CitationMarker,
@@ -79,8 +100,8 @@ import {
   proseCitationMarkers,
   swapCitationMarkers,
 } from './citation-markers.util';
-import { DocumentToolResultComponent } from './document-tool-result/document-tool-result.component';
 import type { SnippetImageRef } from './image-lightbox.component';
+import { lazyComponent } from './lazy-component.util';
 import { MarkdownComponent } from './markdown.component';
 import { isOwnDocument, mediaThumbSrcset, resolveMediaThumbUrl } from './source-link.util';
 import { SourcesListComponent } from './sources-list.component';
@@ -119,12 +140,21 @@ const MAX_STRIP_IMAGES = 6;
 
 @Component({
   selector: 'pl-message',
-  imports: [MarkdownComponent, DocumentToolResultComponent, SourcesListComponent, TranslocoPipe],
+  imports: [
+    MarkdownComponent,
+    NgComponentOutlet,
+    SourcesListComponent,
+    TranslocoPipe,
+    I18nTextPipe,
+  ],
   template: `
     @switch (message().role) {
       @case ('user') {
         <article class="msg msg-user" data-testid="msg-user">
           <div class="bubble user-bubble">{{ message().content }}</div>
+          @if (pickedText(); as picked) {
+            <p class="picked" data-testid="msg-picks">{{ picked | plText }}</p>
+          }
         </article>
       }
       @default {
@@ -138,12 +168,21 @@ const MAX_STRIP_IMAGES = 6;
               <div class="msg-author" data-testid="msg-author">{{ author }}</div>
             }
             @if (isDocumentToolResult() && message().documentToolResult; as docResult) {
-              <pl-document-tool-result
-                [result]="docResult"
-                [toolLabel]="message().documentToolLabel ?? null"
-                [fields]="message().documentToolFields ?? null"
-                [fileName]="message().documentFileName ?? null"
-              />
+              @if (resultCard.failed()) {
+                <p class="fixed-answer" data-testid="doc-tool-result-failed">
+                  {{ 'chat.documentResult.notLoaded' | transloco }}
+                </p>
+              } @else {
+                <ng-container
+                  [ngComponentOutlet]="resultCard.type()"
+                  [ngComponentOutletInputs]="{
+                    result: docResult,
+                    toolLabel: message().documentToolLabel ?? null,
+                    fields: message().documentToolFields ?? null,
+                    fileName: message().documentFileName ?? null,
+                  }"
+                />
+              }
             } @else if (message().answerCode && !message().streaming) {
               <p class="fixed-answer" data-testid="msg-fixed-answer">
                 @if (fixedAnswerKey(); as key) {
@@ -152,6 +191,12 @@ const MAX_STRIP_IMAGES = 6;
                   {{ message().content }}
                 }
               </p>
+              @if (missingText(); as missing) {
+                <p class="filter-line" data-testid="msg-missing">{{ missing | plText }}</p>
+              }
+              @for (filter of filterTexts(); track $index) {
+                <p class="filter-line" data-testid="msg-filter">{{ filter | plText }}</p>
+              }
             } @else {
               <markdown [data]="throttledRendered()" (ready)="onMarkdownReady($event)" />
               @if (showUncitedNote()) {
@@ -191,6 +236,9 @@ const MAX_STRIP_IMAGES = 6;
                   }
                 </div>
               }
+              @for (filter of filterTexts(); track $index) {
+                <p class="filter-line" data-testid="msg-filter">{{ filter | plText }}</p>
+              }
               @if (showSources()) {
                 <pl-sources-list
                   [snippets]="message().snippets!"
@@ -209,6 +257,16 @@ const MAX_STRIP_IMAGES = 6;
                 {{ 'chat.message.interrupted' | transloco }}
               </div>
             }
+            @if (ratedAnswer(); as answer) {
+              <ng-container
+                [ngComponentOutlet]="feedbackControls.type()"
+                [ngComponentOutletInputs]="{
+                  answer,
+                  feedback: message().feedback ?? null,
+                  offered: feedback(),
+                }"
+              />
+            }
           </div>
         </article>
       }
@@ -221,7 +279,8 @@ const MAX_STRIP_IMAGES = 6;
         margin-bottom: 18px;
       }
       .msg-user {
-        justify-content: flex-end;
+        flex-direction: column;
+        align-items: flex-end;
       }
       .msg-assistant {
         justify-content: flex-start;
@@ -273,6 +332,24 @@ const MAX_STRIP_IMAGES = 6;
         color: var(--pl-fg-muted);
         font-size: 0.8rem;
         line-height: 1.5;
+      }
+
+      .picked {
+        max-width: min(720px, 80%);
+        margin: 4px 4px 0;
+        color: var(--pl-fg-muted);
+        font-size: 0.8rem;
+        line-height: 1.4;
+        text-align: right;
+      }
+      .filter-line {
+        margin: 10px 0 0;
+        color: var(--pl-fg-muted);
+        font-size: 0.82rem;
+        line-height: 1.5;
+      }
+      .filter-line + .filter-line {
+        margin-top: 2px;
       }
 
       .cancelled-footer {
@@ -369,8 +446,11 @@ export class MessageComponent {
   protected readonly assistantName = inject(ASSISTANT_NAME);
   private readonly i18n = inject(TranslocoService);
   private readonly language = inject(LanguageService);
+  private readonly agents = inject(AGENT_REGISTRY);
 
   readonly message = input.required<ChatMessage>();
+  /** The user may rate answers (#299). */
+  readonly feedback = input<boolean>(false);
   readonly citationClick = output<CitationRef>();
   readonly imageClick = output<SnippetImageRef>();
 
@@ -405,6 +485,30 @@ export class MessageComponent {
     const m = this.message();
     return m.role === 'assistant' && m.kind === 'document-tool-result' && !!m.documentToolResult;
   });
+  protected readonly resultCard = lazyComponent(this.isDocumentToolResult, () =>
+    import('./document-tool-result/document-tool-result.component').then(
+      (m) => m.DocumentToolResultComponent,
+    ),
+  );
+
+  /** The rating was shared, also once it is taken back: the controls then say so. */
+  private readonly wasShared = linkedSignal<boolean, boolean>({
+    source: () => this.message().feedback?.shared === true,
+    computation: (shared, previous) => shared || previous?.value === true,
+  });
+  /** The stored answer whose rating the user can change, or null: only one that finished. */
+  protected readonly ratedAnswer = computed<StoredAnswer | null>(() => {
+    const m = this.message();
+    return (this.feedback() || this.wasShared()) && !m.streaming && !m.cancelled && !m.interrupted
+      ? (m.stored ?? null)
+      : null;
+  });
+  /** Without its chunk an answer has no controls; nothing else depends on them. */
+  protected readonly feedbackControls = lazyComponent(
+    () => this.ratedAnswer() !== null,
+    () =>
+      import('./answer-feedback/answer-feedback.component').then((m) => m.AnswerFeedbackComponent),
+  );
 
   /**
    * Translation key of a fixed gateway answer (`answerCode`), e.g. no
@@ -532,6 +636,48 @@ export class MessageComponent {
       !m.answerCode &&
       !m.cancelled &&
       !m.interrupted
+    );
+  });
+
+  /** The sources a question was asked of, when the user picked them (#480). */
+  protected readonly pickedText = computed<I18nText | null>(() => {
+    const picks = this.message().ask?.picks;
+    if (!picks?.length) {
+      return null;
+    }
+    const lang = this.language.lang();
+    const names = picks.map((id) => {
+      const name = searchedSourceName(id, this.agents());
+      return isI18nText(name) ? this.i18n.translate<string>(name.key) : String(name);
+    });
+    return i18nText('chat.message.picked', {
+      sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
+    });
+  });
+
+  /** Under a fixed answer: the sources, or files of the chat, that could not be used (#537). */
+  protected readonly missingText = computed<I18nText | null>(() => {
+    const missing = this.message().missingSources;
+    if (!missing?.length) {
+      return null;
+    }
+    const lang = this.language.lang();
+    const translate = (key: string): string => this.i18n.translate<string>(key);
+    const names = missing.map((id) =>
+      id === 'conversation' || id === 'incognito'
+        ? translate('chat.message.chatFiles')
+        : sourceNameText(translate, id, this.agents()),
+    );
+    return i18nText('chat.message.missingSources', {
+      sources: new Intl.ListFormat(lang, { type: 'conjunction' }).format(names),
+    });
+  });
+
+  /** What each source read from the question and filtered on (#479). */
+  protected readonly filterTexts = computed<I18nText[]>(() => {
+    const lang = this.language.lang();
+    return (this.message().questionFilters ?? []).map((filter) =>
+      questionFilterText(filter, lang, this.agents()),
     );
   });
 

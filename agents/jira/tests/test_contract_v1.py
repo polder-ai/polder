@@ -4,8 +4,7 @@ The SDK suite (:func:`polder_sdk.agent_contract.check_agent_contract`) runs agai
 FastAPI app with the manifest in ``agents/jira/agent.yaml``. Search is replaced by synthetic shard
 records in the format ``cli/rebuild_index.py`` writes, the synthesizer by a stub, and the media
 store lives in ``tmp_path``: no model, no index, no socket. The remaining tests pin how a Jira hit
-becomes a v1 ``SearchHit`` and that the unversioned routes the gateway still calls answer as
-before.
+becomes a v1 ``SearchHit``.
 """
 
 from __future__ import annotations
@@ -156,7 +155,7 @@ def test_the_agent_passes_the_contract_suite(agent: _Agent, manifest: dict[str, 
     checks = check_agent_contract(
         agent.client, manifest, shard="OPS", expect_hits=True, media_id=agent.media_id
     )
-    assert checks == ["manifest", "healthz", "search", "ask", "media", "topics"]
+    assert checks == ["manifest", "healthz", "search", "ask", "media", "topics", "retired-routes"]
 
 
 def test_the_manifest_declares_the_contract_and_the_package_version(
@@ -319,8 +318,6 @@ def test_unknown_and_malformed_media_ids_answer_alike(agent: _Agent) -> None:
     malformed = agent.client.get("/v1/media/" + "0" * 64 + "%0A")
     assert unknown.status_code == malformed.status_code == 404
     assert unknown.json() == malformed.json() == {"detail": "media not found"}
-    # The unversioned route is the same handler.
-    assert agent.client.get("/media/not-a-media-id").json() == unknown.json()
 
 
 @pytest.mark.parametrize(
@@ -384,31 +381,8 @@ def test_images_the_media_route_cannot_serve_are_left_out() -> None:
     validate_search_response({"hits": [hit]})
 
 
-# --- the unversioned routes stay as they were ------------------------------------------------
-
-
 def test_healthz_keeps_its_keys_and_adds_the_contract(agent: _Agent) -> None:
     body = agent.client.get("/healthz").json()
     assert {"status", "shards", "deeplink_base"} <= set(body)
     assert body["agent"] == "jira"
     assert body["contract"] == "1.0"
-
-
-def test_the_unversioned_search_and_ask_keep_their_shapes(agent: _Agent) -> None:
-    body = agent.client.post("/search", json={"query": "q", "project_keys": ["OPS"]}).json()
-    assert set(body) == {"hits", "deeplink_base"}
-    assert body["deeplink_base"] == BROWSE
-    [hit] = body["hits"]
-    assert hit["issue_key"] == "OPS-12"
-    assert hit["chunk"].startswith("### [OPS-12]")
-    assert hit["updated"] == "2026-01-02 11:00:00.0"
-    assert hit["images"][0]["source_url"] == f"{ATTACHMENTS}/10001/queue.png"
-    assert "document" not in hit
-    assert agent.calls[-1] == ("q", ResearchConfig().top_k, ["OPS"])
-
-    body = agent.client.post("/ask", json={"question": "q"}).json()
-    assert set(body) == {"answer", "sources"}
-    first = body["sources"][0]
-    assert first["issue_key"] == "OPS-12"
-    assert first["url"] == f"{BROWSE}/OPS-12"
-    assert "document" not in first

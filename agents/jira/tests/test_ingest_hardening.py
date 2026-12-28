@@ -14,11 +14,17 @@ throwaway SQLite file. No export or runtime data is touched.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import logging
+import os
 import random
+import signal
 import sqlite3
+import subprocess
+import sys
+import time
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -31,6 +37,7 @@ from polder_agent_jira.fetcher.base import DROP_REASONS, MediaCounters
 from polder_agent_jira.fetcher.zip_fetcher import ZipFetcher
 from polder_agent_jira.pipeline.orchestrator import Orchestrator
 from polder_agent_jira.storage.database import Database
+from polder_sdk.log_files import SharedRotatingFileHandler
 
 PROJECT_ID = "10000"
 ISSUE_ID = "20001"
@@ -122,15 +129,15 @@ def restore_jira_logger() -> Iterator[None]:
     Autouse so a leaked RotatingFileHandler never keeps a tmp_path log file
     open — on Windows that blocks pytest's temp-directory cleanup.
     """
-    jira_logger = logging.getLogger("jira")
-    original = jira_logger.handlers[:]
-    original_level = jira_logger.level
+    loggers = [logging.getLogger(name) for name in ("jira", "polder_sdk")]
+    before = [(logger, logger.handlers[:], logger.level) for logger in loggers]
     yield
-    for handler in jira_logger.handlers[:]:
-        if handler not in original:
-            handler.close()
-            jira_logger.removeHandler(handler)
-    jira_logger.setLevel(original_level)
+    for logger, handlers, level in before:
+        for handler in logger.handlers[:]:
+            if handler not in handlers:
+                handler.close()
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
 
 
 @pytest.fixture
@@ -558,14 +565,11 @@ def test_the_rebuild_runs_as_a_module_subprocess(
     """No script path: the child interpreter imports the installed package."""
     calls: list[list[str]] = []
 
-    class _Done:
-        returncode = 0
-
-    def _fake_run(cmd: list[str], **kwargs: object) -> _Done:
+    def _fake_run(cmd: list[str]) -> int:
         calls.append(cmd)
-        return _Done()
+        return 0
 
-    monkeypatch.setattr(run_pipeline.subprocess, "run", _fake_run)
+    monkeypatch.setattr(run_pipeline, "run_child", _fake_run)
     config = str(tmp_path / "config.yaml")
 
     assert run_pipeline.run_rebuild_subprocess(config, force_full=True) == 0
@@ -576,6 +580,60 @@ def test_the_rebuild_runs_as_a_module_subprocess(
         config,
         "--force-full",
     ]
+
+
+#: Stands in for the index rebuild: writes its process id next to the configuration and waits.
+_FAKE_REBUILD = """
+import os, pathlib, sys, time
+target = pathlib.Path(sys.argv[sys.argv.index("--config") + 1]).with_name("rebuild")
+target.with_suffix(".tmp").write_text(str(os.getpid()), encoding="utf-8")
+target.with_suffix(".tmp").replace(target.with_suffix(".pid"))
+time.sleep(120)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_sigterm_to_the_pipeline_alone_ends_its_rebuild(
+    tmp_path: Path, private_environ: dict[str, str]
+) -> None:
+    """The rebuild would otherwise go on without the pipeline that started it (#459)."""
+    (tmp_path / "fake_rebuild.py").write_text(_FAKE_REBUILD, encoding="utf-8")
+    config = _write_config(tmp_path, tmp_path / "jira.db")
+    code = (
+        "import sys\n"
+        "from polder_agent_jira.cli import run_pipeline\n"
+        "run_pipeline.REBUILD_MODULE = 'fake_rebuild'\n"
+        "run_pipeline.main(['--config', sys.argv[1], '--rebuild-only'])\n"
+    )
+    pipeline = subprocess.Popen(
+        [sys.executable, "-c", code, str(config)],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        process_group=0,
+    )
+    pid_file = tmp_path / "rebuild.pid"
+    try:
+        deadline = time.monotonic() + 60
+        while not pid_file.exists():
+            assert time.monotonic() < deadline, "the rebuild did not start"
+            time.sleep(0.05)
+        pipeline.terminate()  # this process only, not its group
+        assert pipeline.wait(30) == -signal.SIGTERM
+        # The group is empty once the rebuild ended too (and its new parent reaped it).
+        while _group_runs(pipeline.pid):
+            assert time.monotonic() < deadline, "the rebuild outlived the pipeline"
+            time.sleep(0.05)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pipeline.pid, signal.SIGKILL)
+        pipeline.wait()
+
+
+def _group_runs(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -598,6 +656,7 @@ def test_rebuild_index_logs_to_the_agent_log_file(
     for handler in logging.getLogger("jira").handlers:
         handler.flush()
 
+    assert any(isinstance(h, SharedRotatingFileHandler) for h in logging.getLogger("jira").handlers)
     assert log_path.is_file()
     contents = log_path.read_text(encoding="utf-8")
     assert "[plan] --force-full: 0 shards rebuilding" in contents
@@ -712,3 +771,73 @@ def test_a_failed_shard_exits_1_after_the_other_shards(
     assert built == ["GOOD"]
     log = (tmp_path / "jira.log").read_text(encoding="utf-8")
     assert "1 of 2 shards failed: BAD" in log
+
+
+@pytest.mark.parametrize("newest", ["a.zip", "b.zip"])
+def test_the_newest_backup_wins_whatever_its_name(tmp_path: Path, newest: str) -> None:
+    """Of an issue in two backups the one from the newest file stays (#532)."""
+    exports = tmp_path / "exports"
+    for name in ("a.zip", "b.zip"):
+        exports.mkdir(exist_ok=True)
+        path = exports / name
+        summary = "newest" if name == newest else "older"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("entities.xml", _ENTITIES_XML.replace("Error when saving", summary))
+        when = 1_800_000_000 + (name == newest)
+        os.utime(path, (when, when))
+    db = Database(":memory:")
+    db.initialize()
+
+    ZipFetcher(_settings(tmp_path / "media", enabled=False), db, exports_dir=exports).fetch()
+
+    assert [i["summary"] for i in db.get_issues_with_text_for_project("TEST")] == ["newest"]
+    db.close()
+
+
+def _backup(path: Path, summary: str, updated: str, when: int) -> None:
+    text = _ENTITIES_XML.replace("Error when saving", summary)
+    text = text.replace("2026-01-02 11:00:00.0", updated)
+    _build_backup_zip(path.parent / "build").replace(path)
+    with zipfile.ZipFile(path) as zf:
+        members = {name: zf.read(name) for name in zf.namelist()}
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in {**members, "entities.xml": text}.items():
+            zf.writestr(name, data)
+    os.utime(path, (1_800_000_000 + when,) * 2)
+
+
+def test_an_older_backup_next_to_a_broken_one_restores_no_old_text(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    db = Database(":memory:")
+    db.initialize()
+
+    def _fetch() -> ZipFetcher:
+        fetcher = ZipFetcher(_settings(tmp_path / "media"), db, exports_dir=exports)
+        fetcher.fetch()
+        return fetcher
+
+    def _summaries() -> list[str]:
+        return [i["summary"] for i in db.get_issues_with_text_for_project("TEST")]
+
+    _backup(exports / "new.zip", "new", "2026-02-01 09:00:00.0", 2)
+    _fetch()
+    assert db.get_media_for_issue("TEST-1")
+    db._get_conn().execute("DELETE FROM media_refs")
+    _backup(exports / "old.zip", "old", "2026-01-31 23:00:00.0", 1)
+    (exports / "new.zip").write_bytes(b"not a zip")
+
+    fetcher = _fetch()
+
+    assert fetcher.failed_sources == ["new.zip"]
+    assert _summaries() == ["new"]
+    assert db.get_media_for_issue("TEST-1") == []  # nor its old images
+
+    # The same state is read again (for a new extraction version), and so is a later one.
+    _backup(exports / "new.zip", "same time", "2026-02-01 09:00:00.0", 3)
+    _fetch()
+    assert _summaries() == ["same time"]
+    _backup(exports / "new.zip", "later", "2026-02-01 09:00:00.5", 4)
+    _fetch()
+    assert _summaries() == ["later"]
+    db.close()

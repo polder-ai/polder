@@ -18,12 +18,25 @@ network access (:func:`polder_sdk.libreoffice.confine`, ADR 0022); only a privat
 a real Word 97 or Excel compound file reaches it. A failed conversion falls back to the built-in
 reader.
 
+Headings and tables keep their shape in ``full_text``, so a chunk can carry the path
+of headings above it and a figure stays in its column:
+
+- a Word heading and a PDF bookmark become a line ``#`` to ``######``; an HTML heading
+  keeps its ``[h1]`` to ``[h4]`` and starts a new block. Nothing is a heading because
+  of its font size;
+- a table is one block of ``a | b`` rows with its empty cells kept. PDF tables are read
+  from the positions of the words (processor/pdf_tables.py).
+
+A PDF is read with permissively licensed libraries: pypdf for the text layer, pdfplumber
+for tables, and pdfium (pypdfium2) for pages pypdf cannot decode and to render pages for
+OCR. pdfium is not thread-safe. That is fine here: every parse runs in a process of its
+own that does one task at a time (processor/isolation.py). Do not call these functions
+from two threads of one process.
+
 PyMuPDF (``fitz``) is an OPTIONAL dependency: it is AGPL-licensed and only
-installed through the ``pdf-fallback-agpl`` extra. It is imported lazily, and
-every PDF path that uses it degrades to "skip, with one warning per process"
-when it is missing. pypdf still extracts the text layer; what is lost is the
-PyMuPDF text fallback, embedded-image harvesting for PDFs, the page-render
-fallback and OCR of scanned PDFs.
+installed through the ``pdf-fallback-agpl`` extra. It is imported lazily, for one
+thing: harvesting the images inside a PDF. Without it that is skipped, with one
+warning per process; text, tables and OCR of scanned PDFs do not need it.
 
 Embedded images: pdf/docx/xlsx parsing ALWAYS harvests the raster images inside
 the document — not only in the zero-text OCR fallback. The bytes go to the
@@ -54,6 +67,7 @@ ends up referencing.
 """
 
 import atexit
+import io
 import json
 import logging
 import os
@@ -61,7 +75,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,11 +89,13 @@ from polder_agent_filesystem.config import (
     ParsersConfig,
     RedactionConfig,
 )
-from polder_agent_filesystem.processor import legacy_office
+from polder_agent_filesystem.processor import legacy_office, pdf_tables
 from polder_agent_filesystem.processor.ocr import (
+    deadline_passed,
     get_ocr_engine,
     hybrid_image_bytes_to_text,
     ocr_params_fingerprint,
+    parse_deadline,
 )
 from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.models import MediaCounters
@@ -128,7 +146,7 @@ MARKER_EXCERPT_CHARS = 200
 PAGE_RENDER_MAX_PIXELS = 4000
 
 # Render resolution when OCR is disabled and there is no parsers.ocr.dpi to
-# follow. Matching _ocr_pdf's default keeps the two renders byte-identical.
+# follow. Matching parsers.ocr.dpi's default keeps the two renders byte-identical.
 PAGE_RENDER_DEFAULT_DPI = 300
 
 # Minimum share of non-white pixels for a rendered page to count as content.
@@ -140,9 +158,32 @@ PAGE_RENDER_DEFAULT_DPI = 300
 # "page number" and "one line", which is where a page stops being empty.
 PAGE_RENDER_MIN_INK = 0.0005
 
+# Share of a page that its pictures must cover for the page to count as a scan. A scanner fills the
+# page, but a receipt or a small book on an A4 page fills about half of it; the logo, photo or
+# signature on a page without text stays well below.
+SCAN_MIN_COVERAGE = 0.5
+
 # Cap on the page numbers spelled out in the fallback log line; the count in
 # front of them is the number that matters.
 _MAX_LOGGED_PAGES = 20
+
+# --- PDF bookmarks -----------------------------------------------------------
+
+# A document with more bookmarks than this is a generated index, not a set of headings.
+_MAX_BOOKMARKS = 5000
+# A longer bookmark is a paragraph somebody marked, not a heading.
+_MAX_BOOKMARK_CHARS = 300
+_MAX_HEADING_LEVEL = 6
+
+# --- HTML tables -------------------------------------------------------------
+
+# Ceiling on the cells one table row is written with (a colspan can claim any number).
+_MAX_HTML_COLUMNS = 200
+# The most rows a cell can span in a browser.
+_MAX_HTML_ROWSPAN = 65_534
+# Characters that spanning cells may repeat in one file, or as many as the file itself has: a
+# few hundred KB of rows under one wide cell would otherwise become gigabytes of text.
+_MAX_HTML_REPEATS = 1_000_000
 
 # --- OOXML zip-bomb guard ----------------------------------------------------
 
@@ -199,13 +240,22 @@ def _import_fitz() -> Any:
         if not _FITZ_MISSING_LOGGED:
             _FITZ_MISSING_LOGGED = True
             logger.warning(
-                "PyMuPDF is not installed: PDF image harvesting, the PyMuPDF text "
-                "fallback and OCR of scanned PDFs are disabled (pypdf text "
-                "extraction still works). Install the optional extra "
-                "'pdf-fallback-agpl' (AGPL-3.0) to enable them."
+                "PyMuPDF is not installed: the images inside PDFs are not harvested "
+                "(their text, tables and OCR of scanned PDFs do not need it). Install "
+                "the optional extra 'pdf-fallback-agpl' (AGPL-3.0) to enable it."
             )
         return None
     return fitz
+
+
+#: Message of a :class:`ScannedContentError`. Stored as the file's error; the pipeline compares it
+#: to find the files to read again once OCR is available, so a change here needs one there.
+SCANNED_MESSAGE = (
+    "scanned document: the pages hold images but no text, and OCR is not available in this "
+    "version of Polder"
+)
+#: Message of an :class:`EmptyContentError` for a file without text; compared like the one above.
+EMPTY_MESSAGE = "no extractable text (empty or scanned document)"
 
 
 class ParseError(RuntimeError):
@@ -225,7 +275,7 @@ class ScannedContentError(EmptyContentError):
     """Raised when a document gave no text because it looks like a scan and OCR is not available.
 
     A subclass of EmptyContentError, so a caller that does not tell the two apart keeps working.
-    The release bundle has no OCR (#355): the message says so and never quotes the document.
+    The message (SCANNED_MESSAGE, #355) says so and never quotes the document.
     """
 
 
@@ -706,14 +756,17 @@ def _ocr_harvested_image(
 
     Nothing is cached when the engine is unavailable: writing "" there would
     mark the image permanently text-free, and installing Tesseract afterwards
-    would never fix it.
+    would never fix it. Text that OCR read before is still used then, whatever its settings
+    were: switching OCR off saves the time, and does not take text away.
     """
     if engine is None:
-        return ""
+        return store.get_ocr(media_id, params=None) or ""
     cached = store.get_ocr(media_id, params=params)
     if cached is not None:
         counters.ocr_cache_hits += 1
         return cached
+    if deadline_passed():
+        return ""
     text, cache_ok = hybrid_image_bytes_to_text(engine, ocr_cfg, data, ext, max_pixels=max_pixels)
     counters.ocred += 1
     if not cache_ok:
@@ -740,6 +793,13 @@ def _ocr_engine_or_none(ocr_cfg: OcrConfig | None):
     return engine
 
 
+def _ocr_params(ocr_cfg: OcrConfig | None, engine) -> str:
+    """The OCR cache fingerprint, with the languages ``engine`` really reads."""
+    if ocr_cfg is None:
+        return ""
+    return ocr_params_fingerprint(ocr_cfg, languages=getattr(engine, "languages", None))
+
+
 def _harvest_zip_images(
     path: Path,
     member_prefix: str,
@@ -760,7 +820,7 @@ def _harvest_zip_images(
         return [], {}
     counters = counters if counters is not None else MediaCounters()
     engine = _ocr_engine_or_none(ocr_cfg)
-    ocr_params = ocr_params_fingerprint(ocr_cfg) if ocr_cfg is not None else ""
+    ocr_params = _ocr_params(ocr_cfg, engine)
     store = MediaStore(Path(media_cfg.dir))
     candidates: list[_ImageCandidate] = []
     try:
@@ -847,34 +907,43 @@ def _harvest_zip_images(
     return out, pre_ocr
 
 
-def _render_page_png(page, dpi: int) -> bytes:
-    """Render a whole PDF page to grayscale PNG bytes.
+def _open_pdfium(path: Path) -> Any:
+    """Open a PDF with pdfium; the caller closes it. One thread only (see the module docstring)."""
+    import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
-    Same colorspace and dpi as the OCR fallback in :func:`_ocr_pdf`, so for an
-    ordinary page size the bytes are IDENTICAL to the ones that path produces:
-    one render, one Tesseract call and one cache entry serve both. Pages too
-    large for that (A0 floor plans) are scaled to PAGE_RENDER_MAX_PIXELS
+    return pdfium.PdfDocument(str(path))
+
+
+def _render_page_png(pdf: Any, page_no: int, dpi: int) -> bytes:
+    """Render a whole page (1-based) of a pdfium document to grayscale PNG bytes.
+
+    The media harvest and :func:`_ocr_pdf` both use it, so their bytes for one page are
+    IDENTICAL: one render, one Tesseract call and one cache entry serve both. Pages too
+    large for ``dpi`` (A0 floor plans) are scaled to PAGE_RENDER_MAX_PIXELS
     instead — their OCR text then comes from the smaller render, which is the
     trade that keeps a parse worker inside its memory budget.
 
     Deterministic for a given file, page and dpi, so the digest of the result —
     and with it the media id and the OCR cache key — is stable across runs.
     """
-    import fitz  # PyMuPDF
-
-    longest = max(page.rect.width, page.rect.height) or 1.0
-    if longest * dpi / 72.0 <= PAGE_RENDER_MAX_PIXELS:
-        pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csGRAY, alpha=False)
-    else:
-        zoom = PAGE_RENDER_MAX_PIXELS / longest
-        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csGRAY, alpha=False)
-    return pix.tobytes("png")
+    page = pdf[page_no - 1]
+    try:
+        longest = max(page.get_size()) or 1.0
+        scale = min(dpi / 72.0, PAGE_RENDER_MAX_PIXELS / longest)
+        bitmap = page.render(scale=scale, grayscale=True)
+        try:
+            buffer = io.BytesIO()
+            resolution = round(scale * 72.0)
+            bitmap.to_pil().save(buffer, format="PNG", dpi=(resolution, resolution))
+            return buffer.getvalue()
+        finally:
+            bitmap.close()
+    finally:
+        page.close()
 
 
 def _ink_coverage(data: bytes) -> float:
     """Share of non-white pixels in a rendered page (0.0 when undecodable)."""
-    import io
-
     from PIL import Image
 
     try:
@@ -887,7 +956,7 @@ def _ink_coverage(data: bytes) -> float:
 
 
 def _page_render_candidate(
-    page,
+    pdf: Any,
     page_no: int,
     order: int,
     dpi: int,
@@ -908,7 +977,7 @@ def _page_render_candidate(
     a drop either.
     """
     try:
-        data = _render_page_png(page, dpi)
+        data = _render_page_png(pdf, page_no, dpi)
         if _ink_coverage(data) < PAGE_RENDER_MIN_INK:
             logger.debug("Page %d in %s renders blank; not harvested", page_no, source)
             return None
@@ -990,12 +1059,13 @@ def _harvest_pdf_images(
 
     counters = counters if counters is not None else MediaCounters()
     engine = _ocr_engine_or_none(ocr_cfg)
-    ocr_params = ocr_params_fingerprint(ocr_cfg) if ocr_cfg is not None else ""
+    ocr_params = _ocr_params(ocr_cfg, engine)
     render_dpi = ocr_cfg.dpi if ocr_cfg is not None else PAGE_RENDER_DEFAULT_DPI
     store = MediaStore(Path(media_cfg.dir))
     candidates: list[_ImageCandidate] = []
     seen_xrefs: set[int] = set()
     rendered_pages: list[int] = []
+    pdfium_doc: Any = None  # opened for the first page that has to be rendered
     try:
         with fitz.open(str(path)) as doc:
             for i, page in enumerate(doc):
@@ -1060,8 +1130,10 @@ def _harvest_pdf_images(
                     and len(rendered_pages) < cap
                     and not page.get_text().strip()
                 ):
+                    if pdfium_doc is None:
+                        pdfium_doc = _open_pdfium(path)
                     rendered = _page_render_candidate(
-                        page,
+                        pdfium_doc,
                         page_no,
                         len(candidates),
                         render_dpi,
@@ -1078,6 +1150,9 @@ def _harvest_pdf_images(
                         rendered_pages.append(page_no)
     except Exception as e:
         logger.warning("Image harvest failed for %s: %s", path, e)
+    finally:
+        if pdfium_doc is not None:
+            pdfium_doc.close()
 
     if rendered_pages:
         # The operator needs to see this category shrink: these files were the
@@ -1149,41 +1224,146 @@ def _assemble_pdf_text(blocks: list[tuple[int, str]], markers_by_page: dict[int,
     return "\n\n".join(out)
 
 
-def _parse_pdf_with_pymupdf(
+def _pdfium_text(page: Any) -> str:
+    """The text of a pdfium page; "" when it holds no letter or digit (glyphs without a meaning)."""
+    textpage = page.get_textpage()
+    try:
+        text = str(textpage.get_text_bounded())
+    finally:
+        textpage.close()
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return text if any(c.isalnum() for c in text) else ""
+
+
+def _parse_pdf_with_pdfium(
     path: Path,
     cfg: ParserExtensionConfig,
 ) -> tuple[list[tuple[int, str]], bool]:
-    """Fallback text extraction via PyMuPDF for pages pypdf can't decode.
+    """Fallback text extraction via pdfium for pages pypdf can't decode.
 
     pypdf returns "" for pages using fonts without a proper ToUnicode CMap
     (common in PDFs from legacy/technical print drivers), even though the
-    page has real, non-scanned text. PyMuPDF handles a broader range of
-    font encodings. Returns (page blocks, looks_scanned) where looks_scanned
-    is only True when no page yielded text AND every empty page contains an
-    image XObject (i.e. genuinely image-only pages, not an encoding gap).
+    page has real, non-scanned text. pdfium handles a broader range of
+    font encodings. A page pdfium cannot load is skipped. Returns (page blocks,
+    looks_scanned) where looks_scanned
+    is only True when no page yielded text AND a page draws an image
+    (i.e. image-only pages, not an encoding gap).
     """
-    fitz = _import_fitz()
-    if fitz is None:
-        return [], False
+    import pypdfium2.raw as pdfium_c  # type: ignore[import-untyped]
 
     try:
         blocks: list[tuple[int, str]] = []
         any_images = False
-        any_text = False
-        with fitz.open(str(path)) as doc:
-            for i, page in enumerate(doc):
-                if i >= cfg.max_pages:
-                    break
-                text = page.get_text().strip()
-                if text:
-                    any_text = True
-                    blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
-                elif page.get_images(full=True):
-                    any_images = True
-        return blocks, (not any_text and any_images)
+        pdf = _open_pdfium(path)
+        try:
+            for i in range(min(len(pdf), cfg.max_pages)):
+                try:
+                    page = pdf[i]
+                    try:
+                        text = _pdfium_text(page)
+                        if text:
+                            blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
+                        elif not any_images:
+                            images = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE])
+                            any_images = next(iter(images), None) is not None
+                    finally:
+                        page.close()
+                except Exception as e:  # one damaged page must not cost the others
+                    logger.debug("pdfium cannot read page %d of %s: %s", i + 1, path, e)
+        finally:
+            pdf.close()
+        return blocks, (not blocks and any_images)
     except Exception as e:
-        logger.debug("PyMuPDF fallback failed for %s: %s", path, e)
+        logger.debug("pdfium fallback failed for %s: %s", path, e)
         return [], False
+
+
+def _picture_coverage(page: Any) -> float:
+    """Share of a pdfium page that its pictures cover, at most 1.0.
+
+    A scan can be cut into strips, so the areas are added up. A picture inside a form has its
+    position relative to that form.
+    """
+    import pypdfium2.raw as pdfium_c
+
+    left, bottom, right, top = page.get_cropbox()
+    area = (right - left) * (top - bottom)
+    covered = 0.0
+    if area <= 0:
+        return covered
+    for picture in page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE]):
+        x0, y0, x1, y1 = picture.get_bounds()
+        form = picture.container
+        while form is not None:
+            x0, y0, x1, y1 = form.get_matrix().on_rect(x0, y0, x1, y1)
+            form = form.container
+        width = min(x1, right) - max(x0, left)
+        height = min(y1, top) - max(y0, bottom)
+        covered += max(width, 0.0) * max(height, 0.0) / area
+        if covered >= 1.0:
+            return 1.0
+    return covered
+
+
+def _letters(text: str) -> int:
+    """How many letters and digits a text has."""
+    return sum(map(str.isalnum, text))
+
+
+def _line_key(line: str) -> str:
+    """A line without what differs per page: "Page 3 of 10", the time in a fax header."""
+    return re.sub(r"\d+", "0", _title_key(line))
+
+
+def _stamps(page_texts: dict[int, str]) -> set[str]:
+    """The lines (:func:`_line_key`) that stand on more than one page, such as a stamp."""
+    pages: Counter[str] = Counter()
+    for text in page_texts.values():
+        pages.update({_line_key(line) for line in text.split("\n")})
+    return {line for line, count in pages.items() if count > 1}
+
+
+def _own_letters(text: str, stamps: set[str]) -> int:
+    """How many letters and digits a page has, apart from the ``stamps``."""
+    return sum(_letters(line) for line in text.split("\n") if _line_key(line) not in stamps)
+
+
+def _missed_pages(
+    path: Path, page_texts: dict[int, str], sparse: list[int], min_chars: int, stamps: set[str]
+) -> tuple[dict[int, str], list[int]]:
+    """The ``sparse`` pages (almost no text according to pypdf) of a PDF, looked at with pdfium.
+
+    Returns the text of the pages that only pdfium can decode, and the numbers of the scanned
+    pages.
+    """
+    decoded: dict[int, str] = {}
+    scans: list[int] = []
+    try:
+        pdf = _open_pdfium(path)
+        try:
+            for page_no in sparse:
+                if deadline_passed():
+                    break
+                try:
+                    page = pdf[page_no - 1]
+                    try:
+                        text = page_texts.get(page_no, "")
+                        if not text and (text := _pdfium_text(page)):
+                            decoded[page_no] = text
+                        if (
+                            _own_letters(text, stamps) < min_chars
+                            and _picture_coverage(page) >= SCAN_MIN_COVERAGE
+                        ):
+                            scans.append(page_no)
+                    finally:
+                        page.close()
+                except Exception as e:  # one damaged page must not cost the others
+                    logger.debug("pdfium cannot read page %d of %s: %s", page_no, path, e)
+        finally:
+            pdf.close()
+    except Exception as e:
+        logger.debug("pdfium cannot open %s: %s", path, e)
+    return decoded, scans
 
 
 def _ocr_pdf(
@@ -1191,41 +1371,109 @@ def _ocr_pdf(
     cfg: ParserExtensionConfig,
     ocr_cfg: OcrConfig,
     pre_ocr_by_page: dict[int, str] | None = None,
+    pages: list[int] | None = None,
 ) -> list[tuple[int, str]]:
     """Render PDF pages and OCR them (scans and vector-only PDFs alike).
 
+    ``pages`` are the pages to read, by default all; at most ``ocr_cfg.max_pages`` are read.
     Pages whose embedded image was already OCR'd during the media harvest are
     reused from ``pre_ocr_by_page`` — for a scanned PDF that is literally the
     same bitmap, and re-rendering it at 300 dpi would double the OCR bill of
-    the slowest step in the pipeline.
+    the slowest step in the pipeline. A page that cannot be rendered or read is
+    skipped, and once the parse is out of time the pages read so far are the
+    result.
     """
     engine = get_ocr_engine(ocr_cfg)
     if engine is None or not engine.available():
         return []
-    fitz = _import_fitz()
-    if fitz is None:
-        return []
 
     pre_ocr = pre_ocr_by_page or {}
     blocks: list[tuple[int, str]] = []
+    unread: list[int] = []
     try:
-        with fitz.open(str(path)) as doc:
-            for i, page in enumerate(doc):
-                if i >= min(cfg.max_pages, ocr_cfg.max_pages):
-                    break
-                page_no = i + 1
+        pdf = _open_pdfium(path)
+        try:
+            wanted = pages or list(range(1, min(len(pdf), cfg.max_pages) + 1))
+            if len(wanted) > ocr_cfg.max_pages:
+                logger.info(
+                    "OCR page cap reached (%d of %d): %s", ocr_cfg.max_pages, len(wanted), path
+                )
+            for page_no in wanted[: ocr_cfg.max_pages]:
                 text = pre_ocr.get(page_no, "")
                 if not text:
-                    pix = page.get_pixmap(dpi=ocr_cfg.dpi, colorspace=fitz.csGRAY, alpha=False)
+                    if deadline_passed():
+                        logger.info(
+                            "OCR out of time at page %d of %d, keeping the text so far: %s",
+                            page_no,
+                            len(pdf),
+                            path,
+                        )
+                        break
                     # Hybrid pass; this path is uncached, so cache_ok is moot.
-                    text, _ = hybrid_image_bytes_to_text(engine, ocr_cfg, pix.tobytes("png"))
+                    try:
+                        data = _render_page_png(pdf, page_no, ocr_cfg.dpi)
+                        text, _ = hybrid_image_bytes_to_text(engine, ocr_cfg, data)
+                    except Exception as e:
+                        unread.append(page_no)
+                        logger.debug("OCR failed for page %d of %s: %s", page_no, path, e)
                 if text:
                     blocks.append((page_no, f"[page {page_no} (OCR)]\n{text}"))
+        finally:
+            pdf.close()
     except Exception as e:
         logger.warning("OCR failed for %s: %s", path, e)
-        return []
+    if unread:
+        logger.warning(
+            "OCR skipped %d page(s) of %s that cannot be read: pages %s",
+            len(unread),
+            path,
+            unread[:_MAX_LOGGED_PAGES],
+        )
     total = sum(len(b) for _, b in blocks) + max(0, 2 * (len(blocks) - 1))
     return blocks if total >= ocr_cfg.min_chars else []
+
+
+def _with_scanned_pages(
+    path: Path,
+    cfg: ParserExtensionConfig,
+    ocr_cfg: OcrConfig | None,
+    page_texts: dict[int, str],
+    page_count: int,
+    page_ocr: dict[int, str],
+    counters: MediaCounters,
+) -> list[tuple[int, str]]:
+    """The page blocks of a PDF that has text, with the text of its scanned pages.
+
+    A scanned page is one with fewer letters than OCR text needs to count (``ocr.min_chars``; a
+    scan can carry a stamped page number) and pictures that fill it. Lines that stand on more than
+    one page do not count: a stamp or a fax header can be long. Only those pages are read with OCR,
+    under the limits of a PDF that is a scan as a whole. The PDF is opened again only when it has
+    a page with so little text. Without OCR the scanned pages are counted (``ocr_missing``), so
+    that the file is read again once OCR is available.
+    """
+    blocks = {n: f"[page {n}]\n{text}" for n, text in page_texts.items()}
+    if ocr_cfg is None:
+        return sorted(blocks.items())
+    few = ocr_cfg.min_chars
+    stamps = _stamps(page_texts)
+    sparse = [
+        n for n in range(1, page_count + 1) if _own_letters(page_texts.get(n, ""), stamps) < few
+    ]
+    if not sparse:
+        return sorted(blocks.items())
+    decoded, scans = _missed_pages(path, page_texts, sparse, few, stamps)
+    texts = page_texts | decoded
+    blocks |= {n: f"[page {n}]\n{text}" for n, text in decoded.items()}
+    if scans and _ocr_engine_or_none(ocr_cfg) is None:
+        counters.ocr_missing += len(scans)
+    elif scans:
+        for page_no, block in _ocr_pdf(path, cfg, ocr_cfg, page_ocr, scans):
+            marker, _, read = block.partition("\n")
+            own = texts.get(page_no, "")
+            if own and _title_key(own) not in _title_key(read):
+                read = f"{own}\n{read}"
+            blocks[page_no] = f"{marker}\n{read}"
+    return sorted(blocks.items())
 
 
 def _ocr_zip_images(
@@ -1235,6 +1483,7 @@ def _ocr_zip_images(
     pre_ocr_by_member: dict[str, str] | None = None,
     max_pixels: int | None = None,
     max_bytes: int | None = None,
+    counters: MediaCounters | None = None,
 ) -> str:
     """OCR embedded raster images of an OOXML container (word/media, xl/media).
 
@@ -1247,10 +1496,10 @@ def _ocr_zip_images(
     between a 100 MP page scan and a full decode inside a parse worker, and
     ``max_bytes`` (default: media.max_bytes's default) the only thing between a
     zip-bomb member and its inflation.
+
+    Without OCR the pictures are counted in ``counters.ocr_missing``.
     """
-    engine = get_ocr_engine(ocr_cfg)
-    if engine is None or not engine.available():
-        return ""
+    engine = _ocr_engine_or_none(ocr_cfg)
     byte_cap = max_bytes if max_bytes is not None else MediaConfig().max_bytes
     pre_ocr = pre_ocr_by_member or {}
     parts: list[str] = []
@@ -1261,12 +1510,19 @@ def _ocr_zip_images(
                 for n in sorted(zf.namelist())
                 if n.startswith(member_prefix) and n.lower().endswith(_RASTER_EXTS)
             ]
+            if engine is None:
+                if counters is not None:
+                    counters.ocr_missing += len(names)
+                return ""
             for i, name in enumerate(names):
                 if i >= ocr_cfg.max_images:
                     logger.info("OCR image cap reached (%d): %s", ocr_cfg.max_images, path)
                     break
                 text = pre_ocr.get(name)
                 if not text:
+                    if deadline_passed():
+                        logger.info("OCR out of time, keeping the text so far: %s", path)
+                        break
                     if zf.getinfo(name).file_size > byte_cap:
                         logger.debug("OCR skips oversized image %s in %s", name, path)
                         continue
@@ -1306,6 +1562,63 @@ def _pdf_page_has_image(page) -> bool:
         return False
 
 
+def _pdf_headings(reader: Any, max_pages: int) -> dict[int, list[tuple[int, str]]]:
+    """The bookmarks of a PDF as ``(level, title)`` per 1-based page, in reading order."""
+    found: dict[int, list[tuple[int, str]]] = {}
+    try:
+        levels = [iter(reader.outline)]
+        for _ in range(_MAX_BOOKMARKS):
+            item = next(levels[-1], None)
+            while item is None or isinstance(item, list):  # a list holds the level below
+                if item is None:
+                    levels.pop()
+                else:
+                    levels.append(iter(item))
+                if not levels:
+                    return found
+                item = next(levels[-1], None)
+            title = " ".join(str(item.title or "").split())
+            page_index = reader.get_destination_page_number(item)
+            if not title or len(title) > _MAX_BOOKMARK_CHARS or page_index is None:
+                continue
+            if 0 <= page_index < max_pages:
+                level = min(len(levels), _MAX_HEADING_LEVEL)
+                found.setdefault(page_index + 1, []).append((level, title))
+    except Exception as e:  # a damaged outline must not fail the parse
+        logger.debug("PDF bookmarks unreadable: %s", type(e).__name__)
+    return found
+
+
+def _title_key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", text).split()).casefold()
+
+
+def _add_headings(
+    blocks: list[tuple[int, str]], headings: dict[int, list[tuple[int, str]]]
+) -> list[tuple[int, str]]:
+    """Mark the bookmark titles in the page blocks as ``#`` heading lines.
+
+    The first line of the page that is the title gets the prefix. A title the page does not have
+    as a line of its own is put right after the page marker, so the text below it still has its
+    heading.
+    """
+    by_page = dict(blocks)
+    for page_no, titles in headings.items():
+        marker, *lines = by_page.get(page_no, f"[page {page_no}]").split("\n")
+        keys = [_title_key(line) for line in lines]
+        absent: list[str] = []
+        for level, title in titles:
+            prefix = "#" * level
+            key = _title_key(title)
+            if key in keys:
+                at = keys.index(key)
+                lines[at], keys[at] = f"{prefix} {lines[at].strip()}", ""
+            else:
+                absent.append(f"{prefix} {title}")
+        by_page[page_no] = "\n".join([marker, *absent, *lines])
+    return sorted(by_page.items())
+
+
 def parse_pdf(
     path: Path,
     cfg: ParserExtensionConfig,
@@ -1325,13 +1638,16 @@ def parse_pdf(
     )
 
     reader = PdfReader(str(path))
-    blocks: list[tuple[int, str]] = []
+    page_texts: dict[int, str] = {}
     unreadable_pages: list[int] = []
     image_only_pages = 0  # pages with no text layer that list an image
+    counters = counters if counters is not None else MediaCounters()
+    page_count = 0
     for i, page in enumerate(reader.pages):
         if i >= cfg.max_pages:
             logger.info("PDF page cap reached (%d): %s", cfg.max_pages, path)
             break
+        page_count = i + 1
         try:
             text = page.extract_text() or ""
         except Exception as e:  # pypdf raises assorted per-page errors
@@ -1340,15 +1656,17 @@ def parse_pdf(
             continue
         text = text.strip()
         if text:
-            blocks.append((i + 1, f"[page {i + 1}]\n{text}"))
+            page_texts[i + 1] = text
         elif _pdf_page_has_image(page):
             image_only_pages += 1
 
-    if not blocks:
-        fallback_blocks, looks_scanned = _parse_pdf_with_pymupdf(path, cfg)
+    page_texts = pdf_tables.add_tables(path, page_texts, stop=deadline_passed)
+    blocks: list[tuple[int, str]] = []
+    if not page_texts:
+        fallback_blocks, looks_scanned = _parse_pdf_with_pdfium(path, cfg)
         if fallback_blocks:
-            logger.info("Recovered text via PyMuPDF fallback (pypdf found none): %s", path)
-            blocks = fallback_blocks
+            logger.info("Recovered text via pdfium fallback (pypdf found none): %s", path)
+            page_texts = {n: block.partition("\n")[2] for n, block in fallback_blocks}
         else:
             if not looks_scanned:
                 logger.info(
@@ -1368,10 +1686,9 @@ def parse_pdf(
             ):
                 # Pages with pictures and no text, and nothing to read the pictures: a scan.
                 # Reported as such instead of as an empty file (#355).
-                raise ScannedContentError(
-                    "scanned document: the pages hold images but no text, and OCR is not "
-                    "available in this version of Polder"
-                )
+                raise ScannedContentError(SCANNED_MESSAGE)
+    if page_texts:
+        blocks = _with_scanned_pages(path, cfg, ocr_cfg, page_texts, page_count, page_ocr, counters)
     if unreadable_pages:
         # One summary line per file instead of one per bad page — malformed
         # filters (e.g. corrupt Ascii85 streams) can affect dozens of pages
@@ -1392,6 +1709,8 @@ def parse_pdf(
                 path,
                 unreadable_pages,
             )
+    if blocks:
+        blocks = _add_headings(blocks, _pdf_headings(reader, cfg.max_pages))
     return (_assemble_pdf_text(blocks, markers_by_page), [h.to_meta() for h in harvested])
 
 
@@ -1428,7 +1747,7 @@ def parse_docx(
     )
     document = docx.Document(str(path))
     # Headers, body, footers, notes, and comments, in reading order (#354, #463).
-    text = "\n\n".join(docx_text.document_blocks(document))
+    text = "\n\n".join(docx_text.document_blocks(document, headings=True))
     if ocr_cfg is not None and (not text or not docx_text.has_body_text(document)):
         # Nothing of its own in the body: a scan or screenshots, perhaps under a letterhead
         # (#511). All other content lives in word/media images.
@@ -1439,11 +1758,25 @@ def parse_docx(
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
             max_bytes=media_cfg.max_bytes if media_cfg else None,
+            counters=counters,
         )
         if ocr_text:
             text = f"{text}\n\n{ocr_text}" if text else ocr_text
             logger.info("Recovered text via OCR of embedded images: %s", path)
     return _append_media_markers(text, harvested), [h.to_meta() for h in harvested]
+
+
+def _sheet_lines(rows: list[dict[int, str]]) -> list[str]:
+    """The filled rows of a sheet (text by column) as ``a | b`` lines.
+
+    A row has a cell for every column the sheet uses, so a value stays in its column when a
+    neighbor is empty. In a sheet that is mostly empty (legacy_office.MIN_GRID_FILL) only the filled
+    cells are written.
+    """
+    columns = sorted({column for row in rows for column in row})
+    if sum(len(row) for row in rows) < legacy_office.MIN_GRID_FILL * len(rows) * len(columns):
+        return [" | ".join(row[column] for column in sorted(row)) for row in rows]
+    return [" | ".join(row.get(column, "") for column in columns) for row in rows]
 
 
 def _read_xlsx_text(path: Path, cfg: ParserExtensionConfig, data_only: bool) -> str:
@@ -1456,7 +1789,7 @@ def _read_xlsx_text(path: Path, cfg: ParserExtensionConfig, data_only: bool) -> 
         wb = load_workbook(source, read_only=True, data_only=data_only)
         try:
             for ws in wb.worksheets:
-                rows: list[str] = []
+                rows: list[dict[int, str]] = []
                 for r_idx, row in enumerate(ws.iter_rows(values_only=True)):
                     if r_idx >= cfg.max_rows_per_sheet:
                         logger.info(
@@ -1466,11 +1799,15 @@ def _read_xlsx_text(path: Path, cfg: ParserExtensionConfig, data_only: bool) -> 
                             ws.title,
                         )
                         break
-                    cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                    cells = {
+                        column: text
+                        for column, value in enumerate(row)
+                        if value is not None and (text := str(value).strip())
+                    }
                     if cells:
-                        rows.append(" | ".join(cells))
+                        rows.append(cells)
                 if rows:
-                    parts.append(f"[sheet: {ws.title}]\n" + "\n".join(rows))
+                    parts.append(f"[sheet: {ws.title}]\n" + "\n".join(_sheet_lines(rows)))
         finally:
             wb.close()
     return "\n\n".join(parts)
@@ -1551,6 +1888,7 @@ def parse_xlsx(
             pre_ocr,
             max_pixels=media_cfg.max_pixels if media_cfg else None,
             max_bytes=media_cfg.max_bytes if media_cfg else None,
+            counters=counters,
         )
         if text:
             logger.info("Recovered text via OCR of embedded images: %s", path)
@@ -1667,8 +2005,171 @@ def parse_xml(
     return structured.emit(data, cfg, title=path.stem, redaction=redaction)
 
 
+_HTML_HEADINGS = ("h1", "h2", "h3", "h4")
+_HTML_TEXT_TAGS = (*_HTML_HEADINGS, "p", "li", "td", "th", "pre", "caption", "dt", "dd")
+
+
+def _html_text(element: Any) -> str:
+    return " ".join(element.get_text(" ", strip=True).split())
+
+
+def _words(strings: list[str]) -> str:
+    return " ".join(" ".join(strings).split())
+
+
+class _HtmlTables:
+    """The rows and cells of an HTML document, and the text that belongs to each.
+
+    Read in one pass over the document. A row or cell without its end tag lies around everything
+    after it, so asking each one for its own content would take quadratic time, and its whole
+    content would repeat the text of the others.
+    """
+
+    def __init__(self, soup: Any) -> None:
+        from bs4.element import CData, NavigableString, Tag
+
+        #: Rows and cells (by id) that hold headings or another table: page layout, not data.
+        self._layout: set[int] = set()
+        self._cells: dict[int, list[Any]] = {}
+        self._row: dict[int, Any] = {}
+        self._table: dict[int, Any] = {}
+        self._group: dict[int, Any] = {}
+        # Text by the nearest row or cell around it, and by the nearest element that is read.
+        self._text: dict[int, list[str]] = {}
+        self._loose: dict[int, list[str]] = {}
+
+        # Per element: the nearest table, row group, row, row or cell, and element that is read, and
+        # the rows and cells around it as a linked list.
+        around: dict[int, tuple[Any, Any, Any, Any, Any, Any]] = {id(soup): (None,) * 6}
+        for node in soup.descendants:
+            table, group, row, holder, read, outer = around[id(node.parent)]
+            if not isinstance(node, Tag):
+                # The exact types: a comment is a subclass.
+                if type(node) in (NavigableString, CData):
+                    self._text.setdefault(id(holder), []).append(str(node))
+                    self._loose.setdefault(id(read), []).append(str(node))
+                continue
+            if node.name == "table" or node.name in _HTML_HEADINGS:
+                above = outer
+                while above is not None and id(above[0]) not in self._layout:
+                    self._layout.add(id(above[0]))
+                    above = above[1]
+            if node.name == "table":
+                table = group = node
+            elif node.name in ("thead", "tbody", "tfoot"):
+                group = node
+            elif node.name == "tr":
+                row = holder = node
+                self._table[id(node)] = table
+                self._group[id(node)] = group
+            elif node.name in ("td", "th"):
+                holder = node
+                self._cells.setdefault(id(row), []).append(node)
+            if holder is node:
+                outer = (node, outer)
+            if node.name == "tr" or node.name in _HTML_TEXT_TAGS:
+                read = node
+            self._row[id(node)] = row
+            around[id(node)] = (table, group, row, holder, read, outer)
+
+    def is_layout(self, element: Any) -> bool:
+        return id(element) in self._layout
+
+    def in_data_row(self, element: Any) -> bool:
+        """Whether the element's text is written with the row it stands in."""
+        row = self._row[id(element)]
+        return row is not None and not self.is_layout(row)
+
+    def table(self, row: Any) -> Any:
+        return self._table[id(row)]
+
+    def group(self, row: Any) -> Any:
+        """The ``<thead>``, ``<tbody>`` or ``<tfoot>`` of a row, else its table."""
+        return self._group[id(row)]
+
+    def cells(self, row: Any) -> list[Any]:
+        """The cells of a row, also inside a form or a cell that is not closed."""
+        return self._cells.get(id(row), [])
+
+    def text(self, holder: Any) -> str:
+        """The text of a cell, or the text of a row that is in none of its cells."""
+        return _words(self._text.get(id(holder), []))
+
+    def loose_text(self, holder: Any) -> str:
+        """The text of a row or cell that is in none of the elements that are read themselves."""
+        return _words(self._loose.get(id(holder), []))
+
+
+def _html_span(cell: Any, name: str, most: int) -> int:
+    value = str(cell.get(name, "1")).strip()
+    if name == "rowspan" and value == "0":
+        return most  # to the end of the row group
+    return min(max(int(value), 1), most) if value.isdecimal() and len(value) < 10 else 1
+
+
+def _html_row(
+    cells: list[tuple[str, int, int]], spans: dict[int, tuple[int, str]]
+) -> tuple[dict[int, str], int, list[str]]:
+    """The texts of one ``<tr>`` by column, from its cells as (text, colspan, rowspan).
+
+    Like in a Word table, a cell that spans columns or rows is repeated in each of them, so the
+    values below and next to it stay in their columns. ``spans`` carries the cells that run on
+    into the next rows: column -> (rows left, text). Also returns how many characters are such
+    repeats, and the texts beyond the last column that is written.
+    """
+    row: dict[int, str] = {}
+    for column, (left, text) in list(spans.items()):
+        row[column] = text
+        if left > 1:
+            spans[column] = (left - 1, text)
+        else:
+            del spans[column]
+    if not cells:  # what spans it is written in the rows that have cells
+        return {}, 0, []
+    separator = len(" | ")
+    repeated = sum(len(text) + separator for text in row.values())
+    beyond: list[str] = []
+    column = 0
+    for text, width, height in cells:
+        while column in row:
+            column += 1
+        if column >= _MAX_HTML_COLUMNS:
+            beyond.append(text)
+            continue
+        end = min(column + width, _MAX_HTML_COLUMNS)
+        repeated += (end - column - 1) * (len(text) + separator)
+        for n in range(column, end):
+            row[n] = text
+            if height > 1:
+                spans[n] = (height - 1, text)
+        column = end
+    return row, repeated, beyond
+
+
+def _pack_lines(lines: list[str], max_chars: int) -> list[str]:
+    """``lines`` as newline-joined blocks of about ``max_chars``."""
+    out: list[str] = []
+    buf: list[str] = []
+    size = 0
+    for line in lines:
+        if size + len(line) > max_chars and buf:
+            out.append("\n".join(buf))
+            buf, size = [], 0
+        buf.append(line)
+        size += len(line) + 1
+    if buf:
+        out.append("\n".join(buf))
+    return out
+
+
 def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
-    """HTML -> visible text, headings kept as section markers."""
+    """HTML -> visible text: headings as section markers, tables as rows.
+
+    Every ``[h1]`` to ``[h4]`` starts a new block. A table is a block of its own with one
+    ``a | b`` line per ``<tr>``, whatever its size; a table that only lays out the page (it holds
+    headings or tables) is read as the text in it. Text in a row but in none of its cells follows
+    the table as plain text.
+    """
     from bs4 import BeautifulSoup
 
     _check_byte_cap(path, cfg)
@@ -1676,43 +2177,86 @@ def parse_html(path: Path, cfg: ParserExtensionConfig) -> str:
     soup = BeautifulSoup(text, "html.parser")
 
     # Read the title BEFORE stripping <head> — it lives inside it.
-    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
+    title_tag = soup.title
+    title = (title_tag.string or "").strip() if title_tag is not None else ""
+    if title_tag is not None and title:
+        title_tag.decompose()  # without a <head> it would count as text of the page
 
     for tag in soup(["script", "style", "noscript", "head", "meta", "link"]):
         tag.decompose()
 
-    parts: list[str] = []
-    if title:
-        parts.append(f"[title] {title}")
+    tables = _HtmlTables(soup)
+    blocks: list[str] = []
+    lines: list[str] = [f"[title] {title}"] if title else []
+    table: Any = None  # the <table> whose rows are being collected
+    group: Any = None  # the row group of the last row: no cell spans rows of the next one
+    table_rows: list[str] = []
+    spans: dict[int, tuple[int, str]] = {}
+    room = max(_MAX_HTML_REPEATS, len(text))  # for what the spanning cells repeat
+    is_flat = False  # out of room: the rest of the table has no columns
 
-    for el in soup.find_all(
-        ["h1", "h2", "h3", "h4", "p", "li", "td", "th", "pre", "caption", "dt", "dd"]
-    ):
-        t = " ".join(el.get_text(" ", strip=True).split())
+    def end_table() -> None:
+        nonlocal table, is_flat
+        if table_rows:
+            blocks.append("\n".join(table_rows))
+        table, is_flat = None, False
+        table_rows.clear()
+        spans.clear()
+
+    def end_text() -> None:
+        blocks.extend(_pack_lines(lines, cfg.block_max_chars))
+        lines.clear()
+
+    for el in soup.find_all([*_HTML_TEXT_TAGS, "tr"]):
+        if el.name == "tr" and not tables.is_layout(el):
+            if tables.table(el) is not table:
+                end_table()
+                end_text()
+                table = tables.table(el)
+            if tables.group(el) is not group:
+                group = tables.group(el)
+                spans.clear()
+            cells = [
+                (
+                    tables.text(cell),
+                    _html_span(cell, "colspan", _MAX_HTML_COLUMNS),
+                    _html_span(cell, "rowspan", _MAX_HTML_ROWSPAN),
+                )
+                for cell in tables.cells(el)
+            ]
+            row, repeated, beyond = _html_row(cells, spans)
+            is_flat = is_flat or repeated > room
+            if is_flat:
+                spans.clear()
+                if any(t for t, _, _ in cells):
+                    table_rows.append(" ".join(t for t, _, _ in cells if t))
+            else:
+                room -= repeated
+                if any(row.values()):
+                    table_rows.append(" | ".join(row.get(n, "") for n in range(max(row) + 1)))
+                lines.extend(t for t in beyond if t)
+            if t := tables.text(el):
+                lines.append(t)
+            continue
+        if el.name != "tr" and tables.in_data_row(el):
+            continue  # written with its row
+        # The headings, paragraphs and tables of a layout cell follow by themselves.
+        t = tables.loose_text(el) if tables.is_layout(el) else _html_text(el)
         if not t:
             continue
-        if el.name in ("h1", "h2", "h3", "h4"):
-            parts.append(f"\n[{el.name}] {t}")
+        end_table()
+        if el.name in _HTML_HEADINGS:
+            end_text()
+            lines.append(f"[{el.name}] {t}")
         else:
-            parts.append(t)
+            lines.append(t)
+    end_table()
+    end_text()
 
-    if not parts:
-        # No structural tags — fall back to the whole visible body.
-        body = " ".join(soup.get_text(" ", strip=True).split())
-        return body
-
-    out: list[str] = []
-    buf: list[str] = []
-    size = 0
-    for p in parts:
-        if size + len(p) > cfg.block_max_chars and buf:
-            out.append("\n".join(buf))
-            buf, size = [], 0
-        buf.append(p)
-        size += len(p) + 1
-    if buf:
-        out.append("\n".join(buf))
-    return "\n\n".join(b.strip() for b in out if b.strip())
+    if not blocks or blocks == [f"[title] {title}"]:
+        # No structural tags — fall back to the whole visible body, under the title.
+        blocks.append(_html_text(soup))
+    return "\n\n".join(b.strip() for b in blocks if b.strip())
 
 
 #: Bytes inspected for NUL when deciding whether a .txt/.md file is text at all.
@@ -2044,7 +2588,22 @@ def extract_document(
         raise ParseError(f"no enabled parser for extension '{ext}'")
 
     counters = counters if counters is not None else MediaCounters()
-    path = Path(abspath)
+    # Half of the hard limit: a slow scan then keeps what was read, instead of being ended with
+    # nothing, and the step that runs when the time is up still has the other half to finish.
+    with parse_deadline(parsers.file_timeout_s / 2):
+        return _extract(Path(abspath), ext, cfg, parsers, media_cfg, counters, max_file_size_mb)
+
+
+def _extract(
+    path: Path,
+    ext: str,
+    cfg: ParserExtensionConfig,
+    parsers: ParsersConfig,
+    media_cfg: MediaConfig | None,
+    counters: MediaCounters,
+    max_file_size_mb: int | None,
+) -> ParsedDocument:
+    """:func:`extract_document` for an enabled extension, inside its time budget."""
     media: list[dict] = []
     try:
         if ext == "pdf":
@@ -2110,12 +2669,12 @@ def extract_document(
         if hits and parsers.redaction.log_hits:
             # Counts only. A redaction module that logs the secret it redacted
             # is the same bug in a different file.
-            logger.info("Redacted %d secret-like value(s) in %s", hits, abspath)
+            logger.info("Redacted %d secret-like value(s) in %s", hits, path)
 
     # Redact BEFORE the empty check, so a document that is 100% secret reports
     # as empty rather than indexing a wall of placeholders.
     if not text:
-        raise EmptyContentError("no extractable text (empty or scanned document)")
+        raise EmptyContentError(EMPTY_MESSAGE)
     return ParsedDocument(text=text, media=media, media_stats=counters)
 
 

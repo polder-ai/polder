@@ -12,6 +12,7 @@ import { ConfigModule } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { Snippet } from '@polder-ai/shared-types';
 
+import { sourcesCoverageNote } from '../ask/project-retrieval';
 import { loadConfig } from '../config/configuration';
 import { RerankModule } from './rerank.module';
 
@@ -166,6 +167,86 @@ describe('RerankService', () => {
     const out = await svc.rerank('q', snippets);
     expect(out.applied).toBe(true);
     expect(out.snippets.map((s) => s.id)).toEqual(['a']);
+  });
+
+  describe('repeated snippets (#531)', () => {
+    const on: RerankConfig = { ...enabledCfg, topKAfterRerank: 2, dropRepeatedSnippets: true };
+    const copy = (id: string, of: string): Snippet => ({
+      ...snippet(id),
+      title: `${of}.pdf`,
+      text: `text-${of}`,
+    });
+    /** b repeats a; c is the next best. */
+    const input = (): Snippet[] => [snippet('c'), copy('b', 'a'), snippet('a')];
+    const ranking = [
+      { id: 'a', score: 7 },
+      { id: 'b', score: 6 },
+      { id: 'c', score: 5 },
+    ];
+    /** A reranker that cuts to `topK`, else to its own default of 2. */
+    const reranker = () =>
+      jest.fn((req: { topK?: number }) =>
+        Promise.resolve({ ranked: ranking.slice(0, req.topK ?? 2) }),
+      );
+    const service = (rerank: jest.Mock, cfg = on): RerankService =>
+      new RerankService({ rerank } as unknown as RerankClient, cfg);
+
+    it('ranks every snippet, so the next best one takes the place of a repeat', async () => {
+      const rerank = reranker();
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      try {
+        const out = await service(rerank).rerank('secret question', input());
+        expect(rerank.mock.calls[0][0].topK).toBe(3);
+        expect(out.snippets.map((s) => s.id)).toEqual(['a', 'c']);
+        expect(log.mock.calls.map((c) => String(c[0]))).toEqual([
+          'rerank dropped 1 repeated snippets of 3',
+        ]);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('cuts to topKAfterRerank and applies the score cut after the repeats', async () => {
+      const three = { ...on, topKAfterRerank: 3, maxScoreGap: 1.5 };
+      const out = await service(reranker(), three).rerank('q', input());
+      expect(out.snippets.map((s) => s.id)).toEqual(['a']);
+      const one = await service(reranker(), { ...on, topKAfterRerank: 1 }).rerank('q', input());
+      expect(one.snippets.map((s) => s.id)).toEqual(['a']);
+    });
+
+    it('only drops the repeats when the caller passes its own topK', async () => {
+      const rerank = reranker();
+      const out = await service(rerank, { ...on, topKAfterRerank: 1 }).rerank('q', input(), {
+        topK: 3,
+      });
+      expect(rerank.mock.calls[0][0].topK).toBe(3);
+      expect(out.snippets.map((s) => s.id)).toEqual(['a', 'c']);
+    });
+
+    it('changes nothing while it is off', async () => {
+      const rerank = reranker();
+      const out = await service(rerank, { ...on, dropRepeatedSnippets: false }).rerank(
+        'q',
+        input(),
+      );
+      expect(rerank.mock.calls[0][0].topK).toBeUndefined();
+      expect(out.snippets.map((s) => s.id)).toEqual(['a', 'b']);
+    });
+
+    it('drops nothing when rerank falls back', async () => {
+      const failing = jest.fn().mockRejectedValue(new Error('connection refused'));
+      const snippets = input();
+      const out = await service(failing).rerank('q', snippets);
+      expect(out.snippets).toBe(snippets);
+    });
+
+    it('does not report the document of a dropped repeat as left out', async () => {
+      const found = input();
+      const out = await service(reranker()).rerank('q', found);
+      expect(sourcesCoverageNote(undefined, found, out.snippets, 'en')).toBeUndefined();
+      // Not covered when the model did not read the copy that stayed (fusion's budget, #381).
+      expect(sourcesCoverageNote(undefined, found, out.snippets.slice(1), 'en')).toBeDefined();
+    });
   });
 
   describe('score cut after rerank (#449)', () => {

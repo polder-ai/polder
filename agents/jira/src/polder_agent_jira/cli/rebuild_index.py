@@ -15,8 +15,12 @@ the environment alone. Also works standalone:
 
 Ordinary rebuilds are reconstruct-based: vectors of unchanged issues are read back out of the
 previous shard, so only the chunks of changed or new issues are embedded. The forced ones reuse
-nothing; use --force-full after changing embeddings.model. Every shard line reports the split as
-`N reused / M newly embedded`.
+nothing. Every shard line reports the split as `N reused / M newly embedded`.
+
+A shard is dirty when it has new or changed issues, or when it was embedded with another model than
+`embeddings.model` (then every chunk is embedded again). A shard without a keyword index gets one,
+without embedding. A run that is killed leaves its shard dirty, so the next ordinary run ends with
+the same index as an uninterrupted one (#532).
 
 A failed shard does not stop the others; the command then exits 1 and names it.
 """
@@ -111,6 +115,71 @@ def _migrate_metadata(settings: Any, projects: list[str]) -> None:
     )
 
 
+def _announce(db: Any, rows: list[dict], embedding_version: int) -> None:
+    """Put in the database, before save(), that the shard may hold these documents (#532).
+
+    A row with an embedding version and no text hash is one whose chunks may be in the shard while
+    its text is not known to be: the next run rebuilds such a shard, reusing its vectors. So the
+    order is announce, save, mark embedded, and a run that is killed at any point in between is
+    repaired by the next:
+
+    - a new document is never taken for one that is not in the shard yet;
+    - a rebuild of documents that were all up to date (a forced one, or another model) leaves
+      one row open. Without it nothing would tell that the save stopped between two files.
+    """
+    dirty = False
+    for row in rows:
+        version = row["embedding_version"]
+        if version is None:
+            db.mark_embedded(row["id"], embedding_version, None)
+        dirty = dirty or version is None or version < embedding_version
+        dirty = dirty or row["embedded_text_hash"] is None
+    if rows and not dirty:
+        db.mark_embedded(rows[0]["id"], embedding_version, None)
+
+
+def _backfill_keyword_index(mgr: Any, project_key: str) -> None:
+    """Write the keyword index of an unchanged shard when it lacks one (#478).
+
+    A shard from before hybrid search, or one whose keyword index a crash left stale, gets
+    its keyword index here without embedding anything. A failure is logged and leaves the
+    shard as it is: the search then builds the keyword index in memory.
+    """
+    try:
+        written, message = mgr.ensure_keyword_index()
+    except Exception as exc:  # the dense shard is fine; never fail the shard for this
+        logger.warning("[%s] keyword index not written: %s", project_key, type(exc).__name__)
+        return
+    if written:
+        logger.info("[%s] %s", project_key, message)
+
+
+def _shards_to_visit(settings: Any, projects: list[str]) -> dict[str, str]:
+    """Shards on disk that need this run although no document changed: ``{key: reason}``.
+
+    Looks at file names and the first bytes of each sidecar only: no model, no index. A sidecar
+    that names no model (from before #506) is no reason to embed everything again.
+    """
+    from polder_agent_jira.rag.index_manager import _shard_paths
+    from polder_sdk.keyword_index import fts5_available
+    from polder_sdk.metadata import peek_embedding_model
+    from polder_sdk.shard_index import keyword_path
+
+    config = settings.embeddings
+    keyword = settings.search.hybrid.enabled and fts5_available()
+    reasons: dict[str, str] = {}
+    for key in projects:
+        index_path, meta_path = _shard_paths(config, key)
+        if not index_path.exists():
+            continue
+        model = peek_embedding_model(meta_path)
+        if model is not None and model != config.model:
+            reasons[key] = f"embedded with {model}, the configured model is {config.model}"
+        elif keyword and not keyword_path(config, key).exists():
+            reasons[key] = "no keyword index yet"
+    return reasons
+
+
 def _process_project(
     db: Any, project_key: str, settings: Any, force: bool
 ) -> tuple[str, int, int, int]:
@@ -119,70 +188,60 @@ def _process_project(
     Returns (status_label, vectors_in_shard, reused_vectors, embedded_vectors).
     The last two feed the `N reused / M newly embedded` reporting.
     """
-    from polder_agent_jira.rag.index_manager import IndexManager
+    from polder_agent_jira.rag.index_manager import IndexManager, doc_key_for_record
     from polder_agent_jira.storage.database import compute_text_hash
     from polder_agent_jira.storage.versioning import EMBEDDING_VERSION
 
-    def _manager() -> IndexManager:
-        return IndexManager(
-            settings.embeddings,
-            project_key=project_key,
-            max_images_per_chunk=settings.media.max_per_source,
-        )
+    def _save_and_mark(mgr: IndexManager, issues: list[dict]) -> None:
+        _announce(db, issues, EMBEDDING_VERSION)
+        mgr.save()
+        for it in issues:
+            db.mark_embedded(it["id"], EMBEDDING_VERSION, compute_text_hash(it["full_text"]))
 
-    if force:
-        all_issues = db.get_issues_with_text_for_project(project_key)
-        if not all_issues:
+    def _rebuild(mgr: IndexManager, reason: str, reuse: bool = True) -> tuple[str, int, int, int]:
+        issues = db.get_issues_with_text_for_project(project_key)
+        if not issues:
             logger.info("[%s] no issues with full_text — skip", project_key)
             return "skip", 0, 0, 0
-        mgr = _manager()
-        mgr.rebuild_from([_to_doc(i, db) for i in all_issues], reuse=False)
-        mgr.save()
-        for it in all_issues:
-            db.mark_embedded(it["id"], EMBEDDING_VERSION, compute_text_hash(it["full_text"]))
+        mgr.rebuild_from([_to_doc(i, db) for i in issues], reuse=reuse)
+        _save_and_mark(mgr, issues)
         stats = mgr.last_rebuild_stats
         logger.info(
-            "[%s] rebuild (force): %d issues -> %d vectors (%s)",
+            "[%s] rebuild (%s): %d issues -> %d vectors (%s)",
             project_key,
-            len(all_issues),
+            reason,
+            len(issues),
             mgr.total_vectors,
             stats.as_log_fragment(),
         )
         return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
 
+    mgr = IndexManager(
+        settings.embeddings,
+        project_key=project_key,
+        max_images_per_chunk=settings.media.max_per_source,
+        hybrid=settings.search.hybrid.enabled,
+    )
+    if force:
+        return _rebuild(mgr, "force", reuse=False)
+
     candidates = db.get_issues_to_embed_for_project(project_key, EMBEDDING_VERSION)
-    mgr = _manager()
-    refusal = mgr.append_refusal()
-    if not candidates and refusal is None:
-        logger.info("[%s] up-to-date (%d vectors), skip", project_key, mgr.total_vectors)
-        return "skip", mgr.total_vectors, 0, 0
 
     # A candidate that was embedded before still has its old chunks in the shard (its text changed,
     # or EMBEDDING_VERSION went up), and a flat index has no point delete: rebuild, never append.
-    already_in_shard = any(c.get("embedding_version") is not None for c in candidates)
-
-    if refusal is not None or already_in_shard:
-        all_issues = db.get_issues_with_text_for_project(project_key)
-        mgr.rebuild_from([_to_doc(i, db) for i in all_issues])
-        mgr.save()
-        for it in all_issues:
-            db.mark_embedded(it["id"], EMBEDDING_VERSION, compute_text_hash(it["full_text"]))
-        stats = mgr.last_rebuild_stats
-        logger.info(
-            "[%s] rebuild (%s): %d dirty -> %d issues -> %d vectors (%s)",
-            project_key,
-            refusal or "documents changed or an older embedding version",
-            len(candidates),
-            len(all_issues),
-            mgr.total_vectors,
-            stats.as_log_fragment(),
-        )
-        return "rebuild", mgr.total_vectors, stats.reused, stats.embedded
+    if (refusal := mgr.append_refusal()) is not None:
+        return _rebuild(mgr, refusal)
+    if any(c["embedding_version"] is not None for c in candidates):
+        return _rebuild(mgr, "documents changed or an older embedding version")
+    if not candidates:
+        _backfill_keyword_index(mgr, project_key)
+        logger.info("[%s] up-to-date (%d vectors), skip", project_key, mgr.total_vectors)
+        return "skip", mgr.total_vectors, 0, 0
+    if mgr.holds_documents(key for c in candidates if (key := doc_key_for_record(c))):
+        return _rebuild(mgr, "issues marked as new are in the shard already")
 
     mgr.add_documents_incremental([_to_doc(c, db) for c in candidates])
-    mgr.save()
-    for c in candidates:
-        db.mark_embedded(c["id"], EMBEDDING_VERSION, compute_text_hash(c["full_text"]))
+    _save_and_mark(mgr, candidates)
     stats = mgr.last_rebuild_stats
     logger.info(
         "[%s] incremental: +%d issues -> %d vectors (%s)",
@@ -254,7 +313,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
+        help="Embed every chunk of ALL shards again. Not needed after changing embeddings.model: "
+        "an ordinary run does that.",
     )
     parser.add_argument(
         "--migrate-metadata",
@@ -303,7 +363,10 @@ def main(argv: list[str] | None = None) -> None:
             "[plan] --project %s: %s", projects, "force rebuild" if args.force else "incremental"
         )
     else:
-        projects = sorted(db.get_projects_needing_embedding(EMBEDDING_VERSION))
+        reasons = _shards_to_visit(settings, db.get_all_known_projects())
+        for project_key, reason in reasons.items():
+            logger.info("[plan] %s: %s", project_key, reason)
+        projects = sorted(set(db.get_projects_needing_embedding(EMBEDDING_VERSION)) | set(reasons))
         force_set = set()
         if not projects:
             logger.info("[done] Nothing to do: all shards up-to-date.")

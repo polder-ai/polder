@@ -145,7 +145,7 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
     agent = fakeProjectsAgent();
     threads = threadsOn(ds);
     projects = projectsOn(ds, agent, threads);
-    confluence = jest.fn().mockResolvedValue([confluenceSnippet(1)]);
+    confluence = jest.fn().mockResolvedValue({ snippets: [confluenceSnippet(1)] });
   });
 
   afterEach(async () => {
@@ -347,11 +347,9 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
   });
 
   it('rerank orders the chat’s hits but never cuts them; the other sources keep topKAfterRerank', async () => {
-    confluence.mockResolvedValue([
-      confluenceSnippet(1),
-      confluenceSnippet(2),
-      confluenceSnippet(3),
-    ]);
+    confluence.mockResolvedValue({
+      snippets: [confluenceSnippet(1), confluenceSnippet(2), confluenceSnippet(3)],
+    });
     // An applied ranking that puts the chat's hits last.
     const rerank = jest.fn(async (_q: string, snippets: Snippet[]) => ({
       snippets: [...snippets].sort(
@@ -407,11 +405,9 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
   });
 
   it('under All sources, says when rerank left out documents that were found (#418)', async () => {
-    confluence.mockResolvedValue([
-      confluenceSnippet(1),
-      confluenceSnippet(2),
-      confluenceSnippet(3),
-    ]);
+    confluence.mockResolvedValue({
+      snippets: [confluenceSnippet(1), confluenceSnippet(2), confluenceSnippet(3)],
+    });
     const rerank = jest.fn(async (_q: string, snippets: Snippet[]) => ({
       snippets: snippets.slice(0, 2),
       applied: true,
@@ -437,7 +433,7 @@ describe('POST /api/chat/stream — the files of a chat (#413)', () => {
   });
 
   it('adds no All-sources note when rerank left no document out (#418)', async () => {
-    confluence.mockResolvedValue([confluenceSnippet(1), confluenceSnippet(2)]);
+    confluence.mockResolvedValue({ snippets: [confluenceSnippet(1), confluenceSnippet(2)] });
     await boot();
     const threadId = (await threads.create(USER_A)).id;
 

@@ -49,7 +49,11 @@ _service = _fakes._service
 AGENT = "filesystem-agent"
 CONFIG = "agents/filesystem/config.yaml"
 KEY_ENV = "POLDER_FILESYSTEM_API_KEY"
-INDEX = {"run_path": "/api/run", "api_key_env": KEY_ENV, "pipeline": "polder-filesystem-pipeline"}
+INDEX = {
+    "run_path": "/v1/admin/run",
+    "api_key_env": KEY_ENV,
+    "pipeline": "polder-filesystem-pipeline",
+}
 REFUSED = (409, {"error": "the documents folder is changing; index once that is done"})
 
 
@@ -214,7 +218,7 @@ def test_a_folder_change_restarts_the_agent_before_index_can_reach_it(
     code, body = control.index()
 
     assert code == 202, body
-    assert posts == [("http://127.0.0.1:7777/api/run", agent_b)], "only the new agent is asked"
+    assert posts == [("http://127.0.0.1:7777/v1/admin/run", agent_b)], "only the new agent is asked"
 
 
 def test_the_index_run_of_the_previous_folder_is_stopped(children, monkeypatch, tmp_path):
@@ -383,7 +387,7 @@ def test_a_failed_start_also_refuses_index(children, monkeypatch, tmp_path):
     assert _change_folder(control, tmp_path)["state"] == "succeeded"
     code, _body = control.index()
     assert code == 202
-    assert posts == [("http://127.0.0.1:7777/api/run", agent.proc)]
+    assert posts == [("http://127.0.0.1:7777/v1/admin/run", agent.proc)]
 
 
 def test_no_start_once_a_stop_began_during_the_restart(children, monkeypatch, tmp_path):
@@ -462,4 +466,4 @@ def test_index_waits_for_a_restart_the_loop_took_even_after_the_job_gave_up(
     release.set()
     loop.join(20)
     assert control.index()[0] == 202
-    assert posts == [("http://127.0.0.1:7777/api/run", control.runners[0].proc)]
+    assert posts == [("http://127.0.0.1:7777/v1/admin/run", control.runners[0].proc)]

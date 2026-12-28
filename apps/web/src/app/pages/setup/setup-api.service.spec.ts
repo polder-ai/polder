@@ -179,11 +179,14 @@ describe('SetupApiService', () => {
     await api.libreOffice({ enabled: true, path: '/opt/lo/program/soffice' });
     answer(202, { id: 'job-4', kind: 'libreoffice', state: 'running' });
     await api.libreOffice({ enabled: false });
+    answer(202, { id: 'job-5', kind: 'ocr', state: 'running' });
+    await api.ocr({ enabled: false });
 
     expect(calls.map((c) => [c.method, new URL(c.url).pathname, c.body])).toEqual([
       ['POST', '/api/setup/libreoffice/find', undefined],
       ['POST', '/api/setup/libreoffice', { enabled: true, path: '/opt/lo/program/soffice' }],
       ['POST', '/api/setup/libreoffice', { enabled: false }],
+      ['POST', '/api/setup/ocr', { enabled: false }],
     ]);
   });
 

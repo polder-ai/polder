@@ -7,6 +7,8 @@ no Confluence export is ever opened.
 from __future__ import annotations
 
 import io
+import shutil
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +17,7 @@ import pytest
 
 from polder_agent_confluence.config import Settings
 from polder_agent_confluence.fetcher.zip_fetcher import ZipFetcher
-from polder_agent_confluence.storage.database import Database
+from polder_agent_confluence.storage.database import Database, compute_text_hash
 
 _OCR_TEXT = "File > Options > Signatures"
 _PDF_TEXT = "Policy document about signatures"
@@ -195,3 +197,127 @@ def test_image_below_min_dimensions_is_not_harvested(export) -> None:
 
     assert db._get_conn().execute("SELECT COUNT(*) c FROM media").fetchone()["c"] == 0
     assert not list((root / "media").rglob("*.png"))
+
+
+# --- attachments that change between two exports --------------------------------------------------
+
+
+def _attachments(db: Database) -> set[str]:
+    rows = db._get_conn().execute("SELECT file_name FROM attachments")
+    return {row["file_name"] for row in rows}
+
+
+def _mark_all_embedded(db: Database) -> None:
+    for page in db.get_pages_with_text_for_space("HANDBOOK"):
+        db.mark_embedded(page["id"], 4, compute_text_hash(page["full_text"]))
+    for att in db.get_attachments_with_text_for_space("HANDBOOK"):
+        db.mark_attachment_embedded(att["id"], 4, compute_text_hash(att["full_text"]))
+    assert db.get_spaces_needing_embedding(4) == []
+
+
+def _without(entities: Path, attachment_id: str) -> None:
+    text = entities.read_text(encoding="utf-8")
+    start = text.rindex("<object", 0, text.index(f'<id name="id">{attachment_id}</id>'))
+    end = text.index("</object>", start) + len("</object>")
+    entities.write_text(text[:start] + text[end:], encoding="utf-8")
+
+
+def test_a_removed_attachment_leaves_the_database_and_the_index(export) -> None:
+    _, db, _, entities, _ = export
+    png = _noisy_png(200, 150)
+    _run(export, png)
+    _mark_all_embedded(db)
+    assert _attachments(db) == {"signature.png", "policy.pdf"}
+
+    _without(entities, "9002")
+    _run(export, png)
+
+    assert _attachments(db) == {"signature.png"}
+    assert db.get_attachments_with_text_for_space("HANDBOOK") == []
+    assert db.get_spaces_needing_embedding(4) == ["HANDBOOK"]
+
+
+def test_an_attachment_replaced_by_one_without_text_leaves_too(export) -> None:
+    _, db, *_ = export
+    _run(export, _noisy_png(200, 150))
+    _run(export, _noisy_png(200, 150), pdf_size=100)  # below the size that is read
+    assert _attachments(db) == {"signature.png"}
+
+
+def test_an_unchanged_export_leaves_attachments_and_index_alone(export) -> None:
+    _, db, *_ = export
+    _run(export, _noisy_png(200, 150))
+    _mark_all_embedded(db)
+    _run(export, _noisy_png(200, 150))
+    assert db.get_spaces_needing_embedding(4) == []
+
+
+def test_an_export_without_the_files_keeps_what_was_read_before(export) -> None:
+    fetcher, db, unzip_dir, entities, _ = export
+    _run(export, _noisy_png(200, 150))
+    for path in (unzip_dir / "attachments").iterdir():
+        path.unlink()
+    fetcher._process_xml_export(str(entities), unzip_dir, "HANDBOOK", "HANDBOOK.zip")
+    assert _attachments(db) == {"signature.png", "policy.pdf"}
+    assert len(db.get_media_for_page("HANDBOOK", "12345")) == 1
+
+
+def test_an_image_replaced_under_the_same_name_is_the_only_one_left(export) -> None:
+    _, db, *_ = export
+    _run(export, _noisy_png(200, 150))
+    (old,) = db.get_media_for_page("HANDBOOK", "12345")
+    _mark_all_embedded(db)
+
+    _run(export, _noisy_png(220, 160))  # the text of the page stays the same
+
+    (new,) = db.get_media_for_page("HANDBOOK", "12345")
+    assert new["media_id"] != old["media_id"]
+    assert db.get_spaces_needing_embedding(4) == ["HANDBOOK"]
+
+
+def test_a_removed_image_store_is_filled_from_an_unchanged_export(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    with zipfile.ZipFile(exports / "HANDBOOK.zip", "w") as zf:
+        zf.writestr("entities.xml", _ENTITIES_XML)
+        zf.writestr("attachments/signature.png", _noisy_png(200, 150))
+    db = Database(":memory:")
+    db.initialize()
+
+    def _harvested() -> int:
+        fetcher = ZipFetcher(Settings(), db, exports_dir=exports, media_dir=tmp_path / "media")
+        with patch(
+            "polder_agent_confluence.fetcher.zip_fetcher.extract_attachment_text", _fake_extract
+        ):
+            assert fetcher.fetch().keys() == {"HANDBOOK"}
+        return fetcher.counters.harvested
+
+    assert [_harvested(), _harvested()] == [1, 0]
+    shutil.rmtree(tmp_path / "media")
+    assert _harvested() == 1
+
+
+def test_an_export_is_read_again_until_its_images_have_been_read(tmp_path: Path) -> None:
+    """Without Tesseract, or with a vision model that is down, the text is missing for now."""
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    with zipfile.ZipFile(exports / "HANDBOOK.zip", "w") as zf:
+        zf.writestr("entities.xml", _ENTITIES_XML)
+        zf.writestr("attachments/signature.png", _noisy_png(200, 150))
+    db = Database(":memory:")
+    db.initialize()
+
+    def _run_once(ocr) -> int:
+        fetcher = ZipFetcher(Settings(), db, exports_dir=exports, media_dir=tmp_path / "media")
+        with patch("polder_agent_confluence.processor.content_extractor._run_tesseract", ocr):
+            return fetcher.fetch()["HANDBOOK"]
+
+    def _fails(*args, **kwargs):
+        raise OSError("no tesseract")
+
+    def _works(*args, **kwargs):
+        return _OCR_TEXT
+
+    assert [_run_once(_fails), _run_once(_works), _run_once(_works)] == [1, 1, 0]
+    row = db._get_conn().execute("SELECT full_text FROM pages").fetchone()
+    assert _OCR_TEXT in row["full_text"]

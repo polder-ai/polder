@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
 from pydantic import ValidationError
 from pydantic.alias_generators import to_snake
 
-from polder_fusion.config import FusionSettings, is_loopback, log_profile_overrides
+from polder_fusion.config import (
+    FusionSettings,
+    answer_limit,
+    is_loopback,
+    log_profile_overrides,
+)
 from polder_sdk.profile import ProfileError
 
 EXAMPLE_CONFIG = Path(__file__).resolve().parents[3] / "polder.example.yaml"
@@ -533,3 +539,68 @@ def test_a_profile_without_the_block_keeps_the_default_answer_length(
     monkeypatch.setenv("POLDER_PROFILE", profile)
     monkeypatch.setenv("POLDER_PROFILES_DIR", str(PROFILES_DIR))
     assert FusionSettings().max_tokens == 1024
+
+
+# --- how many answers at once (#529) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("wanted", "llama", "expected"),
+    [
+        (None, {"parallel": 2}, 1),  # The slots alone change nothing: the default stays 1.
+        ("2", {"parallel": 2}, 2),
+        ("2", {"parallel": 4}, 2),
+        ("4", {"parallel": 2}, 2),
+        ("2", {"backend": "cpu"}, 1),  # llama.cpp's own slots share one context.
+        ("2", None, 1),
+        ("2", "no profile", 2),
+    ],
+)
+def test_answers_at_once_stay_within_the_slots_of_the_profile(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    wanted: str | None,
+    llama: Any,
+    expected: int,
+) -> None:
+    if wanted is not None:
+        monkeypatch.setenv("POLDER_FUSION_MAX_CONCURRENT_ANSWERS", wanted)
+    if llama != "no profile":
+        header = {"id": "example-ctx", "role": "serving", **({"llama": llama} if llama else {})}
+        (tmp_path / "example-ctx.yaml").write_text(
+            yaml.safe_dump({"profile": header}), encoding="utf-8"
+        )
+        monkeypatch.setenv("POLDER_PROFILES_DIR", str(tmp_path))
+        monkeypatch.setenv("POLDER_PROFILE", "example-ctx")
+    with caplog.at_level("INFO", logger="polder_fusion.config"):
+        assert answer_limit(FusionSettings()) == expected
+    logged = [r for r in caplog.records if r.getMessage() == "fusion_answer_limit"]
+    assert [r.__dict__["max_concurrent_answers"] for r in logged] == [expected]
+    lowered = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(lowered) == (1 if expected < int(wanted or 1) else 0)
+
+
+def test_a_profile_can_allow_more_answers_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _profile(tmp_path, monkeypatch, {"max_concurrent_answers": 2})
+    assert FusionSettings().max_concurrent_answers == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("MAX_CONCURRENT_ANSWERS", "0"),
+        ("MAX_QUEUED_ANSWERS", "-1"),
+        ("QUEUE_TIMEOUT_S", "0"),
+        ("REQUEST_DEADLINE_S", "0"),
+        ("REQUEST_DEADLINE_S", "inf"),
+    ],
+)
+def test_invalid_queue_settings_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(f"POLDER_FUSION_{name}", value)
+    with pytest.raises(ValidationError):
+        FusionSettings()

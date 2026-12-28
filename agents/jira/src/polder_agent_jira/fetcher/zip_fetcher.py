@@ -44,6 +44,7 @@ import tempfile
 import zipfile
 import zlib
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,13 +56,14 @@ from polder_agent_jira.storage.database import Database
 from polder_agent_jira.storage.versioning import EXTRACTION_VERSION
 from polder_sdk.imageguard import probe_pixels
 from polder_sdk.mediastore import MediaStore
+from polder_sdk.tesseract import PROGRAM, Tesseract, find_tesseract
 
 logger = logging.getLogger("jira.fetcher.zip")
 
-# Tesseract binary when media.tesseract_path is empty: looked up on PATH.
+# The Tesseract in use, see configure_tesseract().
 # A missing binary is not fatal: OCR degrades to an empty string.
-_DEFAULT_TESSERACT = "tesseract"
-_tesseract_cmd = _DEFAULT_TESSERACT
+_tesseract = Tesseract(PROGRAM)
+_timeout_s: float = 60
 # Tesseract languages when media.ocr_languages is empty, and the page-segmentation
 # mode. Both are part of the OCR cache fingerprint (and therefore of full_text):
 # changing them re-OCRs every image on the next run.
@@ -203,10 +205,14 @@ def _read_member_head(zf: zipfile.ZipFile, member: str) -> bytes:
         return fh.read(_MAGIC_HEADER_BYTES)
 
 
-def configure_tesseract(path: str = "") -> None:
-    """Select the Tesseract binary: ``media.tesseract_path``, or ``tesseract`` on PATH."""
-    global _tesseract_cmd
-    _tesseract_cmd = path.strip() or _DEFAULT_TESSERACT
+def configure_tesseract(path: str = "", timeout_s: float = 60) -> None:
+    """Select the Tesseract: ``media.tesseract_path``, the one in the Polder bundle, or PATH.
+
+    ``timeout_s`` is what one image may take (``media.ocr_timeout_s``); 0 = no limit.
+    """
+    global _tesseract, _timeout_s
+    _tesseract = find_tesseract(path)
+    _timeout_s = timeout_s
 
 
 _TESS_VERSION: str | None = None
@@ -222,10 +228,10 @@ def _tesseract_version() -> str:
     global _TESS_VERSION
     if _TESS_VERSION is None:
         try:
-            import pytesseract
+            import pytesseract  # noqa: F401 - an optional extra: without it there is no OCR
 
-            pytesseract.pytesseract.tesseract_cmd = _tesseract_cmd
-            _TESS_VERSION = str(pytesseract.get_tesseract_version())
+            # Without what follows a dash ("5.3.0-46-g1569"), as pytesseract writes it.
+            _TESS_VERSION = _tesseract.version(_timeout_s).partition("-")[0]
         except Exception:  # a missing binary is not fatal
             _TESS_VERSION = "unavailable"
     return _TESS_VERSION
@@ -271,8 +277,6 @@ def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
         import pytesseract
         from PIL import Image
 
-        pytesseract.pytesseract.tesseract_cmd = _tesseract_cmd
-
         with Image.open(io.BytesIO(data)) as source:
             image: Any = source
             if image.mode in ("RGBA", "LA") or ("transparency" in image.info):
@@ -283,11 +287,13 @@ def _ocr_image_bytes(data: bytes, lang: str) -> str | None:
                 image = Image.alpha_composite(background, image).convert("RGB")
             else:
                 image = image.convert("RGB")
-            text = pytesseract.image_to_string(
-                image,
-                lang=lang,
-                config=f"--psm {_TESS_PSM}",
-            )
+            with _tesseract.selected(pytesseract):
+                text = pytesseract.image_to_string(
+                    image,
+                    lang=lang,
+                    config=f"--psm {_TESS_PSM}",
+                    timeout=_timeout_s,
+                )
         return str(text or "").strip()
     except Exception as exc:  # degrade, never fail ingestion
         logger.warning("OCR failed (%s) — continuing without OCR text", exc)
@@ -311,6 +317,22 @@ def _index_attachment_members(zf: zipfile.ZipFile) -> dict[str, str]:
     return index
 
 
+def _age_key(path: Path) -> tuple[int, str]:
+    """Sorts ZIPs oldest first by modification time; the name decides between equal times."""
+    try:
+        return path.stat().st_mtime_ns, path.name
+    except OSError:  # gone or unreadable: opening it reports that
+        return 0, path.name
+
+
+def _is_before(updated: str | None, stored: str | None) -> bool:
+    """Whether an update time lies before the stored one; False when one of them is unreadable."""
+    try:
+        return datetime.fromisoformat(updated or "") < datetime.fromisoformat(stored or "")
+    except (TypeError, ValueError):
+        return False
+
+
 class ZipFetcher(BaseFetcher):
     """Ingest Jira system XML backup ZIPs from the exports directory."""
 
@@ -322,10 +344,16 @@ class ZipFetcher(BaseFetcher):
             exports_dir if exports_dir is not None else settings.pipeline.exports_dir
         )
         self._vlm: Any = None  # lazy, see _get_vlm_client()
-        configure_tesseract(settings.media.tesseract_path)
+        configure_tesseract(settings.media.tesseract_path, settings.media.ocr_timeout_s)
 
     def fetch(self) -> dict[str, int]:
-        zips = sorted(self.exports_dir.glob("*.zip")) if self.exports_dir.exists() else []
+        # Of an issue in several backups, the newest one is written last and stays (#532). When that
+        # backup is broken, an older one does not put its issues back: see _drop_older_issues().
+        zips = (
+            sorted(self.exports_dir.glob("*.zip"), key=_age_key)
+            if self.exports_dir.exists()
+            else []
+        )
         if not zips:
             self._report_no_sources()
             return {}
@@ -390,6 +418,7 @@ class ZipFetcher(BaseFetcher):
 
                 entities_path = tmp_path / entities_member
                 snapshot = parse_entities_xml(entities_path)
+                self._drop_older_issues(snapshot, zpath.name)
 
                 ocr_by_issue: dict[str, dict[str, str]] = {}
                 if self.settings.media.enabled:
@@ -398,6 +427,22 @@ class ZipFetcher(BaseFetcher):
                     logger.info("media.enabled=false — skipping image harvest")
 
             return self._ingest_snapshot(snapshot, ocr_by_issue)
+
+    def _drop_older_issues(self, snap: JiraSnapshot, zip_name: str) -> None:
+        """Leave out the issues that the database holds in a later state than this backup."""
+        stored = self.db.get_issue_update_times()
+        older = {
+            issue_id: row["key"]
+            for issue_id, row in snap.issues.items()
+            if _is_before(row.get("updated"), stored.get(row["key"]))
+        }
+        for issue_id, issue_key in older.items():
+            del snap.issues[issue_id]
+            snap.attachments.pop(issue_key, None)  # or their images would be harvested
+        if older:
+            logger.info(
+                "%s: %d issue(s) skipped, the database holds a later state", zip_name, len(older)
+            )
 
     # --- Image harvest ---
 
@@ -473,7 +518,7 @@ class ZipFetcher(BaseFetcher):
 
                 # The mimetype recorded in the XML; replaced by the sniffed one
                 # below, because storing "application/octet-stream" would make
-                # GET /media/{media_id} serve an image the browser won't render.
+                # GET /v1/media/{media_id} serve an image the browser won't render.
                 store_mime = mime or ""
                 try:
                     if zf.getinfo(member).file_size > cfg.max_bytes:

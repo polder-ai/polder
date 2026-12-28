@@ -35,6 +35,8 @@ import {
 } from '../ask/project-retrieval.test-utils';
 import { CALCULATION_TEXTS, type Language } from '../common/answer-texts';
 import { openStream, until } from '../common/stream-client.test-utils';
+import { DEFAULT_GUARDS, PII_KINDS } from '../guards/guards.config';
+import { GuardsService } from '../guards/guards.service';
 import { MessageEntity } from '../persistence/entities/message.entity';
 import { ThreadEntity } from '../persistence/entities/thread.entity';
 import { UserEntity } from '../persistence/entities/user.entity';
@@ -134,10 +136,12 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
   let startCalculation: jest.Mock;
   let chatStream: jest.Mock;
   let calculations: CalculationStreamService;
+  let guards: GuardsService;
 
   beforeEach(async () => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    guards = new GuardsService();
     ds = await createInMemoryDataSource();
     for (const id of [USER_A, USER_B]) {
       await ds.getRepository(UserEntity).insert({ id, createdAt: 1, lastSeenAt: 1 });
@@ -185,6 +189,7 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
       threads,
       () => language,
       () => saved,
+      guards,
     );
     chatStream = jest.fn(() => {
       throw new Error('a calculation reached ChatStreamService');
@@ -318,28 +323,39 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
     it.each([
       [
         'another calculation runs on the agent',
+        new ProjectsCalculationBusyError(10),
+        429,
+        'calculation_busy',
+        '10',
+      ],
+      [
+        'it is busy and does not say for how long',
         new ProjectsCalculationBusyError(),
         429,
         'calculation_busy',
+        undefined,
       ],
       [
         'the agent has calculations off',
         new ProjectsAgentHttpError(409, 'calculation_unavailable'),
         409,
         'calculation_unavailable',
+        undefined,
       ],
       [
         'the agent cannot be reached',
         new ProjectsAgentUnavailableError('unreachable'),
         409,
         'calculation_unavailable',
+        undefined,
       ],
-    ])('refuses before the stream when %s', async (_what, err, status, code) => {
+    ])('refuses before the stream when %s', async (_what, err, status, code, retryAfter) => {
       await boot();
       const { projectId } = await seed(['a.xlsx']);
       startCalculation.mockRejectedValue(err);
       const res = await post({ question: QUESTION, projectId, mode: 'calculate' });
       await expectRefused(res, status, { code, statusCode: status });
+      expect(res.headers['retry-after']).toBe(retryAfter);
       expect(startCalculation).toHaveBeenCalledTimes(1);
     });
   });
@@ -527,6 +543,9 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
         ['user', QUESTION],
         ['error', code],
       ]);
+      // A reload knows it was a calculation, so a retry calculates again (#458).
+      const { messages } = await threads.detail(USER_A, thread.id);
+      expect(messages.map((m) => m.ask)).toEqual([{ mode: 'calculate', projectId }, undefined]);
     },
   );
 
@@ -631,6 +650,60 @@ describe('calculations on POST /api/chat/stream (#319)', () => {
         (s) => s.metadata['documentId'],
       ),
     ).toEqual([ids.get('a.xlsx')]);
+  });
+
+  describe('redaction of personal data (#284, ADR 0028)', () => {
+    /** One document whose figure and whose neighbor in the excerpt both look like a phone number. */
+    async function calculateRedacted(): Promise<StreamEvent[]> {
+      calculate.mockImplementation(async function* (_pid: string, body: AgentCalculationBody) {
+        const line = resultFor(body) as Extract<AgentCalculationEvent, { type: 'result' }>;
+        line.result.rows[0] = {
+          ...line.result.rows[0],
+          value: '612345678',
+          excerpt: 'Example grain A | 0612345678 | tel 06-87654321 | jan@example.com',
+        };
+        line.result.results = [
+          { operation: 'average', value: '612345678', display: '612,345,678' },
+        ];
+        yield line;
+      });
+      await boot();
+      const { projectId } = await seed(['jan@example.com.xlsx']);
+      return parseSse((await post({ question: QUESTION, projectId, mode: 'calculate' })).text);
+    }
+
+    it('keeps the figures, and redacts the names and excerpts around them', async () => {
+      guards = new GuardsService({ ...DEFAULT_GUARDS, pii: { redact: [...PII_KINDS] } });
+      const events = await calculateRedacted();
+
+      const text = events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join('');
+      expect(text).toContain('**€ 612,345,678 / kg**');
+      expect(text).toContain('| EMAIL-REMOVED.xlsx | € 612,345,678 / kg | [prj-0-0] |');
+      const done = lastEvent(events) as Extract<StreamEvent, { type: 'done' }>;
+      expect(done.snippets[0]).toMatchObject({
+        title: 'EMAIL-REMOVED.xlsx',
+        text: 'Example grain A | 0612345678 | tel PHONE-REMOVED | EMAIL-REMOVED',
+      });
+      expect(done.calculation?.results[0].value).toBe('612345678');
+      const [answer] = await ds.getRepository(MessageEntity).findBy({ role: 'assistant' });
+      expect(answer.content + answer.snippets).toContain('EMAIL-REMOVED');
+      expect(answer.content + answer.snippets).not.toMatch(/jan@example|87654321/);
+    });
+
+    it('ends without an answer when the redaction fails', async () => {
+      guards = new GuardsService(DEFAULT_GUARDS, [
+        {
+          name: 'broken',
+          onError: 'reject',
+          apply: () => {
+            throw new Error('broken');
+          },
+        },
+      ]);
+      const events = await calculateRedacted();
+      expect(lastEvent(events)).toMatchObject({ type: 'error', code: 'stream_failed' });
+      expect(await ds.getRepository(MessageEntity).countBy({ role: 'assistant' })).toBe(0);
+    });
   });
 
   it('answers an empty project without asking the agent', async () => {

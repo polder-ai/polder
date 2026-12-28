@@ -14,8 +14,9 @@ import {
 } from '@polder-ai/shared-types';
 
 import type { AgentConfig } from '../config/configuration';
+import { loggedDocumentId } from '../guards/document-id';
 
-import { allowedLink, createAgentClients, V1AgentClient } from './v1-agent.client';
+import { AgentLateError, allowedLink, createAgentClients, V1AgentClient } from './v1-agent.client';
 
 const ENDPOINT = 'http://127.0.0.1:7300';
 const IMG_A = 'a'.repeat(64);
@@ -141,7 +142,9 @@ describe('V1AgentClient — mapping each agent shape', () => {
       }),
     );
 
-    const [s] = await new V1AgentClient(cfg('confluence')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('confluence')).search('q');
 
     expect(s).toEqual({
       id: 'confluence-1-3',
@@ -200,7 +203,9 @@ describe('V1AgentClient — mapping each agent shape', () => {
       }),
     );
 
-    const [s] = await new V1AgentClient(cfg('jira')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('jira')).search('q');
 
     expect(s.id).toBe('jira-2-1');
     expect(isSnippetId(s.id)).toBe(true);
@@ -249,7 +254,9 @@ describe('V1AgentClient — mapping each agent shape', () => {
       }),
     );
 
-    const [s] = await new V1AgentClient(cfg('filesystem')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('filesystem')).search('q');
 
     expect(s.id).toBe('filesystem-1-19');
     expect(isSnippetId(s.id)).toBe(true);
@@ -278,13 +285,23 @@ describe('V1AgentClient — mapping each agent shape', () => {
 
   it('an agent id with a hyphen still gives a snippet id of the citation shape', async () => {
     mockAgent('my-agent' as AgentSource, () => json({ hits: [hit({ n: 7, chunk_index: 12 })] }));
-    const [s] = await new V1AgentClient(cfg('my-agent' as AgentSource)).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('my-agent' as AgentSource)).search('q');
     expect(s.id).toBe('my-agent-7-12');
     expect(isSnippetId(s.id)).toBe(true);
   });
 });
 
 describe('V1AgentClient — mapping rules', () => {
+  it('remembers the document id for the log, and not in the snippet', async () => {
+    const id = `file:${IMG_A}`;
+    mockAgent('filesystem', () => json({ hits: [hit({ document: doc({ id }) })] }));
+    const { snippets } = await new V1AgentClient(cfg('filesystem')).search('q');
+    expect(loggedDocumentId(snippets[0])).toBe(id);
+    expect(JSON.stringify(snippets)).not.toContain(IMG_A);
+  });
+
   it('titles fall back to the path, then to an empty string', async () => {
     mockAgent('confluence', () =>
       json({
@@ -294,7 +311,7 @@ describe('V1AgentClient — mapping rules', () => {
         ],
       }),
     );
-    const out = await new V1AgentClient(cfg('confluence')).search('q');
+    const { snippets: out } = await new V1AgentClient(cfg('confluence')).search('q');
     expect(out.map((s) => s.title)).toEqual(['ENG / Untitled', '']);
   });
 
@@ -323,7 +340,9 @@ describe('V1AgentClient — mapping rules', () => {
         ],
       }),
     );
-    const [s] = await new V1AgentClient(cfg('confluence')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('confluence')).search('q');
     expect(s.url).toBe(kept ? link : '');
     expect(s.images?.[0].sourceUrl).toBe(kept ? link : undefined);
   });
@@ -350,7 +369,9 @@ describe('V1AgentClient — mapping rules', () => {
         ],
       }),
     );
-    const [s] = await new V1AgentClient(cfg('jira')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('jira')).search('q');
     expect(s.metadata).toEqual({ resolved: 'true', votes: 3, sprint: null, path: 'real/path' });
   });
 
@@ -363,7 +384,9 @@ describe('V1AgentClient — mapping rules', () => {
           { status: 200, headers: { 'content-type': 'application/json' } },
         ),
     );
-    const [s] = await new V1AgentClient(cfg('jira')).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('jira')).search('q');
     expect(Object.getPrototypeOf(s.metadata)).toBe(Object.prototype);
     expect(s.metadata).toEqual({ k: 'v' });
   });
@@ -384,7 +407,9 @@ describe('V1AgentClient — mapping rules', () => {
         ],
       }),
     );
-    const [withImages, without] = await new V1AgentClient(cfg('filesystem')).search('q');
+    const {
+      snippets: [withImages, without],
+    } = await new V1AgentClient(cfg('filesystem')).search('q');
     expect(withImages.images?.map((i) => [i.id, i.caption, i.url])).toEqual([
       [IMG_A, 'first', `/api/media/filesystem/${IMG_A}`],
       [IMG_B, null, `/api/media/filesystem/${IMG_B}`],
@@ -394,7 +419,9 @@ describe('V1AgentClient — mapping rules', () => {
 
   it('an agent without the media capability gets no images', async () => {
     mockAgent('jira', () => json({ hits: [hit({ images: [{ media_id: IMG_A }] })] }));
-    const [s] = await new V1AgentClient(cfg('jira', { capabilities: ['search'] })).search('q');
+    const {
+      snippets: [s],
+    } = await new V1AgentClient(cfg('jira', { capabilities: ['search'] })).search('q');
     expect('images' in s).toBe(false);
   });
 
@@ -412,7 +439,7 @@ describe('V1AgentClient — mapping rules', () => {
         ],
       }),
     );
-    const out = await new V1AgentClient(cfg('confluence')).search('q');
+    const { snippets: out } = await new V1AgentClient(cfg('confluence')).search('q');
     expect(out.map((s) => s.text)).toEqual(['kept one', 'kept two']);
     expect(warn).toHaveBeenCalledTimes(1);
     const message = String(warn.mock.calls[0][0]);
@@ -423,8 +450,50 @@ describe('V1AgentClient — mapping rules', () => {
   it('applies the score floor', async () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     mockAgent('jira', () => json({ hits: [hit({ n: 1, score: 0.9 }), hit({ n: 2, score: 0.1 })] }));
-    const out = await new V1AgentClient(cfg('jira', { scoreFloor: 0.5 })).search('q');
+    const { snippets: out } = await new V1AgentClient(cfg('jira', { scoreFloor: 0.5 })).search('q');
     expect(out.map((s) => s.id)).toEqual(['jira-1-0']);
+  });
+});
+
+describe('V1AgentClient — question filter (#479)', () => {
+  const wire = {
+    applied: true,
+    date_from: '2024-01-01',
+    date_to: null,
+    file_types: ['pdf'],
+  };
+
+  it('passes the filter on with the agent it came from', async () => {
+    mockAgent('filesystem', () => json({ hits: [hit()], question_filter: wire }));
+    const out = await new V1AgentClient(cfg('filesystem')).search('q');
+    expect(out.snippets).toHaveLength(1);
+    expect(out.questionFilter).toEqual({
+      source: 'filesystem',
+      applied: true,
+      dateFrom: '2024-01-01',
+      dateTo: null,
+      fileTypes: ['pdf'],
+    });
+  });
+
+  it('has no filter key when the agent sends none', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    mockAgent('jira', () => json({ hits: [hit()] }));
+    const out = await new V1AgentClient(cfg('jira')).search('q');
+    expect('questionFilter' in out).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('drops a malformed filter, keeps the hits, and logs nothing of its content', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    mockAgent('jira', () =>
+      json({ hits: [hit()], question_filter: { ...wire, file_types: [ECHO] } }),
+    );
+    const out = await new V1AgentClient(cfg('jira')).search('q');
+    expect(out.snippets.map((s) => s.id)).toEqual(['jira-1-0']);
+    expect('questionFilter' in out).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).not.toContain(ECHO);
   });
 });
 
@@ -486,8 +555,44 @@ describe('V1AgentClient — errors', () => {
       .mockResolvedValueOnce(health('filesystem'))
       .mockRejectedValueOnce(new DOMException('The operation timed out.', 'TimeoutError'));
     const client = new V1AgentClient(cfg('filesystem'));
-    await expect(client.search('q')).rejects.toThrow(/^filesystem is unreachable$/);
-    await expect(client.search('q')).rejects.toThrow(/^filesystem is unreachable$/);
+    // The message is the same; the kind tells a source that is gone from one that hangs (#537).
+    await expect(client.search('q')).rejects.toMatchObject({
+      message: 'filesystem is unreachable',
+      kind: 'down',
+    });
+    await expect(client.search('q')).rejects.toMatchObject({
+      message: 'filesystem is unreachable',
+      kind: 'timeout',
+    });
+  });
+
+  it('an error answer of the search is a failure, of the health check a source that is down', async () => {
+    mockAgent('jira', () => json({}, 503));
+    await expect(new V1AgentClient(cfg('jira')).search('q')).rejects.toMatchObject({
+      kind: 'failed',
+    });
+    mockAgent(
+      'jira',
+      () => json({ hits: [] }),
+      () => json({}, 503),
+    );
+    await expect(new V1AgentClient(cfg('jira')).search('q')).rejects.toMatchObject({
+      kind: 'down',
+    });
+  });
+
+  it('a search aborted because it took too long: the next one checks the health again (#537)', async () => {
+    const calls = mockAgent('jira', () => json({ hits: [] }));
+    const client = new V1AgentClient(cfg('jira'));
+    await client.search('q');
+
+    const late = new AbortController();
+    late.abort(new AgentLateError('jira', 1000));
+    await expect(client.search('q', { signal: late.signal })).rejects.toBeInstanceOf(
+      AgentLateError,
+    );
+    await client.search('q');
+    expect(healthCalls(calls)).toBe(2);
   });
 
   it('the caller aborting propagates as is and keeps the health check', async () => {
@@ -578,8 +683,8 @@ describe('V1AgentClient — health gate', () => {
     healthy = true;
     await expect(client.search('q')).rejects.toThrow('filesystem /v1/search returned HTTP 500');
     searchStatus = 200;
-    await expect(client.search('q')).resolves.toEqual([]);
-    await expect(client.search('q')).resolves.toEqual([]);
+    await expect(client.search('q')).resolves.toEqual({ snippets: [] });
+    await expect(client.search('q')).resolves.toEqual({ snippets: [] });
 
     expect(calls.map((c) => c.url.slice(ENDPOINT.length))).toEqual([
       '/healthz',

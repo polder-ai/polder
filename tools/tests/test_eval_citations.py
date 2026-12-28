@@ -243,6 +243,13 @@ def test_a_diagram_question_says_what_the_code_block_holds(answer, cited, diagra
     assert (r.diagram, r.citation_in_code) == (None, None)
 
 
+def test_an_abstain_answer_with_the_note_of_a_missing_source_still_abstains():
+    note = "Could not use Jira; this answer may be incomplete."
+    body = {"answer": f"{ec.ABSTAIN_PHRASES[0]}\n\n{note}", "missingSources": ["jira"]}
+    r = ec.score_response(_q(expect_abstain=True), body, run=1, latency_ms=5)
+    assert r.outcome == "abstained"
+
+
 def test_an_extra_abstain_phrase_counts():
     body = _answer("Nothing relevant.", [], [])
     r = ec.score_response(_q(), body, run=1, latency_ms=5, abstain_phrases=["Nothing relevant"])
@@ -344,6 +351,16 @@ def test_an_unusable_set_is_refused(tmp_path, entries, message):
 
 
 # --- End to end against the fake gateway ---------------------------------------------------------
+
+
+def test_the_export_of_the_ratings_page_loads():
+    """The gateway's feedback export (#299); its own test compares its answer to this file."""
+    questions = ec.load_questions(Path(__file__).parent / "fixtures" / "feedback-export.json")
+    assert [(q.id, q.expected, q.expect_abstain, q.sources) for q in questions] == [
+        ("item-up", ["Leave policy", "handbook.md"], False, None),
+        ("item-picked", ["PORTAL-12 Release checklist"], False, ["jira"]),
+        ("item-down", [], True, None),
+    ]
 
 
 def test_the_demo_set_against_a_gateway(serve, tmp_path, capsys):
@@ -524,6 +541,110 @@ def test_the_report_gives_the_multi_source_coherence(serve, tmp_path, capsys):
 def test_an_unusable_match_is_refused(entry, message):
     with pytest.raises(ec.SetupError, match=message):
         ec.parse_questions({"questions": [entry]})
+
+
+# --- Repeated snippets (#531) --------------------------------------------------------------------
+
+
+def _passage(
+    sid: str, title: str, text: str = "One month notice.", source: str = "filesystem"
+) -> dict[str, Any]:
+    return {**_snippet(sid, title), "text": text, "source": source}
+
+
+def test_repeated_snippets_follow_the_gateway_rule():
+    first = _passage("a", "Leave policy.pdf")
+    assert ec.repeated_snippets([first, _passage("b", "leave  POLICY.docx", "One month\n notice.")])
+    assert ec.repeated_snippets([first] * 3) == 2
+    for other in (
+        _passage("b", "Leave policy.pdf", "Two months notice."),
+        _passage("b", "Leave policy BE.pdf"),
+        _passage("b", "Leave policy.pdf", "ONE month notice."),
+        _passage("b", "Leave policy.pdf", source="incognito"),
+        {**_passage("b", "Leave policy.pdf"), "images": [{"id": "x"}]},
+    ):
+        assert ec.repeated_snippets([first, other]) == 0
+    for one, two in (
+        ("Release 1.2", "Release 1.3"),
+        ("Release 1.2b", "Release 1.3b"),
+        ("Contract J.Jansen", "Contract J.Bakker"),
+        ("Invoice 2025.Q1", "Invoice 2025.Q2"),
+    ):
+        assert ec.repeated_snippets([_passage("a", one), _passage("b", two)]) == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "repeats"),
+    [
+        ({"modified_at": "2024-01-01"}, {"modified_at": "2025-01-01"}, 0),
+        ({"created_at": "2024-01-01"}, {"created_at": "2025-01-01"}, 0),
+        ({"modified_at": "2024-01-01"}, {}, 1),
+        ({"path": "2024/Contract.docx"}, {"path": "2025/Contract.docx"}, 0),
+        ({"path": "2024/a/Contract.docx"}, {"path": "2024\\b\\Contract.docx"}, 1),
+    ],
+)
+def test_copies_of_another_date_or_folder_are_no_repeats(first, second, repeats):
+    snippets = [
+        {**_passage(sid, "Contract.docx"), "metadata": metadata}
+        for sid, metadata in (("a", first), ("b", second))
+    ]
+    assert ec.repeated_snippets(snippets) == repeats
+
+
+def test_the_report_gives_the_share_with_repeated_snippets(serve, tmp_path, capsys):
+    secret = "Vault 7319 opens at noon."
+
+    def respond(body, n):
+        snippets = [_passage("fs-1-0", "a.pdf", secret), _passage("fs-2-0", "b.md", secret)]
+        if body["question"] == "A?" and n == 1:
+            snippets.append(_passage("fs-3-0", "a.docx", secret))
+        return 201, _answer(SECRET_ANSWER, snippets, ["fs-1-0"])
+
+    base_url, _ = serve(respond)
+    path = tmp_path / "set.json"
+    questions = [{"id": "a", "question": "A?"}, {"id": "b", "question": "B?"}]
+    path.write_text(json.dumps({"questions": questions}), encoding="utf-8")
+    out = tmp_path / "r.json"
+    args = ["--base-url", base_url, "--runs", "2", "--questions", str(path), "--json", str(out)]
+
+    assert ec.main(args) == 0
+
+    raw = out.read_text(encoding="utf-8")
+    overall = json.loads(raw)["overall"]
+    assert (overall["repeat_runs"], overall["repeated_snippets"]) == (1, 1)
+    assert (overall["repeat_rate"], overall["repeat_question_rate"]) == (0.25, 0.5)
+    printed = capsys.readouterr().out
+    assert (
+        "Repeated snippets: 25% of runs and 50% of questions read a snippet with the text and "
+        "title of an earlier one (1 of 9 places). 4 more had the same text with another title"
+        in printed
+    )
+    assert (overall["snippet_places"], overall["same_text_snippets"]) == (9, 5)
+    assert "Verdict on repeats: TRY rerank.dropRepeatedSnippets: 50.0%" in printed
+    assert "noon" not in raw + printed
+
+
+def test_the_verdict_on_repeats_follows_the_threshold():
+    def verdict(rate, places=10):
+        overall = {"repeat_question_rate": rate, "snippet_places": places}
+        return ec.repeat_verdict(overall, ec.DEFAULT_REPEAT_THRESHOLD)
+
+    assert verdict(0.05).startswith("TRY rerank.dropRepeatedSnippets: 5.0% of the questions")
+    assert verdict(0.049).startswith("LEAVE rerank.dropRepeatedSnippets off: 4.9%")
+    assert verdict(None).startswith("NONE: ")
+    assert verdict(0.0, places=0).startswith("NONE: ")
+
+
+def test_snippets_of_the_users_own_files_take_no_part_in_the_count():
+    own = [_passage(sid, "a.pdf", source="project") for sid in ("a", "b")]
+    assert ec.same_text_snippets(own) == 0
+    assert ec.compared_snippets(own) == []
+
+
+@pytest.mark.parametrize("value", ["0", "1.1"])
+def test_a_repeat_threshold_outside_its_range_exits_2(value, capsys):
+    assert ec.main(["--repeat-threshold", value]) == 2
+    assert "--repeat-threshold must be above 0" in capsys.readouterr().err
 
 
 # --- Diagram questions (#519) --------------------------------------------------------------------

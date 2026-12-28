@@ -266,6 +266,8 @@ describe('POST /api/chat/stream — project questions', () => {
       metadata: { projectId, documentId },
     };
     expect(synthesizeStream.mock.calls[0][1]).toEqual([expected]);
+    // Whose question it is, for the bound per user (#300).
+    expect(synthesizeStream.mock.calls[0][6]).toBe(USER_A);
     const final = done(events);
     expect(final.snippets).toEqual([expected]);
     expect(final.citations).toEqual([{ snippetId: 'prj-0-3', positions: [24] }]);
@@ -315,17 +317,19 @@ describe('POST /api/chat/stream — project questions', () => {
 
     it('does not send it for the same question under All sources', async () => {
       await boot();
-      agents.confluence.mockResolvedValue([
-        {
-          id: 'conf-1',
-          source: 'confluence',
-          title: 'Synthetic page',
-          url: 'https://wiki.example.test/synthetic',
-          score: 0.8,
-          text: SYNTHETIC_TEXT,
-          metadata: {},
-        },
-      ]);
+      agents.confluence.mockResolvedValue({
+        snippets: [
+          {
+            id: 'conf-1',
+            source: 'confluence',
+            title: 'Synthetic page',
+            url: 'https://wiki.example.test/synthetic',
+            score: 0.8,
+            text: SYNTHETIC_TEXT,
+            metadata: {},
+          },
+        ],
+      });
 
       await post({ question: OVERVIEW });
 

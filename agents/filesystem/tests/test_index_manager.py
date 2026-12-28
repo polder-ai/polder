@@ -12,6 +12,7 @@ from polder_agent_filesystem.config import EmbeddingsConfig
 from polder_agent_filesystem.rag import embedder as embedder_module
 from polder_agent_filesystem.rag import index_manager as index_manager_module
 from polder_agent_filesystem.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk import shard_index
 from polder_sdk.shard_files import ShardPairError
 
 
@@ -246,7 +247,7 @@ def test_save_failure_after_index_write_leaves_original_shard_untouched(
     def _boom(*args, **kwargs):
         raise RuntimeError("simulated metadata write failure")
 
-    monkeypatch.setattr(index_manager_module, "save_shard_metadata", _boom)
+    monkeypatch.setattr(shard_index, "save_shard_metadata", _boom)
 
     mgr2 = IndexManager(tmp_config, domain="general")
     mgr2.rebuild_from([_doc("New", "replacement content")])

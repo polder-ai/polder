@@ -4,9 +4,9 @@
  *
  * - The file is found like the Python SDK finds it (see platform-config.ts).
  * - The API owns these top-level sections: `api`, `agents`, `threads`, `identity`, `rateLimit`,
- *   `observability`, `persistence`, `media`, `access`, `projects` and `incognito`. In them an
- *   unknown key or an
- *   invalid value stops the boot, so a typo never leaves a setting silently at its default.
+ *   `observability`, `persistence`, `media`, `access`, `projects`, `incognito`, `guards` and
+ *   `feedback`. In them an unknown key or an invalid value stops the boot, so a typo never leaves
+ *   a setting silently at its default.
  * - It also reads a few keys of sections other components own: `web` (the web app's port, for
  *   the sign-in redirects), and the address and shared limits of `fusion`, `rerank` and
  *   `documentTools`. Those sections are validated by their owners, so keys the API does not
@@ -73,6 +73,15 @@ import {
   normalizeHexColor,
   normalizeProductName,
 } from '../common/branding';
+import {
+  DEFAULT_GUARDS,
+  type GuardsConfig,
+  INJECTION_MODES,
+  PII_KINDS,
+  type PiiKind,
+} from '../guards/guards.config';
+
+import { DEFAULT_SOURCE_WAIT, type SourceWaitConfig } from '../gateway/source-watch';
 
 import {
   type AgentDiscovery,
@@ -136,8 +145,8 @@ export interface FusionConfig {
   /** Timeout for the synchronous /synthesize call. */
   timeoutMs: number;
   /**
-   * Hard ceiling for the whole streaming /synthesize/stream call, including queueing behind the
-   * fusion single-flight lock and prompt prefill.
+   * Hard ceiling for the whole streaming /synthesize/stream call, including the wait for a place
+   * at the model (fusion's queue) and prompt prefill.
    */
   streamTimeoutMs: number;
   /**
@@ -146,6 +155,11 @@ export interface FusionConfig {
    */
   streamIdleTimeoutMs: number;
   tokenBudgetPerSource: number;
+  /**
+   * Most questions of one user at fusion at once, waiting or being answered; the next one is told
+   * that the model is busy. Absent without sign-in, where it does not apply.
+   */
+  maxQuestionsPerUser?: number;
 }
 
 /**
@@ -170,6 +184,12 @@ export interface RerankConfig {
   minSnippetScore: number | null;
   /** The best this many snippets always pass the two cuts above (default 1). */
   minSnippetsKept: number;
+  /**
+   * After rerank, drop a snippet with the same text and title as a better-ranked one (#531), so
+   * the next best one takes its place; false (the default, also when absent) until measured. A
+   * project's snippets, the chat's own files and incognito uploads are never dropped.
+   */
+  dropRepeatedSnippets?: boolean;
 }
 
 export interface ThreadsConfig {
@@ -476,6 +496,12 @@ export interface IncognitoConfig {
   heartbeatGraceSeconds: number;
 }
 
+/** Ratings of answers (#299, ADR 0031). */
+export interface FeedbackConfig {
+  /** Default of the runtime setting `feedback.enabled`; false: every feedback route answers 404. */
+  enabled: boolean;
+}
+
 /** The `settings` section: how the runtime settings and the single-user admin behave. */
 export interface SettingsConfig {
   /** true: GET /api/settings still answers, every PUT gets a 409 and the web form is read-only. */
@@ -512,6 +538,8 @@ export interface ApiConfig {
    * Without an index.html in it the gateway serves the API only (see web-app/).
    */
   webRoot: string;
+  /** How long a question about every source waits for a slow one (#537). */
+  sources: SourceWaitConfig;
 }
 
 /** Where `pnpm --filter @polder-ai/web build` writes the web app (angular.json outputPath). */
@@ -562,6 +590,9 @@ export interface PolderConfig {
   access: AccessConfig;
   projects: ProjectsConfig;
   incognito: IncognitoConfig;
+  /** Checks on every retrieved snippet (ADR 0028), see guards/guards.config.ts. */
+  guards: GuardsConfig;
+  feedback: FeedbackConfig;
 }
 
 /* ---- schema: the keys the API knows, for unknown-key checks and env overrides ---------- */
@@ -613,8 +644,14 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     publicUrl: 'string',
     webRoot: 'string',
     tls: { certPath: 'string', keyPath: 'string' },
+    sources: { extraWaitMs: 'number', pauseAfterTimeouts: 'number', pauseMs: 'number' },
     services: {
-      fusion: { timeoutMs: 'number', streamTimeoutMs: 'number', streamIdleTimeoutMs: 'number' },
+      fusion: {
+        timeoutMs: 'number',
+        streamTimeoutMs: 'number',
+        streamIdleTimeoutMs: 'number',
+        maxQuestionsPerUser: 'number',
+      },
       rerank: { timeoutMs: 'number' },
       documentTools: { timeoutMs: 'number', pollIntervalMs: 'number' },
     },
@@ -679,6 +716,12 @@ export const API_SECTIONS: Readonly<Record<string, Branch>> = {
     heartbeatSeconds: 'number',
     heartbeatGraceSeconds: 'number',
   },
+  guards: {
+    injection: { mode: 'string' },
+    stripHiddenText: 'boolean',
+    pii: { redact: 'strings' },
+  },
+  feedback: { enabled: 'boolean' },
   // Shared with fusion, which validates it the same way; listed here so the gateway rejects an
   // unknown key too.
   assistant: { name: 'string', gender: 'string' },
@@ -709,6 +752,7 @@ export const SHARED_READS: Readonly<Record<string, Branch>> = {
     maxScoreGap: 'number',
     minSnippetScore: 'number',
     minSnippetsKept: 'number',
+    dropRepeatedSnippets: 'boolean',
   },
   documentTools: {
     host: 'string',
@@ -915,6 +959,20 @@ const CLOCK_TOLERANCE_SECONDS: NumberRule = {
 const REWRITE_TIMEOUT_MS: NumberRule = {
   test: (v) => Number.isInteger(v) && v >= 100 && v <= 10_000,
   what: 'an integer between 100 and 10000',
+};
+
+/** `api.sources` (#537). The upper bounds keep a typo from turning a limit off unnoticed. */
+const EXTRA_WAIT_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 0 && v <= 600_000,
+  what: 'an integer between 0 and 600000',
+};
+const PAUSE_AFTER_TIMEOUTS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 0 && v <= 100,
+  what: 'an integer between 0 and 100',
+};
+const PAUSE_MS: NumberRule = {
+  test: (v) => Number.isInteger(v) && v >= 1000 && v <= 3_600_000,
+  what: 'an integer between 1000 and 3600000',
 };
 
 /** Reads one mapping of the raw config with type checks; absent or null keys get the default. */
@@ -1488,6 +1546,7 @@ export function validate(
         'Configure api.tls (certPath and keyPath) or bind api.host to 127.0.0.1.',
     );
   }
+  const sources = api.sub('sources');
   const apiConfig: ApiConfig = {
     host,
     port: api.num('port', 3000, PORT),
@@ -1496,6 +1555,15 @@ export function validate(
     // mode (`ng serve` on :4200) sets POLDER_API_CORS_ORIGINS (run-all --dev does).
     corsOrigins: api.strs('corsOrigins', []),
     webRoot: fromRoot(root, api.str('webRoot', DEFAULT_WEB_ROOT)),
+    sources: {
+      extraWaitMs: sources.num('extraWaitMs', DEFAULT_SOURCE_WAIT.extraWaitMs, EXTRA_WAIT_MS),
+      pauseAfterTimeouts: sources.num(
+        'pauseAfterTimeouts',
+        DEFAULT_SOURCE_WAIT.pauseAfterTimeouts,
+        PAUSE_AFTER_TIMEOUTS,
+      ),
+      pauseMs: sources.num('pauseMs', DEFAULT_SOURCE_WAIT.pauseMs, PAUSE_MS),
+    },
     ...(tls ? { tls } : {}),
   };
   const publicUrl = validatePublicUrl(api.raw['publicUrl']);
@@ -1533,6 +1601,7 @@ export function validate(
       : null,
     minSnippetScore: rerankRaw.has('minSnippetScore') ? rerankRaw.num('minSnippetScore', 0) : null,
     minSnippetsKept: rerankRaw.num('minSnippetsKept', 1, POSITIVE_INT),
+    dropRepeatedSnippets: rerankRaw.bool('dropRepeatedSnippets', false),
   };
 
   const docRaw = new Section('documentTools', cfg['documentTools']);
@@ -1651,6 +1720,9 @@ export function validate(
     ...(allowAnonymousIdentity ? { allowAnonymousIdentity: true } : {}),
     ...(keycloak ? { keycloak } : {}),
   };
+  // Read either way, so that a wrong value stops the boot before sign-in is turned on.
+  const maxQuestionsPerUser = fusionClient.num('maxQuestionsPerUser', 3, POSITIVE_INT);
+  if (identity.keycloak?.enabled) fusion.maxQuestionsPerUser = maxQuestionsPerUser;
 
   // Fail closed when there is no authenticated subject. With OIDC sign-in off, AuthModule (and
   // with it the global AuthGuard) is never loaded, so /api/* is open and `req.userId` comes from
@@ -1749,6 +1821,10 @@ export function validate(
   // ---- projects (stored by the agent that declares `projects`, the filesystem agent) ----
   const projects = validateProjects(new Section('projects', cfg['projects']));
   const incognito = validateIncognito(new Section('incognito', cfg['incognito']));
+  const guards = validateGuards(new Section('guards', cfg['guards']));
+  const feedback: FeedbackConfig = {
+    enabled: new Section('feedback', cfg['feedback']).bool('enabled', false),
+  };
 
   return {
     mode,
@@ -1774,7 +1850,40 @@ export function validate(
     access: validateAccess(cfg['access']),
     projects,
     incognito,
+    guards,
+    feedback,
   };
+}
+
+/** The `guards` section (ADR 0028): every key has a default, and `pii.redact` may be empty. */
+function validateGuards(g: Section): GuardsConfig {
+  const injection = g.sub('injection');
+  const mode = injection.str('mode', DEFAULT_GUARDS.injection.mode);
+  if (!isOneOf(INJECTION_MODES, mode)) {
+    return injection.fail(
+      'mode',
+      `must be one of ${INJECTION_MODES.join(', ')}, got ${JSON.stringify(mode)}`,
+    );
+  }
+  const pii = g.sub('pii');
+  const listed = pii.raw['redact'];
+  const empty = Array.isArray(listed) && listed.length === 0;
+  const redact = empty ? [] : pii.strs('redact', DEFAULT_GUARDS.pii.redact);
+  if (!redact.every((kind): kind is PiiKind => isOneOf(PII_KINDS, kind))) {
+    return pii.fail(
+      'redact',
+      `must list only ${PII_KINDS.join(', ')}, got ${JSON.stringify(redact)}`,
+    );
+  }
+  return {
+    injection: { mode },
+    stripHiddenText: g.bool('stripHiddenText', DEFAULT_GUARDS.stripHiddenText),
+    pii: { redact },
+  };
+}
+
+function isOneOf<T extends string>(values: readonly T[], value: string): value is T {
+  return (values as readonly string[]).includes(value);
 }
 
 /** Default of incognito.maxBytes: 100 MiB. */

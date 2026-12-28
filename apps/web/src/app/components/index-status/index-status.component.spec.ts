@@ -160,11 +160,28 @@ describe('IndexStatusComponent', () => {
     expect(q('index-failed-files')!.textContent!.trim()).toBe(
       'Files that could not be processed: 2',
     );
-    expect(q('index-no-ocr')!.textContent).toContain('does not read scans');
+    // An agent that does not say whether it reads scans gets no note.
+    expect(q('index-no-ocr')).toBeNull();
     const paths = Array.from(el().querySelectorAll('[data-testid="index-roots"] li code')).map(
       (c) => c.textContent,
     );
     expect(paths).toEqual(['/srv/example/docs', '/srv/example/archive']);
+  });
+
+  it('says that scans are not read only when the agent says so (#486)', async () => {
+    service.answer = ok({ ocrAvailable: true, ocrSwitch: 'on' });
+    await render();
+    expect(q('index-no-ocr')).toBeNull();
+  });
+
+  it.each([
+    ['on', 'Scans are not read'],
+    ['config_off', 'Scans are not read'],
+    ['off', 'You can turn it on under Administration > Settings'],
+  ] as const)('explains why scans are not read (switch %s)', async (ocrSwitch, text) => {
+    service.answer = ok({ ocrAvailable: false, ocrSwitch });
+    await render();
+    expect(q('index-no-ocr')!.textContent).toContain(text);
   });
 
   it('counts the files waiting for the classifier while nothing runs (#401)', async () => {

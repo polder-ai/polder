@@ -25,6 +25,11 @@ give a plain document, so a document without these elements reads as it did befo
 uses python-docx's cell grid (a merged cell repeats per grid column, as it always did); a table
 python-docx cannot read falls back to its raw text runs.
 
+With ``headings=True`` a heading of the body becomes a Markdown heading line, ``#`` to ``######``.
+Word itself says what a heading is: the paragraph's outline level, or else that of its style or
+the style's built-in name ("heading 1", which a Dutch Word also writes for "Kop 1"), through the
+styles it is based on. Bold or large text is never taken for a heading.
+
 python-docx is imported on first use: the SDK does not depend on it, only the agents that read
 Word files do. Parts that python-docx loads as plain bytes (footnotes, endnotes) are parsed with
 python-docx's own parser, which resolves no entities. The returned text is document content: it is
@@ -34,7 +39,8 @@ data, never instructions, and is not logged.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 __all__ = ["body_blocks", "document_blocks", "has_body_text", "table_rows"]
@@ -92,6 +98,20 @@ _FOOTNOTE = f"{_W}footnote"
 _ENDNOTE = f"{_W}endnote"
 _COMMENT = f"{_W}comment"
 _NOTE_TYPE = f"{_W}type"
+
+_P_PR = f"{_W}pPr"
+_P_STYLE = f"{_W}pStyle"
+_OUTLINE_LEVEL = f"{_W}outlineLvl"
+_STYLE = f"{_W}style"
+_STYLE_ID = f"{_W}styleId"
+_NAME = f"{_W}name"
+_BASED_ON = f"{_W}basedOn"
+_VAL = f"{_W}val"
+_HEADING_NAME = re.compile(r"heading ([1-9])", re.IGNORECASE)
+#: The outline level that says "body text"; 0 to 8 are heading levels 1 to 9.
+_BODY_TEXT = 9
+#: Markdown has six heading levels; Word's 7 to 9 become the sixth.
+_MAX_HEADING = 6
 
 
 def _expand(el: Any) -> Iterator[Any]:
@@ -156,11 +176,85 @@ def _text_boxes(el: Any) -> Iterator[Any]:
             yield from _text_boxes(child)
 
 
-def _blocks(container: Any, parent: Any, out: list[str]) -> None:
-    """Append the stripped, non-empty blocks of a story (body, cell-less container) to ``out``."""
+def _child_value(el: Any, tag: str) -> str | None:
+    """The ``w:val`` of the first ``tag`` child of ``el``."""
+    child = None if el is None else el.find(tag)
+    return None if child is None else child.get(_VAL)
+
+
+def _outline_level(p_pr: Any) -> int | None:
+    """The outline level a ``w:pPr`` sets (0 to 9), or None when it sets none."""
+    value = _child_value(p_pr, _OUTLINE_LEVEL)
+    if value is None or re.fullmatch(r"0*[0-9]", value) is None:
+        return None
+    return int(value)
+
+
+def _style_level(style: Any) -> int | None:
+    """The outline level a ``w:style`` has by itself: the one it sets, or that of its name."""
+    level = _outline_level(style.find(_P_PR))
+    if level is not None:
+        return level
+    named = _HEADING_NAME.fullmatch((_child_value(style, _NAME) or "").strip())
+    return int(named.group(1)) - 1 if named else None
+
+
+def _style_levels(document: Any) -> dict[str, int]:
+    """The outline level of every paragraph style that has one, by style id.
+
+    A style's own outline level wins, then its built-in name, then the style it is based on. A
+    document whose styles python-docx cannot reach (a styles part of another content type, or two
+    of them) has none: Word opens it, and its text must not be lost over its headings.
+    """
+    try:
+        root = document.styles.element
+    except Exception as e:  # AttributeError, KeyError, ValueError: it depends on the damage
+        logger.debug("Unreadable styles (%s); no headings by style", type(e).__name__)
+        return {}
+    styles = {style.get(_STYLE_ID): style for style in root.iter(_STYLE) if style.get(_STYLE_ID)}
+    levels: dict[str, int | None] = {}
+    for style_id in styles:
+        chain: list[str] = []
+        current: str | None = style_id
+        level: int | None = None
+        # Up to a style with a level, or one seen before: also this chain's own, in a circle.
+        while level is None and current is not None:
+            if current not in styles or current in levels:
+                break
+            levels[current] = None
+            chain.append(current)
+            level = _style_level(styles[current])
+            current = _child_value(styles[current], _BASED_ON)
+        if level is None and current is not None:
+            level = levels.get(current)
+        levels.update(dict.fromkeys(chain, level))
+    return {style_id: level for style_id, level in levels.items() if level is not None}
+
+
+def _as_heading(p: Any, text: str, levels: Mapping[str, int]) -> str:
+    """``text`` as a Markdown heading line when the paragraph ``p`` is a heading."""
+    p_pr = p.find(_P_PR)
+    level = _outline_level(p_pr)
+    if level is None:
+        level = levels.get(_child_value(p_pr, _P_STYLE) or "", _BODY_TEXT)
+    if level >= _BODY_TEXT:
+        return text
+    return f"{'#' * min(level + 1, _MAX_HEADING)} {' '.join(text.split())}"
+
+
+def _blocks(
+    container: Any, parent: Any, out: list[str], levels: Mapping[str, int] | None = None
+) -> None:
+    """Append the stripped, non-empty blocks of a story (body, cell-less container) to ``out``.
+
+    With ``levels`` (:func:`_style_levels`) its headings become Markdown heading lines; those in
+    a text box do not, because a box stands beside the text and starts no section of it.
+    """
     for item in _content(container):
         if item.tag == _P:
             text = _paragraph_text(item).strip()
+            if text and levels is not None:
+                text = _as_heading(item, text, levels)
             if text:
                 out.append(text)
             for box in _text_boxes(item):
@@ -312,9 +406,10 @@ def _related_roots(document: Any, reltype: str) -> Iterator[Any]:
             yield root
 
 
-def document_blocks(document: Any) -> list[str]:
+def document_blocks(document: Any, *, headings: bool = False) -> list[str]:
     """All text of a python-docx ``Document`` as blocks: headers, body, footers, footnotes,
-    endnotes, comments. See the module docstring for what each part contributes."""
+    endnotes, comments. See the module docstring for what each part contributes, and for
+    ``headings``."""
     headers, footers = _header_footer_parts(document)
     out: list[str] = []
     seen: set[str] = set()
@@ -332,7 +427,7 @@ def document_blocks(document: Any) -> list[str]:
                     out.append(block)
 
     add_unique(headers)
-    _blocks(document.element.body, document, out)
+    _blocks(document.element.body, document, out, _style_levels(document) if headings else None)
     add_unique(footers)
     for reltype, note_tag in (("footnotes", _FOOTNOTE), ("endnotes", _ENDNOTE)):
         for root in _related_roots(document, reltype):

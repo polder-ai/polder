@@ -15,11 +15,12 @@ parse failed (an error, no text, or a stopped parse) is stored with its parser v
 mtime and hash, like an unsupported one, so it is not parsed again until the file or its parser
 changes, or a run is started with ``retry_failed`` (``--retry-failed``).
 
-A file the classifier could not classify (server unreachable, or an error) is not stored as
-classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
+A file the classifier could not classify (server unreachable or busy, or an error) is not stored
+as classified: it keeps its domain (a new file gets the fallback domain) with a NULL classification
 version, so the next run classifies it again from its stored text (``resume_classify``). After
-the first connection error the rest of the run uses only what needs no server (the keyword
-pre-pass and the cache); the run reports the count in ``files_unclassified``. A file the server
+the first connection error, or a server that stays busy (HTTP 429 or 503), the rest of the run
+uses only what needs no server (the keyword pre-pass and the cache); the run reports the count in
+``files_unclassified``. A file the server
 answered with an error for ``classifier.max_failed_classifications`` runs in a row is stored in the
 fallback domain as final, until its content changes. A pending file is never archived as a
 generation, so a rollback still finds the last classified one.
@@ -31,22 +32,27 @@ conversions and end, and the classify phase takes no further result. What finish
 stop is stored as usual; a file parsed in this run whose classification was not stored yet is
 left for the next run to classify (``mark_classification_pending``), as after an unreachable
 classifier, and the run is recorded as ``interrupted``. Both are written before the run waits
-for the classifier calls already under way (those cannot be interrupted; the calls not started
-yet are dropped), so a server that is killed while it waits has recorded them already. A parse
-process ended by a ``SIGTERM`` to the server's process group does not count its file as failed
-when the stop event is set at the same time (``processor/isolation.py``).
+for the classifier calls already under way, so a server that is killed while it waits has recorded
+them already. Those calls cannot be interrupted: after ``CALL_GRACE_S`` the run leaves them, also
+after Ctrl+C or a failure, and their answers are not used. The calls not started yet are dropped.
+A parse process ended by a ``SIGTERM`` to the server's process group does not count its file as
+failed when the stop event is set at the same time (``processor/isolation.py``).
 
 Embedding never runs here: the index rebuild (``cli/rebuild_index.py``) is
 spawned as a subprocess by the caller (the pipeline command, the scheduler, or
-the /api/rebuild-index endpoint).
+the /v1/admin/rebuild-index endpoint).
 """
 
 import logging
 import os
+import re
 import threading
-from collections.abc import Iterable
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, wait
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -72,7 +78,13 @@ from polder_agent_filesystem.processor.isolation import (
     ParseStopped,
     Stopped,
 )
-from polder_agent_filesystem.processor.parser_registry import legacy_route
+from polder_agent_filesystem.processor.ocr import ocr_available, ocr_languages
+from polder_agent_filesystem.processor.parser_registry import (
+    EMPTY_MESSAGE,
+    SCANNED_MESSAGE,
+    legacy_route,
+)
+from polder_agent_filesystem.processor.redaction import redact_text
 from polder_agent_filesystem.storage.database import (
     INTERRUPTED_REASON,
     Database,
@@ -90,11 +102,21 @@ logger = logging.getLogger("filesystem.pipeline")
 #: Error tag of a file whose parse process was stopped (time or memory limit, or a crash).
 _STOPPED_TAG = "stopped"
 
+#: Formats that OCR can read when a file gives no text (.doc and .xls only through LibreOffice).
+_OCR_EXTENSIONS = ("pdf", "docx", "xlsx")
+
+#: The line above text that OCR read from a page or a picture of a file without text of its own.
+_OCR_BLOCK = re.compile(r"^\[(?:page|image) \d+ \(OCR\)\]$", re.MULTILINE)
+
 #: Status of a run that was stopped before it finished (also what a killed run is marked).
 INTERRUPTED = "interrupted"
 
 #: Seconds at most between two looks at the ``stop`` event while a classifier call is awaited.
 _STOP_POLL_S = 0.1
+
+#: Seconds a run that ends early waits for the classifier calls under way; it then leaves them. Less
+#: than the server's shutdown waits for the run (``scheduler.STOP_WAIT_S``).
+CALL_GRACE_S = 3.0
 
 
 class RunStopped(Exception):
@@ -104,6 +126,51 @@ class RunStopped(Exception):
 def _raise_if_stopped(stop: threading.Event | None) -> None:
     if stop is not None and stop.is_set():
         raise RunStopped
+
+
+class _Calls[Item, Answer]:
+    """One call per item, a few at a time, in threads that do not keep the process alive.
+
+    The interpreter waits at exit for the threads of a ``ThreadPoolExecutor``, whatever its
+    ``shutdown`` was told, so a slow classifier would hold up Ctrl+C there.
+    """
+
+    def __init__(self, call: Callable[[Item], Answer], items: Iterable[Item], workers: int) -> None:
+        self._call = call
+        tasks: list[tuple[Future[Answer], Item]] = [(Future(), item) for item in items]
+        self.futures = [future for future, _ in tasks]
+        self._tasks = deque(tasks)
+        self._threads = [
+            threading.Thread(target=self._work, name=f"classify-{n}", daemon=True)
+            for n in range(min(workers, len(tasks)))
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def _work(self) -> None:
+        while True:
+            try:
+                future, item = self._tasks.popleft()
+            except IndexError:
+                return
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(self._call(item))
+            except BaseException as e:  # raised again where the result is asked for
+                future.set_exception(e)
+
+    def end(self, grace_s: float) -> int:
+        """Drop the calls not started yet, and wait ``grace_s`` for the others.
+
+        Returns how many calls are still under way; nobody waits for those any more.
+        """
+        for future in self.futures:
+            future.cancel()
+        deadline = time.monotonic() + grace_s
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return sum(thread.is_alive() for thread in self._threads)
 
 
 @dataclass
@@ -181,6 +248,8 @@ class PipelineOrchestrator:
 
         db_index = self.db.get_files_index()
         self._reread_after_route_switch(db_index, dry_run)
+        reads_scans = self._reread_after_ocr_switch(db_index, dry_run)
+        kept = 0  # files with an outdated parser version whose text only OCR can read
         part = PartitionResult()
         # Every key in the configuration, scanned or not: a disabled root keeps its rows. As text,
         # the way SQLite stores it (YAML reads `key: 2024` as a number).
@@ -288,7 +357,11 @@ class PipelineOrchestrator:
                     continue
 
                 retry = retry_failed and row["status"] == "error"
-                if retry or needs_reparse(row["parser_version"], sf.extension):
+                reparse = needs_reparse(row["parser_version"], sf.extension)
+                if reparse and not reads_scans and self._keep_ocr_text(row, dry_run):
+                    reparse = False
+                    kept += 1
+                if retry or reparse:
                     part.work.append(
                         _WorkItem(
                             scanned=sf,
@@ -354,6 +427,10 @@ class PipelineOrchestrator:
                         result.domains_touched.append(r["domain"])
 
         self._sweep_orphaned_roots(db_index, configured, all_seen, result, dry_run)
+        if kept:
+            logger.info(
+                "OCR is not available: %d scanned file(s) keep the text that OCR read before", kept
+            )
 
         result.files_scanned = part.scanned
         result.files_skipped = part.skipped
@@ -394,6 +471,91 @@ class PipelineOrchestrator:
                     self.db.forget_parser_versions(ext)
             if not dry_run:
                 self.db.set_state(key, route)
+
+    def _reread_after_ocr_switch(self, db_index: dict[str, dict], dry_run: bool) -> bool:
+        """Parse the files that OCR can add text to again, once OCR has become available (#472).
+
+        Whether the last run had OCR is remembered (``agent_state``, key ``ocr``); a database
+        that remembers nothing counts as read without it. From off to on, the parser version is
+        forgotten of the files that failed as a scan or without text, of the files whose scanned
+        pages or pictures were left out (``ocr_missing``), of the files with an image that has no
+        text, and of the files with an image that were parsed while OCR was off (key
+        ``ocr_off_since``). From on to off nothing is read again, so text that OCR read stays (see
+        also :meth:`_keep_ocr_text`).
+
+        The languages OCR read with are remembered too (key ``ocr_languages``). When they differ
+        now, the files with text from OCR are read again as well: a Dutch letter read as English
+        is full of mistakes. A database without that key remembers them only: every release that
+        did not write it also had older parser versions. A dry run changes the partition's view
+        only, not the database. Returns whether OCR is available.
+        """
+        parsers = self.settings.parsers
+        available = ocr_available(parsers.ocr)
+        languages = ocr_languages(parsers.ocr) if available else None
+        before = self.db.get_state("ocr_languages") if languages else None
+        changed = before is not None and languages != before
+        was_on = self.db.get_state("ocr") == "on"
+        if available and (changed or not was_on):
+            converted = [e for e in LEGACY_OFFICE_EXTENSIONS if e in parsers.extensions]
+            converted = [e for e in converted if legacy_route(parsers, e) == "libreoffice"]
+            ids = self.db.files_to_read_with_ocr(
+                (*_OCR_EXTENSIONS, *converted),
+                (SCANNED_MESSAGE, EMPTY_MESSAGE),
+                None if was_on else self.db.get_state("ocr_off_since"),
+            )
+            if changed:
+                ids |= self.db.files_read_with_ocr()
+                logger.info(
+                    "OCR reads %s now, and read %s before: reading %d file(s) again",
+                    languages,
+                    before,
+                    len(ids),
+                )
+            elif ids:
+                logger.info("OCR is available now: reading %d file(s) with it", len(ids))
+            for row in db_index.values():
+                if row["id"] in ids:
+                    row["parser_version"] = None
+            if not dry_run:
+                self.db.forget_parser_versions_of(ids)
+        if not dry_run:
+            if not available and (was_on or self.db.get_state("ocr_off_since") is None):
+                self.db.set_state("ocr_off_since", datetime.now(UTC).isoformat())
+            self.db.set_state("ocr", "on" if available else "off")
+            if languages:
+                self.db.set_state("ocr_languages", languages)
+        return available
+
+    def _keep_ocr_text(self, row: dict, dry_run: bool) -> bool:
+        """Whether an unchanged file keeps its text, because only OCR can read it and OCR is off.
+
+        A new parser version would find a scan, and the text would be gone. The stored parser
+        version stays, so the file is parsed again on the first run with OCR. Redaction does not
+        wait for that: a new version may be there because it finds more secrets.
+        """
+        if row["status"] not in ("active", "missing"):
+            return False
+        text = self.db.get_full_text(row["id"]) or ""
+        if not _OCR_BLOCK.search(text):
+            return False
+        if dry_run or row["status"] != "active":
+            return True
+        try:
+            redacted, _hits = redact_text(text, self.settings.parsers.redaction)
+        except Exception as e:  # a bad pattern in config.yaml; a parse would fail on it too
+            logger.warning("Redaction failed (file id %d): %s", row["id"], type(e).__name__)
+            return True
+        if redacted != text:
+            self.db.update_after_parse(
+                row["id"],
+                redacted,
+                row["parser_version"],
+                row["size_bytes"],
+                row["mtime"],
+                row["content_hash"],
+            )
+            row["classification_version"] = None  # as stored: this run classifies the new text
+        return True
 
     def _sweep_orphaned_roots(
         self,
@@ -688,6 +850,7 @@ class PipelineOrchestrator:
                     sf.size_bytes,
                     sf.mtime,
                     item.content_hash,
+                    ocr_missing=media_stats.ocr_missing > 0,
                 )
                 # Refs are rewritten on every successful parse (also with an
                 # empty list), so a document that lost its screenshots stops
@@ -721,6 +884,10 @@ class PipelineOrchestrator:
         progress.update("classify", 0, len(to_classify), result.files_failed)
         if to_classify:
             classifier = self._get_classifier()
+            # Ends a wait for a busy server. An event of its own, set before the calls are waited
+            # for (finally below): Ctrl-C and a failure set no ``stop``, and the wait takes minutes.
+            ending = threading.Event()
+            classifier.stop = ending
             max_workers = max(1, self.settings.classifier.max_concurrent_classify)
             total_cls = len(to_classify)
             logger.info("Classify phase: %d files (concurrency %d)", total_cls, max_workers)
@@ -728,9 +895,9 @@ class PipelineOrchestrator:
             fallback_domain = self.settings.domains.fallback_domain
             max_failures = max(1, self.settings.classifier.max_failed_classifications)
             given_up = 0
-            # Set by the first file whose classifier call could not reach the server. From then
-            # on the rest of the run asks no server (each call would wait through the backend's
-            # retries first) and those files wait for the next run.
+            # Set by the first file whose classifier call could not reach the server, or found it
+            # busy to the last attempt. From then on the rest of the run asks no server (each call
+            # would wait through the retries first) and those files wait for the next run.
             server_down = threading.Event()
 
             def _classify(item: _WorkItem) -> tuple[_WorkItem, ClassificationResult | None]:
@@ -738,19 +905,18 @@ class PipelineOrchestrator:
                 # Set by the parse phase or the resume path for every item here.
                 assert item.file_id is not None
                 assert item.full_text is not None
-                if stop is not None and stop.is_set():
+                if ending.is_set() or (stop is not None and stop.is_set()):
                     return item, None  # never stored: the loop below stops first
                 args = (item.file_id, sf.relpath, Path(sf.abspath).name, item.full_text)
                 if server_down.is_set():
                     return item, classifier.classify_without_backend(*args)
                 cls = classifier.classify_file(*args)
-                if cls.method == "fallback" and cls.unreachable:
+                if cls.method == "fallback" and (cls.unreachable or cls.busy):
                     server_down.set()
                 return item, cls
 
             def _stop_now() -> None:
-                # Recorded before the pool waits for the calls under way (finally below): a
-                # classifier call can take minutes, longer than a shutdown waits.
+                # Recorded before the run waits for the calls under way (finally below).
                 if stop is not None and stop.is_set():
                     self._stopped(part, result)
                     raise RunStopped
@@ -759,31 +925,31 @@ class PipelineOrchestrator:
                 future: Future[tuple[_WorkItem, ClassificationResult | None]],
             ) -> tuple[_WorkItem, ClassificationResult | None]:
                 _stop_now()
-                timeout = None if stop is None else _STOP_POLL_S
-                while not wait((future,), timeout=timeout).done:
+                # With a timeout also without ``stop``: on Windows, Ctrl-C does not end a wait
+                # without one.
+                while not wait((future,), timeout=_STOP_POLL_S).done:
                     _stop_now()
                 return future.result()
 
             announced = False
-            pool = ThreadPoolExecutor(max_workers=max_workers)
+            calls = _Calls(_classify, to_classify, max_workers)
             try:
-                futures = [pool.submit(_classify, item) for item in to_classify]
-                for i, future in enumerate(futures, start=1):
+                for i, future in enumerate(calls.futures, start=1):
                     item, cls_result = _outcome(future)
                     file_id = item.file_id
                     assert file_id is not None  # checked in _classify
                     if server_down.is_set() and not announced:
                         announced = True
                         logger.warning(
-                            "Classifier not reachable: the remaining files of this run are "
-                            "classified by keywords only, the others again on the next run"
+                            "Classifier not reachable or too busy: the remaining files of this "
+                            "run are classified by keywords only, the others again on the next run"
                         )
                     pending = cls_result is None or cls_result.method == "fallback"
                     item.classify_stored = True  # both branches below store an outcome
                     if (
                         cls_result is not None
                         and pending
-                        and not cls_result.unreachable
+                        and not (cls_result.unreachable or cls_result.busy)
                         and self.db.record_classification_failure(file_id) >= max_failures
                     ):
                         # The server answered, with an error, for this file in run after run:
@@ -841,9 +1007,18 @@ class PipelineOrchestrator:
                         logger.info("Classify: %d/%d %s", i, total_cls, method_counts)
                     progress.update("classify", i, total_cls, result.files_failed)
             finally:
-                # After a stop or a failure the calls not started yet are dropped; the ones
-                # under way are waited for (a classifier call cannot be interrupted).
-                pool.shutdown(wait=True, cancel_futures=True)
+                # After a stop, Ctrl-C or a failure the calls not started yet are dropped, and so
+                # are the waits for a busy server; a call under way cannot be interrupted. Its file
+                # has no classification, so the next run classifies it.
+                ending.set()
+                left = calls.end(CALL_GRACE_S)
+                if left:
+                    logger.warning(
+                        "%d classifier call(s) did not end within %.0f s: the run ends without "
+                        "their answers",
+                        left,
+                        CALL_GRACE_S,
+                    )
 
             # How much repairing _resolve_key had to do on the keys this model
             # emitted. A quality signal that needs no gold labels; see log_resolve_stats().

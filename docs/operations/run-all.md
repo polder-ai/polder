@@ -104,6 +104,23 @@ folder and never look it up. The shortcut is written in process through the Shel
 `IShellLinkW` COM object, without starting another program. Nothing creates either without that
 request.
 
+The tray shows a notification for two events (#412), each once, as a balloon of the icon it already
+has (`NIF_INFO`):
+
+- **Polder stopped unexpectedly.** The tray saw this supervisor running, and two polls in a row
+  then find its run file while its process is gone or its port is closed. A clean stop removes the
+  file, and a supervisor that was seen stopping never counts.
+- **Indexing finished with errors.** An entry of `index` in `GET /status` ended with an exit code
+  other than 0 and 2 (2 means there was nothing to index), in the state `failed` or `interrupted`,
+  or with `files_failed` above 0. `index` lists only the runs that were started through run-all, so
+  every 15 seconds the tray also asks each agent for its last run (`GET /v1/status` on loopback).
+  That covers the runs on a schedule and after an upload; a run that both name is told once. Runs that
+  had ended before the tray's first look are skipped, and of several runs that end within those 15
+  seconds only the last counts. The text has a count, never a file name.
+
+"Show notifications" in the menu switches both off. The choice is in `tray.json` next to `run.json`
+(`{"notifications": false}`); without the file they are on.
+
 ### macOS status icon
 
 `polder tray` (`./Polder.command tray` in a bundle) starts `python -I -m polder_launcher.tray_macos`
@@ -401,7 +418,7 @@ fallback; `--list` names the values that came from the profile. Every type also 
   for the gateway only.
 - `index: {run_path, api_key_env, pipeline, retry_query, retry_arg}`: `polder index` starts this agent's pipeline while
   the agent runs. When the variable named by `api_key_env` is set (shell or `.env`), run-all calls
-  the agent's `run_path` (`POST /api/run`) with it as `X-API-Key`; otherwise, or when the agent
+  the agent's `run_path` (`POST /v1/admin/run`) with it as `X-API-Key`; otherwise, or when the agent
   refuses, it runs `uv run --no-sync <pipeline>` itself as a one-off child with the service's
   `env`, with its output in the log as `[<service>-index]`. The shipped `filesystem-agent` has
   this block. `retry_query` (one `key=value`, added to `run_path`) and `retry_arg` (one option,
@@ -594,13 +611,23 @@ that is not yours alone, and neither prints the token or the key.
 
 | Route | Effect |
 |---|---|
-| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, index runs, `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
+| `GET /status` | the supervisor, every service (state, pid, port, whether the port answers, `last_error`, `last_error_from_previous_start`, `up_s`, and `start_waits`), the skipped services and why, `index` (the last index run of each service; see below the table), `mode` (`setup` or `running`), `setup` (what setup has done so far, including `index_started`: true once an index run started, read from `index-state.json`), and `reload` (how the last reload went) |
 | `POST /stop` | the stop protocol (see [Stopping](#stopping)); answers with the report when it is done |
 | `POST /index` | starts indexing through each running service with an `index:` block; answers 202 (started), 200 (already running), or 409 with a top-level `error` and the per-service `results`; on 202 and 200 it writes `<data>/index-state.json`, never on 409; refused (409) while a `filesystem-root` job runs |
 | `POST /jobs` | starts a setup job (see [Setup mode and setup jobs](#setup-mode-and-setup-jobs)); body `{"kind": ..., "args": {...}}` |
 | `GET /jobs/<id>` | a setup job's state, progress, result, and error |
 | `POST /jobs/<id>/cancel` | ends a running setup job; waits up to 5 seconds for it |
 | `POST /reload` | setup mode only: in the background, stops every service except the gateway, reads the recorded profile again, and starts the services for it |
+
+Each entry of `index` in `GET /status` has `service`, `at` (when it started), `via`, and `state`.
+With `via: pipeline` the state is `running` or `done`, and `rc` is the exit code (null for a moment
+after the end). With `via: agent` it is `started` until the agent's own status names the run, then
+the agent's word for it: `running`, `finished`, `failed`, or `interrupted`. `files_failed` appears
+when the run has ended: how many files it could not read. A pipeline exits with 0 when single files
+fail, so only this number tells. run-all takes the state and the number from the agent's
+`GET /v1/status` on its loopback port, every 5 seconds while the run lasts, and looks for the run
+for at most 5 minutes. An agent without that route keeps `started`. Runs that run-all did not start (a
+schedule, an upload, a pipeline in a terminal) are not in the list.
 
 Every request needs `Authorization: Bearer <token>`; the token is compared in constant time and
 never logged. The channel also refuses a client that is not on loopback, a `Host` header other
@@ -652,10 +679,11 @@ invalid arguments get 400.
 | `filesystem-root` | `path` (an existing folder; a network share works, with a warning in the result) | points the filesystem agent at the folder; in running mode it then restarts the agent (step `restart`) |
 | `find-libreoffice` | none | lists the installed LibreOffice programs in the standard places of the operating system, each checked with `soffice --version` (`{"installations": [{"path", "version", "error"}], "current": ...}`), and the stored choice; read-only |
 | `libreoffice` | `enabled` (true or false), and with `true` the `path` (absolute, a file named `soffice`, `soffice.exe`, or `soffice.bin`, not on a network share) | checks the program, runs `soffice --version` once, and stores the choice next to the filesystem agent's `config.yaml` (`libreoffice.json`); it then restarts the agent. See [ADR 0021](../adr/0021-installed-libreoffice-opt-in.md) |
+| `ocr` | `enabled` (true or false) | stores whether the filesystem agent reads scans, next to its `config.yaml` (`ocr.json`), and then restarts the agent. See [Settings](settings.md#scanned-documents-ocr) |
 
 `download-models` and `import-pack` change the installation, so run-all accepts them only in
 setup mode (409 otherwise; to change the profile or the models later, run `tools/setup.py`).
-`hardware`, `filesystem-root`, `find-packs`, `find-libreoffice`, and `libreoffice` work in both modes. The profile must be a file in
+`hardware`, `filesystem-root`, `find-packs`, `find-libreoffice`, `libreoffice`, and `ocr` work in both modes. The profile must be a file in
 `profiles/` whose `role` is `serving`; an ingest profile gets 400 ("this profile only indexes; set it up with
 tools/setup.py").
 

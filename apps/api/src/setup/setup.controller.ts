@@ -18,6 +18,8 @@
  *   - POST /api/setup/libreoffice       {enabled: true, path} or {enabled: false}: switches the
  *                                       installed LibreOffice for .doc and .xls on or off (202;
  *                                       ADR 0021)
+ *   - POST /api/setup/ocr               {enabled}: reads scanned documents (OCR) or not (202;
+ *                                       issue #472)
  *   - POST /api/setup/benchmark         "Test this computer" (#313): measures the recorded
  *                                       profile's model; takes no body (202)
  *   - GET  /api/setup/jobs/:id          a job's state, progress and result
@@ -66,6 +68,7 @@ import {
   parseIndexRequest,
   parseJobId,
   parseLibreOfficeRequest,
+  parseOcrRequest,
 } from './setup.dto';
 import { SetupService } from './setup.service';
 import { SingleUserGuard } from './single-user.guard';
@@ -133,6 +136,13 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   libreOffice(@Body() body: unknown): Promise<SetupJobRef> {
     return this.setup.setLibreOffice(parseLibreOfficeRequest(body));
+  }
+
+  @Post('ocr')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @Header('Cache-Control', 'no-store')
+  ocr(@Body() body: unknown): Promise<SetupJobRef> {
+    return this.setup.setOcr(parseOcrRequest(body));
   }
 
   /** Adds Polder to the user's Windows Start menu (#234); takes no body. */

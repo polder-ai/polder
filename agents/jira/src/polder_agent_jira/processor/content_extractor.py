@@ -13,24 +13,29 @@ Inline image tokens (`!screenshot.png!`, `!screenshot.png|thumbnail!`) are
 rewritten to the shared image marker `[{IMAGE_MARKER_LABEL}: {file_name} — {excerpt}]`
 so the OCR text of the attachment is embedded at its original position in
 the issue text.
+
+A Mermaid diagram in a `{code}`, `{noformat}`, or `{mermaid}` block, or in a Markdown fence, becomes
+a ```mermaid block and is copied as it is, so the index keeps it in one chunk and the chat can
+draw it (#462).
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+
+from polder_sdk.diagram_chunks import split_mermaid_blocks
+from polder_sdk.mermaid_text import mermaid_block
 
 _WIKI_HEADING = re.compile(r"^h([1-6])\.\s*", re.MULTILINE)
 _WIKI_BOLD = re.compile(r"\*([^*\n]+)\*")
 _WIKI_ITALIC = re.compile(r"_([^_\n]+)_")
-_WIKI_MONO = re.compile(r"\{\{([^}]+)\}\}")
-_WIKI_CODE_BLOCK = re.compile(r"\{code(?::[^}]*)?\}(.*?)\{code\}", re.DOTALL)
 _WIKI_NOFORMAT = re.compile(r"\{noformat\}(.*?)\{noformat\}", re.DOTALL)
 _WIKI_QUOTE = re.compile(r"\{quote\}(.*?)\{quote\}", re.DOTALL)
-_WIKI_PANEL = re.compile(r"\{panel(?::[^}]*)?\}(.*?)\{panel\}", re.DOTALL)
-_WIKI_LINK = re.compile(r"\[([^\|\]]+)\|([^\]]+)\]")
-_WIKI_BARE_LINK = re.compile(r"\[([^\]]+)\]")
-_HTML_TAG = re.compile(r"<[^>]+>")
+# Only at the start of a run of blanks: from every place in a long run is quadratic.
+_TRAILING_BLANKS = re.compile(r"(?<![ \t])[ \t]+\n")
+# The start of a block whose body is text as typed: {code:title=x|mermaid}...{code}
+_WIKI_VERBATIM = re.compile(r"\{(code|noformat|mermaid)(?::([^{}\n]*))?\}")
 
 # Jira wiki inline image: !name.png! or !name.png|thumbnail,width=200!
 _WIKI_IMAGE = re.compile(
@@ -52,6 +57,9 @@ IMAGE_MARKER_LABEL: str = "image"
 # the brackets by the bare-link rule). NUL can never occur in the source:
 # xml_parser strips illegal XML 1.0 control bytes on read.
 _MARKER_SENTINEL = "\x00IMG{}\x00"
+_DIAGRAM_SENTINEL = "\x00MMD{}\x00"
+_PARKED_MARKER = re.compile(r"\x00IMG(\d+)\x00")
+_PARKED_DIAGRAM = re.compile(r"\x00MMD(\d+)\x00")
 
 
 def _ocr_excerpt(text: str | None) -> str:
@@ -105,6 +113,114 @@ def rewrite_image_tokens(
     return _WIKI_IMAGE.sub(_sub, text)
 
 
+def _park_diagrams(text: str) -> tuple[str, list[str]]:
+    """Replace every Mermaid diagram by a sentinel in a paragraph of its own."""
+    diagrams: list[str] = []
+
+    def _park(block: str) -> str:
+        diagrams.append(block)
+        return "\n\n" + _DIAGRAM_SENTINEL.format(len(diagrams) - 1) + "\n\n"
+
+    text = text.replace("\r\n", "\n")
+    parts: list[str] = []
+    unclosed: set[str] = set()  # looked for once: a text can hold thousands of starts
+    done = 0
+    while (start := _WIKI_VERBATIM.search(text, done)) is not None:
+        macro, args = start[1], (start[2] or "").lower()
+        end = -1 if macro in unclosed else text.find(f"{{{macro}}}", start.end())
+        if end < 0:
+            unclosed.add(macro)
+            parts.append(text[done : start.end()])
+            done = start.end()
+            continue
+        named = macro == "mermaid" or any(
+            arg.strip() in ("mermaid", "language=mermaid", "lang=mermaid")
+            for arg in args.split("|")
+        )
+        block = mermaid_block(text[start.end() : end], named)
+        end += len(macro) + 2
+        parts.append(text[done:end] if block is None else text[done : start.start()] + _park(block))
+        done = end
+    segments = split_mermaid_blocks("".join(parts) + text[done:])
+    return "\n".join(_park(part) if is_block else part for part, is_block in segments), diagrams
+
+
+def _unwrap_macro(text: str, macro: str) -> str:
+    """Replace every ``{macro}...{macro}`` and ``{macro:args}...{macro}`` by its body.
+
+    A search, not a pattern: a pattern looks for the end again at every start, which takes hours
+    for a text with many starts and no end.
+    """
+    opening, closing = f"{{{macro}", f"{{{macro}}}"
+    parts: list[str] = []
+    done = at = 0
+    while (start := text.find(opening, at)) >= 0:
+        at = start + len(opening)
+        if not text.startswith((":", "}"), at):
+            continue
+        brace = text.find("}", at)
+        end = text.find(closing, brace + 1) if brace >= 0 else -1
+        if end < 0:
+            break  # and there is none after a later start either
+        parts += [text[done:start], text[brace + 1 : end]]
+        done = at = end + len(closing)
+    return "".join(parts) + text[done:]
+
+
+def _rewrite_before(text: str, closing: str, rewrite: Callable[[str], str | None]) -> str:
+    """Rewrite each stretch of ``text`` that ends at a ``closing``.
+
+    ``rewrite`` gets the stretch without its end and returns what replaces both, or None to leave
+    them. A pattern such as ``\\[[^\\]]+\\]`` reads to the end of the text again at every start that
+    is not closed; this reads each stretch once.
+    """
+    *stretches, rest = text.split(closing)
+    parts = []
+    for stretch in stretches:
+        new = rewrite(stretch)
+        parts.append(stretch + closing if new is None else new)
+    return "".join(parts) + rest
+
+
+def _mono(stretch: str) -> str | None:
+    """``{{text}}`` as its text."""
+    start = stretch.find("{{", stretch.rfind("}") + 1)
+    if start < 0 or start + 2 == len(stretch):
+        return None
+    return stretch[:start] + stretch[start + 2 :]
+
+
+def _link(stretch: str) -> str | None:
+    """``[label|target]`` as ``label (target)``."""
+    start = stretch.find("[")
+    while start >= 0:
+        bar = stretch.find("|", start)
+        if bar < 0 or bar + 1 == len(stretch):
+            return None
+        if bar > start + 1:
+            return f"{stretch[:start]}{stretch[start + 1 : bar]} ({stretch[bar + 1 :]})"
+        start = stretch.find("[", bar)
+    return None
+
+
+def _bare_link(stretch: str) -> str | None:
+    """``[text]`` as its text."""
+    start = stretch.find("[")
+    if start < 0 or start + 1 == len(stretch):
+        return None
+    return stretch[:start] + stretch[start + 1 :]
+
+
+def _html_tag(stretch: str) -> str | None:
+    """``<tag>`` as nothing.
+
+    Never across a parked marker or diagram (NUL, see _MARKER_SENTINEL): "a < b" above one and
+    "c > d" below it are no tag, and removing them would remove what stands between.
+    """
+    start = stretch.find("<", stretch.rfind("\x00") + 1)
+    return None if start < 0 or start + 1 == len(stretch) else stretch[:start]
+
+
 def jira_wiki_to_text(
     s: str | None,
     images: Mapping[str, str] | None = None,
@@ -118,9 +234,10 @@ def jira_wiki_to_text(
     """
     if not s:
         return ""
-    out = s
+    # Diagrams before anything else: every rewrite below would change them.
+    out, diagrams = _park_diagrams(s)
 
-    # Image tokens go first (before italic/bare-link mangle file names and
+    # Image tokens go next (before italic/bare-link mangle file names and
     # brackets) and are parked behind a sentinel until all other rewrites
     # are done.
     markers: list[str] = []
@@ -133,24 +250,22 @@ def jira_wiki_to_text(
 
     out = _WIKI_IMAGE.sub(_park, out)
 
-    out = _WIKI_CODE_BLOCK.sub(lambda m: m.group(1), out)
+    out = _unwrap_macro(out, "code")
     out = _WIKI_NOFORMAT.sub(lambda m: m.group(1), out)
     out = _WIKI_QUOTE.sub(lambda m: m.group(1), out)
-    out = _WIKI_PANEL.sub(lambda m: m.group(1), out)
+    out = _unwrap_macro(out, "panel")
     out = _WIKI_HEADING.sub("", out)
     out = _WIKI_BOLD.sub(r"\1", out)
     out = _WIKI_ITALIC.sub(r"\1", out)
-    out = _WIKI_MONO.sub(r"\1", out)
-    out = _WIKI_LINK.sub(r"\1 (\2)", out)
-    out = _WIKI_BARE_LINK.sub(r"\1", out)
-    out = _HTML_TAG.sub("", out)
-    out = re.sub(r"[ \t]+\n", "\n", out)
+    out = _rewrite_before(out, "}}", _mono)
+    out = _rewrite_before(out, "]", _link)
+    out = _rewrite_before(out, "]", _bare_link)
+    out = _rewrite_before(out, ">", _html_tag)
+    out = _TRAILING_BLANKS.sub("\n", out)
     out = re.sub(r"\n{3,}", "\n\n", out)
 
-    for i, marker in enumerate(markers):
-        out = out.replace(_MARKER_SENTINEL.format(i), marker)
-
-    return out.strip()
+    out = _PARKED_MARKER.sub(lambda match: markers[int(match[1])], out).strip()
+    return _PARKED_DIAGRAM.sub(lambda match: diagrams[int(match[1])], out)
 
 
 def compose_issue_document(
@@ -208,7 +323,9 @@ def compose_issue_document(
             who = c.get("author") or "?"
             when = (c.get("created") or "")[:10]
             body = jira_wiki_to_text(c.get("body"), images)
-            lines.append(f"[{when} {who}] {body}".strip())
+            # A fence counts at the start of a line only.
+            joint = "\n" if split_mermaid_blocks(body)[0][1] else " "
+            lines.append(f"[{when} {who}]{joint}{body}".strip())
         parts.append("\nCOMMENTS:\n" + "\n".join(lines))
 
     atts = issue.get("attachments") or []

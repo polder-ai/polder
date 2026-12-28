@@ -17,6 +17,9 @@ draws views and passes menu choices on.
   the Run value still starts an older install folder (:func:`tray.other_folders`, read only).
   The worker looks at each poll and keeps the answer under the lock; opening the menu reads no
   file. Choosing the item points both here and wakes the worker to look again (#453).
+- Notifications (#412) are balloons of the same icon (``NIF_INFO``), which Windows 10 and later
+  show as its own notifications. :class:`tray.EventWatch` decides which; the worker queues them
+  and the window thread shows them.
 """
 
 from __future__ import annotations
@@ -55,8 +58,10 @@ WM_APP = 0x8000
 WM_TRAY = WM_APP + 1  # the icon's callback message
 WM_VIEW = WM_APP + 2  # the worker has a new view
 WM_LOGO = WM_APP + 3  # the worker found another logo (or none any more)
+WM_NOTICE = WM_APP + 4  # the worker queued a notification
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
-NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x1, 0x2, 0x4
+NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x1, 0x2, 0x4, 0x10
+NIIF_WARNING, NIIF_RESPECT_QUIET_TIME = 0x2, 0x80
 MF_STRING, MF_GRAYED, MF_CHECKED, MF_SEPARATOR = 0x0, 0x1, 0x8, 0x800
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 MB_YESNOCANCEL, MB_ICONQUESTION, IDYES, IDNO = 0x3, 0x20, 6, 7
@@ -296,6 +301,9 @@ class TrayApp:
         #: Whether "Use this folder for the shortcut and autostart" has something to do; the
         #: worker sets it, the window thread reads it, both under ``self.lock``.
         self.offered = False
+        self.settings = tray.TraySettings.load(tray.settings_path(installation))
+        self.events = tray.EventWatch()  # the worker's only
+        self.notices: list[tray.Notice] = []  # to show, under self.lock
         self.size = max(16, user32.GetSystemMetrics(SM_CXSMICON))
         self.logo = tray.LogoWatch(installation.data_dir)
         self.logo.check()
@@ -327,10 +335,27 @@ class TrayApp:
         data.szTip = view.tooltip
         return bool(shell32.Shell_NotifyIconW(message, ctypes.byref(data)))
 
+    def _show_notices(self) -> None:
+        """Show the queued notifications (window thread only); none while they are off."""
+        with self.lock:
+            notices, self.notices = self.notices, []
+        if not self.settings.notifications:
+            return
+        for notice in notices:
+            data = NOTIFYICONDATAW()
+            data.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+            data.hWnd = self.hwnd
+            data.uID = ICON_ID
+            data.uFlags = NIF_INFO
+            data.szInfoTitle = notice.title
+            data.szInfo = notice.text
+            data.dwInfoFlags = NIIF_WARNING | NIIF_RESPECT_QUIET_TIME
+            shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data))
+
     def _poll_loop(self) -> None:
         while not self.done.is_set():
             try:
-                view = tray.poll(self.installation, find_supervisor)
+                view = tray.poll(self.installation, find_supervisor, self.events)
             except Exception as exc:  # one bad poll must not freeze the icon
                 view = tray.TrayView(
                     tray.TrayState.PROBLEM,
@@ -355,8 +380,12 @@ class TrayApp:
                 changed = view != self.view
                 self.view = view
                 self.offered = offered
+                self.notices += self.events.take()
+                notify = bool(self.notices)
             if changed:
                 user32.PostMessageW(self.hwnd, WM_VIEW, 0, 0)
+            if notify:
+                user32.PostMessageW(self.hwnd, WM_NOTICE, 0, 0)
             if self.logo.check():  # at most once a minute; never raises
                 with self.lock:
                     self.logo_icon = self.logo.current
@@ -396,8 +425,11 @@ class TrayApp:
                 user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
                 continue
             enabled = offered if action is tray.Action.USE_THIS_FOLDER else action in view.enabled
+            enabled = enabled or action is tray.Action.NOTIFICATIONS
             flags = MF_STRING if enabled else MF_STRING | MF_GRAYED
             if action is tray.Action.AUTOSTART and self.autostart.enabled():
+                flags |= MF_CHECKED
+            if action is tray.Action.NOTIFICATIONS and self.settings.notifications:
                 flags |= MF_CHECKED
             user32.AppendMenuW(menu, flags, number, action.value)
         point = wintypes.POINT()
@@ -415,6 +447,12 @@ class TrayApp:
             return
         if action is tray.Action.AUTOSTART:
             self.autostart.toggle()
+        elif action is tray.Action.NOTIFICATIONS:
+            try:
+                self.settings.toggle()
+            except OSError as exc:  # say it; the setting stays as it was
+                text = f"Polder could not save the setting for notifications:\n\n{exc}"
+                user32.MessageBoxW(self.hwnd, text, tray.PRODUCT, MB_ICONERROR)
         elif action is tray.Action.USE_THIS_FOLDER:
             self._use_this_folder()
         elif action is tray.Action.QUIT:
@@ -466,6 +504,9 @@ class TrayApp:
         if message == WM_VIEW:
             if not self._notify(NIM_MODIFY):
                 self._notify(NIM_ADD)  # the icon was gone (Explorer busy or restarted)
+            return 0
+        if message == WM_NOTICE:
+            self._show_notices()
             return 0
         if message == WM_LOGO:
             self._new_logo()

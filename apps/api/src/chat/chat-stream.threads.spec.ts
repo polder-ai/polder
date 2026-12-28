@@ -6,14 +6,22 @@
  * cancellation.
  */
 
-import { Subject } from 'rxjs';
+import { from, of, Subject } from 'rxjs';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
-import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
+import type {
+  FusionStreamChunk,
+  QuestionFilter,
+  Snippet,
+  StreamEvent,
+} from '@polder-ai/shared-types';
 
+import { answerText } from '../common/answer-texts';
 import { ChatStreamService } from './chat-stream.service';
 import { ThreadsService } from '../threads/threads.service';
 import type { FanOutEvent, GatewayService } from '../gateway/gateway.service';
+import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
+import { FusionBusyError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { RerankService } from '../rerank/rerank.service';
 
@@ -403,7 +411,7 @@ describe('ChatStreamService threads integration', () => {
   });
 
   describe('a failed answer is recorded in the thread (#389)', () => {
-    function harness() {
+    function harness(threadId?: string) {
       const threads = buildThreadsSvc(ds);
       const fanOut$ = new Subject<FanOutEvent>();
       const fusion$ = new Subject<FusionStreamChunk>();
@@ -421,7 +429,7 @@ describe('ChatStreamService threads integration', () => {
         passthroughRelevance,
       );
       const events: StreamEvent[] = [];
-      const stream$ = svc.stream({ question: 'Which secret question?' }, 'req-f', {
+      const stream$ = svc.stream({ question: 'Which secret question?', threadId }, 'req-f', {
         userId: 'user-a',
       });
       let completed = false;
@@ -488,6 +496,7 @@ describe('ChatStreamService threads integration', () => {
 
     it.each([
       ['context_overflow', 'fusion_context_overflow'],
+      ['busy', 'fusion_busy'],
       ['inference_failed', 'fusion_error'],
     ] as const)(
       'stores %s from fusion as %s and completes after the store',
@@ -505,6 +514,43 @@ describe('ChatStreamService threads integration', () => {
         ]);
       },
     );
+
+    it('keeps a busy question (429) for a retry after a reload, which replaces the turn (#300)', async () => {
+      const first = harness();
+      await first.retrieve();
+      first.fusion$.error(new FusionBusyError(45));
+      await first.done;
+
+      const error = first.events.find((e) => e.type === 'error') as Extract<
+        StreamEvent,
+        { type: 'error' }
+      >;
+      expect(error).toMatchObject({
+        source: 'fusion',
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      // What a reload reads: the question and the code of its failure.
+      const reloaded = await first.threads.detail('user-a', error.threadId!);
+      expect(reloaded.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'Which secret question?'],
+        ['error', 'fusion_busy'],
+      ]);
+
+      const retry = harness(error.threadId);
+      await retry.retrieve();
+      retry.fusion$.next({ type: 'token', text: 'The answer.' });
+      retry.fusion$.next({ type: 'done', citations: [] });
+      retry.fusion$.complete();
+      await retry.done;
+
+      const answered = await retry.threads.detail('user-a', error.threadId!);
+      expect(answered.messages.map((m) => [m.role, m.content])).toEqual([
+        ['user', 'Which secret question?'],
+        ['assistant', 'The answer.'],
+      ]);
+      expect(answered.thread.messageCount).toBe(2);
+    });
 
     it('stores stream_failed when the fan-out fails', async () => {
       const h = harness();
@@ -583,6 +629,210 @@ describe('ChatStreamService threads integration', () => {
         ['user', 'Which secret question?'],
         ['assistant', 'Half'],
       ]);
+    });
+  });
+
+  describe('a setup that fails (#458)', () => {
+    function failingSetup(threads: ThreadsService, threadId: string): Promise<StreamEvent[]> {
+      const rewrite = {
+        enabled: true,
+        searchQuery: jest.fn().mockRejectedValue(new Error('rewrite broke')),
+      } as unknown as FollowupRewriteService;
+      const svc = new ChatStreamService(
+        { fanOutObservable: jest.fn() } as unknown as GatewayService,
+        { synthesizeStream: jest.fn() } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+        undefined,
+        undefined,
+        undefined,
+        rewrite,
+      );
+      const events: StreamEvent[] = [];
+      return new Promise((resolve, reject) =>
+        svc
+          .stream({ question: 'And then?', threadId, picks: ['jira'] }, 'req-s', {
+            userId: 'user-a',
+          })
+          .subscribe({
+            next: (e) => events.push(e),
+            complete: () => resolve(events),
+            error: reject,
+          }),
+      );
+    }
+
+    async function seeded(threads: ThreadsService): Promise<string> {
+      const thread = await threads.create('user-a');
+      await threads.persistMessage({ threadId: thread.id, role: 'user', content: 'First?' });
+      await new Promise((r) => setTimeout(r, 3));
+      await threads.persistMessage({ threadId: thread.id, role: 'assistant', content: 'Yes.' });
+      await new Promise((r) => setTimeout(r, 3));
+      return thread.id;
+    }
+
+    it('records stream_failed after the stored question, which keeps its options', async () => {
+      const threads = buildThreadsSvc(ds);
+      const threadId = await seeded(threads);
+
+      const events = await failingSetup(threads, threadId);
+
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'stream_failed', threadId });
+      const { messages } = await threads.detail('user-a', threadId);
+      expect(messages.slice(2)).toEqual([
+        expect.objectContaining({ role: 'user', content: 'And then?', ask: { picks: ['jira'] } }),
+        expect.objectContaining({ role: 'error', content: 'stream_failed' }),
+      ]);
+    });
+
+    it('records nothing when the question was not stored', async () => {
+      const threads = buildThreadsSvc(ds);
+      const threadId = await seeded(threads);
+      jest.spyOn(threads, 'dropFailedTurn').mockRejectedValue(new Error('locked'));
+
+      const events = await failingSetup(threads, threadId);
+
+      expect(events.at(-1)).toMatchObject({ type: 'error', code: 'stream_failed' });
+      const { messages } = await threads.detail('user-a', threadId);
+      expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    });
+  });
+
+  describe('question filters (#479)', () => {
+    const questionFilter: QuestionFilter = {
+      source: 'confluence',
+      applied: true,
+      dateFrom: '2024-01-01',
+      dateTo: '2024-12-31',
+      fileTypes: ['pdf'],
+    };
+
+    it.each([
+      ['a model answer', [snippet('conf-1')], undefined],
+      ['a no_results answer', [], 'no_results'],
+    ])('sends them with done and returns them on reload: %s', async (_label, found, answerCode) => {
+      const threads = buildThreadsSvc(ds);
+      const svc = new ChatStreamService(
+        {
+          fanOutObservable: () =>
+            of<FanOutEvent>({
+              source: 'confluence',
+              phase: 'agent.confluence.done',
+              latencyMs: 1,
+              snippets: found,
+              questionFilter,
+            }),
+        } as unknown as GatewayService,
+        {
+          synthesizeStream: () =>
+            of<FusionStreamChunk[]>({ type: 'token', text: 'A.' }, { type: 'done', citations: [] }),
+        } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+      );
+      const events: StreamEvent[] = [];
+      await new Promise<void>((resolve, reject) =>
+        svc
+          .stream({ question: 'The PDFs from 2024?' }, 'req-q', { userId: 'user-a' })
+          .subscribe({ next: (e) => events.push(e), complete: resolve, error: reject }),
+      );
+
+      const done = events.at(-1);
+      if (done?.type !== 'done') throw new Error('no done event');
+      expect(done.answerCode).toBe(answerCode);
+      expect(done.questionFilters).toEqual([questionFilter]);
+      const { messages } = await threads.detail('user-a', done.thread!.threadId);
+      expect(messages.find((m) => m.role === 'assistant')?.questionFilters).toEqual([
+        questionFilter,
+      ]);
+    });
+  });
+
+  describe('a missing source (#537)', () => {
+    const NOTES = {
+      en: '\n\nCould not use Jira; this answer may be incomplete, and a count or total may be too low.',
+      nl: '\n\nKon Jira niet gebruiken; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
+    };
+
+    async function ask(
+      chunks: FusionStreamChunk[],
+      { found = [snippet('conf-1')], language = 'en' as 'en' | 'nl', request = {} } = {},
+    ) {
+      const threads = buildThreadsSvc(ds);
+      const fanOutObservable = jest.fn(() =>
+        of<FanOutEvent[]>(
+          { source: 'confluence', phase: 'agent.confluence.done', latencyMs: 1, snippets: found },
+          {
+            source: 'jira',
+            phase: 'agent.jira.skipped',
+            latencyMs: 9,
+            error: 'jira is unreachable',
+            missing: { id: 'jira', displayName: 'Jira issues' },
+          },
+        ),
+      );
+      const svc = new ChatStreamService(
+        { fanOutObservable } as unknown as GatewayService,
+        { synthesizeStream: () => from(chunks) } as unknown as FusionService,
+        passthroughRerank,
+        threads,
+        passthroughRelevance,
+        language,
+      );
+      const events: StreamEvent[] = [];
+      await new Promise<void>((resolve, reject) =>
+        svc
+          .stream({ question: 'How many?', ...request }, 'req-m', { userId: 'user-a' })
+          .subscribe({ next: (e) => events.push(e), complete: resolve, error: reject }),
+      );
+      const done = events.at(-1);
+      if (done?.type !== 'done') throw new Error('no done event');
+      const { messages } = await threads.detail('user-a', done.thread!.threadId);
+      return {
+        done,
+        text: events.flatMap((e) => (e.type === 'token' ? [e.text] : [])).join(''),
+        stored: messages.find((m) => m.role === 'assistant')?.content,
+        options: (fanOutObservable.mock.calls as unknown[][])[0]![1] as { picked?: boolean },
+      };
+    }
+
+    const token: FusionStreamChunk = { type: 'token', text: 'Five.' };
+
+    it.each(['en', 'nl'] as const)('is named under the answer and in the thread: %s', async (l) => {
+      const { done, text, stored } = await ask([token, { type: 'done', citations: [] }], {
+        language: l,
+      });
+      expect(text).toBe(`Five.${NOTES[l]}`);
+      expect(stored).toBe(text);
+      expect(done.missingSources).toEqual(['jira']);
+    });
+
+    it('is named under an answer that declines', async () => {
+      const { stored } = await ask([token, { type: 'done', citations: [], declined: true }]);
+      expect(stored).toBe(`Five.${NOTES.en}`);
+    });
+
+    it.each(['en', 'nl'] as const)('is named when nothing was found: %s', async (l) => {
+      const { done, text, stored } = await ask([], { found: [], language: l });
+      expect(text).toBe(answerText('no_results', l) + NOTES[l]);
+      expect(stored).toBe(text);
+      expect(done.answerCode).toBe('no_results');
+      expect(done.missingSources).toEqual(['jira']);
+    });
+
+    it('adds nothing to an interrupted answer, which already says it is incomplete', async () => {
+      const { done, stored } = await ask([token, { type: 'error', message: 'stalled' }]);
+      expect(done.interrupted).toBe(true);
+      expect(stored).toBe('Five.');
+    });
+
+    it('waits for the sources the user chose, and only for those', async () => {
+      const chunks: FusionStreamChunk[] = [token, { type: 'done', citations: [] }];
+      expect((await ask(chunks)).options.picked).toBeUndefined();
+      expect((await ask(chunks, { request: { picks: ['jira'] } })).options.picked).toBe(true);
+      expect((await ask(chunks, { request: { sources: ['jira'] } })).options.picked).toBe(true);
     });
   });
 

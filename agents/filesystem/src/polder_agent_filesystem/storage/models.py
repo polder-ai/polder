@@ -42,6 +42,9 @@ class ClassificationResult:
     # With method "fallback": the backend could not be reached at all (connection refused or
     # timed out), so the pipeline stops sending it files for the rest of the run.
     unreachable: bool = False
+    # With method "fallback": the backend was still busy (HTTP 429 or 503) after the waits of
+    # DomainClassifier. The pipeline treats it as unreachable: no failure of this file.
+    busy: bool = False
 
 
 @dataclass
@@ -62,6 +65,9 @@ class MediaCounters:
     harvested: int = 0
     ocred: int = 0  # images actually sent through the OCR engine
     ocr_cache_hits: int = 0  # images whose OCR text came from the store
+    # Pages and pictures without a text layer that OCR would have read, had it been available. The
+    # pipeline remembers per file whether there were any, and reads those files again with OCR.
+    ocr_missing: int = 0
     dropped: dict[str, int] = field(default_factory=dict)
 
     # Fixed order, so the summary line reads the same from run to run.
@@ -86,6 +92,7 @@ class MediaCounters:
         self.harvested += other.harvested
         self.ocred += other.ocred
         self.ocr_cache_hits += other.ocr_cache_hits
+        self.ocr_missing += other.ocr_missing
         for reason, count in other.dropped.items():
             self.dropped[reason] = self.dropped.get(reason, 0) + count
 
@@ -145,9 +152,9 @@ class PipelineRunResult:
     # In-memory only: the pipeline_runs table has no column for it.
     files_unsupported: int = 0
     unsupported_reasons: dict[str, int] = field(default_factory=dict)
-    # Files left without a classification this run because the classifier was unreachable or
-    # failed. They keep their earlier domain (a new file: the fallback domain) and are classified
-    # again on the next run. In-memory only, like files_unsupported.
+    # Files left without a classification this run because the classifier was unreachable, busy
+    # or failed. They keep their earlier domain (a new file: the fallback domain) and are classified
+    # again on the next run. Stored in pipeline_runs when the run ends.
     files_unclassified: int = 0
     domains_touched: list[str] = field(default_factory=list)
     error_message: str = ""
@@ -208,7 +215,7 @@ class PipelineRunResult:
         one = n == 1
         return (
             f"Classification degraded: {n} {'file' if one else 'files'} could not be classified "
-            "because the classifier was unreachable or failed. "
+            "because the classifier was unreachable, too busy or failed. "
             f"{'It keeps its' if one else 'They keep their'} earlier domain (a new file: the "
             f"fallback domain) and {'is' if one else 'are'} classified again on the next run."
         )

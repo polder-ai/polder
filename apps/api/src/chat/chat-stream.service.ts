@@ -1,9 +1,10 @@
 /**
  * ChatStreamService — orchestrates the streaming /api/chat/stream flow.
  *
- *   1. resolve or create a thread and persist the user message; an existing
- *      thread without messages (created before its first question, for
- *      example to hold a file) gets its title from the question, as a new one
+ *   1. resolve or create a thread and persist the user message with the options
+ *      it was asked with (`ask`, #458); an existing thread without messages
+ *      (created before its first question, for example to hold a file) gets its
+ *      title from the question, as a new one
  *   2. emit `gateway.start`; if the question asks who the assistant is ("what
  *      is your name?", see common/assistant-intent.ts), emit the configured
  *      name as the answer and a `done` carrying `answerCode: 'identity'`,
@@ -21,6 +22,8 @@
  *      `conversation`, `agent.conversation.*` phases. Rerank orders its hits
  *      but never cuts them; the other sources keep their cut
  *      (`rerank.topKAfterRerank`, none for a project question)
+ *      With `picks` (#480) exactly the picked sources are searched, and the chat's
+ *      files only when `conversation` is among them.
  *      In a thread with earlier turns, and with `threads.followupRewrite.enabled`, the
  *      setup asks FollowupRewriteService for a standalone search query (#433) once the
  *      question is stored; the searches and rerank use it, or the question as typed when it
@@ -39,13 +42,22 @@
  *      sent as tokens and stored with the answer
  *   7. on any unrecoverable error: emit a fatal `error` event and complete
  *
- * A fusion `error` before any token is a `fusion_error`, or a
- * `fusion_context_overflow` with the gateway's own text when the question
- * drew on more text than the model's context holds (#318).
+ * A fusion `error` before any token is a `fusion_error`, or, with the
+ * gateway's own text, a `fusion_context_overflow` when the question drew on
+ * more text than the model's context holds (#318) or a `fusion_busy` when too
+ * many questions wait for the model (#300; also fusion's 429).
  *
- * A stream that ends with an error before any token (fan-out `stream_failed`,
- * `fusion_error`, `fusion_context_overflow`, `fusion_unavailable`, which
- * covers the fusion timeout) records the failure in the thread (#389): a
+ * The question filters the agents searched with (#479) go into the `done` event and are stored
+ * with the answer, also with a `no_results`, partial or cancelled one.
+ *
+ * A source whose hits are missing (an agent that hung, timed out or failed, or the files of the
+ * chat when their search failed, #537) is named in a note after the others, sent as a token and
+ * stored with the answer, and in `missingSources` of the `done` event; also with a `no_results` answer and one that declines, not with an interrupted one.
+ *
+ * A stream that ends with an error before any token (`stream_failed` of the
+ * fan-out, or of the setup once the question is stored; `fusion_error`,
+ * `fusion_context_overflow`, `fusion_busy`, `fusion_unavailable`, which covers the fusion
+ * timeout) records the failure in the thread (#389): a
  * message with role `error` whose content is the StreamErrorCode, never the
  * upstream text. The stream completes once that row is stored, so a reload
  * right after the error finds it. The web app shows the failure block on a
@@ -83,6 +95,7 @@ import type {
   DoneEvent,
   ErrorEvent,
   FusionFinishReason,
+  QuestionFilter,
   RetrievalSource,
   Snippet,
   StreamErrorCode,
@@ -107,21 +120,23 @@ import {
   isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
+  missingSourcesText,
 } from '../common/answer-texts';
+import { pickedAgents, searchesConversation } from '../commands/source-picks';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { truncateForLog } from '../common/log-redact';
-import { GatewayService } from '../gateway/gateway.service';
-import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { GatewayService, type MissingSource } from '../gateway/gateway.service';
+import { FUSION_ERROR_MESSAGES, streamErrorCode, streamErrorCodeOf } from '../fusion/fusion.client';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
 import { ThreadRelevanceService } from '../threads/thread-relevance.service';
-import { ThreadsService } from '../threads/threads.service';
+import { storedAsk, ThreadsService } from '../threads/threads.service';
 
 export interface ChatStreamContext {
   /** When omitted, persistence is skipped (legacy / test path). */
@@ -129,8 +144,8 @@ export interface ChatStreamContext {
   /**
    * The agents the fan-out queries: the controller's
    * AccessPolicyService.resolveSources() result (roles and permissions).
-   * Takes precedence over `req.sources`, which is only the fallback of the
-   * legacy / test path.
+   * Takes precedence over `req.picks` and `req.sources`, which are only the
+   * fallback of the legacy / test path.
    */
   sources?: AgentSource[];
   /**
@@ -171,6 +186,10 @@ export class ChatStreamService {
       const snippets: Snippet[] = [];
       // Every snippet of the fan-out, before rerank cut them: what the answer could have used.
       let found: Snippet[] = [];
+      // The question filters the agents searched with (#479).
+      const questionFilters: QuestionFilter[] = [];
+      // The agents whose hits the answer lacks (#537).
+      const missing: MissingSource[] = [];
 
       // Accumulator for the assistant tokens — used both to emit the final
       // DoneEvent and to persist the assistant message (full or partial).
@@ -180,6 +199,8 @@ export class ChatStreamService {
       let alreadyPersistedAssistant = false;
       let fusionSub: { unsubscribe(): void } | null = null;
       let resolvedThreadId: string | undefined;
+      /** True once the question is in the thread: only then can a failure belong to it (#458). */
+      let questionStored = false;
       let threadSummary: string | undefined;
       /** What the agents, the project searches and rerank search for (#433). */
       let searchQuery = req.question;
@@ -214,6 +235,7 @@ export class ChatStreamService {
             snippets,
             interrupted,
             uncited,
+            questionFilters,
           });
         // A copy: the store can wait for a running project purge, and `snippets` is shared.
         const kept = [...capturedSnippets];
@@ -272,7 +294,7 @@ export class ChatStreamService {
           if (this.followupRewrite?.enabled && !isAssistantIdentityQuestion(req.question)) {
             earlierTurns = await this.threads.followupTurns(resolvedThreadId, REWRITE_MAX_TURNS);
           }
-          if (this.projects?.enabled && ctx.documents === true) {
+          if (this.projects?.enabled && ctx.documents === true && searchesConversation(req.picks)) {
             conversationProjectId = await this.projects.conversationProjectId(userId, req.threadId);
           }
           // A thread made before its first question (to hold a file) is named by that question.
@@ -287,7 +309,9 @@ export class ChatStreamService {
           threadId: resolvedThreadId,
           role: 'user',
           content: req.question,
+          ask: storedAsk(req),
         });
+        questionStored = true;
         // A follow-up is searched as a standalone query when the model makes one in time (#433).
         if (this.followupRewrite && earlierTurns.length > 0) {
           searchQuery = await this.followupRewrite.searchQuery(req.question, earlierTurns, {
@@ -331,7 +355,9 @@ export class ChatStreamService {
         // 2) Fan out across the granted agents, or search only the project.
         const fanOutSub = this.gateway
           .fanOutObservable(searchQuery, {
-            sources: ctx.sources ?? req.sources,
+            sources: ctx.sources ?? (req.picks ? pickedAgents(req.picks) : req.sources),
+            // A source the user asked for is waited for.
+            ...((req.picks ?? req.sources) !== undefined && { picked: true }),
             topK: req.topK,
             requestId,
             signal: controller.signal,
@@ -360,12 +386,14 @@ export class ChatStreamService {
                   snippets.push(...evt.snippets);
                   meta['snippetCount'] = evt.snippets.length;
                 }
+                if (evt.questionFilter) questionFilters.push(evt.questionFilter);
                 if (typeof evt.latencyMs === 'number') {
                   latencies[evt.source] = evt.latencyMs;
                   meta['latencyMs'] = evt.latencyMs;
                 }
               } else if (evt.phase.endsWith('.skipped')) {
                 latencies[evt.source] = null;
+                if (evt.missing) missing.push(evt.missing);
                 if (evt.error) {
                   errors[evt.source] = evt.error;
                   meta['reason'] = evt.error;
@@ -445,7 +473,9 @@ export class ChatStreamService {
                   ? 'No sources reached: every agent failed or returned nothing.'
                   : 'No sources reached: the project search failed or returned nothing.',
             });
-            const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
+            const language = readSetting(this.language);
+            const noResults =
+              answerText(NO_RESULTS_ANSWER_CODE, language) + missingSourcesText(language, missing);
             subscriber.next({ type: 'token', text: noResults });
             void persistAssistantOnce(noResults, [], []).then((messageId) => {
               const done: DoneEvent = {
@@ -455,6 +485,12 @@ export class ChatStreamService {
                 meta: this.assembleMeta(requestId, start, latencies, errors, 0),
                 answerCode: NO_RESULTS_ANSWER_CODE,
               };
+              if (questionFilters.length > 0) {
+                done.questionFilters = questionFilters;
+              }
+              if (missing.length > 0) {
+                done.missingSources = missing.map(({ id }) => id);
+              }
               if (resolvedThreadId && messageId) {
                 done.thread = { threadId: resolvedThreadId, messageId };
               }
@@ -513,6 +549,9 @@ export class ChatStreamService {
               projectCoverageText(req.projectId, read, projectTotal, language) ??
               sourcesCoverageNote(req.projectId, found, read, language);
             if (isAnswer && coverageNote !== undefined) notes.push(coverageNote);
+            if (missing.length > 0 && !interrupted) {
+              notes.push(missingSourcesText(language, missing));
+            }
             for (const note of notes) {
               assistantBuf.push(note);
               subscriber.next({ type: 'token', text: note });
@@ -537,6 +576,12 @@ export class ChatStreamService {
                 }
                 if (markUncited) {
                   done.uncited = true;
+                }
+                if (questionFilters.length > 0) {
+                  done.questionFilters = questionFilters;
+                }
+                if (missing.length > 0) {
+                  done.missingSources = missing.map(({ id }) => id);
                 }
                 if (resolvedThreadId && messageId) {
                   done.thread = { threadId: resolvedThreadId, messageId };
@@ -568,6 +613,7 @@ export class ChatStreamService {
               filteredSummary,
               controller.signal,
               inventory,
+              userId,
             )
             .subscribe({
               next: (chunk) => {
@@ -599,14 +645,13 @@ export class ChatStreamService {
                     interrupted = true;
                   } else {
                     fusionFailed = true;
-                    const overflow = chunk.code === 'context_overflow';
-                    const code = overflow ? 'fusion_context_overflow' : 'fusion_error';
+                    const code = streamErrorCode(chunk.code);
                     subscriber.next(
                       ending({
                         type: 'error',
                         source: 'fusion',
                         code,
-                        message: overflow ? FUSION_CONTEXT_OVERFLOW_MESSAGE : message,
+                        message: FUSION_ERROR_MESSAGES[code] ?? message,
                       }),
                     );
                     failureRecorded = recordFailureOnce(code);
@@ -628,16 +673,17 @@ export class ChatStreamService {
                 // Route fusion connection/HTTP errors through
                 // source 'fusion' (the stream ends here). The web app
                 // shows a dedicated "fusion service unreachable"
-                // treatment for this code.
+                // treatment for this code. A busy fusion (429) has its own.
+                const code = streamErrorCodeOf(err) ?? 'fusion_unavailable';
                 subscriber.next(
                   ending({
                     type: 'error',
                     source: 'fusion',
-                    code: 'fusion_unavailable',
-                    message,
+                    code,
+                    message: FUSION_ERROR_MESSAGES[code] ?? message,
                   }),
                 );
-                completeAfter(failureRecorded ?? recordFailureOnce('fusion_unavailable'));
+                completeAfter(failureRecorded ?? recordFailureOnce(code));
               },
               complete: () => {
                 if (cancelled) return;
@@ -663,7 +709,7 @@ export class ChatStreamService {
             subscriber.next(
               ending({ type: 'error', source: 'fatal', code: 'stream_failed', message }),
             );
-            subscriber.complete();
+            completeAfter(questionStored ? recordFailureOnce('stream_failed') : null);
           });
       } else {
         onSetupReady();

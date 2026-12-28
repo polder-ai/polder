@@ -29,6 +29,8 @@
  * enabled agent, whatever this user's role grants; `access.sources` says what is granted. Ids
  * and names only, never an endpoint.
  *
+ * `feedback`: present only while users may rate answers (runtime setting `feedback.enabled`, #299).
+ *
  * `access`: the effective access of
  * THIS user — exactly what enforcement resolves for the session — and only
  * while access.enabled is true; without it the web app keeps its pre-RBAC
@@ -50,6 +52,7 @@ import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../c
 import { readSetting, type SettingSource } from '../common/setting-source';
 import { ProjectsService } from '../projects/projects.service';
 import { IncognitoService } from '../incognito/incognito.service';
+import { SettingsService } from '../settings/settings.service';
 import { UploadsService } from '../uploads/uploads.service';
 
 @Controller('api/config')
@@ -69,6 +72,8 @@ export class CapabilitiesController {
     @Optional() private readonly uploads?: UploadsService,
     /** Incognito sessions; absent in specs that build the controller by hand. */
     @Optional() private readonly incognito?: IncognitoService,
+    /** Runtime settings; absent in specs that build the controller by hand. */
+    @Optional() private readonly settings?: SettingsService,
   ) {}
 
   @Get('capabilities')
@@ -79,6 +84,7 @@ export class CapabilitiesController {
       agents: this.policy.agentInfo(),
     };
     if (this.adminSessions?.isAdmin(req)) response.admin = true;
+    if (this.settings?.effective().feedback.enabled) response.feedback = { enabled: true };
     if (!this.policy.enabled) return this.withProjects(req, response, true, true);
 
     const access = await this.policy.forRequest(req);

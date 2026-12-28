@@ -3,13 +3,12 @@
 Every test captures the log at DEBUG and looks for the question's words and the text of a
 retrieved chunk in every field of every record, the way ``services/fusion`` checks its own
 logs. No model is loaded: the synthesizer is stubbed, the inference server is mocked with
-pytest-httpx, and the TestClient's worker gets a stubbed query function.
+pytest-httpx, and the ask route gets a stubbed query function.
 """
 
 from __future__ import annotations
 
 import logging
-import time
 from pathlib import Path
 
 import pytest
@@ -104,26 +103,22 @@ def test_an_inference_error_logs_neither_the_reply_nor_the_prompt(
     _assert_not_logged(caplog, QUESTION, CHUNK_TEXT)
 
 
-def test_an_ask_job_logs_the_question_size_not_the_question(
+def test_an_ask_logs_the_question_size_not_the_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr("polder_agent_confluence.server.app._preload_models", lambda s: None)
     monkeypatch.setattr(
-        "polder_agent_confluence.server.app._run_query",
-        lambda question, settings, root: {"answer": "An answer.", "sources": []},
+        "polder_agent_confluence.server.app._run_ask",
+        lambda *_args: ({"answer": "An answer.", "sources": []}, []),
     )
     settings = Settings()
     settings.storage = StorageConfig(database_path="confluence.db")
     _capture_debug(caplog)
 
     with TestClient(create_app(settings, project_root=tmp_path)) as client:
-        job_id = client.post("/ask", json={"question": QUESTION}).json()["job_id"]
-        deadline = time.monotonic() + 10
-        while client.get(f"/job/{job_id}").json().get("status") != "done":
-            assert time.monotonic() < deadline, "the job did not finish"
-            time.sleep(0.02)
+        assert client.post("/v1/ask", json={"question": QUESTION}).json()["answer"] == "An answer."
 
-    start = [r for r in caplog.records if r.getMessage().startswith("JOB start")]
-    assert len(start) == 1
-    assert f"question={len(QUESTION)} chars" in start[0].getMessage()
+    done = [r for r in caplog.records if r.getMessage().startswith("v1 ask done")]
+    assert len(done) == 1
+    assert f"question={len(QUESTION)} chars" in done[0].getMessage()
     _assert_not_logged(caplog, QUESTION)

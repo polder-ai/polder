@@ -32,11 +32,18 @@
  * searches them only for a thread of the caller and only when the user has
  * the `documents` feature, which the controller hands over with the sources.
  *
+ * Picked sources (`picks`, #480, ADR 0030) are the only ones searched. A
+ * picked agent passes the same grant check as `sources`; the pick
+ * `conversation` needs the `documents` feature (403) and a chat with files
+ * (409 `source_pick_unavailable`). A refused pick stores nothing and never
+ * falls back to the other sources.
+ *
  * A calculation (`mode: 'calculate'`, #319, ADR 0023) is a project question:
  * the same checks, plus 400 `calculation_requires_project` without a
  * `projectId` (parseAskRequest), and CalculationStreamService.start: 409
  * `calculation_unavailable` while the agent does not calculate, 429
- * `calculation_busy` while another calculation runs. All come before the
+ * `calculation_busy` (with the agent's `Retry-After`) while another
+ * calculation runs. All come before the
  * first SSE header, and a calculation is never answered as an ordinary
  * question instead. The framing and the disconnect handling are the same as
  * for a question, so Stop aborts the agent's calculation.
@@ -49,11 +56,17 @@ import type { AgentSource, StreamEvent } from '@polder-ai/shared-types';
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
+import { setRetryAfter } from '../common/retry-after';
 import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from '../ask/ask.dto';
 import { assertProjectAccess } from '../ask/project-retrieval';
+import { assertConversationPick, CONVERSATION_PICK, pickedAgents } from '../commands/source-picks';
 import { ProjectsService } from '../projects/projects.service';
 
-import { CalculationStreamService, calculationUnavailable } from './calculation-stream.service';
+import {
+  CalculationBusyException,
+  CalculationStreamService,
+  calculationUnavailable,
+} from './calculation-stream.service';
 import { ChatStreamService } from './chat-stream.service';
 
 @Controller('api')
@@ -75,7 +88,11 @@ export class ChatStreamController {
 
     let parsed;
     try {
-      parsed = parseAskRequest(body, { calculate: true, knownSources: this.policy.agentIds() });
+      parsed = parseAskRequest(body, {
+        calculate: true,
+        conversationPick: true,
+        knownSources: this.policy.agentIds(),
+      });
     } catch (err) {
       if (err instanceof AskRequestValidationError) {
         throw new BadRequestException(invalidRequestBody(err));
@@ -85,6 +102,11 @@ export class ChatStreamController {
     let sources: AgentSource[] | undefined;
     if (parsed.projectId !== undefined) {
       await assertProjectAccess(this.projects, this.policy, access, req, parsed.projectId);
+    } else if (parsed.picks !== undefined) {
+      sources = this.policy.resolveSources(access, pickedAgents(parsed.picks), req);
+      if (parsed.picks.includes(CONVERSATION_PICK)) {
+        await assertConversationPick(this.projects, this.policy, access, req, parsed.threadId);
+      }
     } else {
       sources = this.policy.resolveSources(access, parsed.sources, req);
     }
@@ -94,11 +116,16 @@ export class ChatStreamController {
     if (parsed.mode === 'calculate') {
       // parseAskRequest refused `calculate` without a project.
       if (!this.calculations || parsed.projectId === undefined) throw calculationUnavailable();
-      calculation = await this.calculations.start(
-        { ...parsed, projectId: parsed.projectId },
-        requestId,
-        { userId },
-      );
+      try {
+        calculation = await this.calculations.start(
+          { ...parsed, projectId: parsed.projectId },
+          requestId,
+          { userId },
+        );
+      } catch (err) {
+        if (err instanceof CalculationBusyException) setRetryAfter(res, err.retryAfterS);
+        throw err;
+      }
     }
 
     res.setHeader('content-type', 'text/event-stream');

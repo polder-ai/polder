@@ -55,10 +55,10 @@
  *     project snippets.
  *
  * With the agent's token, at startup the service removes the chat projects whose thread is
- * gone, then (while projects are on) the agent's projects that have no row any more (best
- * effort, in the background; the latter skipped when the gateway has no projects at all or
- * when more than half of the agent's projects would go; see sweepConversations and
- * cleanupOrphans).
+ * gone (best effort, in the background; see sweepConversations), then (while projects are on)
+ * logs the agent's projects that have no row here. Those are never deleted: a restored, older
+ * database does not know the newest projects, and their files may be the only copy (#536, ADR
+ * 0032; see reportUnknownProjects).
  *
  * For the chat and ask integration: `requireProject` (the 404 checks, before any SSE header),
  * `searchProject` (the project's best chunks as Snippets), and for a calculation (#319, ADR
@@ -153,9 +153,11 @@ const NATURAL_ORDER = new Intl.Collator('en', { numeric: true, sensitivity: 'bas
 /** How long the agent's `GET /projects/status` answer is reused for the capability. */
 export const PROJECTS_STATUS_CACHE_MS = 15_000;
 
-/** Startup orphan cleanup: tries while the agent is still starting, then gives up. */
-const ORPHAN_CLEANUP_ATTEMPTS = 5;
-const ORPHAN_CLEANUP_RETRY_MS = 10_000;
+/** Startup check of the agent's projects: tries while the agent is still starting, then gives up. */
+const STARTUP_CHECK_ATTEMPTS = 5;
+const STARTUP_CHECK_RETRY_MS = 10_000;
+/** How many ids of unknown projects one log line names. */
+const UNKNOWN_PROJECTS_LOGGED = 20;
 
 /** How often the projects of deleted chats are swept while the gateway runs (#413). */
 export const CONVERSATION_SWEEP_INTERVAL_MS = 60 * 60_000;
@@ -1363,16 +1365,16 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
     return ready;
   }
 
-  /* ---- startup orphan cleanup --------------------------------------------------------------- */
+  /* ---- at startup ------------------------------------------------------------------------------ */
 
   /**
    * With the agent's token: the sweep of the projects of deleted chats (also while projects are
    * turned off, when a chat delete leaves them behind), at boot and then every
-   * CONVERSATION_SWEEP_INTERVAL_MS; and, while projects are on, the orphan cleanup after it.
+   * CONVERSATION_SWEEP_INTERVAL_MS; and, while projects are on, the check of unknown projects.
    */
   onApplicationBootstrap(): void {
     if (!this.agent.configured) return;
-    this.scheduleOrphanCleanup(1);
+    this.scheduleStartupCheck(1);
     this.sweepTimer = setInterval(() => this.periodicSweep(), CONVERSATION_SWEEP_INTERVAL_MS);
     this.sweepTimer.unref();
   }
@@ -1391,86 +1393,49 @@ export class ProjectsService implements OnModuleInit, OnApplicationBootstrap, On
     });
   }
 
-  private scheduleOrphanCleanup(attempt: number): void {
-    // The chats' projects first: what the sweep removes is no orphan for cleanupOrphans.
+  private scheduleStartupCheck(attempt: number): void {
+    // The chats' projects first: what the sweep removes is no unknown project afterwards.
     const run = async (): Promise<void> => {
       await this.sweepConversations();
-      if (this.cfg.enabled) await this.cleanupOrphans();
+      if (this.cfg.enabled) await this.reportUnknownProjects();
     };
     run().catch((err: unknown) => {
-      if (agentUnreachable(err) && attempt < ORPHAN_CLEANUP_ATTEMPTS) {
-        setTimeout(() => this.scheduleOrphanCleanup(attempt + 1), ORPHAN_CLEANUP_RETRY_MS).unref();
+      if (agentUnreachable(err) && attempt < STARTUP_CHECK_ATTEMPTS) {
+        setTimeout(() => this.scheduleStartupCheck(attempt + 1), STARTUP_CHECK_RETRY_MS).unref();
         return;
       }
       this.logger.warn(
-        `project orphan cleanup skipped: ${err instanceof Error ? err.name : 'unknown error'}`,
+        `check of the agent's projects skipped: ${err instanceof Error ? err.name : 'unknown error'}`,
       );
     });
   }
 
   /**
-   * Deletes the agent's projects that have no row in the gateway's database (left behind by a
-   * crash between the agent's store and the row, or a restored database). Best effort: one
-   * failing delete is logged and the rest go on. Returns how many were deleted, and logs it.
-   * Throws when the agent cannot list its projects.
-   *
-   * Does nothing (and warns, with counts only) when the gateway has no project rows at all
-   * while the agent has projects, or when more than half of the agent's projects have no row:
-   * that is a gateway started against an empty, older (a backup) or different database, not a
-   * set of orphans, and deleting would destroy uploads that are newer than the database.
+   * Counts the agent's projects that have no row in the gateway's database, and warns with their
+   * ids. It deletes nothing (#536, ADR 0032). Every way to delete a project keeps its row until the
+   * agent confirmed the delete, and a project has its row before its first document, so a project
+   * without one means that this is another or an older database: a copy from before an update, or a
+   * backup. Its files may be the only copy the user has. Whoever does not want them deletes the
+   * folder by hand (docs/what-lives-where.md, Projects). Throws when the agent cannot list its
+   * projects.
    */
-  async cleanupOrphans(): Promise<number> {
+  async reportUnknownProjects(): Promise<number> {
     const listed = (await this.agent.listProjects()).filter((id) => PROJECT_ID_PATTERN.test(id));
-    if (listed.length === 0) {
-      this.logger.log({ msg: 'project orphan cleanup done', agentProjects: 0, removed: 0 });
-      return 0;
-    }
-    const gatewayProjects = await this.projects.count();
-    if (gatewayProjects === 0) {
-      this.logger.warn({
-        msg: 'project orphan cleanup skipped: the gateway has no projects but the agent has some',
-        agentProjects: listed.length,
-        gatewayProjects,
-      });
-      return 0;
-    }
     const known = new Set(
       (await this.projects.find({ select: { id: true }, where: { id: In(listed) } })).map(
         (p) => p.id,
       ),
     );
-    const orphans = listed.length - known.size;
-    if (orphans * 2 > listed.length) {
+    const unknown = listed.filter((id) => !known.has(id));
+    if (unknown.length > 0) {
       this.logger.warn({
-        msg: 'project orphan cleanup skipped: most of the agent projects are unknown here',
+        msg: 'the agent has projects this database does not know (an older database?); kept',
         agentProjects: listed.length,
-        gatewayProjects,
-        orphans,
+        unknown: unknown.length,
+        projectIds: unknown.slice(0, UNKNOWN_PROJECTS_LOGGED),
       });
-      return 0;
     }
-    let deleted = 0;
-    for (const projectId of listed) {
-      if (known.has(projectId)) continue;
-      try {
-        await this.agent.deleteProject(projectId);
-        deleted += 1;
-        this.logger.log({ msg: 'orphan project removed from the agent', projectId });
-      } catch (err) {
-        this.logger.warn({
-          msg: 'orphan project could not be removed',
-          projectId,
-          outcome: err instanceof Error ? err.name : 'unknown',
-        });
-      }
-    }
-    this.logger.log({
-      msg: 'project orphan cleanup done',
-      agentProjects: listed.length,
-      orphans,
-      removed: deleted,
-    });
-    return deleted;
+    return unknown.length;
   }
 
   /* ---- helpers ------------------------------------------------------------------------------ */

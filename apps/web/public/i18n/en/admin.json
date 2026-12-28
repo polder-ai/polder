@@ -316,6 +316,7 @@
     "title": "Indexing",
     "intro": "How far indexing is, and which folders the shared index covers. This page follows the run that is going on.",
     "retryHint": "Some files could not be read the last time. They are skipped until they change. After you set up OCR or LibreOffice, or raised a limit, read them again.",
+    "retryHintNoOcr": "Some files could not be read the last time. They are skipped until they change. After you set up LibreOffice or raised a limit, read them again.",
     "retryButton": "Retry failed files ({{ count }})",
     "retryRunning": "Indexing is running. You can retry the failed files when it is done.",
     "retryStarted": "Indexing started: the failed files are read again.",
@@ -347,9 +348,31 @@
     "files": "{{ done }} files",
     "failedFiles": "Files that could not be processed: {{ count }}",
     "unclassifiedFiles": "Files not yet sorted: {{ count }}. The next indexing run sorts them.",
-    "noOcr": "This version of Polder does not read scans: text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that could not be processed.",
+    "noOcr": "Scans are not read: text recognition (OCR) is off or not available here, so text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that could not be processed.",
+    "noOcrSwitchedOff": "Reading scans (OCR) is switched off: text in scanned pages and in pictures is not indexed. You can turn it on under Administration > Settings.",
     "folders": "Folders in the index",
     "noFolders": "No folder is set up."
+  },
+  "ocr": {
+    "title": "Read scanned documents (OCR)",
+    "intro": "{{ product }} reads the text in scanned PDFs, and in pictures in Word and Excel files. This makes indexing slower.",
+    "after": "When you turn it on, the next indexing run also reads the scans that gave no text before, but scans in a project must be added again; when you turn it off, text that was already read stays until the file is read again.",
+    "stateLoading": "Looking for the current setting…",
+    "stateUnknown": "The current setting is not known, because the documents agent does not answer.",
+    "stateOn": "On. Scans are read while indexing.",
+    "stateNoProgram": "On, but scans are not read: no Tesseract with one of the configured languages was found on this computer.",
+    "stateOff": "Off. Scans are not read.",
+    "stateConfigOff": "Off in the configuration of the documents agent (parsers.ocr.enabled: false). To use this switch, change that line first and restart {{ product }}.",
+    "check": "Check again",
+    "turnOn": "Turn on",
+    "turnOff": "Turn off",
+    "outcome": {
+      "onRestarted": "Reading scans is on. The documents agent restarted; the change applies from the next indexing run.",
+      "onLater": "Reading scans is on. The documents agent reads the setting when it next starts; restart {{ product }} to apply it now.",
+      "offRestarted": "Reading scans is off. The documents agent restarted; the change applies from the next indexing run.",
+      "offLater": "Reading scans is off. The documents agent reads the setting when it next starts; restart {{ product }} to apply it now.",
+      "restartFailed": "The setting is saved, but the documents agent did not restart. Restart {{ product }} to apply it."
+    }
   },
   "libreoffice": {
     "title": "Older Office files",
@@ -401,6 +424,50 @@
       "check_failed": "the check of the network block could not run",
       "network_reachable": "a program started with the block still had network",
       "check_did_not_run": "the network block did not run the check"
+    }
+  },
+  "feedback": {
+    "title": "Answer feedback",
+    "switch": {
+      "title": "Rating answers",
+      "intro": "Users can rate an answer as helpful or not helpful. A rating is private, until the user shares it for that answer. You then see the question, the titles of the cited documents, the rating, the reason and the day. You never see the answer or who shared it. Answers in projects, incognito chats and chats with files are never shared.",
+      "on": "Rating answers is on.",
+      "off": "Rating answers is off. Earlier ratings are kept.",
+      "turnOn": "Turn on",
+      "turnOff": "Turn off"
+    },
+    "list": {
+      "title": "Shared ratings",
+      "intro": "Choose the ratings to test your answers with, and say what a good answer is. The export is a question set for tools/eval_citations.py.",
+      "empty": "No user has shared a rating yet.",
+      "loadFailed": "Shared ratings could not be loaded: {{ reason }}",
+      "all": "Choose all",
+      "cited": "The answer cited:",
+      "citedNone": "The answer cited no documents.",
+      "older": "Older ratings"
+    },
+    "expect": {
+      "label": "A good answer…",
+      "answer": "cites these documents",
+      "abstain": "says that nothing was found"
+    },
+    "expected": {
+      "label": "Titles or paths of the documents",
+      "hint": "One per line."
+    },
+    "expectedMissing": "Fill in at least one document, or choose “says that nothing was found”.",
+    "expectedTooLong": "Fill in at most {{ items }} documents, each of at most {{ length }} characters.",
+    "export": {
+      "button": "Export ({{ count }})",
+      "done": "Questions exported: {{ count }}.",
+      "stale": "At least one chosen rating is no longer shared. The list has been refreshed.",
+      "tooMany": "Choose at most {{ count }} ratings for one export."
+    },
+    "remove": {
+      "button": "Remove",
+      "label": "Remove: {{ question }}",
+      "title": "Remove this rating?",
+      "message": "It disappears from this list and cannot be exported any more. The user keeps the rating, but only for themselves."
     }
   }
 }

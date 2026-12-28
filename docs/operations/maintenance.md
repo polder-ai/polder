@@ -33,7 +33,7 @@ accept `--root` to point at another installation.
 | `config-snapshot.py` | Record the effective configuration of a machine | A YAML file |
 | `verify-embedding-parity.py` | Check a shared embedding server against the reference model | Nothing |
 | `bench-embedding.py` | Find the best thread count and batch size | Nothing |
-| `bench-inference.py` | Measure the inference server at RAG prompt sizes | Nothing |
+| `bench-inference.py` | Measure the inference server at RAG prompt sizes, or answers and rewrites through fusion | Nothing; the numbers of a run with `--json` |
 | `checkpoint-dbs.py` | Fold the SQLite WAL back so the `.db` files are safe to copy | Databases |
 | `prune-media.py` | Delete orphaned images from the media stores | Media files (dry run by default) |
 | `media-stats.py` | Report image size and pixel distributions | Nothing |
@@ -204,14 +204,30 @@ is ASCII only, and `utf8` would add a byte order mark).
 
 ### Concurrent answers, prefix reuse, and server variants
 
-Three more modes each answer one question with one command. They use the first `--sizes` value as
-the prompt size and print a block for `measured:` or the issue.
+More modes each answer one question with one command. They use the first `--sizes` value as the
+prompt size (`--alternate` all of them, in turn) and print a block for `measured:` or the issue.
 
 | Mode | Question | Issue |
 |---|---|---|
-| `--parallel N` | Do N long answers at the same time all finish? Per answer: time to first token, generation speed, and `ok`, `cut short`, or `failed` with the server's error. Exits 1 when one failed | [#464](https://github.com/polder-ai/polder/issues/464) |
+| `--parallel N` | Do N long answers at the same time all finish? Per answer: time to first token (from the server and on the clock of the tool), total time, generation speed, and `ok`, `cut short`, or `failed` with the server's error. Exits 1 when one failed | [#464](https://github.com/polder-ai/polder/issues/464) |
 | `--prefix-reuse` | Does llama.cpp reuse the system prompt? Per repeat two questions behind the same system prompt with the prompt cache on: time to first token cold and warm, and the tokens the warm one reused | [#434](https://github.com/polder-ai/polder/issues/434) |
+| `--alternate` | Does the memory for old prompts (`--cache-ram`) help conversations that take turns? One conversation more than the server has slots. Per turn: time to first token, and the tokens reused | [#512](https://github.com/polder-ai/polder/issues/512) |
 | `--label NAME` | Names the server variant you started (for example `spec-ngram-mod`) in the output and every block, so two runs can be told apart | [#468](https://github.com/polder-ai/polder/issues/468) |
+
+`--parallel` also names the longest wait for a slot, and with `--repeats N` it runs N rounds.
+
+**Compare two settings.** Store the first run with `--json FILE`, change the setting, restart Polder,
+and run the same command with `--compare FILE`. The second run prints each time in both runs and a
+verdict on its own setting. It refuses a file of another mode, size, number of rounds, or model, and
+with `--fusion-url` also of another profile. Fusion does not name its model, so the tool then asks the
+local inference server; without a name it measures nothing. A difference below 10% (`--margin`) or 0.1 second counts as none.
+
+| Mode | Verdict |
+|---|---|
+| `--parallel`, also with `--fusion-url` | `BETTER` when the longest wait for the first text got shorter, and neither the last answer nor an answer on average took longer. Else `NOT BETTER` |
+| `--alternate` | `AS FAST` when the later turns did not get slower, so the setting that takes less memory wins. Else `NOT BETTER`. `NONE` when there are not more conversations than slots |
+
+A verdict does not change the exit code.
 
 The tool measures the server that runs; it does not start one. To compare a variant, add its flags
 to `extra_args` of `inference` in `tools/run-all.<profile>.yaml` (a copy of `tools/run-all.yaml`),
@@ -231,13 +247,60 @@ uv run python tools/bench-inference.py --sizes 1000,4000,12000 --output-tokens 5
 uv run python tools/bench-inference.py --parallel 2 --sizes 12000 --output-tokens 1536 --label spec-ngram-mod
 ```
 
+**Which number to compare for #464.** `--parallel` prints two times to the first token. `TTFT s`
+(`time_to_first_token_s`) comes from the server and starts when a slot takes the request, so it does
+not show that a request had to wait. `wall TTFT s` (`wall_time_to_first_token_s`) starts when the
+tool sends the request and includes that wait: compare this one, and `wall total s`, between one slot
+and two. Use `TTFT s` to compare with measurements from before the wall-clock columns
+([#482](https://github.com/polder-ai/polder/issues/482)).
+
 For #464, repeat the `--parallel 2` run after setting `llama.parallel: 1` in the profile (the
-second answer then waits), and after `llama.parallel: 2` with `inference.ctx_size: 32768` (two
+second answer then waits, which only the wall-clock columns show), and after `llama.parallel: 2` with `inference.ctx_size: 32768` (two
 slots of 16384; check that the memory fits first with `python -m polder_sdk.profile fit
 <profile>`). For #468 on the MoE model, add `--spec-ngram-mod-n-min` and `--spec-ngram-mod-n-max`
 values to `extra_args` and use one `--label` per setting; llama-server logs the draft acceptance
 rate per answer. The synthetic text repeats itself, so confirm a gain with the fusion evaluation
 (see [Evaluation](evaluation.md)) before a profile enables speculation.
+
+**Prompt cache in memory.** `--cache-ram` lets the inference server keep prompts outside its slots,
+in up to that many MiB. To see whether that pays on a machine
+([#512](https://github.com/polder-ai/polder/issues/512)), run this once with the shipped value, then
+set `"--cache-ram", "0"` in `extra_args` in the per-profile copy, restart Polder, and run it again:
+
+```bash
+uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 \
+    --label cache-ram-1024 --json cache-ram-1024.json
+uv run python tools/bench-inference.py --alternate --sizes 1800,4800 --repeats 6 \
+    --label cache-ram-0 --compare cache-ram-1024.json
+```
+
+Conversations take turns, and each turn sends its whole conversation again. This cache is only read
+for a prompt that is no longer in a slot. A server with a slot per conversation keeps every prompt in
+its slot, and then both runs measure the same. The tool therefore asks the server how many slots it
+has, takes one conversation more, and says so in the output: three conversations on the two slots of
+`apple-silicon-64gb` and `amd-unified-64gb`. Every turn then finds its slot taken by another
+conversation. With `--conversations N` you choose the number yourself; when it is not more than the
+number of slots, there is no verdict. Compare `later_turns`: more `cached_tokens` and a
+shorter `wall_time_to_first_token_s` mean that it does. The wall-clock time also holds the time to
+load a prompt back from the cache.
+
+Read the memory of the inference server after each run, before you restart it. Port 8005 is
+`services.inference.port`; the embedding server is a `llama-server` too.
+
+```bash
+# Linux: RssAnon leaves out the model file that is mapped into memory
+grep -E 'VmRSS|RssAnon' /proc/$(pgrep -f 'llama-server.*--port 8005')/status
+# macOS: kilobytes, with the part of the model file that is in memory
+ps -o rss= -p $(pgrep -f 'llama-server.*--port 8005')
+```
+
+```powershell
+# Windows: bytes; PrivateMemorySize64 leaves out the mapped model file
+Get-Process -Id (Get-NetTCPConnection -LocalPort 8005 -State Listen).OwningProcess |
+    Select-Object WorkingSet64, PrivateMemorySize64
+```
+
+Compare numbers from one system only, each time from a freshly started server after the same command.
 
 **Less memory on the processor (experiment).** The CPU build of llama.cpp repacks weights at load and
 keeps them next to the model file. To try without, add `"--no-repack"` to `extra_args` of
@@ -247,6 +310,41 @@ keeps them next to the model file. To try without, add `"--no-repack"` to `extra
 measure both with `--label`. The memory check does not see the flag and keeps counting the repacked
 weights, so it can warn although the models fit. The copy does not follow updates: after an update,
 copy `tools/run-all.yaml` again and add the flag again, or delete the copy to go back to the default.
+
+### Measuring fusion
+
+With `--fusion-url` the tool measures the fusion service (default port 8001) instead of the
+inference server. Fusion reports no timings, so every time is taken by the tool, from sending the
+request. It sends synthetic text and no key. `--sizes` is an estimate here (four characters per
+token), fusion itself decides how much of the snippets fits its budget, and the length of an answer
+follows from the model and `fusion.maxTokens`, not from `--output-tokens`.
+
+```bash
+# 529: two questions at the same time through fusion
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 \
+    --sizes 4000 --repeats 5 --label one-answer --json one-answer.json
+# again after a restart with POLDER_FUSION_MAX_CONCURRENT_ANSWERS=2
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2 \
+    --sizes 4000 --repeats 5 --label two-answers --compare one-answer.json
+# 433: how long a follow-up waits for its rewrite, with the shipped timeout and with a long one
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewrite
+uv run python tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --rewrite --rewrite-timeout-ms 10000
+```
+
+- **`--parallel N`** ([#529](https://github.com/polder-ai/polder/issues/529)) sends N questions, each
+  with five snippets, to `POST /synthesize/stream`. Per question: the wall-clock time to the first
+  text and to the end, the characters, and the characters per second after the first text. While
+  fusion writes one answer at a time, the second question waits for the first. Answers differ in
+  length, so use `--repeats 5` or more, and start Polder with a fixed `POLDER_FUSION_SEED`.
+- **`--rewrite`** ([#433](https://github.com/polder-ai/polder/issues/433)) sends `--repeats` follow-up
+  questions (default 20) to `POST /rewrite`, one after the other, and reports the wait at p50 and p95.
+  `timeouts` counts the ones that took longer than `--rewrite-timeout-ms` (default 1000, as
+  `threads.followupRewrite.timeoutMs`); the web app would then search the question as typed. A
+  timeout counts in the wait; a request that fusion refused as busy does not. Timeouts are a result: only
+  another failure, or a run in which every request was refused as busy, exits 1. The verdict is
+  `PASS` when the p95 wait is at most 1 second (`--max-wait-s`) and at least half of the questions were
+  rewritten: an empty answer is fast too. It is `NONE` when a request failed or was refused, because
+  then something else used the model, and with fewer than 20 requests, which have no p95.
 
 ## Database checkpointing
 
@@ -303,6 +401,22 @@ outputs between runs.
 `eval_retrieval.py` measures Recall@5, Recall@10, MRR and nDCG@10 per agent and per question kind
 on a synthetic corpus, against a baseline per profile. [Evaluation](evaluation.md) describes the
 sets, the measures, and the commands, including the pre-release citation check.
+
+To measure follow-up rewriting ([#433](https://github.com/polder-ai/polder/issues/433)), let the local
+model write the search queries of the follow-up questions:
+
+```bash
+uv run python tools/eval_retrieval.py --set large --agent filesystem --profile <profile-id> \
+    --endpoint filesystem=http://127.0.0.1:<port> \
+    --follow-up-mode rewritten --fusion-url http://127.0.0.1:8001
+```
+
+The mode sends the last two earlier questions to fusion's `POST /rewrite`, with empty answers because
+the sets hold none. When the model gives no usable query within `--rewrite-timeout-ms` (default
+1000), the question is searched as typed, as the gateway does. The report says how many questions
+were rewritten and how long that took. Compare the `follow-up` row with a run with
+`--follow-up-mode as-asked` (nothing rewritten) and one with `standalone` (the upper bound). The run
+exits 1 when not one question was rewritten.
 
 ## Running pipelines
 

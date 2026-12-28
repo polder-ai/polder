@@ -16,6 +16,13 @@
  * Whether the project exists and is the caller's is the controller's check, a
  * 404.
  *
+ * `picks` (#480, ADR 0030) are the sources the user picked: enabled agents and, on a route that
+ * says so (`ParseAskOptions.conversationPick`), `conversation`. Anything else is a 400
+ * `invalid_request` with `field` `picks`: an empty list, an unknown name, `picks` next to
+ * `sources`. Together with `projectId` it is a 400 `project_sources_conflict`. A pick is never
+ * dropped, because the question would then search more than the user asked for. Repeats count
+ * once.
+ *
  * `mode` (#319, ADR 0023) is `answer` or `calculate`, else a 400 `invalid_request`. A route
  * accepts `calculate` only when it says so (`ParseAskOptions.calculate`); on a route that does
  * not, it is a 400 `invalid_request` with `field` `mode`, so a client never gets an ordinary
@@ -38,17 +45,22 @@ import type {
   ApiErrorCode,
   AppLanguage,
   AskRequest,
+  SourcePick,
 } from '@polder-ai/shared-types';
+
+import { CONVERSATION_PICK } from '../commands/source-picks';
 
 /** What a route accepts beyond the ordinary question. */
 export interface ParseAskOptions {
   /** The route answers `mode: 'calculate'`; without it that mode is a 400 `invalid_request`. */
   calculate?: boolean;
   /**
-   * The enabled agent ids (AccessPolicyService.agentIds), the only names `sources` may hold.
-   * Absent: none, so any `sources` is a 400 (fail closed).
+   * The enabled agent ids (AccessPolicyService.agentIds), the only names `sources` and `picks`
+   * may hold. Absent: none, so any of them is a 400 (fail closed).
    */
   knownSources?: readonly AgentSource[];
+  /** The route can search the files of a chat or session: `picks` may hold `conversation`. */
+  conversationPick?: boolean;
 }
 
 export class AskRequestValidationError extends Error {
@@ -135,6 +147,13 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
     out.sources = sources as AgentSource[];
   }
 
+  if (b['picks'] !== undefined) {
+    out.picks = parsePicks(b['picks'], options);
+    if (out.sources !== undefined) {
+      throw new AskRequestValidationError('picks', 'picks and sources cannot be combined');
+    }
+  }
+
   if (b['projectId'] !== undefined) {
     const projectId = b['projectId'];
     if (typeof projectId !== 'string' || !PROJECT_ID_PATTERN.test(projectId)) {
@@ -144,6 +163,13 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
       throw new AskRequestValidationError(
         'projectId',
         'projectId and sources cannot be combined: a project question queries no agent',
+        'project_sources_conflict',
+      );
+    }
+    if (out.picks !== undefined) {
+      throw new AskRequestValidationError(
+        'picks',
+        'projectId and picks cannot be combined: a project question queries no agent',
         'project_sources_conflict',
       );
     }
@@ -185,4 +211,20 @@ export function parseAskRequest(body: unknown, options: ParseAskOptions = {}): A
   }
 
   return out;
+}
+
+/** The checked `picks`, each once, in the order given. Messages never repeat the value. */
+function parsePicks(value: unknown, options: ParseAskOptions): SourcePick[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new AskRequestValidationError('picks', 'picks must be a non-empty array when provided');
+  }
+  const known = new Set<unknown>(options.knownSources ?? []);
+  if (options.conversationPick === true) known.add(CONVERSATION_PICK);
+  if (!value.every((pick) => known.has(pick))) {
+    throw new AskRequestValidationError(
+      'picks',
+      'picks holds a source that does not exist or cannot be picked on this route',
+    );
+  }
+  return [...new Set(value as SourcePick[])];
 }

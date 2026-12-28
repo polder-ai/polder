@@ -52,6 +52,7 @@ const SETTINGS: AppSettings = {
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
   projects: { maxFileSizeMb: 25 },
+  feedback: { enabled: false },
 };
 
 const LOGO_ID = 'abcdef0123456789abcdef0123456789';
@@ -560,6 +561,14 @@ describe('SettingsPageComponent', () => {
     const { el } = await setup(undefined, undefined, true);
     expect(q(el, 'office')).not.toBeNull();
     expect(q(el, 'office').textContent).toContain('Older Office files');
+  });
+
+  it('shows the OCR switch only to the single-user admin (#472)', async () => {
+    expect(q((await setup()).el, 'ocr')).toBeNull();
+    TestBed.resetTestingModule();
+
+    const { el } = await setup(undefined, undefined, true);
+    expect(q(el, 'ocr').textContent).toContain('Read scanned documents (OCR)');
   });
 
   describe('the contrast gate', () => {

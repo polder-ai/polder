@@ -360,7 +360,7 @@ services:
   filesystem-agent:
     enabled: true
     agent: filesystem
-    # The agent server also runs its pipeline schedule and POST /api/run.
+    # The agent server also runs its pipeline schedule and POST /v1/admin/run.
     roles: [ingest, serving]
     type: uv
     command: polder-filesystem-server
@@ -372,10 +372,10 @@ services:
     env:
       HF_HUB_OFFLINE: "1"
     restart: on-failure
-    # `polder index`: POST /api/run with the key the agent's server.api_key reads, else the
+    # `polder index`: POST /v1/admin/run with the key the agent's server.api_key reads, else the
     # pipeline command (what the second terminal ran before).
     index:
-      run_path: /api/run
+      run_path: /v1/admin/run
       api_key_env: POLDER_FILESYSTEM_API_KEY
       pipeline: polder-filesystem-pipeline
       # `polder index --retry-failed` and the web app's "Retry failed files" (#402): the same

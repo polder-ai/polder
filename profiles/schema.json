@@ -126,11 +126,16 @@
       "additionalProperties": false
     },
     "fusion": {
-      "description": "Fusion settings that follow the hardware, applied over the fusion section of polder.yaml: the prompt's token budget and the answer's length limit for the profile's inference.ctx_size.",
+      "description": "Fusion settings that follow the hardware, applied over the fusion section of polder.yaml: the prompt's token budget and the answer's length limit for the profile's inference.ctx_size, and how many answers may run at once.",
       "type": "object",
       "properties": {
         "context_budget_tokens": { "type": "integer", "minimum": 1 },
-        "max_tokens": { "type": "integer", "minimum": 1 }
+        "max_tokens": { "type": "integer", "minimum": 1 },
+        "max_concurrent_answers": {
+          "description": "How many answers fusion lets the model write at the same time. Never more than llama.parallel; without that key it stays 1.",
+          "type": "integer",
+          "minimum": 1
+        }
       },
       "minProperties": 1,
       "additionalProperties": false

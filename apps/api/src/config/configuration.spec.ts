@@ -7,7 +7,7 @@
  * pins that the repository's polder.example.yaml boots as it is.
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -158,6 +158,7 @@ describe('validate()', () => {
         host: '127.0.0.1',
         port: 3000,
         logLevel: 'info',
+        sources: { extraWaitMs: 30_000, pauseAfterTimeouts: 3, pauseMs: 300_000 },
         // No cross-origin caller by default: dev mode sets POLDER_API_CORS_ORIGINS.
         corsOrigins: [],
         webRoot: resolve(ROOT, 'apps/web/dist/web/browser'),
@@ -207,6 +208,8 @@ describe('validate()', () => {
         maxScoreGap: null,
         minSnippetScore: null,
         minSnippetsKept: 1,
+        // Dropping repeated snippets (#531) is off until measured.
+        dropRepeatedSnippets: false,
       });
       expect(cfg.documentTools).toEqual({
         endpoint: 'http://127.0.0.1:8007',
@@ -394,6 +397,43 @@ describe('validate()', () => {
     });
   });
 
+  describe('guards (ADR 0028)', () => {
+    const guards = (section: unknown) => validate({ ...MINIMAL, guards: section }, 'dev', ROOT);
+
+    it('logs and strips hidden text by default, and redacts nothing', () => {
+      const defaults = {
+        injection: { mode: 'log' },
+        stripHiddenText: true,
+        pii: { redact: [] },
+      };
+      expect(validate(MINIMAL, 'dev', ROOT).guards).toEqual(defaults);
+      expect(guards(defaults).guards).toEqual(defaults);
+    });
+
+    it('reads every key, and the override variables', () => {
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, {
+        POLDER_GUARDS_INJECTION_MODE: 'off',
+        POLDER_GUARDS_STRIP_HIDDEN_TEXT: 'false',
+        POLDER_GUARDS_PII_REDACT: '["bsn", "iban"]',
+      });
+      expect(guards(raw['guards']).guards).toEqual({
+        injection: { mode: 'off' },
+        stripHiddenText: false,
+        pii: { redact: ['bsn', 'iban'] },
+      });
+    });
+
+    it.each([
+      [{ injection: { mode: 'block' } }, 'guards.injection.mode must be one of log, off'],
+      [{ pii: { redact: ['name'] } }, 'guards.pii.redact must list only bsn, iban, email, phone'],
+      [{ pii: { redact: 'bsn' } }, 'guards.pii.redact must be a non-empty array'],
+      [{ pii: { redacted: ['bsn'] } }, 'guards.pii.redacted is not a known key'],
+    ])('refuses %j', (section, message) => {
+      expect(() => guards(section)).toThrow(message);
+    });
+  });
+
   describe('incognito (ADR 0020)', () => {
     it('defaults: on, 30 idle minutes, 100 MiB, 20 sessions, a 30 s heartbeat with 3 min grace', () => {
       expect(validate(MINIMAL, 'dev', ROOT).incognito).toEqual({
@@ -422,6 +462,17 @@ describe('validate()', () => {
       ).toThrow(/heartbeatGraceSeconds/);
       expect(() => validate({ ...MINIMAL, incognito: { maxFiles: 3 } }, 'dev', ROOT)).toThrow(
         /incognito\.maxFiles/,
+      );
+    });
+  });
+
+  describe('feedback (ADR 0031)', () => {
+    it('is off unless the section says otherwise, and has no other key', () => {
+      expect(validate(MINIMAL, 'dev', ROOT).feedback).toEqual({ enabled: false });
+      const on = validate({ ...MINIMAL, feedback: { enabled: true } }, 'dev', ROOT);
+      expect(on.feedback).toEqual({ enabled: true });
+      expect(() => validate({ ...MINIMAL, feedback: { enable: true } }, 'dev', ROOT)).toThrow(
+        /feedback\.enable/,
       );
     });
   });
@@ -636,6 +687,17 @@ describe('validate()', () => {
       expect(raw).toEqual({ rerank: { maxScoreGap: 3.5 } });
     });
 
+    it('reads rerank.dropRepeatedSnippets and its override (#531)', () => {
+      const on = { ...MINIMAL, rerank: { dropRepeatedSnippets: true } };
+      expect(validate(on, 'dev', ROOT).rerank.dropRepeatedSnippets).toBe(true);
+      expect(() =>
+        validate({ ...MINIMAL, rerank: { dropRepeatedSnippets: 'yes' } }, 'dev', ROOT),
+      ).toThrow('rerank.dropRepeatedSnippets must be true or false, got "yes"');
+      const raw: Record<string, unknown> = {};
+      applyEnvOverrides(raw, { POLDER_RERANK_DROP_REPEATED_SNIPPETS: 'true' });
+      expect(raw).toEqual({ rerank: { dropRepeatedSnippets: true } });
+    });
+
     it('still checks the type of the keys it reads', () => {
       expect(() => validate({ ...MINIMAL, rerank: { enabled: 'false' } }, 'dev', ROOT)).toThrow(
         'rerank.enabled must be true or false, got "false"',
@@ -673,6 +735,7 @@ describe('validate()', () => {
         { followupRewrite: { timeout: 500 } },
         /threads\.followupRewrite\.timeout is not a known key/,
       ],
+      ['api', { sources: { extraWait: 1 } }, /api\.sources\.extraWait is not a known key/],
       ['rateLimit', { ttlSeconds: 60 }, /rateLimit\.ttlSeconds is not a known key/],
     ])('%s: %p', (section, patch, error) => {
       expect(() => validate(withSection(section, patch), 'dev', ROOT)).toThrow(error);
@@ -682,6 +745,21 @@ describe('validate()', () => {
       ['api', { port: '3000' }, 'api.port must be an integer between 1 and 65535, got "3000"'],
       ['api', { corsOrigins: [] }, 'api.corsOrigins must be a non-empty array of strings, got []'],
       ['threads', { lastN: 0 }, 'threads.lastN must be a positive integer, got 0'],
+      [
+        'api',
+        { sources: { extraWaitMs: 600_001 } },
+        'api.sources.extraWaitMs must be an integer between 0 and 600000, got 600001',
+      ],
+      [
+        'api',
+        { sources: { pauseAfterTimeouts: -1 } },
+        'api.sources.pauseAfterTimeouts must be an integer between 0 and 100, got -1',
+      ],
+      [
+        'api',
+        { sources: { pauseMs: 0 } },
+        'api.sources.pauseMs must be an integer between 1000 and 3600000, got 0',
+      ],
       [
         'threads',
         { followupRewrite: { timeoutMs: 50 } },
@@ -776,6 +854,25 @@ describe('validate()', () => {
     it.each([0, -1, '30000'])('rejects streamIdleTimeoutMs=%p', (value) => {
       expect(() => validate(withFusionClient({ streamIdleTimeoutMs: value }), 'dev', ROOT)).toThrow(
         /api\.services\.fusion\.streamIdleTimeoutMs must be a positive number/,
+      );
+    });
+  });
+
+  describe('questions of one user at fusion (api.services.fusion.maxQuestionsPerUser)', () => {
+    const singleUser = { keycloak: { enabled: false }, allowAnonymousIdentity: true };
+
+    it('is bounded with sign-in only', () => {
+      expect(validate(loadRaw(), 'dev', ROOT).fusion.maxQuestionsPerUser).toBe(3);
+      const raw = withFusionClient({ maxQuestionsPerUser: 5 });
+      expect(validate(raw, 'dev', ROOT).fusion.maxQuestionsPerUser).toBe(5);
+      const { publicUrl: _url, ...api } = raw['api'] as Record<string, unknown>;
+      const single = validate({ ...raw, api, identity: singleUser }, 'dev', ROOT);
+      expect(single.fusion).not.toHaveProperty('maxQuestionsPerUser');
+    });
+
+    it.each([0, 1.5, '3'])('rejects %p', (value) => {
+      expect(() => validate(withFusionClient({ maxQuestionsPerUser: value }), 'dev', ROOT)).toThrow(
+        /api\.services\.fusion\.maxQuestionsPerUser must be/,
       );
     });
   });
@@ -1709,7 +1806,7 @@ describe('environment overrides (POLDER_<SECTION>_<KEY>)', () => {
       ]),
     );
     expect(names.every((n) => /^POLDER_[A-Z0-9_]+$/.test(n))).toBe(true);
-    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(18);
+    expect(Object.keys({ ...API_SECTIONS, ...SHARED_READS })).toHaveLength(20);
   });
 
   it('parses values by the type of the key and creates missing mappings', () => {
@@ -1807,8 +1904,9 @@ describe('loadConfig()', () => {
     expect(cfg.api.webRoot).toBe(join(repoRoot, 'apps', 'web', 'dist', 'web', 'browser'));
     expect(cfg.language).toBe('en');
     expect(cfg.assistant).toEqual({ name: 'Berta', gender: 'female' });
-    // The example documents the projects section with the defaults.
+    // The example documents the projects and guards sections with the defaults.
     expect(cfg.projects).toEqual(validate(MINIMAL, 'dev', ROOT).projects);
+    expect(cfg.guards).toEqual(validate(MINIMAL, 'dev', ROOT).guards);
   });
 
   it('reads the assistant section; POLDER_ASSISTANT_* win; an invalid name names the file', () => {
@@ -2063,5 +2161,29 @@ describe('loadConfig() agent discovery', () => {
     writeFileSync(join(root, 'polder.yaml'), 'identity: {allowAnonymousIdentity: true}\n');
     const cfg = loadConfig({ env: { POLDER_ROOT: root }, cwd: dir, warn: jest.fn() });
     expect(Object.keys(cfg.agents)).toEqual(['confluence']);
+  });
+});
+
+describe('api.sources (#537)', () => {
+  it('is on by default, and the example file states the defaults', () => {
+    const defaults = { extraWaitMs: 30_000, pauseAfterTimeouts: 3, pauseMs: 300_000 };
+    expect(validate(loadRaw(), 'dev', ROOT).api.sources).toEqual(defaults);
+    const example = readFileSync(
+      join(__dirname, '..', '..', '..', '..', 'polder.example.yaml'),
+      'utf-8',
+    );
+    expect((yaml.load(example) as { api: { sources: unknown } }).api.sources).toEqual(defaults);
+  });
+
+  it('can be switched off, also through the environment', () => {
+    const raw = loadRaw();
+    applyEnvOverrides(raw, {
+      POLDER_API_SOURCES_EXTRA_WAIT_MS: '0',
+      POLDER_API_SOURCES_PAUSE_AFTER_TIMEOUTS: '0',
+    });
+    expect(validate(raw, 'dev', ROOT).api.sources).toMatchObject({
+      extraWaitMs: 0,
+      pauseAfterTimeouts: 0,
+    });
   });
 });

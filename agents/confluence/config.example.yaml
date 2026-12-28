@@ -22,7 +22,8 @@ pipeline:
 # --- Known spaces ---------------------------------------------------------------
 # The space key of a ZIP export is derived from its entities.xml (or the ZIP
 # file name as a fallback), so this list is documentation and a reference for
-# keyword_routing below. Replace the examples with your own spaces.
+# keyword_routing below. Replace the examples with your own spaces. The REST API
+# sync reports a space in this list that it cannot find and that has no export.
 spaces:
   known:
     - key: "HANDBOOK"
@@ -66,6 +67,11 @@ api:
   max_retries: 3
   request_delay_seconds: 0.5
   incremental: true
+  # A sync removes the pages that Confluence no longer shows. When that is more than this share
+  # of the synced pages of a space, and more than max_removed_pages, it removes none and reports
+  # the space as failed: the account probably lost access. 1.0 turns the check off.
+  max_removed_share: 0.25
+  max_removed_pages: 10
 
 storage:
   database_path: "data/confluence.db"
@@ -108,15 +114,17 @@ media:
   boilerplate_ref_threshold: 20
 
 # --- OCR: Tesseract languages and the optional VLM second pass --------------------
-# Tesseract is found through PATH and needs the traineddata for every language
-# listed. The language set is part of the OCR cache fingerprint: changing it
+# Tesseract needs the traineddata for every language listed; the Polder bundle
+# ships it for eng and nld. The language set is part of the OCR cache fingerprint: changing it
 # re-OCRs every image on the next run. The VLM pass (a local Ollama vision model)
 # only runs for images where Tesseract extracts next to nothing: Tesseract is
 # ALWAYS the first pass, and the VLM only runs when the stripped Tesseract text
 # is shorter than vlm_min_tesseract_chars. Turning it on changes full_text, so
 # it calls for an EXTRACTION_VERSION bump and a re-ingest.
 ocr:
+  tesseract_path: ""                      # "" = the one in the Polder bundle, else on PATH
   languages: ["eng"]                      # Tesseract language codes, e.g. ["eng", "deu"]
+  timeout_s: 60                           # per image; one that takes longer gets no OCR text
   vlm_enabled: false
   vlm_host: "http://localhost:11434"
   vlm_model: "qwen3-vl:8b"
@@ -155,6 +163,22 @@ retrieval:
     cap: 0.15                             # maximum total bonus, so loose labels
                                           # never outvote a strong content hit
 
+# --- Hybrid search ----------------------------------------------------------------
+# A keyword (BM25) index next to every shard finds exact tokens such as
+# page titles, product codes and names that dense search misses; reciprocal rank fusion
+# merges both lists. Off = dense only. Switching needs no re-embedding.
+search:
+  hybrid:
+    enabled: true
+    dense_top_k: 20                       # dense candidates in the fusion (at least top_k)
+    bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
+    rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
+    max_query_terms: 32                   # at most this many terms of a question are matched
+    exact_code_places: 3                  # places kept for chunks with a code from the question; 0 = off
+    exact_code_min_digits: 3              # digits in a row that make a word with letters a code
+    exact_number_min_digits: 6            # the same for a word of digits only
+    keep_first_dense: true                # the best dense hit always keeps a place
+
 embeddings:
   model: "BAAI/bge-m3"
   device: "auto"                          # auto | mps | cuda | cpu
@@ -163,6 +187,11 @@ embeddings:
   chunk_max_chars: 2000
   chunk_overlap_chars: 200
   chunk_pack_chars: 1200            # merge short paragraphs (checklists, lists) up to ~300 tokens; 0 = off
+  chunk_diagram_max_chars: 6000     # a Mermaid diagram up to this size stays in one chunk; 0 = split as text
+  # Start every chunk of a page with the headings above it, under the page title. A question then
+  # finds a passage by a word that only its heading has. false = the title and labels only. After
+  # a change, run polder-confluence-rebuild-index --force-full.
+  chunk_context: true
   # Shards: data/confluence_{space_key}.faiss + data/confluence_meta_{space_key}.json
   index_dir: "data"
   index_prefix: "confluence"

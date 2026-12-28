@@ -11,6 +11,11 @@
  *     logs a WARN and returns snippets unchanged (raw fan-out fallback). The
  *     fusion call must never fail because the reranker is degraded.
  *
+ *   - When the ranking was applied and `rerank.dropRepeatedSnippets` is on → a snippet with
+ *     the same text and title as a better-ranked one is dropped (dropRepeats, #531). Without a
+ *     caller `topK` the service is asked to rank every snippet, so the next best one takes the
+ *     free place before the cut to `topKAfterRerank`. Off by default.
+ *
  *   - When the ranking was applied and `rerank.maxScoreGap` or
  *     `rerank.minSnippetScore` is set → also drops the snippets that score far
  *     below the best one (scoreCut, #449). Both are null by default, which
@@ -30,6 +35,7 @@ import type { RerankConfig } from '../config/configuration';
 import { errorSummary } from '../media/error-summary';
 
 import { RerankClient } from './rerank.client';
+import { dropRepeats, rememberRepeat } from './repeats';
 import { RERANK_CONFIG } from './rerank.tokens';
 import { RERANK_SCORE_KEY, rerankScoreOf, scoreCut } from './score-cut';
 
@@ -92,12 +98,16 @@ export class RerankService {
     }
 
     const start = Date.now();
+    const dedupe = this.cfg.dropRepeatedSnippets ?? false;
+    // Without a topK the service cuts to topKAfterRerank; with repeats to drop, that cut is
+    // made here, after them.
+    const cutHere = dedupe && options.topK === undefined;
     try {
       const response = await this.client.rerank(
         {
           query,
           documents: snippets.map((s) => ({ id: s.id, text: s.text })),
-          topK: options.topK,
+          topK: cutHere ? snippets.length : options.topK,
         },
         options.requestId,
         options.signal,
@@ -130,7 +140,9 @@ export class RerankService {
           fallbackReason: 'empty-ranking',
         };
       }
-      return { snippets: this.cut(reordered), applied: true, latencyMs };
+      let ranked = dedupe ? this.withoutRepeats(reordered, byId) : reordered;
+      if (cutHere) ranked = ranked.slice(0, this.cfg.topKAfterRerank);
+      return { snippets: this.cut(ranked), applied: true, latencyMs };
     } catch (err: unknown) {
       // The summary, never the whole message: it can carry upstream text (#397).
       const reason = errorSummary(err);
@@ -142,6 +154,23 @@ export class RerankService {
         fallbackReason: reason,
       };
     }
+  }
+
+  /**
+   * `reordered` without the snippets that repeat a better-ranked one (dropRepeats). `inputs`
+   * holds the snippets as the caller passed them, by id: the dropped ones are remembered for
+   * the coverage note. Logs only counts, never snippet text, titles or the question.
+   */
+  private withoutRepeats(reordered: Snippet[], inputs: Map<string, Snippet>): Snippet[] {
+    const { kept, repeats } = dropRepeats(reordered);
+    for (const { id, keptId } of repeats) {
+      const input = inputs.get(id);
+      if (input) rememberRepeat(input, keptId);
+    }
+    if (repeats.length > 0) {
+      this.logger.log(`rerank dropped ${repeats.length} repeated snippets of ${reordered.length}`);
+    }
+    return kept;
   }
 
   /**

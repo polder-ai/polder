@@ -1,8 +1,8 @@
-"""LibreOffice in its own session ends with the job or parse process that started it (#252).
+"""LibreOffice in its own process group ends with the job or parse process that started it (#252).
 
-``polder_sdk.libreoffice.run_tree`` starts every conversion in a session of its own, which a
-signal to the parse process's group does not reach. These tests run a fake soffice (a shell that
-starts a child, as soffice starts soffice.bin) and check that both its processes are gone once
+``polder_sdk.libreoffice.run_tree`` starts every conversion in a process group of its own, which
+a signal to the parse process's group does not reach. These tests run a fake soffice (a shell
+that starts a child, as soffice starts soffice.bin) and check that both its processes are gone once
 the parse process is stopped at its time limit, once a project or incognito job is cancelled or
 stopped, once the server that started a job is gone, once the pipeline command gets ``SIGTERM``
 (#396), or once the server stops during its own pipeline run (rc.1 finding 1), and that a
@@ -104,7 +104,7 @@ def bystander():
 def test_a_parse_process_stopped_at_its_limit_ends_its_conversion(parse_fakes, tmp_path, bystander):
     work = tmp_path / "work"
     work.mkdir()
-    with ParseProcesses(parse_fakes.convert_in_own_session, ParseLimits(timeout_s=2.0)) as pool:
+    with ParseProcesses(parse_fakes.convert_in_own_group, ParseLimits(timeout_s=2.0)) as pool:
         outcome = pool.run(str(work))
     leader, child = _pids(work, timeout=0)
     try:
@@ -131,7 +131,7 @@ def _fake_ingest(tmp_path: Path, work: Path) -> Path:
             if __name__ == "__main__":
                 with children_end_first_on_sigterm():
                     limits = ParseLimits(timeout_s=600)
-                    with ParseProcesses(fs_parse_fakes.convert_in_own_session, limits) as pool:
+                    with ParseProcesses(fs_parse_fakes.convert_in_own_group, limits) as pool:
                         pool.run({str(work)!r})
             """
         ),
@@ -141,7 +141,7 @@ def _fake_ingest(tmp_path: Path, work: Path) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_incognito_job_ends_libreoffice_in_its_own_session(
+async def test_a_cancelled_incognito_job_ends_libreoffice_in_its_own_group(
     tmp_path, monkeypatch, bystander
 ):
     """The incognito queue's cancel (DELETE /ephemeral/{sid}) reaches the conversion."""
@@ -206,7 +206,7 @@ def _real_ingest(tmp_path: Path, work: Path) -> Path:
 
             def convert(settings, project_id):
                 limits = ParseLimits(timeout_s=600)
-                with ParseProcesses(fs_parse_fakes.convert_in_own_session, limits) as pool:
+                with ParseProcesses(fs_parse_fakes.convert_in_own_group, limits) as pool:
                     pool.run({str(work)!r})
 
             config.load_config = lambda path=None: config.Settings()
@@ -339,7 +339,7 @@ def _pipeline(tmp_path: Path, work: Path, mode: str, *, stubborn: bool = False) 
 
                 def run(self, **kwargs):
                     limits = ParseLimits(timeout_s=600)
-                    with ParseProcesses(fs_parse_fakes.convert_in_own_session, limits) as pool:
+                    with ParseProcesses(fs_parse_fakes.convert_in_own_group, limits) as pool:
                         pool.run(WORK)
 
             REBUILD = (
@@ -377,6 +377,39 @@ def _pid(path: Path, timeout: float = 30.0) -> int:
             if time.monotonic() > deadline:
                 pytest.fail(f"{path.name} was not written")
             time.sleep(0.05)
+
+
+def test_a_sigterm_while_the_rebuild_is_started_ends_it_too(tmp_path):
+    """The signal comes after the process was made and before anything knows it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    script = _pipeline(tmp_path, work, "rebuild")
+    signalled = """
+import os, pathlib, signal, subprocess
+
+class Popen(subprocess.Popen):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        pathlib.Path(WORK, "started.pid").write_text(str(self.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+
+subprocess.Popen = Popen
+
+if __name__ == "__main__":"""
+    text = script.read_text(encoding="utf-8")
+    script.write_text(text.replace('if __name__ == "__main__":', signalled), encoding="utf-8")
+    pipeline = subprocess.Popen([sys.executable, str(script)], process_group=0)
+    pid = 0
+    try:
+        pipeline.wait(60)
+        pid = _pid(work / "started.pid")
+        assert _ended(pid), "the rebuild outlived the pipeline command"
+    finally:
+        if pid:
+            _kill(pid)
+        if pipeline.poll() is None:
+            os.killpg(pipeline.pid, 9)
+            pipeline.wait()
 
 
 @pytest.mark.parametrize("mode", ["parse", "rebuild"])

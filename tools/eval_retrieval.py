@@ -2,7 +2,7 @@
 """Retrieval evaluation per agent: Recall@5, Recall@10, MRR and nDCG@10, per question kind.
 
 Asks every question of the evaluation sets under ``eval/retrieval/<agent>/questions.yaml`` to
-the LIVE ``POST /search`` of that agent (retrieval only, no language model), turns the hits into
+the LIVE ``POST /v1/search`` of that agent (retrieval only, no language model), turns the hits into
 a ranked list of documents, and scores it against the graded judgments of the question with
 ``tools/eval_metrics.py``. The agents must have indexed the synthetic corpus of the set first;
 ``docs/operations/evaluation.md`` gives the commands.
@@ -22,12 +22,26 @@ Question kinds (a question can have several): ``general``, ``exact-term`` (codes
 numbers), ``follow-up`` (has an earlier turn), ``multi-chunk`` (the answer spans two chunks),
 ``period`` (names a period), ``file-type`` (names a file type). A follow-up question is sent as
 the user typed it (``--follow-up-mode as-asked``, what retrieval sees without rewriting), after
-its earlier turns (``concat``), or as its hand-written standalone form (``standalone``, the
-upper bound of query rewriting).
+its earlier turns (``concat``), as its hand-written standalone form (``standalone``, the
+upper bound of query rewriting), or as the local model rewrites it (``rewritten``, #433): fusion's
+``POST /rewrite`` at ``--fusion-url`` gets the last two earlier questions, with empty answers since
+the sets have none. Like the gateway, that mode searches the question as typed when the model gives
+no usable query within ``--rewrite-timeout-ms``; the report counts how often.
 
 The JSON report doubles as the baseline format: ``--write-baseline`` stores it as
 ``eval/retrieval/baselines/<profile>.json``, and every later run on that profile prints the
 change against it. A placeholder baseline says ``"status": "not measured yet"``.
+
+Two verdicts compare a run with an earlier report (``--baseline``) per agent. The settings and
+the questions must be the same, or the verdict is FAIL.
+``--max-kind-drop 0.02`` fails when Recall@10 of any question kind fell more than 0.02 (#297, #462),
+and ``--expect-gain exact-term`` also wants Recall@10 or MRR of that kind to rise and neither to
+fall (#478); it names how many questions of that kind there are, and needs two or more.
+
+The report also has the time of the searches per agent: the first one of the run, the median, the
+p95 and the slowest (#537). ``--rounds N`` asks the set N times for steadier times; the scores
+come from the first round. ``--label`` names the state of the system, such as ``cold`` for a run
+right after a start, and ``--max-search-seconds`` fails the run when a search took longer.
 
 Privacy: question texts and hit texts are never printed or written. The report names questions
 by id, judged documents by their id in the synthetic corpus, and every other document only by
@@ -50,15 +64,19 @@ Usage (from the repository root)::
         --endpoint filesystem=http://127.0.0.1:17777 --json retrieval.json
 
 Exit codes: 0 when every question was scored (and no measure dropped more than ``--max-drop``
-below the baseline), 1 otherwise, 2 when a set is unusable or a setting is wrong.
+below the baseline, and every verdict asked for is PASS), 1 otherwise, 2 when a set is unusable or a
+setting is wrong.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -81,7 +99,8 @@ KINDS: tuple[str, ...] = (
     "period",
     "file-type",
 )
-FOLLOW_UP_MODES: tuple[str, ...] = ("as-asked", "concat", "standalone")
+REWRITTEN = "rewritten"
+FOLLOW_UP_MODES: tuple[str, ...] = ("as-asked", "concat", "standalone", REWRITTEN)
 MEASURES: tuple[str, ...] = ("recall@5", "recall@10", "mrr", "ndcg@10")
 MAX_GRADE = 3
 REPORT_FORMAT = 1
@@ -89,10 +108,30 @@ STATUS_MEASURED = "measured"
 STATUS_NOT_MEASURED = "not measured yet"
 
 #: Default number of hits (chunks) to fetch: enough for ten distinct documents in most cases.
-#: The filesystem agent accepts at most 50.
+#: The agent contract accepts at most 50.
 DEFAULT_FETCH_K = 20
 MAX_FETCH_K = 50
 DEFAULT_TIMEOUT_S = 120.0
+#: The follow-up rewrite (#433), as the gateway asks for it and checks it
+#: (apps/api/src/fusion/followup-rewrite.service.ts).
+DEFAULT_REWRITE_TIMEOUT_MS = 1000
+REWRITE_TIMEOUT_RANGE_MS = (100, 10_000)
+REWRITE_MAX_TURNS = 2
+REWRITE_QUESTION_CHARS = 500
+REWRITE_QUERY_MAX_CHARS = 256
+#: Seconds on top of the rewrite's own timeout before the request itself is given up.
+REWRITE_GRACE_S = 5.0
+_NOT_A_QUERY = re.compile(r"[<>{}\[\]`|\\]|://|^\s*(?:system|assistant|user)\s*:", re.IGNORECASE)
+#: Rounds of --rounds, so a typo cannot keep a machine busy for days.
+MAX_ROUNDS = 100
+#: The state a run was measured in, for a report (--label).
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._=+-]{0,63}")
+#: The verdicts read these; a change smaller than _EVEN is rounding, not a change.
+VERDICT_MEASURE = "recall@10"
+GAIN_MEASURES: tuple[str, ...] = (VERDICT_MEASURE, "mrr")
+_EVEN = 1e-9
+#: --expect-gain: one question that got lucky is no gain.
+MIN_GAIN_QUESTIONS = 2
 RECALL_KS = (5, 10)
 MRR_K = 10
 NDCG_K = 10
@@ -109,10 +148,6 @@ NAMED_SETS: dict[str, tuple[str, ...]] = {
     "large": ("eval", "retrieval", "large"),
 }
 PROFILE_ENV = "POLDER_PROFILE"
-
-#: Where a hit keeps its text, per agent response shape (filesystem and jira: ``chunk``;
-#: confluence: ``chunk`` cut to ``research.chunk_char_limit``, plus ``snippet``).
-TEXT_KEYS = ("chunk", "text", "snippet")
 
 
 class SetupError(Exception):
@@ -144,7 +179,12 @@ class Question:
     span: list[str] = field(default_factory=list)
 
     def query(self, mode: str) -> str:
-        """The text sent to ``/search`` for this question under a follow-up mode."""
+        """The text sent to ``/v1/search`` for this question under a follow-up mode.
+
+        ``rewritten`` needs the model: see :class:`Rewriter`.
+        """
+        if mode == REWRITTEN and self.history:
+            raise ValueError("a rewritten question comes from the Rewriter")
         if not self.history or mode == "as-asked":
             return self.question
         if mode == "concat":
@@ -298,17 +338,28 @@ def _fold(text: str) -> str:
     return " ".join(str(text).split()).casefold()
 
 
+def _hit_value(hit: Mapping[str, Any], part: str, key: str) -> str:
+    """A text of a contract v1 hit: ``part`` is ``document`` or the agent's own ``extra``."""
+    values = hit.get(part)
+    return str(values.get(key) or "").strip() if isinstance(values, Mapping) else ""
+
+
+def _hit_paths(hit: Mapping[str, Any]) -> list[str]:
+    """What names the file of a filesystem hit: its path below the root, its path, its link."""
+    return [
+        _hit_value(hit, "extra", "relpath"),
+        _hit_value(hit, "document", "path"),
+        _hit_value(hit, "document", "source_url"),
+    ]
+
+
 def hit_identity(agent: str, hit: Mapping[str, Any]) -> str:
     """The document a hit comes from, as the agent names it ("" when it names none)."""
     if agent == "jira":
-        return str(hit.get("issue_key") or "").strip()
+        return _hit_value(hit, "extra", "issue_key")
     if agent == "confluence":
-        return str(hit.get("page_id") or hit.get("title") or "").strip()
-    for key in ("relpath", "path", "abspath", "url"):
-        value = str(hit.get(key) or "").strip()
-        if value:
-            return value
-    return ""
+        return _hit_value(hit, "extra", "page_id") or _hit_value(hit, "document", "title")
+    return next((path for path in _hit_paths(hit) if path), "")
 
 
 def hit_matches(agent: str, hit: Mapping[str, Any], doc: str) -> bool:
@@ -322,18 +373,14 @@ def hit_matches(agent: str, hit: Mapping[str, Any], doc: str) -> bool:
     if not want:
         return False
     if agent == "jira":
-        return _norm(hit.get("issue_key") or "") == want
+        return _norm(_hit_value(hit, "extra", "issue_key")) == want
     if agent == "confluence":
-        return str(hit.get("page_id") or "").strip() == doc.strip() or (
-            _norm(hit.get("title") or "") == want
+        return _hit_value(hit, "extra", "page_id") == doc.strip() or (
+            _norm(_hit_value(hit, "document", "title")) == want
         )
-    for key in ("relpath", "path", "abspath", "url"):
-        have = _norm(hit.get(key) or "")
-        if key == "url":
-            have = _norm(urllib.parse.urlparse(str(hit.get(key) or "")).path)
-        if have and (have == want or have.endswith("/" + want)):
-            return True
-    return False
+    relpath, path, url = _hit_paths(hit)
+    haves = (_norm(relpath), _norm(path), _norm(urllib.parse.urlparse(url).path))
+    return any(have and (have == want or have.endswith("/" + want)) for have in haves)
 
 
 def rank_documents(
@@ -360,9 +407,7 @@ def outside_corpus(agent: str, hits: Sequence[Mapping[str, Any]], corpus: set[st
 
 def span_complete(hits: Sequence[Mapping[str, Any]], anchors: Sequence[str], k: int) -> bool:
     """Every anchor phrase appears in the text of the first ``k`` hits."""
-    text = " ".join(
-        _fold(hit.get(key) or "") for hit in hits[:k] for key in TEXT_KEYS if hit.get(key)
-    )
+    text = " ".join(_fold(hit.get("text") or "") for hit in hits[:k])
     return all(_fold(a) in text for a in anchors)
 
 
@@ -385,6 +430,8 @@ class QuestionResult:
     hits: int = 0
     #: Hits from no document of the corpus; None when the corpus was not given.
     outside_corpus: int | None = None
+    #: How long the agent took to answer; None when it did not answer usably.
+    search_s: float | None = None
 
 
 def score_question(
@@ -483,19 +530,106 @@ def urllib_transport(url: str, payload: dict[str, Any], timeout: float) -> HttpR
 
 
 def fetch_hits(
-    agent: str, endpoint: str, query: str, *, fetch_k: int, timeout: float, transport: Transport
+    endpoint: str, query: str, *, fetch_k: int, timeout: float, transport: Transport
 ) -> list[dict[str, Any]]:
-    """``POST /search`` on one agent; the ranked hits (``sources`` for confluence)."""
-    http = transport(endpoint.rstrip("/") + "/search", {"query": query, "top_k": fetch_k}, timeout)
+    """``POST /v1/search`` on one agent; the ranked hits."""
+    payload = {"query": query, "top_k": fetch_k}
+    http = transport(endpoint.rstrip("/") + "/v1/search", payload, timeout)
     if http.status is None:
         raise AgentDown(http.error or "no response")
     if not 200 <= http.status < 300:
         raise AgentError(f"HTTP {http.status}")
-    key = "sources" if agent == "confluence" else "hits"
-    hits = http.body.get(key) if isinstance(http.body, dict) else None
+    hits = http.body.get("hits") if isinstance(http.body, dict) else None
     if not isinstance(hits, list):
-        raise AgentError(f"no '{key}' list in the response")
+        raise AgentError("no 'hits' list in the response")
     return [h for h in hits if isinstance(h, dict)]
+
+
+def usable_query(raw: Any) -> str | None:
+    """The model's query as the gateway would search it, or None when it would not use it."""
+    query = " ".join(raw.split()) if isinstance(raw, str) else ""
+    if len(query) < 2 or _NOT_A_QUERY.search(query):
+        return None
+    if len(query) > REWRITE_QUERY_MAX_CHARS:
+        head = query[:REWRITE_QUERY_MAX_CHARS]
+        query = head[: head.rfind(" ")] if " " in head[1:] else head
+    return query
+
+
+#: What :meth:`Rewriter.warm_up` asks; in no set, and never searched.
+WARM_UP_QUESTION = Question(
+    id="warm-up",
+    agent="",
+    question="And who waters them?",
+    relevant={},
+    history=["Where are the plants of the example office?"],
+)
+
+
+@dataclass
+class Rewriter:
+    """Asks fusion's ``POST /rewrite`` for the search query of a follow-up question (#433)."""
+
+    endpoint: str
+    timeout_ms: int
+    transport: Transport
+    #: Outcome of every question asked: whether its query was used, and the seconds it took.
+    used: list[bool] = field(default_factory=list)
+    waits: list[float] = field(default_factory=list)
+
+    def _ask(self, question: Question, timeout_ms: int) -> HttpResult:
+        turns = [
+            {"question": earlier[:REWRITE_QUESTION_CHARS], "answer": ""}
+            for earlier in question.history[-REWRITE_MAX_TURNS:]
+        ]
+        payload = {"question": question.question, "turns": turns, "timeoutMs": timeout_ms}
+        return self.transport(
+            self.endpoint + "/rewrite", payload, timeout_ms / 1000 + REWRITE_GRACE_S
+        )
+
+    def warm_up(self) -> None:
+        """One discarded request, so the first measured one does not read the whole prompt.
+
+        It sends a question of its own: one of the set would be in the prompt cache of the server
+        when its turn comes, and measure too fast. Raises SetupError when nothing answers: the run
+        would only measure the typed questions.
+        """
+        http = self._ask(WARM_UP_QUESTION, REWRITE_TIMEOUT_RANGE_MS[1])
+        if http.status is None:
+            raise SetupError(f"fusion does not answer: {http.error or 'no response'}")
+
+    def query(self, question: Question) -> str:
+        """The rewritten question, or the question as typed when there is no usable rewrite.
+
+        A rewrite that took longer than ``timeout_ms`` is not used: the gateway stops waiting then
+        and searches the question as typed.
+        """
+        started = time.perf_counter()
+        http = self._ask(question, self.timeout_ms)
+        waited = time.perf_counter() - started
+        self.waits.append(waited)
+        body = http.body if http.status == 200 and isinstance(http.body, dict) else {}
+        query = usable_query(body.get("query")) if waited * 1000 <= self.timeout_ms else None
+        self.used.append(query is not None)
+        return query or question.question
+
+    def report(self) -> dict[str, Any]:
+        """Counts and waits for the report; never a question or a query."""
+        ranked = sorted(self.waits)
+
+        def wait_ms(share: float) -> int | None:
+            if not ranked:
+                return None
+            return round(ranked[max(1, math.ceil(share * len(ranked))) - 1] * 1000)
+
+        return {
+            "timeout_ms": self.timeout_ms,
+            "questions": len(self.used),
+            "rewritten": sum(self.used),
+            "as_typed": len(self.used) - sum(self.used),
+            "wait_p50_ms": wait_ms(0.5),
+            "wait_p95_ms": wait_ms(0.95),
+        }
 
 
 def run_eval(
@@ -508,10 +642,12 @@ def run_eval(
     transport: Transport = urllib_transport,
     progress: Callable[[str], None] | None = None,
     corpus: Mapping[str, set[str]] | None = None,
+    rewriter: Rewriter | None = None,
 ) -> list[QuestionResult]:
     """Ask every question once. An agent that is down is not asked again.
 
     ``corpus``: the document ids of each agent's corpus, to count the hits outside it.
+    ``rewriter``: gives the query of a follow-up question under the mode ``rewritten``.
     """
     results: list[QuestionResult] = []
     down: set[str] = set()
@@ -520,17 +656,20 @@ def run_eval(
             result = QuestionResult(q.id, q.agent, list(q.kinds), "unreachable", "agent down")
         else:
             try:
+                query = rewriter.query(q) if rewriter and q.history else q.query(follow_up_mode)
+                started = time.perf_counter()
                 hits = fetch_hits(
-                    q.agent,
                     endpoints[q.agent],
-                    q.query(follow_up_mode),
+                    query,
                     fetch_k=fetch_k,
                     timeout=timeout,
                     transport=transport,
                 )
+                waited = time.perf_counter() - started
                 result = score_question(
                     q, hits, None if corpus is None else corpus.get(q.agent, set())
                 )
+                result.search_s = round(waited, 4)
             except AgentDown as exc:
                 down.add(q.agent)
                 result = QuestionResult(q.id, q.agent, list(q.kinds), "unreachable", str(exc))
@@ -547,6 +686,26 @@ def run_eval(
     return results
 
 
+def search_times(rounds: Sequence[Sequence[QuestionResult]]) -> dict[str, dict[str, Any]]:
+    """Seconds per search of each agent over all rounds; p95 is the nearest rank (#537)."""
+    out: dict[str, dict[str, Any]] = {}
+    for agent in AGENTS:
+        results = [r for one in rounds for r in one if r.agent == agent]
+        times = [r.search_s for r in results if r.search_s is not None]
+        if not times:
+            continue
+        ranked = sorted(times)
+        out[agent] = {
+            "searches": len(times),
+            "failed": len(results) - len(times),
+            "first_s": times[0],
+            "p50_s": ranked[math.ceil(0.5 * len(ranked)) - 1],
+            "p95_s": ranked[math.ceil(0.95 * len(ranked)) - 1],
+            "max_s": ranked[-1],
+        }
+    return out
+
+
 # --- Report and baseline ---------------------------------------------------------------------
 
 
@@ -556,8 +715,15 @@ def build_report(
     profile: str,
     fetch_k: int,
     follow_up_mode: str,
+    rewriter: Rewriter | None = None,
+    label: str = "",
+    more_rounds: Sequence[Sequence[QuestionResult]] = (),
 ) -> dict[str, Any]:
-    """The JSON report; the same shape is the baseline format. It names no endpoint."""
+    """The JSON report; the same shape is the baseline format. It names no endpoint.
+
+    ``rewrite`` is there only for a run with a ``rewriter``. ``more_rounds`` count for the search
+    times only.
+    """
     return {
         "format": REPORT_FORMAT,
         "profile": profile,
@@ -571,7 +737,10 @@ def build_report(
             "ndcg_k": NDCG_K,
             "span_k": SPAN_K,
         },
+        **({} if rewriter is None else {"rewrite": rewriter.report()}),
+        **({"label": label} if label else {}),
         "agents": summarize(results),
+        "search_times": search_times([results, *more_rounds]),
         "questions": [asdict(r) for r in results],
     }
 
@@ -628,6 +797,80 @@ def drops(rows: Sequence[Mapping[str, Any]], max_drop: float) -> list[Mapping[st
     return [r for r in rows if r["kind"] == "all" and r["delta"] < -max_drop]
 
 
+def _change(rows: Sequence[Mapping[str, Any]], kind: str, measure: str) -> float | None:
+    return next((r["delta"] for r in rows if (r["kind"], r["measure"]) == (kind, measure)), None)
+
+
+def _question_ids(report: Mapping[str, Any], agent: str) -> list[str]:
+    """The ids of the questions ``report`` asked ``agent``, sorted."""
+    return sorted(str(q["id"]) for q in report.get("questions") or [] if q["agent"] == agent)
+
+
+def verdicts(
+    report: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+    *,
+    max_kind_drop: float | None,
+    expect_gain: str | None,
+) -> list[tuple[str, bool, str]]:
+    """(agent, passed, why) per agent, for ``--max-kind-drop`` and ``--expect-gain``.
+
+    A run that cannot be compared does not pass: other settings, other questions, questions that
+    were not scored, or an agent or a kind that one of the two lacks.
+    """
+    settings, base_settings = report["settings"], baseline.get("settings") or {}
+    changed = [name for name in settings if settings[name] != base_settings.get(name)]
+    if changed:
+        why = f"not comparable: the earlier run had another {', '.join(changed)}"
+        return [(agent, False, why) for agent in report["agents"]]
+    out = []
+    for agent, now in report["agents"].items():
+        base = (baseline.get("agents") or {}).get(agent) or {}
+        groups = {"all": now["all"], **now["kinds"]}
+        base_groups = {"all": base.get("all") or {}, **(base.get("kinds") or {})}
+        same = _question_ids(report, agent) == _question_ids(baseline, agent)
+        same = same and groups.keys() == base_groups.keys()
+        same = same and all(
+            group["questions"] == base_groups[kind].get("questions")
+            and not group["not_scored"]
+            and not base_groups[kind].get("not_scored")
+            for kind, group in groups.items()
+        )
+        if not same:
+            out.append((agent, False, "not comparable: other or unscored questions"))
+            continue
+        rows = [r for r in compare(report, baseline) if r["agent"] == agent]
+        problems, notes = [], []
+        if max_kind_drop is not None:
+            fallen = [
+                f"{r['kind']} {r['base']:.3f} -> {r['now']:.3f}"
+                for r in rows
+                if r["measure"] == VERDICT_MEASURE and r["delta"] < -max_kind_drop - _EVEN
+            ]
+            if fallen:
+                problems.append(f"{VERDICT_MEASURE} fell too far: {', '.join(fallen)}")
+            else:
+                notes.append(f"no kind fell more than {max_kind_drop:g} on {VERDICT_MEASURE}")
+        if expect_gain is not None:
+            changes = {m: _change(rows, expect_gain, m) for m in GAIN_MEASURES}
+            known = {m: change for m, change in changes.items() if change is not None}
+            shown = ", ".join(f"{m} {change:+.3f}" for m, change in known.items())
+            count = groups.get(expect_gain, {}).get("questions", 0)
+            shown = f"{shown} ({count} questions)"
+            if not known:
+                problems.append(f"the set has no {expect_gain} question")
+            elif count < MIN_GAIN_QUESTIONS:
+                problems.append(f"{expect_gain} has {count} question, too few for a verdict")
+            elif min(known.values()) < -_EVEN or max(known.values()) <= _EVEN:
+                top = all(base_groups[expect_gain].get(m) == 1.0 for m in known)
+                why = " (the earlier run was perfect, so no gain can show)" if top else ""
+                problems.append(f"{expect_gain} did not improve: {shown}{why}")
+            else:
+                notes.append(f"{expect_gain} improved: {shown}")
+        out.append((agent, not problems, "; ".join(problems or notes)))
+    return out
+
+
 def _num(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3f}"
 
@@ -645,6 +888,14 @@ def render_markdown(
         f"- Profile: `{report['profile']}`, run {report['measured_at']}",
         f"- {s['fetch_k']} hits fetched per question; follow-up mode `{s['follow_up_mode']}`",
     ]
+    if report.get("label"):
+        lines.append(f"- Label: {report['label']}")
+    if rewrite := report.get("rewrite"):
+        lines.append(
+            f"- Rewrites: {rewrite['rewritten']} of {rewrite['questions']} follow-up questions; "
+            f"the others were searched as typed (timeout {rewrite['timeout_ms']} ms, "
+            f"wait p50 {rewrite['wait_p50_ms']} ms, p95 {rewrite['wait_p95_ms']} ms)"
+        )
     if baseline is None:
         lines.append("- Baseline: none for this profile")
     elif baseline.get("status") != STATUS_MEASURED:
@@ -674,6 +925,19 @@ def render_markdown(
                 f" (+{group['not_scored']} not scored)" if group["not_scored"] else ""
             )
             lines.append(f"| {kind} | {count} | " + " | ".join(cells) + " |")
+    if times := report.get("search_times"):
+        lines += [
+            "",
+            "## Search times",
+            "",
+            "| Agent | Searches | Failed | First s | Median s | p95 s | Slowest s |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {agent} | {t['searches']} | {t['failed']} | {t['first_s']:.2f} | "
+            f"{t['p50_s']:.2f} | {t['p95_s']:.2f} | {t['max_s']:.2f} |"
+            for agent, t in times.items()
+        ]
     failed = [q for q in report["questions"] if q["status"] != "scored"]
     if failed:
         lines += ["", "## Not scored", ""]
@@ -769,7 +1033,20 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         "--follow-up-mode",
         choices=FOLLOW_UP_MODES,
         default="as-asked",
-        help="what a follow-up question sends (default as-asked)",
+        help="what a follow-up question sends (default as-asked); rewritten asks the local model "
+        "through --fusion-url",
+    )
+    parser.add_argument(
+        "--fusion-url",
+        default="",
+        help="base URL of the fusion service, for --follow-up-mode rewritten only",
+    )
+    parser.add_argument(
+        "--rewrite-timeout-ms",
+        type=int,
+        default=DEFAULT_REWRITE_TIMEOUT_MS,
+        help="how long one rewrite may take, as threads.followupRewrite.timeoutMs "
+        f"(default {DEFAULT_REWRITE_TIMEOUT_MS})",
     )
     parser.add_argument(
         "--timeout",
@@ -790,6 +1067,42 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         help="exit 1 when a measure of an agent falls more than this below the baseline",
     )
     parser.add_argument(
+        "--max-kind-drop",
+        type=float,
+        default=None,
+        metavar="DROP",
+        help="verdict per agent: fail when Recall@10 of any question kind fell more than this "
+        "below the baseline (0.02 is 2 points)",
+    )
+    parser.add_argument(
+        "--expect-gain",
+        choices=KINDS,
+        default=None,
+        metavar="KIND",
+        help="verdict per agent: Recall@10 or MRR of this question kind must rise and neither "
+        f"may fall against the baseline, over {MIN_GAIN_QUESTIONS} questions or more "
+        f"({', '.join(KINDS)})",
+    )
+    parser.add_argument(
+        "--rounds",
+        type=int,
+        default=1,
+        help="ask the set this many times for steadier search times; the scores come from the "
+        "first round (default 1)",
+    )
+    parser.add_argument(
+        "--label",
+        default="",
+        help="name of the state that is measured, for the report (for example cold, or index-run)",
+    )
+    parser.add_argument(
+        "--max-search-seconds",
+        type=float,
+        default=None,
+        metavar="SECONDS",
+        help="verdict per agent: fail when a search took longer than this",
+    )
+    parser.add_argument(
         "--write-baseline",
         action="store_true",
         help="store this run as the baseline of the profile (only when every question scored "
@@ -806,6 +1119,28 @@ def build_parser(root: Path) -> argparse.ArgumentParser:
         "--allow-remote", action="store_true", help="allow an agent on a non-loopback host"
     )
     return parser
+
+
+def make_rewriter(
+    args: argparse.Namespace, questions: Sequence[Question], transport: Transport
+) -> Rewriter | None:
+    """The warmed-up rewriter of ``--follow-up-mode rewritten``; None in the other modes."""
+    url = str(args.fusion_url).strip()
+    if args.follow_up_mode != REWRITTEN:
+        if url:
+            raise SetupError(f"--fusion-url belongs to --follow-up-mode {REWRITTEN}")
+        return None
+    if not url:
+        raise SetupError(f"--follow-up-mode {REWRITTEN} needs --fusion-url")
+    low, high = REWRITE_TIMEOUT_RANGE_MS
+    if not low <= args.rewrite_timeout_ms <= high:
+        raise SetupError(f"--rewrite-timeout-ms must be between {low} and {high}")
+    if not any(q.history for q in questions):
+        raise SetupError("the set has no follow-up question to rewrite")
+    endpoint = check_endpoint("fusion", url, allow_remote=args.allow_remote)
+    rewriter = Rewriter(endpoint, args.rewrite_timeout_ms, transport)
+    rewriter.warm_up()
+    return rewriter
 
 
 def main(
@@ -839,6 +1174,12 @@ def main(
             return 0
         if not 1 <= args.fetch_k <= MAX_FETCH_K:
             raise SetupError(f"--fetch-k must be between 1 and {MAX_FETCH_K}")
+        if not 1 <= args.rounds <= MAX_ROUNDS:
+            raise SetupError(f"--rounds must be between 1 and {MAX_ROUNDS}")
+        if args.rounds > 1 and args.follow_up_mode == REWRITTEN:
+            raise SetupError(f"--rounds does not go with --follow-up-mode {REWRITTEN}")
+        if args.label and not _LABEL.fullmatch(args.label):
+            raise SetupError("--label takes a short name such as cold (letters, digits, ._=+-)")
         if args.fetch_k < NDCG_K:
             raise SetupError(f"--fetch-k must be at least {NDCG_K} for the @10 measures")
         profile = str(args.profile).strip()
@@ -857,24 +1198,41 @@ def main(
             endpoints[agent] = check_endpoint(agent, url, allow_remote=args.allow_remote)
         baseline_path = args.baseline or set_dir / BASELINES_DIR / f"{profile}.json"
         baseline = load_baseline(baseline_path)
+        measured = baseline is not None and baseline.get("status") == STATUS_MEASURED
+        wants_verdict = args.max_kind_drop is not None or args.expect_gain is not None
+        if wants_verdict and not measured:
+            raise SetupError(
+                f"--max-kind-drop and --expect-gain need a measured report to compare with; "
+                f"{baseline_path} is none (pass --baseline)"
+            )
+        rewriter = make_rewriter(args, questions, transport)
     except SetupError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
-    results = run_eval(
-        questions,
-        endpoints,
+    results, *more_rounds = [
+        run_eval(
+            questions,
+            endpoints,
+            fetch_k=args.fetch_k,
+            follow_up_mode=args.follow_up_mode,
+            timeout=args.timeout,
+            transport=transport,
+            progress=lambda line: print(line, file=sys.stderr, flush=True),
+            corpus=corpus,
+            rewriter=rewriter,
+        )
+        for _ in range(args.rounds)
+    ]
+    report = build_report(
+        results,
+        profile=profile,
         fetch_k=args.fetch_k,
         follow_up_mode=args.follow_up_mode,
-        timeout=args.timeout,
-        transport=transport,
-        progress=lambda line: print(line, file=sys.stderr, flush=True),
-        corpus=corpus,
+        rewriter=rewriter,
+        label=args.label,
+        more_rounds=more_rounds,
     )
-    report = build_report(
-        results, profile=profile, fetch_k=args.fetch_k, follow_up_mode=args.follow_up_mode
-    )
-    measured = baseline is not None and baseline.get("status") == STATUS_MEASURED
     rows = compare(report, baseline) if measured and baseline is not None else []
     markdown = render_markdown(report, baseline, rows)
     if args.json:
@@ -883,7 +1241,10 @@ def main(
         args.markdown.write_text(markdown, encoding="utf-8")
     print(markdown)
 
-    complete = all(r.status == "scored" for r in results)
+    complete = all(r.status == "scored" for one in (results, *more_rounds) for r in one)
+    if rewriter is not None and not any(rewriter.used):
+        print("Not one question was rewritten: this run measured them as typed.", file=sys.stderr)
+        complete = False
     code = 0 if complete else 1
     if args.max_drop is not None and measured:
         fallen = drops(rows, args.max_drop)
@@ -894,9 +1255,29 @@ def main(
             )
         if fallen:
             code = 1
+    if wants_verdict and baseline is not None:
+        for agent, passed, why in verdicts(
+            report, baseline, max_kind_drop=args.max_kind_drop, expect_gain=args.expect_gain
+        ):
+            print(f"VERDICT {agent}: {'PASS' if passed else 'FAIL'}: {why}")
+            code = code if passed else 1
+    if args.max_search_seconds is not None:
+        for agent in report["agents"]:
+            times = report["search_times"].get(agent)
+            if times is None:  # an agent that is down has no times, and must not go unnoticed
+                print(f"VERDICT {agent}: FAIL: not one search was answered")
+                code = 1
+                continue
+            passed = times["max_s"] <= args.max_search_seconds and not times["failed"]
+            print(
+                f"VERDICT {agent}: {'PASS' if passed else 'FAIL'}: slowest search "
+                f"{times['max_s']:.2f} s, {times['failed']} failed "
+                f"(limit {args.max_search_seconds:g} s)"
+            )
+            code = code if passed else 1
     if args.write_baseline:
         if not complete:
-            print("Baseline not written: not every question was scored.", file=sys.stderr)
+            print("Baseline not written: the run is not complete.", file=sys.stderr)
             return 1
         foreign = sorted({r.agent for r in results if r.outside_corpus})
         if foreign:

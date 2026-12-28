@@ -69,6 +69,22 @@ api:
 storage:
   database_path: "data/jira.db"
 
+# --- Hybrid search ----------------------------------------------------------------
+# A keyword (BM25) index next to every shard finds exact tokens such as
+# issue keys, error codes and names that dense search misses; reciprocal rank fusion
+# merges both lists. Off = dense only. Switching needs no re-embedding.
+search:
+  hybrid:
+    enabled: true
+    dense_top_k: 20                       # dense candidates in the fusion (at least top_k)
+    bm25_top_k: 20                        # keyword candidates in the fusion (at least top_k)
+    rrf_k: 60                             # RRF constant: score = sum of 1 / (rrf_k + rank)
+    max_query_terms: 32                   # at most this many terms of a question are matched
+    exact_code_places: 3                  # places kept for chunks with a code from the question; 0 = off
+    exact_code_min_digits: 3              # digits in a row that make a word with letters a code
+    exact_number_min_digits: 6            # the same for a word of digits only
+    keep_first_dense: true                # the best dense hit always keeps a place
+
 embeddings:
   model: "BAAI/bge-m3"
   device: "auto"                          # auto | mps | cuda | cpu
@@ -76,6 +92,7 @@ embeddings:
   batch_size: 32
   chunk_max_chars: 2000
   chunk_overlap_chars: 200
+  chunk_diagram_max_chars: 6000     # a Mermaid diagram up to this size stays in one chunk; 0 = split as text
   # Shards: data/jira_<PROJECT>.faiss + data/jira_meta_<PROJECT>.json
   index_dir: "data"
   index_prefix: "jira"
@@ -111,7 +128,7 @@ research:
 # Images from Jira attachments. Image attachments in the backup ZIP are stored
 # content-addressed under media.dir (gitignored, reproducible from the export),
 # OCR'd, and placed as an image marker in the issue text. The agent serves the
-# bytes itself at GET /media/{media_id}.
+# bytes itself at GET /v1/media/{media_id}.
 media:
   enabled: true
   dir: "data/media"                       # <dir>/<sha256[:2]>/<sha256>.<ext>
@@ -140,8 +157,9 @@ media:
   # skipped per image. The language set is part of the OCR cache fingerprint:
   # changing it re-OCRs every image on the next run.
   ocr_enabled: true
-  tesseract_path: ""                      # "" = look up "tesseract" on PATH
+  tesseract_path: ""                      # "" = the one in the Polder bundle, else on PATH
   ocr_languages: ["eng"]                  # Tesseract language codes, e.g. ["eng", "deu"]
+  ocr_timeout_s: 60                       # per image; one that takes longer gets no OCR text
   # Optional second pass with an Ollama vision model for attachments where
   # Tesseract finds almost nothing. Tesseract always stays the first pass.
   # Enabling it changes full_text: bump EXTRACTION_VERSION and re-ingest.

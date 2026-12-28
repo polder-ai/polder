@@ -31,7 +31,7 @@ import { TranslocoPipe } from '@jsverse/transloco';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
 import { trapTabKey } from './dialog-focus.util';
-import { filesystemHref, resolveMediaUrl } from './source-link.util';
+import { resolveMediaUrl, snippetHref } from './source-link.util';
 
 /** Payload shared by every trigger surface and the lightbox itself. */
 export interface SnippetImageRef {
@@ -238,11 +238,7 @@ export class ImageLightboxComponent {
     if (r.image.sourceUrl) {
       return r.image.sourceUrl;
     }
-    if (r.snippet.source === 'filesystem') {
-      const path = (r.snippet.metadata?.['path'] as string) ?? '';
-      return filesystemHref(path, r.snippet.url);
-    }
-    return r.snippet.url;
+    return snippetHref(r.snippet);
   });
 
   constructor() {

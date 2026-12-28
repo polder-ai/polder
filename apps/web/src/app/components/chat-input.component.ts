@@ -49,9 +49,18 @@
  * With `calculateEnabled` (the agent calculates, #319) the menu also offers
  * "Calculate", with a short hint. Without a selected project (`projectName`
  * null) it is shown unavailable, saying to choose one first. Picking it puts a
- * removable "Calculate" pill in the composer: the next question is sent as a
+ * removable "Calculate" chip in the composer: the next question is sent as a
  * calculation (`submitCalculation` instead of `submitQuestion`), once; the
- * pill goes after that question, and when the project or the offer goes.
+ * chip goes after that question, and when the project or the offer goes.
+ *
+ * `@` picks sources and `/` starts an action (#480, ADR 0030). The first one
+ * typed loads the command bar (command-menu/), a chunk of its own with the menu
+ * and the chips of the picked sources. This component keeps the picks, so a
+ * question is never sent without them, also when that chunk does not load: the
+ * text then stays, with a notice. A question with picks fires `submitPicked`.
+ * The text field stays a plain text field that points at the open menu
+ * (`aria-controls`, `aria-activedescendant`). Backspace at the start of the
+ * text removes the last chip.
  *
  * Autosize grows the textarea between MIN_ROWS and MAX_ROWS (8) by toggling
  * `height: auto` then snapping to `scrollHeight`, after every render that
@@ -64,6 +73,7 @@
 import {
   Component,
   ElementRef,
+  ViewContainerRef,
   afterRenderEffect,
   computed,
   effect,
@@ -76,15 +86,32 @@ import {
   viewChild,
 } from '@angular/core';
 import { TranslocoPipe } from '@jsverse/transloco';
+import type { AskMode, SourcePick } from '@polder-ai/shared-types';
 
+import { i18nText } from '../i18n/i18n-text';
+import { I18nTextPipe } from '../i18n/i18n-text.pipe';
 import { ASSISTANT_NAME } from '../services/assistant.util';
 import { ChatInputMenuComponent, type ChatInputMenuItem } from './chat-input-menu.component';
+import type { CommandBarComponent } from './command-menu/command-bar.component';
+import type { ComposerHandle, ComposerNotice } from './command-menu/composer-handle';
 
 /** Prompt lifted into the composer by the parent (onboarding chips). */
 export interface ComposerPreset {
   tick: number;
   value: string;
+  /** The picks and the mode of a question that comes back; absent leaves the chips alone. */
+  picks?: readonly SourcePick[];
+  mode?: AskMode;
 }
+
+/** A question for the picked sources only. */
+export interface PickedQuestion {
+  question: string;
+  picks: readonly SourcePick[];
+}
+
+/** The text can start with a command: the command bar decides (command-prefix.util.ts). */
+const PREFIX_START = /^[\s\p{Cf}]*[@/]/u;
 
 const MAX_ROWS = 8;
 const LINE_HEIGHT_PX = 24;
@@ -119,7 +146,7 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
 
 @Component({
   selector: 'pl-chat-input',
-  imports: [TranslocoPipe, ChatInputMenuComponent],
+  imports: [TranslocoPipe, I18nTextPipe, ChatInputMenuComponent],
   template: `
     <form
       class="composer"
@@ -134,6 +161,9 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
       <label for="pl-chat-input-textarea" class="visually-hidden">
         {{ 'chat.input.label' | transloco }}
       </label>
+
+      <!-- The command bar: the chips of picked sources, and the menu. -->
+      <ng-container #barSlot />
 
       @if (calculateMode()) {
         <div class="mode-pill" data-testid="composer-calculate-pill">
@@ -173,9 +203,27 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
         [attr.aria-disabled]="disabled() ? 'true' : 'false'"
         rows="1"
         [attr.placeholder]="placeholderKey() | transloco: { assistant: assistantName() }"
+        aria-autocomplete="list"
+        [attr.aria-controls]="bar()?.openListId()"
+        [attr.aria-activedescendant]="bar()?.activeOptionId()"
         (input)="onInput($event)"
         (keydown)="onKeydown($event)"
+        (keyup)="readCaret()"
+        (click)="readCaret()"
+        (focus)="bar()?.onFocusChange(true)"
+        (blur)="bar()?.onFocusChange(false)"
       ></textarea>
+
+      @if (notice(); as line) {
+        <p
+          class="notice"
+          data-testid="composer-notice"
+          [class.notice-error]="line.kind === 'error'"
+          [attr.role]="line.kind === 'error' ? 'alert' : null"
+        >
+          {{ line.text | plText }}
+        </p>
+      }
 
       <div class="composer-toolbar">
         @if (menuItems().length > 0) {
@@ -308,7 +356,10 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
         align-items: center;
         align-self: flex-start;
         gap: 4px;
-        padding: 2px 4px 2px 10px;
+        min-height: 28px;
+        box-sizing: border-box;
+        padding: 1px 3px 1px 10px;
+        border: 1px solid var(--pl-border);
         border-radius: 999px;
         background: var(--pl-hover);
         color: var(--pl-fg);
@@ -331,6 +382,16 @@ const ADD_TO_SHARED: ChatInputMenuItem = {
       .mode-pill-remove:hover,
       .mode-pill-remove:focus-visible {
         color: var(--pl-fg);
+      }
+      .notice {
+        margin: 0;
+        padding: 0 4px;
+        color: var(--pl-fg-muted);
+        font-size: 0.85rem;
+        line-height: 1.45;
+      }
+      .notice-error {
+        color: var(--pl-danger);
       }
       .composer-dragover {
         border-style: dashed;
@@ -486,9 +547,16 @@ export class ChatInputComponent {
    * ("projectUpload") adds the file to the incognito session instead.
    */
   readonly incognito = input<boolean>(false);
+  /**
+   * Changes with what a question goes to (the chat on screen, the project). A question that waits
+   * for the command bar is not sent when it changed meanwhile.
+   */
+  readonly destination = input<string>('');
   readonly submitQuestion = output<string>();
-  /** Fires instead of `submitQuestion` for the question sent with the "Calculate" pill. */
+  /** Fires instead of `submitQuestion` for the question sent with the "Calculate" chip. */
   readonly submitCalculation = output<string>();
+  /** Fires instead of `submitQuestion` for a question with picked sources (#480). */
+  readonly submitPicked = output<PickedQuestion>();
   /** Fires when the user picks (or drops) a file in the composer. */
   readonly attach = output<File>();
   /** Fires when the user picks or drops a file to keep with this chat (#413). */
@@ -598,12 +666,29 @@ export class ChatInputComponent {
   );
 
   /**
-   * The "Calculate" pill is on: the next question is a calculation. Starts off
-   * again whenever a calculation stops being available (no project, no offer).
+   * The "Calculate" chip is on: the next question is a calculation. Starts off
+   * again whenever a calculation stops being available (no project, no offer),
+   * and follows a question that comes back with its mode.
    */
-  readonly calculateMode = linkedSignal<boolean, boolean>({
-    source: this.calculateAvailable,
-    computation: () => false,
+  readonly calculateMode = linkedSignal<
+    { available: boolean; preset: ComposerPreset | null },
+    boolean
+  >({
+    source: () => ({ available: this.calculateAvailable(), preset: this.preset() }),
+    computation: ({ available, preset }, previous) => {
+      if (!available || previous?.source.available !== true) {
+        return available && preset?.mode === 'calculate' && preset !== previous?.source.preset;
+      }
+      return preset?.mode && preset !== previous.source.preset
+        ? preset.mode === 'calculate'
+        : previous.value;
+    },
+  });
+
+  /** The sources picked for the next question (#480); the command bar shows them as chips. */
+  readonly picks = linkedSignal<ComposerPreset | null, readonly SourcePick[]>({
+    source: this.preset,
+    computation: (preset, previous) => preset?.picks ?? previous?.value ?? [],
   });
 
   /**
@@ -623,11 +708,29 @@ export class ChatInputComponent {
   readonly sharedFileInput = viewChild<ElementRef<HTMLInputElement>>('sharedFileInput');
   private readonly action = viewChild<ElementRef<HTMLButtonElement>>('action');
 
+  /** Where the caret is in the text, for the menu of the command bar. */
+  private readonly caret = signal<number>(0);
+  /** Why the question was not sent, or what an action did; typing takes it away. */
+  protected readonly notice = signal<ComposerNotice | null>(null);
+  /** The command bar, once its chunk is loaded. */
+  protected readonly bar = signal<CommandBarComponent | null>(null);
+  private readonly barSlot = viewChild.required('barSlot', { read: ViewContainerRef });
+  private barLoading: Promise<CommandBarComponent | null> | null = null;
+  /** The command bar has something to do: a prefix at the start of the text, or picks. */
+  private readonly needsBar = computed<boolean>(
+    () => this.picks().length > 0 || PREFIX_START.test(this.value()),
+  );
+
   private wasStreaming = false;
   /** Set when an answer ended while the action button had focus. */
   private readonly restoreFocus = signal<boolean>(false);
 
   constructor() {
+    afterRenderEffect(() => {
+      if (this.needsBar()) {
+        untracked(() => void this.loadBar());
+      }
+    });
     // Autosize once the new text is in the DOM: after typing, a preset, or
     // the reset after a submit.
     afterRenderEffect(() => {
@@ -686,12 +789,27 @@ export class ChatInputComponent {
   onInput(event: Event): void {
     const ta = event.target as HTMLTextAreaElement;
     this.value.set(ta.value);
+    this.readCaret();
+    this.notice.set(null);
+  }
+
+  /** The caret moved: typing, an arrow key, or a click. */
+  protected readCaret(): void {
+    this.caret.set(this.textarea()?.nativeElement.selectionStart ?? 0);
   }
 
   onKeydown(event: KeyboardEvent): void {
     // Enter that confirms an input-method (IME) composition is not a submit.
     // keyCode 229 covers browsers that report it after composition ended.
     if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    if (this.bar()?.onKeydown(event)) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key === 'Backspace' && !event.repeat) {
+      this.onBackspace(event);
       return;
     }
     if (event.key !== 'Enter') {
@@ -747,7 +865,27 @@ export class ChatInputComponent {
     }
   }
 
-  /** Takes the "Calculate" pill away: the next question is an ordinary one. */
+  /** Backspace with nothing before the caret takes the last chip away. */
+  private onBackspace(event: KeyboardEvent): void {
+    const ta = event.target as HTMLTextAreaElement;
+    if (ta.selectionStart !== 0 || ta.selectionEnd !== 0) {
+      return;
+    }
+    if (this.calculateMode()) {
+      this.calculateMode.set(false);
+    } else {
+      const last = this.picks().at(-1);
+      if (last === undefined) {
+        return;
+      }
+      this.picks.update((picks) => picks.slice(0, -1));
+      this.bar()?.announceRemoved(last);
+    }
+    this.notice.set(null);
+    event.preventDefault();
+  }
+
+  /** Takes the "Calculate" chip away: the next question is an ordinary one. */
   removeCalculate(): void {
     this.calculateMode.set(false);
     this.textarea()?.nativeElement.focus();
@@ -917,16 +1055,78 @@ export class ChatInputComponent {
     if (this.streaming() || this.disabled() || !this.canSubmit()) {
       return;
     }
-    const text = this.value().trim();
-    if (this.calculateMode() && this.calculateAvailable()) {
-      // One question per pick: the pill goes with it.
-      this.calculateMode.set(false);
-      this.submitCalculation.emit(text);
+    if (this.needsBar()) {
+      void this.submitWithBar();
     } else {
-      this.submitQuestion.emit(text);
+      this.send(this.value().trim());
+    }
+  }
+
+  /** The command bar takes the prefixes out and checks the picks before anything is sent. */
+  private async submitWithBar(): Promise<void> {
+    const text = this.value();
+    const destination = this.destination();
+    const bar = this.bar() ?? (await this.loadBar());
+    if (!bar) {
+      this.notice.set({ kind: 'error', text: i18nText('chat.commands.loadFailed') });
+    } else if (this.destination() !== destination) {
+      this.notice.set({ kind: 'error', text: i18nText('chat.commands.moved') });
+    } else if (this.value() === text && !this.streaming() && !this.disabled()) {
+      await bar.submit();
+    }
+  }
+
+  private send(question: string): void {
+    if (this.calculateMode() && this.calculateAvailable()) {
+      // One question per pick: the chip goes with it.
+      this.calculateMode.set(false);
+      this.submitCalculation.emit(question);
+    } else if (this.picks().length > 0) {
+      this.submitPicked.emit({ question, picks: this.picks() });
+    } else {
+      this.submitQuestion.emit(question);
     }
     this.value.set('');
   }
+
+  /** Loads the command bar once; null when its chunk does not load (the next use tries again). */
+  private loadBar(): Promise<CommandBarComponent | null> {
+    this.barLoading ??= import('./command-menu/command-bar.component').then(
+      ({ CommandBarComponent }) => {
+        const ref = this.barSlot().createComponent(CommandBarComponent);
+        ref.setInput('composer', this.handle);
+        this.bar.set(ref.instance);
+        return ref.instance;
+      },
+      () => {
+        this.barLoading = null;
+        return null;
+      },
+    );
+    return this.barLoading;
+  }
+
+  private readonly handle: ComposerHandle = {
+    text: this.value,
+    caret: this.caret,
+    locked: computed(() => this.streaming() || this.disabled()),
+    picks: this.picks,
+    calculateReady: this.calculateAvailable,
+    notice: this.notice,
+    setText: (text, caret) => {
+      const ta = this.textarea()?.nativeElement;
+      if (ta) {
+        // Now, not with the next render: that would put the caret at the end.
+        ta.value = text;
+        ta.setSelectionRange(caret, caret);
+      }
+      this.value.set(text);
+      this.caret.set(caret);
+    },
+    focus: () => this.restoreFocus.set(true),
+    startCalculation: () => this.calculateMode.set(true),
+    send: (question) => this.send(question),
+  };
 
   private autosize(): void {
     const ta = this.textarea()?.nativeElement;

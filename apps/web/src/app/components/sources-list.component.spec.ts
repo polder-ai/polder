@@ -13,6 +13,7 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { Snippet, SnippetImage } from '@polder-ai/shared-types';
 
+import { CATALOG_FILES } from '../../testing/i18n-testing';
 import { LANG_STORAGE_KEY } from '../i18n/i18n.config';
 import { LanguageService } from '../i18n/language.service';
 import { SourcesListComponent } from './sources-list.component';
@@ -86,6 +87,14 @@ describe('SourcesListComponent rows', () => {
     );
   });
 
+  it('calls a shared document what the source chips call it', () => {
+    expect(rowOf('bap.pdf').textContent).toContain(CATALOG_FILES.en.chat['filter'].documents);
+    TestBed.inject(LanguageService).set('nl');
+    fixture.detectChanges();
+    expect(rowOf('bap.pdf').textContent).toContain(CATALOG_FILES.nl.chat['filter'].documents);
+    localStorage.removeItem(LANG_STORAGE_KEY);
+  });
+
   it('shows the file path and links its bare drive-path form', () => {
     const row = rowOf('bap.pdf');
     expect(row.querySelector('.source-detail')?.textContent?.trim()).toBe('X:\\share\\plan.pdf'); // hygiene: allow
@@ -102,6 +111,34 @@ describe('SourcesListComponent rows', () => {
     const overflow = row.querySelector('.thumb-overflow');
     expect(overflow?.textContent?.trim()).toBe('+2');
     expect(overflow?.getAttribute('aria-label')).toBe('2 more images');
+  });
+});
+
+describe('SourcesListComponent with paths the gateway changed', () => {
+  it('keeps two documents with the same path apart, without a link or a path to copy', () => {
+    TestBed.configureTestingModule({ imports: [SourcesListComponent] });
+    const fixture = TestBed.createComponent(SourcesListComponent);
+    const root = fixture.nativeElement as HTMLElement;
+    const file = (id: string, documentKey: string): Snippet => ({
+      ...FILE,
+      id,
+      url: '',
+      metadata: { path: 'X:\\HR\\EMAIL-REMOVED.pdf' }, // hygiene: allow
+      documentKey,
+    });
+    fixture.componentRef.setInput('snippets', [
+      file('fs-1-0', 'document-1'),
+      file('fs-1-1', 'document-1'),
+      file('fs-2-0', 'document-2'),
+    ]);
+    fixture.detectChanges();
+    (root.querySelector('.sources-toggle') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(root.querySelectorAll('.source-rows > li').length).toBe(2);
+    expect(root.querySelector('.source-detail')?.textContent).toContain('EMAIL-REMOVED');
+    expect(root.querySelector('[href]')).toBeNull();
+    expect(root.querySelector('.action-btn')).toBeNull();
+    fixture.destroy();
   });
 });
 

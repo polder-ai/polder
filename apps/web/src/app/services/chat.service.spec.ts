@@ -14,9 +14,11 @@ import type {
   AgentSource,
   AskRequest,
   CapabilitiesResponse,
+  StoredAsk,
   StreamErrorCode,
   StreamEvent,
   Thread,
+  ThreadDetailResponse,
 } from '@polder-ai/shared-types';
 
 import { ApiService, StreamHttpError } from './api.service';
@@ -236,6 +238,27 @@ describe('ChatService (streaming)', () => {
       kind: 'fatal',
       text: { key: 'errors.stream.fusion_context_overflow' },
       detail: 'too much text',
+    });
+  });
+
+  it('a busy model shows its own text with a retry, not "answer model not available" (#300)', () => {
+    const svc = TestBed.inject(ChatService);
+    capsSubject.next({});
+
+    svc.submit('hello');
+    pending[0]!.subject.next({
+      type: 'error',
+      source: 'fusion',
+      code: 'fusion_busy',
+      message: 'busy',
+    });
+
+    expect(svc.streaming()).toBe(false);
+    expect(svc.messages().map((m) => m.role)).toEqual(['user']);
+    expect(svc.errorState()).toEqual({
+      kind: 'fatal',
+      text: { key: 'errors.stream.fusion_busy' },
+      detail: 'busy',
     });
   });
 
@@ -644,6 +667,63 @@ describe('ChatService (streaming)', () => {
       thread: { threadId: 'thr-new', messageId: 'msg-1' },
     });
     expect(threadsStub.onChatDoneWithThread).toHaveBeenCalledWith('thr-new');
+  });
+
+  describe('where an answer is stored, for a rating (#299)', () => {
+    const DONE: StreamEvent = {
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 1 },
+      thread: { threadId: 'thr-new', messageId: 'msg-1' },
+    };
+
+    it('knows it of a new answer once that is stored, and keeps the rating', () => {
+      const svc = TestBed.inject(ChatService);
+      svc.submit('hi');
+      expect(svc.messages()[1]!.stored).toBeUndefined();
+      pending[0]!.subject.next(DONE);
+      expect(svc.messages().map((m) => m.stored)).toEqual([undefined, DONE.thread]);
+
+      const rating = { rating: 'up', shared: false } as const;
+      svc.recordFeedback('another', rating);
+      expect(svc.messages()[1]!.feedback).toBeUndefined();
+      svc.recordFeedback('msg-1', rating);
+      expect(svc.messages()[1]!.feedback).toEqual(rating);
+      svc.recordFeedback('msg-1', null);
+      expect(svc.messages()[1]!.feedback).toBeUndefined();
+    });
+
+    it('never has it in an incognito chat', () => {
+      const stream = new Subject<StreamEvent>();
+      Object.assign(apiSpy, { streamIncognitoChat: () => stream });
+      Object.assign(threadsStub, { selectThread: vi.fn() });
+      const svc = TestBed.inject(ChatService);
+      svc.enterIncognito('s1', () => undefined);
+      svc.submit('q');
+      stream.next(DONE);
+      expect(svc.messages()[1]!.streaming).toBe(false);
+      expect(svc.messages()[1]!.stored).toBeUndefined();
+    });
+
+    it('takes it and the rating from a chat that is opened again', () => {
+      const feedback = { rating: 'down', reason: 'wrong', shared: false } as const;
+      const base = { threadId: 't1', content: 'x', createdAt: 1 };
+      threadsStub.loadDetail.mockReturnValue(
+        of({
+          thread: { id: 't1', title: 't1', createdAt: 0, updatedAt: 0, messageCount: 2 },
+          messages: [
+            { ...base, id: 'u1', role: 'user' },
+            { ...base, id: 'a1', role: 'assistant', feedback },
+          ],
+        }),
+      );
+      const svc = TestBed.inject(ChatService);
+      svc.loadThread('t1');
+      const [question, answer] = svc.messages();
+      expect(question!.stored).toBeUndefined();
+      expect(answer).toMatchObject({ stored: { threadId: 't1', messageId: 'a1' }, feedback });
+    });
   });
 
   it.each(['fusion_error', 'fusion_unavailable', 'fusion_context_overflow'] as const)(
@@ -1099,7 +1179,7 @@ describe('ChatService (streaming)', () => {
         },
       );
 
-      it.each(['fusion_context_overflow', 'calculation_time_limit'])(
+      it.each(['fusion_context_overflow', 'fusion_busy', 'calculation_time_limit'])(
         'shows the text of a recorded %s in the fatal block',
         (code) => {
           threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
@@ -1164,19 +1244,67 @@ describe('ChatService (streaming)', () => {
         expect(svc.errorState()).toBeNull();
       });
 
-      it('Retry on a reloaded failure asks again in the same thread', () => {
+      it.each(['stream_failed', 'fusion_busy'])(
+        'Retry on a reloaded %s asks again in the same thread',
+        (code) => {
+          activeId = 't1';
+          threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', code]));
+          const svc = TestBed.inject(ChatService);
+          capsSubject.next({});
+          svc.loadThread('t1');
+          expect(svc.errorState()?.kind).toBe('fatal');
+
+          svc.retryLast();
+
+          expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+          expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', threadId: 't1' });
+          expect(svc.errorState()).toBeNull();
+        },
+      );
+
+      it.each<[string, StoredAsk | undefined, Partial<AskRequest>]>([
+        [
+          'a calculation in its project',
+          { mode: 'calculate', projectId: 'project-1' },
+          { mode: 'calculate', projectId: 'project-1', language: 'en' },
+        ],
+        [
+          'picked sources',
+          { picks: ['jira', 'conversation'] },
+          { picks: ['jira', 'conversation'] },
+        ],
+        ['an ordinary question', undefined, {}],
+      ])('Retry after a reload repeats %s, whatever is chosen now', (_name, ask, expected) => {
         activeId = 't1';
-        threadsStub.loadDetail.mockReturnValue(history(['user', 'q'], ['error', 'stream_failed']));
+        const thread = { id: 't1', title: 't1', createdAt: 0, updatedAt: 0, messageCount: 2 };
+        const stored = { threadId: 't1', createdAt: 0, citations: [], snippets: [] };
+        threadsStub.loadDetail.mockReturnValue(
+          of({
+            thread,
+            messages: [
+              { ...stored, id: 'm1', role: 'user', content: 'q', ...(ask ? { ask } : {}) },
+              { ...stored, id: 'm2', role: 'error', content: 'stream_failed' },
+            ],
+          } as ThreadDetailResponse),
+        );
         const svc = TestBed.inject(ChatService);
-        capsSubject.next({});
+        capsSubject.next({
+          projects: { available: true, maxFileSizeMb: 1, allowedExtensions: [], calculate: true },
+        });
+        svc.selectProject('another-project');
         svc.loadThread('t1');
-        expect(svc.errorState()?.kind).toBe('fatal');
 
         svc.retryLast();
 
-        expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
-        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', threadId: 't1' });
-        expect(svc.errorState()).toBeNull();
+        expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({
+          question: 'q',
+          threadId: 't1',
+          ...expected,
+        });
+        // A second retry repeats the same thing.
+        pending[0]!.subject.error(new StreamHttpError(500, null));
+        svc.retryLast();
+        expect(apiSpy.streamChat.mock.lastCall![0]).toMatchObject(expected);
       });
 
       it('Retry after a failure in a new chat stays in the thread the gateway made', () => {
@@ -1201,6 +1329,92 @@ describe('ChatService (streaming)', () => {
         expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'hi', threadId: 't9' });
       });
     });
+  });
+
+  describe('picked sources (#480)', () => {
+    const refusal = (status: number, body: object) =>
+      apiSpy.streamChat.mockReturnValueOnce(throwError(() => new StreamHttpError(status, body)));
+
+    it('sends the picks, and no field without any', () => {
+      const svc = TestBed.inject(ChatService);
+      svc.submit('q', 'answer', undefined, ['jira']);
+      expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q', picks: ['jira'] });
+      expect(svc.messages()[0]!.ask).toEqual({ picks: ['jira'] });
+      svc.submit('q', 'answer', undefined, []);
+      expect(apiSpy.streamChat.mock.lastCall![0]).toEqual({ question: 'q' });
+      expect(svc.messages().at(-2)!.ask).toBeUndefined();
+    });
+
+    it.each([
+      [409, { code: 'source_pick_unavailable', field: 'picks' }],
+      [400, { code: 'invalid_request', field: 'picks' }],
+    ])('takes back a question whose pick is refused (%i), with its picks', (status, body) => {
+      const svc = TestBed.inject(ChatService);
+      refusal(status, body);
+      svc.submit('q', 'answer', undefined, ['conversation']);
+      expect(svc.messages()).toEqual([]);
+      expect(svc.streaming()).toBe(false);
+      expect(svc.errorState()).toBeNull();
+      expect(svc.accessNotice()?.text).toEqual({ key: 'errors.api.source_pick_unavailable' });
+      expect(svc.composerRestore()).toMatchObject({ value: 'q', picks: ['conversation'] });
+      expect(apiSpy.streamChat).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends only the question and its picks in an incognito chat', () => {
+      const streamIncognitoChat = vi.fn(() => new Subject<StreamEvent>());
+      Object.assign(apiSpy, { streamIncognitoChat });
+      Object.assign(threadsStub, { selectThread: vi.fn() });
+      const svc = TestBed.inject(ChatService);
+      svc.enterIncognito('s1', () => undefined);
+      svc.submit('q', 'answer', undefined, ['conversation']);
+      expect(streamIncognitoChat).toHaveBeenCalledWith(
+        's1',
+        { question: 'q', picks: ['conversation'] },
+        expect.anything(),
+      );
+      expect(apiSpy.streamChat).not.toHaveBeenCalled();
+    });
+
+    it('shows any other failure of such a question as before', () => {
+      const svc = TestBed.inject(ChatService);
+      refusal(400, { code: 'invalid_request', field: 'question' });
+      svc.submit('q', 'answer', undefined, ['jira']);
+      expect(svc.errorState()?.kind).toBe('fatal');
+      expect(svc.accessNotice()).toBeNull();
+    });
+
+    it('a retry waits for the files of the chat only when it searches them', () => {
+      const svc = TestBed.inject(ChatService);
+      const gate = vi.fn(() => new Promise<boolean>(() => undefined));
+      svc.useFilesGate(() => gate);
+      svc.submit('q', 'answer', undefined, ['jira']);
+      pending[0]!.subject.error(new StreamHttpError(500, null));
+      svc.retryLast();
+      expect(gate).not.toHaveBeenCalled();
+      expect(apiSpy.streamChat).toHaveBeenCalledTimes(2);
+      svc.submit('q', 'answer', undefined, ['conversation']);
+      pending[2]!.subject.error(new StreamHttpError(500, null));
+      svc.retryLast();
+      expect(gate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('keeps the filters (#479) and the missing sources (#537) with the answer', () => {
+    const questionFilters = [
+      { source: 'filesystem', applied: true, dateFrom: null, dateTo: null, fileTypes: ['pdf'] },
+    ];
+    const svc = TestBed.inject(ChatService);
+    svc.submit('q');
+    pending[0]!.subject.next({
+      type: 'done',
+      citations: [],
+      snippets: [],
+      meta: { requestId: 'r', durationMs: 1, agentLatencies: {}, fusionLatencyMs: 0 },
+      questionFilters,
+      missingSources: ['jira'],
+    });
+    expect(svc.messages().at(-1)!.questionFilters).toEqual(questionFilters);
+    expect(svc.messages().at(-1)!.missingSources).toEqual(['jira']);
   });
 
   it('keeps the synchronous ask() path available for tooling', () => {

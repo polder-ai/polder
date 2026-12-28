@@ -2,12 +2,8 @@
 """Operator tool: media evaluation, scores how findable images are.
 
 This script reads an evaluation set (a YAML file with questions and the identifiers they should
-find, never document content) and asks every question to the LIVE loopback agent of the source
-it belongs to:
-
-    confluence  POST /ask -> poll GET /job/{id}
-    jira        POST /search {query, top_k}
-    filesystem  POST /search {query, top_k}
+find, never document content) and asks every question to `POST /v1/search` of the LIVE loopback
+agent of the source it belongs to (retrieval only, no language model).
 
 Per question it scores three things:
 
@@ -50,7 +46,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -63,12 +58,12 @@ import yaml
 
 from agent_discovery import default_root, load_agent_config
 
-# The sources this tool can evaluate. Each one has its own request protocol (see the module
-# docstring), so this is deliberately a fixed list rather than discovery.
+# The sources this tool can evaluate. Each one names its documents in its own way
+# (hit_matches_doc), so this is deliberately a fixed list rather than discovery.
 SOURCES: tuple[str, ...] = ("confluence", "jira", "filesystem")
 
-# Seconds between two polls of a queued Confluence job.
-POLL_INTERVAL_SECONDS = 1.0
+# The most hits the agent contract lets one search return.
+TOP_K_MAX = 50
 
 # R3: more images than this in a single answer is flagged as a suspected boilerplate leak
 # (house-style images slipping past the boilerplate filter).
@@ -191,6 +186,12 @@ class Score:
     r3_flagged: bool
 
 
+def _hit_value(hit: dict[str, Any], part: str, key: str) -> str:
+    """A text of a contract v1 hit: `part` is `document` or the agent's own `extra`."""
+    values = hit.get(part)
+    return str(values.get(key) or "").strip() if isinstance(values, dict) else ""
+
+
 def hit_matches_doc(source: str, hit: dict[str, Any], fragment: str) -> bool:
     """Does one hit satisfy the expected-document identifier for its source?
 
@@ -202,15 +203,21 @@ def hit_matches_doc(source: str, hit: dict[str, Any], fragment: str) -> bool:
     if not frag:
         return False
     if source == "confluence":
-        page_id = str(hit.get("page_id") or "").strip()
+        page_id = _hit_value(hit, "extra", "page_id")
         if page_id and page_id.lower() == frag:
             return True
-        return frag in str(hit.get("title") or "").lower()
+        return frag in _hit_value(hit, "document", "title").lower()
     if source == "jira":
-        return str(hit.get("issue_key") or "").strip().lower() == frag
-    # filesystem: hits carry abspath plus derived path/url fields.
+        return _hit_value(hit, "extra", "issue_key").lower() == frag
+    # filesystem: the path below the root, the path users see, and the link.
     frag = frag.replace("\\", "/")
-    haystack = "|".join(str(hit.get(key) or "") for key in ("relpath", "path", "abspath", "url"))
+    haystack = "|".join(
+        (
+            _hit_value(hit, "extra", "relpath"),
+            _hit_value(hit, "document", "path"),
+            _hit_value(hit, "document", "source_url"),
+        )
+    )
     return frag in haystack.lower().replace("\\", "/")
 
 
@@ -276,19 +283,11 @@ def score_question(
     )
 
 
-def hits_from_payload(source: str, payload: dict[str, Any], top_k: int) -> list[dict[str, Any]]:
-    """Normalize a raw agent response into a ranked hit list.
-
-    confluence delivers a finished job dict with `sources`; jira and filesystem deliver a search
-    response with `hits`. The Confluence /ask endpoint has no top_k parameter (the server's
-    research.top_k decides), so the list is truncated client-side for a fair comparison.
-    """
-    key = "sources" if source == "confluence" else "hits"
-    hits = payload.get(key)
-    if hits is None:
-        hits = []
+def hits_from_payload(payload: dict[str, Any], top_k: int) -> list[dict[str, Any]]:
+    """The ranked hits of a `POST /v1/search` response, at most `top_k`."""
+    hits = payload.get("hits")
     if not isinstance(hits, list):
-        raise AgentError(f"unexpected response format: '{key}' is not a list")
+        raise AgentError("unexpected response format: 'hits' is not a list")
     return [h for h in hits if isinstance(h, dict)][:top_k]
 
 
@@ -298,21 +297,21 @@ def hits_from_payload(source: str, payload: dict[str, Any], top_k: int) -> list[
 
 
 class AgentError(Exception):
-    """The agent answered, but not usably (HTTP error, bad JSON, failed job)."""
+    """The agent answered, but not usably (HTTP error, bad JSON, no hits list)."""
 
 
 class AgentDown(Exception):
     """The agent cannot be reached at all (connection refused or timeout)."""
 
 
-def _http_json(url: str, *, payload: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
-    """One HTTP round trip returning parsed JSON; POST when a payload is given."""
-    headers = {"Accept": "application/json"}
-    data = None
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(url, data=data, headers=headers)
+def fetch_hits(text: str, *, endpoint: str, top_k: int, timeout: float) -> list[dict[str, Any]]:
+    """Ask one live agent and return its ranked hits."""
+    url = f"{endpoint.rstrip('/')}/v1/search"
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"query": text, "top_k": top_k}).encode("utf-8"),
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+    )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
@@ -327,40 +326,7 @@ def _http_json(url: str, *, payload: dict[str, Any] | None, timeout: float) -> d
         raise AgentError(f"no valid JSON from {url}: {exc}") from exc
     if not isinstance(parsed, dict):
         raise AgentError(f"unexpected response format from {url}")
-    return parsed
-
-
-def fetch_hits(
-    source: str, text: str, *, endpoint: str, top_k: int, timeout: float
-) -> list[dict[str, Any]]:
-    """Ask one live agent and return its ranked hits.
-
-    confluence goes through the job queue: POST /ask returns a job_id, and GET /job/{id} is
-    polled until done or error, or until `timeout` elapses. jira and filesystem answer
-    POST /search synchronously.
-    """
-    endpoint = endpoint.rstrip("/")
-    if source == "confluence":
-        submitted = _http_json(f"{endpoint}/ask", payload={"question": text}, timeout=timeout)
-        job_id = str(submitted.get("job_id") or "").strip()
-        if not job_id:
-            raise AgentError(f"/ask returned no job_id: {submitted}")
-        deadline = time.monotonic() + timeout
-        while True:
-            job = _http_json(f"{endpoint}/job/{job_id}", payload=None, timeout=timeout)
-            status = job.get("status")
-            if status == "done":
-                return hits_from_payload(source, job, top_k)
-            if status == "error":
-                raise AgentError(f"job failed: {job.get('error') or 'unknown'}")
-            if time.monotonic() >= deadline:
-                raise AgentError(f"job not finished within {timeout:.0f}s (status: {status})")
-            time.sleep(POLL_INTERVAL_SECONDS)
-
-    response = _http_json(
-        f"{endpoint}/search", payload={"query": text, "top_k": top_k}, timeout=timeout
-    )
-    return hits_from_payload(source, response, top_k)
+    return hits_from_payload(parsed, top_k)
 
 
 def default_endpoint(root: Path, source: str) -> str:
@@ -594,13 +560,13 @@ def main() -> int:
         "--top-k",
         type=int,
         default=5,
-        help="Number of hits within which the document must appear (default: 5).",
+        help=f"The document must appear among this many hits (1 to {TOP_K_MAX}, default: 5).",
     )
     parser.add_argument(
         "--timeout",
         type=float,
         default=120.0,
-        help="Timeout in seconds per agent call and per Confluence job (default: 120).",
+        help="Timeout in seconds per agent call (default: 120).",
     )
     parser.add_argument(
         "--json",
@@ -621,6 +587,8 @@ def main() -> int:
             ),
         )
     args = parser.parse_args()
+    if not 1 <= args.top_k <= TOP_K_MAX:
+        parser.error(f"--top-k must be between 1 and {TOP_K_MAX}")
 
     selected = [s.strip() for s in args.source.split(",") if s.strip()]
     unknown = [s for s in selected if s not in SOURCES]
@@ -653,9 +621,7 @@ def main() -> int:
     print()
 
     def fetch(source: str, text: str) -> list[dict[str, Any]]:
-        return fetch_hits(
-            source, text, endpoint=endpoints[source], top_k=args.top_k, timeout=args.timeout
-        )
+        return fetch_hits(text, endpoint=endpoints[source], top_k=args.top_k, timeout=args.timeout)
 
     results, down = run_evaluation(questions, fetch, top_k=args.top_k)
     print_report(results, down, endpoints, args.top_k)

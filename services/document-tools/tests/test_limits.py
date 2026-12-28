@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import os
 import sys
 import threading
 import types
@@ -21,6 +22,7 @@ from reportlab.pdfgen import canvas
 from polder_document_tools import queue as queue_mod
 from polder_document_tools.config import DocumentToolsSettings
 from polder_document_tools.extractors import pdf_origin
+from polder_sdk import tesseract
 
 
 def _pdf(path: Path, pages: list[str], size: tuple[float, float] = (595, 842)) -> Path:
@@ -77,7 +79,8 @@ def test_ocr_skips_a_page_whose_render_would_exceed_the_pixel_cap(tmp_path, monk
         return types.SimpleNamespace(original=object())
 
     fake_tesseract = types.ModuleType("pytesseract")
-    fake_tesseract.image_to_string = lambda _img: "Country of origin: Germany"  # type: ignore[attr-defined]
+    fake_tesseract.image_to_string = lambda _img, **_kw: "Country of origin: Germany"  # type: ignore[attr-defined]
+    fake_tesseract.pytesseract = types.SimpleNamespace()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pytesseract", fake_tesseract)
     monkeypatch.setattr(pdfplumber.page.Page, "to_image", fake_to_image)
 
@@ -288,7 +291,8 @@ def test_the_text_pass_stops_walking_the_page_tree_at_the_cap(tmp_path, pages_wa
 def test_the_ocr_pass_stops_walking_the_page_tree_at_the_cap(tmp_path, monkeypatch, pages_walked):
     path = _pdf(tmp_path / "ten.pdf", [f"Page {n}" for n in range(1, 11)])
     fake_tesseract = types.ModuleType("pytesseract")
-    fake_tesseract.image_to_string = lambda _img: "text"  # type: ignore[attr-defined]
+    fake_tesseract.image_to_string = lambda _img, **_kw: "text"  # type: ignore[attr-defined]
+    fake_tesseract.pytesseract = types.SimpleNamespace()  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "pytesseract", fake_tesseract)
     monkeypatch.setattr(
         pdfplumber.page.Page,
@@ -300,3 +304,69 @@ def test_the_ocr_pass_stops_walking_the_page_tree_at_the_cap(tmp_path, monkeypat
 
     assert result == [(1, "text"), (2, "text")]
     assert len(pages_walked) <= 3
+
+
+@pytest.mark.parametrize("configured", ["", "/opt/own/tesseract"])
+def test_a_scan_is_read_with_the_bundled_or_the_configured_tesseract(
+    tmp_path, monkeypatch, configured
+):
+    program = tmp_path / "bundle" / "tesseract"
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    tessdata = program.parent / "tessdata"
+    monkeypatch.setattr(
+        tesseract,
+        "current_bundle",
+        lambda: types.SimpleNamespace(tesseract=program, tessdata_dir=tessdata),
+    )
+    monkeypatch.delenv("TESSDATA_PREFIX", raising=False)
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_TESSERACT_PATH", configured)
+    fake_tesseract = types.ModuleType("pytesseract")
+    fake_tesseract.pytesseract = types.SimpleNamespace()  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        tesseract.Tesseract, "languages", lambda self, _limit: frozenset({"eng", "nld", "osd"})
+    )
+    monkeypatch.setenv("POLDER_DOCUMENT_TOOLS_JOB_TIMEOUT_SECONDS", "40")
+    calls: list[tuple[str, str | None]] = []
+
+    def read(_img: object, lang: str | None, timeout: float) -> str:
+        assert lang == "eng+nld"
+        assert timeout == 20  # two pages share the time of the job
+        inner = fake_tesseract.pytesseract
+        calls.append((inner.tesseract_cmd, inner.environ.get("TESSDATA_PREFIX")))
+        return "Country of origin: Germany"
+
+    fake_tesseract.image_to_string = read  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "pytesseract", fake_tesseract)
+    monkeypatch.setattr(
+        pdfplumber.page.Page,
+        "to_image",
+        lambda self, *a, **k: types.SimpleNamespace(original=object()),
+    )
+
+    result = pdf_origin.run_pdf_origin(_pdf(tmp_path / "scan.pdf", ["", ""]), use_ocr=True)
+
+    assert result["payload"]["origin_countries"] == ["DE"]
+    assert calls == [(configured, None) if configured else (str(program), str(tessdata))] * 2
+    assert "TESSDATA_PREFIX" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("installed", "lang"),
+    [
+        ({"eng", "nld", "osd"}, "eng+nld"),
+        ({"eng", "osd"}, "eng"),
+        ({"nld"}, "nld"),
+        ({"osd"}, None),
+        (OSError("no program"), None),
+    ],
+)
+def test_ocr_reads_the_installed_languages(monkeypatch, installed, lang):
+    def languages(_self, _limit):
+        if isinstance(installed, Exception):
+            raise installed
+        return frozenset(installed)
+
+    monkeypatch.setattr(tesseract.Tesseract, "languages", languages)
+
+    assert pdf_origin._ocr_language(tesseract.Tesseract("tesseract")) == lang

@@ -5,7 +5,7 @@ answer, and all of them use synthetic data only.
 
 | Evaluation | Measures | Needs | Where |
 |---|---|---|---|
-| Retrieval per agent | Recall@5, Recall@10, MRR and nDCG@10 of each agent's `/search`, per question kind | The agents, with the evaluation corpus indexed | `tools/eval_retrieval.py`, `eval/retrieval/` |
+| Retrieval per agent | Recall@5, Recall@10, MRR and nDCG@10 of each agent's `/v1/search`, per question kind | The agents, with the evaluation corpus indexed | `tools/eval_retrieval.py`, `eval/retrieval/` |
 | Citation check | Cited, uncited and abstained answers, expected sources, multi-source coherence | A running gateway with the sample corpus | `tools/eval_citations.py`, `eval/citations/` |
 | Fusion | Abstention, citation correctness, hallucination, answer form on fixed snippets | The fusion service | `services/fusion/eval/`, described in `services/fusion/EVAL.md` |
 | Media | Whether images harvested by the agents are found | The agents | `tools/eval-media.py`, described in `eval/README.md` |
@@ -19,7 +19,7 @@ evaluation: measure before and after on the same profile.
 
 ## Retrieval evaluation per agent
 
-`tools/eval_retrieval.py` asks every question of a set to the live `POST /search` of its agent.
+`tools/eval_retrieval.py` asks every question of a set to the live `POST /v1/search` of its agent.
 That is retrieval only: no reranker and no language model. It turns the hits into a ranked list
 of documents and scores the list against the graded judgments of the question.
 
@@ -35,8 +35,8 @@ the same invented company as the sample corpus (Kestrelbrook Software, maker of 
 | Agent | Corpus | Documents | Questions |
 |---|---|---|---|
 | filesystem | `filesystem/corpus/`: Markdown, text, HTML, JSON and XML files | 20 | 19 |
-| jira | `jira/issues.yaml`: issues with descriptions and comments | 10 | 9 |
-| confluence | `confluence/pages.yaml`: pages in two spaces | 10 | 9 |
+| jira | `jira/issues.yaml`: issues with descriptions and comments | 11 | 10 |
+| confluence | `confluence/pages.yaml`: pages in two spaces | 11 | 10 |
 
 The Jira and Confluence agents index export ZIPs, not a live server. `tools/eval_build_exports.py`
 writes a Jira system backup and one Confluence space export per space from the YAML files, with an
@@ -107,11 +107,13 @@ Hits are chunks. A document counts once, at the rank of its best chunk. Per ques
 The report gives the mean of each measure per agent, over all questions and per kind. The
 functions are in `tools/eval_metrics.py`, with hand-computed examples in its tests.
 
-A follow-up question is sent in one of three forms, set with `--follow-up-mode`:
+A follow-up question is sent in one of four forms, set with `--follow-up-mode`:
 
 - `as-asked` (default): the question as typed. This is what an agent gets today without rewriting.
 - `concat`: the earlier turns and the question joined. A cheap form of context.
 - `standalone`: the hand-written standalone form, the upper bound of what rewriting can reach.
+- `rewritten`: as the local answer model rewrites it, through fusion's `/rewrite`. Needs a running
+  fusion service (`--fusion-url`).
 
 ### Baselines per profile
 
@@ -140,6 +142,53 @@ parentheses. `--max-drop 0.05` makes a run exit 1 when an agent's overall measur
 Measure a baseline on a quiet machine with the profile's default settings, then commit the file in
 the pull request that records it. Measure again, and commit the new file, when a change is meant
 to move retrieval.
+
+### Compare two settings
+
+To judge a setting, measure without it, store the report, and compare the second run with that
+report instead of the baseline of the profile:
+
+```bash
+uv run python tools/eval_retrieval.py --set large --agent filesystem --profile <profile-id> \
+  --endpoint filesystem=http://127.0.0.1:<port> --json context-off.json
+# change the setting, rebuild the index if it needs that, restart the agent
+uv run python tools/eval_retrieval.py --set large --agent filesystem --profile <profile-id> \
+  --endpoint filesystem=http://127.0.0.1:<port> --baseline context-off.json --max-kind-drop 0.02
+```
+
+The run ends with one line per agent, `VERDICT <agent>: PASS` or `FAIL`, and exits 1 on a `FAIL`:
+
+- `--max-kind-drop 0.02` fails when Recall@10 of any question kind fell more than 2 points.
+  `--max-drop` looks at the mean of the agent only, where one kind can hide behind another.
+- `--expect-gain exact-term` wants Recall@10 or MRR of that kind to rise and neither to fall. When
+  the first run was perfect already, no gain can show, and the line says so. The line also names how
+  many questions of that kind there are: with one question the verdict is `FAIL`, and with two or three
+  a `PASS` is weak evidence.
+
+Two runs with other settings (`--fetch-k`, `--follow-up-mode`), with other questions, or with questions
+that were not scored, do not pass. In the small sets of Jira and Confluence one question moves a kind by far more than 2 points, so there the limit
+means that no question may lose a document.
+
+### Search times
+
+Every report has the time of the searches per agent, on the clock of the tool: the first search of
+the run, the median, the p95 and the slowest
+([#537](https://github.com/polder-ai/polder/issues/537)). The first one says something about a cold
+start only in a run right after the agent started. Measure three states, and name them with `--label`:
+
+```bash
+# cold: the first run after a start
+uv run python tools/eval_retrieval.py <options as above> --label cold
+# warm: the set five times
+uv run python tools/eval_retrieval.py <options as above> --label warm --rounds 5
+# while `polder-filesystem-rebuild-index --force-full` runs in another terminal
+uv run python tools/eval_retrieval.py <options as above> --label index-run --rounds 3
+```
+
+`--rounds` adds searches for the times; the scores come from the first round. Jira and Confluence
+have ten questions each, so without more rounds their p95 is the slowest search. With
+`--max-search-seconds` the run also says per agent whether a search took longer than that, or failed.
+An agent that does not answer at all gets a `FAIL` too.
 
 ### Run it on a Mac
 
@@ -190,7 +239,7 @@ not touched.
     uv run polder-jira-server --port 17778 > "$EVAL_DIR/jira.log" 2>&1 &
     uv run polder-confluence-server --port 17779 > "$EVAL_DIR/confluence.log" 2>&1 &
     for url in http://127.0.0.1:17777/healthz http://127.0.0.1:17778/healthz \
-               http://127.0.0.1:17779/status; do
+               http://127.0.0.1:17779/healthz; do
       until curl -sf --noproxy '*' "$url" > /dev/null; do sleep 2; done
     done
     ```
@@ -446,6 +495,25 @@ on the 4B model (finding 27). Paste the Overall table and the coherence line int
 pull request, and compare them with the previous release. The step is part of
 [Cut a release](https://github.com/polder-ai/polder/blob/main/CONTRIBUTING.md#cut-a-release).
 
+### Questions from your own users
+
+The sets above ask about a fictional corpus. With [answer feedback](settings.md#answer-feedback) on,
+an administrator can also test with questions that users asked and chose to share:
+
+1. Under **Administration > Answer feedback**, choose the ratings to use.
+2. Say for each what a good answer does: cite certain documents, or say that nothing was found. A
+   helpful answer proposes the titles it cited. Check them: they are the user's opinion.
+3. Choose **Export**. The browser saves `polder-feedback-<date>.json`.
+4. Run the check against the same installation:
+
+    ```bash
+    uv run python tools/eval_citations.py --questions polder-feedback-2026-12-27.json --runs 5
+    ```
+
+The file and the report hold real questions, which can name people. Keep them on the machine, never
+add them to a repository or an issue, and delete them when you are done. A few ratings are examples,
+not a measurement: users rate what stood out, not a sample of what they asked.
+
 ## Compare two versions of the prompt
 
 The prompt text (`locales/*/fusion.yaml` in the fusion service) is part of the code, so there is no
@@ -497,7 +565,7 @@ Both ship off. `polder.example.yaml` gets a value only after it is measured on
 None of the evaluations exercises the cut on its own, so measure it in three parts on the same
 profile:
 
-1. **What may not be lost.** `tools/eval_retrieval.py --set large` asks `/search` without a
+1. **What may not be lost.** `tools/eval_retrieval.py --set large` asks `/v1/search` without a
    reranker, so it cannot see the cut. Run it first: it says which relevant documents retrieval
    brings in at all. The cut can only lose those.
 2. **Choosing a gap.** With the cut off, ask the questions of the large set and of the release
@@ -515,6 +583,51 @@ profile:
    level. The fusion evaluation (`services/fusion/eval/`) sends fixed snippets straight to fusion,
    past the gateway, so the cut does not change it.
 
+## Repeated snippets
+
+`rerank.dropRepeatedSnippets`
+([#531](https://github.com/polder-ai/polder/issues/531)) lets the gateway drop a snippet that
+repeats a better-ranked one, so the next best snippet takes its place. A snippet counts as a
+repeat when its full text and its title without the file extension equal those of the other,
+ignoring white space, the Unicode form, and the case of the title. Only the extensions of common
+document types count, so `Report.v2` and `Report.v3` stay two titles. There is no comparison of
+near-identical text. Both snippets stay when their modification or creation dates differ, when the
+numbers in their folder paths differ (`2025` and `2026`), or when the lower-ranked one has an image
+that the other lacks. A Word file and the PDF made from it at another time are therefore both kept. A
+project's snippets, a chat's own files and incognito uploads are never dropped, and nothing is
+dropped when rerank fell back to the fan-out order. The answer does not name the other places
+where the text was found. It ships off; no numbers are recorded yet.
+
+Measure how often it happens before you switch it on, with the setting off:
+
+1. Ask the questions of the release set and of the large set through the gateway. The citation
+   check reads both, and its report has a **Repeated snippets** line: the share of runs and of
+   questions whose snippets held a repeat, and how many places those repeats took. Retrieval
+   hardly changes between runs, so one run is enough for this count. The line after it is the
+   verdict: `TRY` the setting when at least 5% of the questions had a repeat (`--repeat-threshold`),
+   else `LEAVE` it off. The report also counts the snippets with the same text that the rule keeps
+   apart, such as a Word file and its PDF with another date: many of those are a reason to look at
+   the rule itself. Index the corpus of the set
+   you ask: the sample corpus for the release set, [the large set](#the-large-set) for the other.
+
+    ```bash
+    uv run python tools/eval_citations.py --questions eval/citations/release-questions.yaml \
+      --runs 1 --markdown "${TMPDIR:-/tmp}/repeats-release.md"
+    uv run python tools/eval_citations.py --questions eval/retrieval/large/filesystem/questions.yaml \
+      --runs 1 --markdown "${TMPDIR:-/tmp}/repeats-large.md"
+    ```
+
+2. Neither corpus holds real copies. For a corpus with copies, copy the sample corpus to a new
+   folder outside the checkout, put a second copy of a few of its files in a subfolder there,
+   index that folder, and run the release set again.
+3. If the share matters, switch the setting on and compare on the same profile: the line reads 0%,
+   and multi-source coherence, the expected-source rate and the abstain rate must not drop. The
+   gateway logs `rerank dropped N repeated snippets of M` at info level, never their text.
+
+The line counts the snippets the model read, so a repeat that fusion left out for its context
+budget is not in it. `tools/eval_retrieval.py` asks `/search` without a reranker and cannot see
+this setting.
+
 ## Known gaps
 
 - **No context precision or recall yet.** The share of snippets that reach fusion and are relevant,
@@ -528,12 +641,12 @@ profile:
   sources hold no X; it is 2 euro") can count as a decline there. Telling these apart needs an answer-and-claim
   split or a model as judge; neither is built, so read the abstain rates together with the
   answers (`--show-answers` on a synthetic set).
-- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/search`, so the
+- **Follow-up questions stop at the agent.** The retrieval evaluation sends to `/v1/search`, so the
   gateway's rewrite (`threads.followupRewrite`, #433, off by default) is not on its path. Until
   the tool can ask fusion's `/rewrite` for the query, the `standalone` mode stands in for it.
-- **Span@5 reads hit text.** The Confluence agent returns only the first
-  `research.chunk_char_limit` characters of a chunk (400 in the example configuration), so the
-  anchor phrases of its multi-chunk question open a paragraph of their own. A profile that
+- **Span@5 reads hit text.** Every agent returns the whole chunk. A baseline measured before
+  0.2.0 saw only the first `research.chunk_char_limit` characters of a Confluence chunk (400 in
+  the example configuration), so compare its Confluence span@5 with care. A profile that
   changes chunk sizes can move the anchors into one chunk; a test checks the placement for the
   example configuration.
 - **Periods are in names and text only.** File dates in a checkout are the checkout time, and

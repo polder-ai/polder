@@ -30,14 +30,15 @@ _ENTITIES_XML = """<?xml version="1.0" encoding="UTF-8"?>
 @pytest.fixture(autouse=True)
 def _restore_logger() -> Iterator[None]:
     """setup_logging() opens a log file in tmp_path; an open one blocks cleanup on Windows."""
-    agent_logger = logging.getLogger("confluence")
-    handlers, level = agent_logger.handlers[:], agent_logger.level
+    loggers = [logging.getLogger(name) for name in ("confluence", "polder_sdk")]
+    before = [(logger, logger.handlers[:], logger.level) for logger in loggers]
     yield
-    for handler in agent_logger.handlers[:]:
-        if handler not in handlers:
-            handler.close()
-            agent_logger.removeHandler(handler)
-    agent_logger.setLevel(level)
+    for logger, handlers, level in before:
+        for handler in logger.handlers[:]:
+            if handler not in handlers:
+                handler.close()
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
 
 
 @pytest.fixture

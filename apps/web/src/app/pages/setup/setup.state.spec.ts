@@ -578,6 +578,7 @@ describe('the answer language (#431)', () => {
         assistant: { name: 'Berta', gender: 'female' },
         language,
         projects: { maxFileSizeMb: 25 },
+        feedback: { enabled: false },
       },
       overridden: [],
       locked: false,

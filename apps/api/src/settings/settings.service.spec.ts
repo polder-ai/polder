@@ -46,6 +46,7 @@ describe('SettingsService', () => {
         assistant: { name: 'Berta', gender: 'female' },
         language: 'en',
         projects: { maxFileSizeMb: 25 },
+        feedback: { enabled: false },
       });
       expect(h.service.snapshot().overridden).toEqual([]);
     });
@@ -148,6 +149,31 @@ describe('SettingsService', () => {
       const err = await rejection(h.service.update({ 'branding.mascot': value }, TEST_ACTOR));
       expect(err.body.fieldErrors).toEqual({ 'branding.mascot': 'must be true or false' });
       expect(h.service.effective().branding.mascot).toBe(true);
+    });
+  });
+
+  describe('feedback.enabled (#299)', () => {
+    it('is off by default; an override wins, is audited, and null resets it', async () => {
+      h = await settingsHarness();
+      expect(h.service.effective().feedback.enabled).toBe(false);
+
+      const saved = await h.service.update({ 'feedback.enabled': 'true' }, TEST_ACTOR);
+      expect(saved.settings.feedback.enabled).toBe(true);
+      expect(saved.overridden).toEqual(['feedback.enabled']);
+      const audit = await h.ds.getRepository(AccessAuditEntity).find();
+      expect(audit.map((a) => [a.beforeJson, a.afterJson])).toEqual([
+        ['{"feedback.enabled":"false"}', '{"feedback.enabled":"true"}'],
+      ]);
+
+      const reset = await h.service.update({ 'feedback.enabled': null }, TEST_ACTOR);
+      expect(reset.settings.feedback.enabled).toBe(false);
+    });
+
+    it('takes its default from polder.yaml, and only true or false', async () => {
+      h = await settingsHarness({ feedback: { enabled: true } });
+      expect(h.service.effective().feedback.enabled).toBe(true);
+      const err = await rejection(h.service.update({ 'feedback.enabled': 'on' }, TEST_ACTOR));
+      expect(err.body.fieldErrors).toEqual({ 'feedback.enabled': 'must be true or false' });
     });
   });
 

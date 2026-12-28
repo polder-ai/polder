@@ -17,6 +17,11 @@ answer: ``/synthesize`` answers 502 with a ``FusionErrorCode`` and fixed text,
 ``/synthesize/stream`` an ``error`` event with the same. The inference server's finish reason
 is logged and sent as ``finishReason`` (#447): ``length`` marks an answer cut off at
 ``max_tokens``, which the gateway then says under it.
+
+At most ``answer_limit`` requests use the model at once and a bounded number wait (#300, #529, see
+:mod:`polder_fusion.queue`); any other gets a 429 with ``Retry-After``, or an ``error`` event with
+code ``busy`` once its stream has started. Every request has a deadline that covers the wait and
+the answer (:class:`_Budget`), and one whose client left gives up its place, waiting or not.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +42,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from starlette.types import Receive, Scope, Send
 
 from polder_fusion import __version__
 from polder_fusion import citations as citations_mod
@@ -47,6 +53,7 @@ from polder_fusion import rewrite as rewrite_mod
 from polder_fusion.config import (
     AssistantSettings,
     FusionSettings,
+    answer_limit,
     get_assistant_settings,
     get_settings,
     log_profile_overrides,
@@ -138,7 +145,12 @@ async def _acquire_inference_client() -> bool:
         logger.exception("fusion_client_init_failed")
         return False
 
-    if await _probe_inference(client):
+    try:
+        ready = await _probe_inference(client)
+    except asyncio.CancelledError:  # the time limit of /healthz
+        await _aclose_quietly(client)
+        raise
+    if ready:
         state.model = client
         state.model_load_error = None
         return True
@@ -182,7 +194,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     state.assistant = get_assistant_settings()
     state.model = None
     state.model_load_error = None
-    queue_mod.reset_for_tests()  # bind a fresh lock to this event loop
+    # A fresh gate, bound to this event loop by the first request.
+    queue_mod.configure(answer_limit(settings), settings.max_queued_answers)
     state.recovery_lock = asyncio.Lock()
 
     delays = (0.0, *settings.startup_probe_delays_s)
@@ -226,8 +239,14 @@ app = FastAPI(title="Polder fusion service", version=__version__, lifespan=lifes
 # under the raw completion transport.
 _STOP = ["</answer>"]
 
+#: How long after its deadline a stream may still be sending, before it is cut off.
+_SEND_GRACE_S = 5.0
+
+#: Longest wait of ``/healthz`` for the inference server. Below the 2 s the gateway waits for it.
+_HEALTH_TIMEOUT_S = 1.0
+
 # Time-gate the disconnect poll so a stream does not pay a syscall per token. 50 ms keeps
-# cancellation responsive while smoothing variable token rates.
+# cancellation responsive while smoothing variable token rates. /synthesize polls as often.
 _DISCONNECT_POLL_INTERVAL_S = 0.05
 
 
@@ -256,10 +275,140 @@ _FAILURE_MESSAGES: dict[FusionErrorCode, str] = {
     "context_overflow": "The question draws on more text than the answer model can read at once.",
     "inference_failed": "The answer model could not answer this question.",
     "inference_unavailable": "The answer model is not reachable.",
+    "busy": "The answer model is busy with other questions.",
 }
 _UNEXPECTED_FAILURE_MESSAGE = "The fusion service could not answer this question."
 #: The code of a reply that holds no answer text (empty, whitespace, or only invalid citations).
 _EMPTY_REASON: FusionErrorCode = "inference_failed"
+
+
+class _DeadlineExceeded(Exception):
+    """The request used up its time (see :class:`_Budget`) before the answer was complete."""
+
+
+@dataclass(frozen=True)
+class _Budget:
+    """The time one request may take, fixed when it arrives (#300)."""
+
+    #: When the answer must be complete, on the event loop's clock.
+    expires_at: float
+    #: Longest wait for a place at the model: at most half of the time, so that an answer that
+    #: gets its turn late still has as much time to be written as it waited.
+    wait_s: float
+
+
+def _budget(request: FusionRequest, settings: FusionSettings) -> _Budget:
+    """``request_deadline_s``, or the request's ``timeoutMs`` when that is shorter."""
+    total_ms = settings.request_deadline_s * 1000
+    if request.timeoutMs is not None:
+        total_ms = min(total_ms, request.timeoutMs)
+    total_s = total_ms / 1000
+    return _Budget(
+        expires_at=asyncio.get_running_loop().time() + total_s,
+        wait_s=min(settings.queue_timeout_s, total_s / 2),
+    )
+
+
+async def _next_token(tokens: AsyncGenerator[str, None], expires_at: float) -> str | None:
+    """The stream's next token, None at its end; :class:`_DeadlineExceeded` at ``expires_at``.
+
+    The timeout covers this one step, never a ``yield`` of the endpoint's own generator: a timeout
+    cancels the task that entered it, and between two steps of a generator that task is doing
+    something else. The check up front covers tokens that are ready without a wait.
+    """
+    if asyncio.get_running_loop().time() >= expires_at:
+        raise _DeadlineExceeded
+    try:
+        async with asyncio.timeout_at(expires_at):
+            return await anext(tokens)
+    except StopAsyncIteration:
+        return None
+    except TimeoutError as exc:
+        raise _DeadlineExceeded from exc
+
+
+def _log_busy(exc: queue_mod.GateBusyError, request_id: str, endpoint: str) -> None:
+    logger.warning(
+        "synthesize_busy",
+        extra={
+            "request_id": request_id,
+            "endpoint": endpoint,
+            "reason": exc.reason,
+            "retry_after_s": exc.retry_after_s,
+        },
+    )
+
+
+def _busy_response(exc: queue_mod.GateBusyError, request_id: str, endpoint: str) -> HTTPException:
+    """The 429 for a request without a place, with ``Retry-After`` and the ``busy`` code."""
+    _log_busy(exc, request_id, endpoint)
+    return HTTPException(
+        status_code=429,
+        detail={
+            "code": "busy",
+            "message": _FAILURE_MESSAGES["busy"],
+            "retryAfterS": exc.retry_after_s,
+        },
+        headers={"Retry-After": str(exc.retry_after_s)},
+    )
+
+
+class _ClientGone(Exception):
+    """The client closed the connection before its answer was ready."""
+
+
+async def _wait_for_disconnect(http_request: Request) -> None:
+    while not await http_request.is_disconnected():
+        await asyncio.sleep(_DISCONNECT_POLL_INTERVAL_S)
+
+
+async def _while_connected[T](http_request: Request, work: Coroutine[Any, Any, T]) -> T:
+    """The result of ``work``, or :class:`_ClientGone` when the client leaves first.
+
+    A plain (not streaming) handler runs on after its client left, and would keep its place in the
+    queue or at the model. ``work`` is then cancelled, and has ended (its place is free, its
+    upstream connection closed) when this returns; the same when this task itself is cancelled.
+    """
+    task = asyncio.create_task(work)
+    watcher = asyncio.create_task(_wait_for_disconnect(http_request))
+    try:
+        await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        watcher.result()  # Raises when the watcher failed: that says nothing about the client.
+        raise _ClientGone
+    finally:
+        watcher.cancel()
+        task.cancel()
+        await asyncio.gather(watcher, task, return_exceptions=True)
+
+
+class _EventStreamResponse(StreamingResponse):
+    """A server-sent event stream that closes its generator when the response ends.
+
+    Starlette stops reading the generator when the client leaves. When that happens while a frame
+    is being sent, the generator is left suspended at its ``yield`` until it is garbage-collected,
+    and would keep its place at the model all that time.
+
+    A client that stays connected but stops reading suspends it there too, once the buffers are
+    full, and the deadline inside the generator is then never looked at. So the whole response
+    ends ``_SEND_GRACE_S`` after ``expires_at``, which leaves time for the generator's last event.
+    """
+
+    def __init__(self, events: AsyncGenerator[str, None], expires_at: float) -> None:
+        super().__init__(events, media_type="text/event-stream")
+        self._events = events
+        self._ends_at = expires_at + _SEND_GRACE_S
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            async with asyncio.timeout_at(self._ends_at):
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            # Returning without the end of the response makes the server close the connection.
+            logger.warning("synthesize_stream_client_stalled")
+        finally:
+            await self._events.aclose()
 
 
 @dataclass(frozen=True)
@@ -421,7 +570,7 @@ def _failure(exc: Exception, request_id: str, event: str) -> tuple[FusionErrorCo
     code: FusionErrorCode
     if isinstance(exc, InferenceError):
         code = "context_overflow" if llm_mod.context_overflow(exc) else "inference_failed"
-    elif isinstance(exc, httpx.ReadTimeout):
+    elif isinstance(exc, httpx.ReadTimeout | _DeadlineExceeded):
         code = "inference_failed"
     elif isinstance(exc, httpx.TransportError):
         code = "inference_unavailable"
@@ -660,27 +809,107 @@ def _unavailable_reason() -> str:
     return state.model_load_error or _unreachable_message(settings)
 
 
+async def _model_ready() -> bool:
+    """Whether the inference server is ready now, asked at the moment of the call.
+
+    ``state.model`` alone does not say: it is set by the first probe that succeeds and stays set
+    when the server stops later, and it stays None until a question comes when the server was late.
+    Not asked while an answer is being written: the model is there, and a server that does one
+    thing at a time would not answer. The client is kept when the server is gone, because a
+    request may still use it; the next question reports its own failure.
+    """
+    client = state.model
+    if client is not None and queue_mod.get_gate().in_use:
+        return True
+    try:
+        async with asyncio.timeout(_HEALTH_TIMEOUT_S):
+            if client is None:
+                return await _ensure_inference_available() is not None
+            return await _probe_inference(client)
+    except TimeoutError:
+        return False
+
+
 @app.get("/healthz", response_model=HealthResponse)
-def healthz() -> HealthResponse:
-    """Liveness and readiness: reports whether the inference server answered its probe."""
+async def healthz() -> HealthResponse:
+    """Liveness (it answers), and readiness: whether the inference server is ready now."""
     logger.info("healthz_called")
+    ready = await _model_ready()
     # Only what the running service loaded: a health probe never reads the configuration again.
     settings = state.settings
     return HealthResponse(
-        status="ok" if state.model is not None else "degraded",
+        status="ok" if ready else "degraded",
         service="polder-fusion",
-        modelLoaded=state.model is not None,
+        modelLoaded=ready,
         seed=None if settings is None else settings.seed,
         temperature=None if settings is None else settings.temperature,
     )
+
+
+@dataclass(frozen=True)
+class _Completed:
+    """The model's whole reply, and the prompt it read (smaller after an overflow retry)."""
+
+    text: str
+    rendered: _Rendered
+    finish_reason: FinishReason | None
+    waited_s: float
+
+
+async def _complete_in_turn(
+    client: AsyncInferenceClient,
+    rendered: _Rendered,
+    request: FusionRequest,
+    settings: FusionSettings,
+    request_id: str,
+    budget: _Budget,
+) -> _Completed:
+    """Wait for a place at the model and get its whole reply, within ``budget``.
+
+    Raises ``GateBusyError`` without a place, and the ``HTTPException`` of the endpoint when the
+    model gave no reply. The retries after a context overflow keep the place and the deadline.
+    """
+    async with queue_mod.get_gate().slot(budget.wait_s) as waited_s:
+        attempt = 0
+        while True:
+            finish = llm_mod.FinishRecorder()
+            try:
+                async with asyncio.timeout_at(budget.expires_at):
+                    text = await _complete(client, rendered.content, settings, finish)
+                return _Completed(text, rendered, finish.reason, waited_s)
+            except InferenceError as exc:
+                smaller = _retry_render(exc, rendered, request, settings, request_id, attempt)
+                if smaller is None:
+                    code, message = _failure(exc, request_id, "synthesize_inference_failed")
+                    # Not an empty 200 either: the gateway would store that as the answer.
+                    raise HTTPException(
+                        status_code=502, detail={"code": code, "message": message}
+                    ) from exc
+                rendered, attempt = smaller, attempt + 1
+            except (httpx.ReadTimeout, TimeoutError) as exc:
+                reason = _DeadlineExceeded() if isinstance(exc, TimeoutError) else exc
+                code, message = _failure(reason, request_id, "synthesize_inference_failed")
+                raise HTTPException(
+                    status_code=502, detail={"code": code, "message": message}
+                ) from exc
+            except httpx.TransportError as exc:
+                # The inference server went away after startup. Answer as for a server that was
+                # never reachable: a 503 the gateway reports, not an empty 200 it would store as
+                # the assistant's answer.
+                logger.error(
+                    "synthesize_inference_unreachable",
+                    extra={"request_id": request_id, "error_type": type(exc).__name__},
+                )
+                raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
 
 
 @app.post("/synthesize", response_model=FusionResponse)
 async def synthesize(request: FusionRequest, http_request: Request) -> FusionResponse:
     """Fuse snippets into a cited answer using the inference server.
 
-    Returns 503 when the inference server is unreachable. Concurrent requests are serialized
-    by an ``asyncio.Lock`` (see :mod:`polder_fusion.queue`). When the relevance gate fires (see
+    Returns 503 when the inference server is unreachable, 429 with ``Retry-After`` when the model
+    is busy (see :mod:`polder_fusion.queue`), and 502 when it gave no answer, in time or at all.
+    A client that leaves gives up its place. When the relevance gate fires (see
     ``min_rerank_score``), returns the abstain answer without asking the model. ``declined`` marks
     an answer that only says that the sources do not hold what was asked; ``uncited`` any other
     non-empty answer that kept no valid citation after all repairs.
@@ -688,6 +917,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
     language = _language(request, settings)
+    budget = _budget(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
     abstain = _gated_answer(
@@ -723,39 +953,17 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         },
     )
 
-    lock = queue_mod.get_synthesis_lock()
-    async with lock:
-        # The inference server owns the KV cache; the lock is backpressure that keeps one
-        # completion in flight per fusion process.
-        attempt = 0
-        while True:
-            finish = llm_mod.FinishRecorder()
-            try:
-                raw_answer = await _complete(client, rendered.content, settings, finish)
-                break
-            except InferenceError as exc:
-                smaller = _retry_render(exc, rendered, request, settings, request_id, attempt)
-                if smaller is None:
-                    code, message = _failure(exc, request_id, "synthesize_inference_failed")
-                    # Not an empty 200 either: the gateway would store that as the answer.
-                    raise HTTPException(
-                        status_code=502, detail={"code": code, "message": message}
-                    ) from exc
-                rendered, attempt = smaller, attempt + 1
-            except httpx.ReadTimeout as exc:
-                code, message = _failure(exc, request_id, "synthesize_inference_failed")
-                raise HTTPException(
-                    status_code=502, detail={"code": code, "message": message}
-                ) from exc
-            except httpx.TransportError as exc:
-                # The inference server went away after startup. Answer as for a server that was
-                # never reachable: a 503 the gateway reports, not an empty 200 it would store as
-                # the assistant's answer.
-                logger.error(
-                    "synthesize_inference_unreachable",
-                    extra={"request_id": request_id, "error_type": type(exc).__name__},
-                )
-                raise HTTPException(status_code=503, detail=_unreachable_message(settings)) from exc
+    try:
+        done = await _while_connected(
+            http_request, _complete_in_turn(client, rendered, request, settings, request_id, budget)
+        )
+    except queue_mod.GateBusyError as exc:
+        raise _busy_response(exc, request_id, "synthesize") from exc
+    except _ClientGone as exc:
+        logger.info("synthesize_client_disconnected", extra={"request_id": request_id})
+        # Nobody reads this; 499 is the usual status for it in access logs.
+        raise HTTPException(status_code=499, detail="client closed the request") from exc
+    raw_answer, rendered, finish_reason = done.text, done.rendered, done.finish_reason
 
     # Only the snippets the model read can be cited (#381).
     valid_ids = [s.id for s in rendered.kept]
@@ -777,7 +985,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         )
     # A removed title slug is reported like a hallucinated id: both named no retrieved snippet.
     reported = invalid_ids + repaired.stripped
-    declined = _is_decline(cleaned, valid, request.question, language, finish.reason)
+    declined = _is_decline(cleaned, valid, request.question, language, finish_reason)
     uncited = _is_uncited(cleaned, valid, declined, _assistant_name(request))
 
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -786,6 +994,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         extra={
             "request_id": request_id,
             "duration_ms": duration_ms,
+            "queue_wait_ms": int(done.waited_s * 1000),
             "valid_citations": len(valid),
             "invalid_citations": len(invalid_ids),
             "mapped_slugs": repaired.mapped,
@@ -793,7 +1002,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
             "uncited": uncited,
             "declined": declined,
             "snippets_dropped": len(rendered.dropped),
-            "finish_reason": finish.reason,
+            "finish_reason": finish_reason,
         },
     )
 
@@ -804,7 +1013,7 @@ async def synthesize(request: FusionRequest, http_request: Request) -> FusionRes
         uncited=uncited,
         declined=declined,
         droppedSnippetIds=rendered.dropped or None,
-        finishReason=finish.reason,
+        finishReason=finish_reason,
     )
 
 
@@ -816,11 +1025,10 @@ async def rewrite(request: RewriteRequest, http_request: Request) -> RewriteResp
     :mod:`polder_fusion.rewrite`). The gateway falls back to the question as typed on any answer
     but a 200 with a query, so this endpoint never waits for the model:
 
-    * 503 when the inference server is not reachable, or busy with a synthesis (the lock of
-      :mod:`polder_fusion.queue` is held, or was not free within ``timeoutMs``). A synthesis
-      that arrives during a rewrite waits for it, at most ``timeoutMs``.
-    * 504 when the model did not answer within ``timeoutMs``, counted from before the wait
-      for the lock; the call is cancelled.
+    * 503 when the inference server is not reachable, or at once when every place of
+      :mod:`polder_fusion.queue` is taken or waited for. A synthesis that arrives during a
+      rewrite can wait for it, at most ``timeoutMs``.
+    * 504 when the model did not answer within ``timeoutMs``; the call is cancelled.
     * 502 when the inference server answered with an error.
     * 200 with ``query`` None when the reply held no query that could be read.
 
@@ -832,33 +1040,25 @@ async def rewrite(request: RewriteRequest, http_request: Request) -> RewriteResp
     if client is None:
         logger.info("rewrite_unavailable", extra={"request_id": request_id})
         raise HTTPException(status_code=503, detail="inference server not ready")
-    lock = queue_mod.get_synthesis_lock()
-    if lock.locked():
-        logger.info("rewrite_busy", extra={"request_id": request_id})
-        raise HTTPException(status_code=503, detail="inference server busy")
-
     messages = rewrite_mod.build_messages(
         request.question, [(turn.question, turn.answer) for turn in request.turns]
     )
     started = time.monotonic()
-    # One deadline covers the wait for the lock and the model call: a rewrite never queues
-    # behind a synthesis that took the lock after the check above, and never reaches the model
-    # after the gateway stopped waiting for it.
-    acquired = False
     try:
-        async with asyncio.timeout(request.timeoutMs / 1000), lock:
-            acquired = True
-            text = await client.chat_completion(
-                messages,
-                max_tokens=rewrite_mod.MAX_TOKENS,
-                temperature=0.0,
-                seed=settings.seed,
-                extra_body=rewrite_mod.EXTRA_BODY,
-            )
+        # Never a wait (timeout 0): without a free place the question is searched as typed.
+        async with queue_mod.get_gate().slot(0, answer=False):
+            async with asyncio.timeout(request.timeoutMs / 1000):
+                text = await client.chat_completion(
+                    messages,
+                    max_tokens=rewrite_mod.MAX_TOKENS,
+                    temperature=0.0,
+                    seed=settings.seed,
+                    extra_body=rewrite_mod.EXTRA_BODY,
+                )
+    except queue_mod.GateBusyError as exc:
+        logger.info("rewrite_busy", extra={"request_id": request_id})
+        raise HTTPException(status_code=503, detail="inference server busy") from exc
     except TimeoutError as exc:
-        if not acquired:
-            logger.info("rewrite_busy", extra={"request_id": request_id})
-            raise HTTPException(status_code=503, detail="inference server busy") from exc
         logger.info(
             "rewrite_timeout",
             extra={"request_id": request_id, "timeout_ms": request.timeoutMs},
@@ -900,11 +1100,14 @@ def _sse_pack(chunk: FusionStreamChunk) -> str:
 async def synthesize_stream(request: FusionRequest, http_request: Request) -> StreamingResponse:
     """Streaming variant of ``/synthesize``: emits SSE token, done, and error events.
 
-    Shares the single-flight ``asyncio.Lock`` with the sync endpoint, so two completions never
-    run concurrently. Citations are computed once on the fully accumulated answer and sent in
-    the terminal ``done`` event. A periodic ``Request.is_disconnected`` check ends the stream
-    and closes the upstream connection while the lock is still held, so the inference server
-    stops before the next request starts.
+    Shares the places of :mod:`polder_fusion.queue` with the sync endpoint. When the queue is full
+    the answer is a 429, as there; once the stream has started, a request that gets no place ends
+    with an ``error`` event with code ``busy`` and ``retryAfterS``. Citations are computed once on
+    the fully accumulated answer and sent in the terminal ``done`` event. When the client leaves,
+    Starlette cancels the stream, also while it waits for a place or for the first token, and a
+    periodic ``Request.is_disconnected`` check ends it between tokens. The upstream connection is
+    closed while the place is still held, so the inference server stops before the next request
+    starts.
 
     Tokens pass through :class:`polder_fusion.citations.AnswerFilter`, which repairs a
     parenthesized id, and turns a title slug into the citation of the snippet it names or drops
@@ -918,6 +1121,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
     settings = state.settings or get_settings()
     language = _language(request, settings)
+    budget = _budget(request, settings)
 
     best_score = _best_rerank_score(request.snippets)
     abstain = _gated_answer(
@@ -926,13 +1130,13 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
     if abstain is not None:
         abstain_text = abstain
 
-        async def _abstain_stream() -> AsyncIterator[str]:
+        async def _abstain_stream() -> AsyncGenerator[str, None]:
             yield _sse_pack(FusionStreamChunk(type="token", text=abstain_text))
             yield _sse_pack(
                 FusionStreamChunk(type="done", citations=[], uncited=False, declined=True)
             )
 
-        return StreamingResponse(_abstain_stream(), media_type="text/event-stream")
+        return _EventStreamResponse(_abstain_stream(), budget.expires_at)
 
     client = await _ensure_inference_available()
     if client is None:
@@ -942,10 +1146,16 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
             extra={"request_id": request_id, "reason": msg},
         )
 
-        async def _error_stream() -> AsyncIterator[str]:
+        async def _error_stream() -> AsyncGenerator[str, None]:
             yield _sse_pack(FusionStreamChunk(type="error", message=msg))
 
-        return StreamingResponse(_error_stream(), media_type="text/event-stream")
+        return _EventStreamResponse(_error_stream(), budget.expires_at)
+
+    gate = queue_mod.get_gate()
+    if gate.full():
+        # Before the stream starts, so the caller gets a real 429. Requests that pass this check
+        # together can still find the queue full in the stream: those get the ``busy`` event.
+        raise _busy_response(gate.busy("queue_full"), request_id, "synthesize_stream")
 
     started = time.monotonic()
 
@@ -967,14 +1177,13 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
 
     cancel_event = asyncio.Event()
 
-    async def _event_stream() -> AsyncIterator[str]:
-        lock = queue_mod.get_synthesis_lock()
+    async def _event_stream() -> AsyncGenerator[str, None]:
         accumulated: list[str] = []
         last_disconnect_check = 0.0
         current = rendered
         attempt = 0
         try:
-            async with lock:
+            async with gate.slot(budget.wait_s) as waited_s:
                 while True:
                     # Only the snippets the model reads can be cited (#381). A retry starts
                     # afresh (nothing was sent yet), possibly with fewer snippets.
@@ -987,7 +1196,9 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     )
                     received = False
                     try:
-                        async for token in token_iter:
+                        while (
+                            token := await _next_token(token_iter, budget.expires_at)
+                        ) is not None:
                             received = True
                             now = time.monotonic()
                             if now - last_disconnect_check >= _DISCONNECT_POLL_INTERVAL_S:
@@ -1020,7 +1231,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                         current, attempt = smaller, attempt + 1
                         continue
                     finally:
-                        # Close the upstream stream before the lock is released: left to the
+                        # Close the upstream stream before the place is released: left to the
                         # garbage collector, the next queued request could reach the inference
                         # server while it still generates for a client that left.
                         await token_iter.aclose()
@@ -1064,6 +1275,7 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                 extra={
                     "request_id": request_id,
                     "duration_ms": duration_ms,
+                    "queue_wait_ms": int(waited_s * 1000),
                     "valid_citations": len(valid),
                     "invalid_citations": len(invalid_ids),
                     "mapped_slugs": answer_filter.mapped,
@@ -1085,9 +1297,19 @@ async def synthesize_stream(request: FusionRequest, http_request: Request) -> St
                     finishReason=finish.reason,
                 )
             )
+        except queue_mod.GateBusyError as exc:
+            _log_busy(exc, request_id, "synthesize_stream")
+            yield _sse_pack(
+                FusionStreamChunk(
+                    type="error",
+                    code="busy",
+                    message=_FAILURE_MESSAGES["busy"],
+                    retryAfterS=exc.retry_after_s,
+                )
+            )
         except Exception as exc:  # surface as a terminal SSE error event
             # Fixed text only: the exception may carry the inference server's reply.
             code, message = _failure(exc, request_id, "synthesize_stream_failed")
             yield _sse_pack(FusionStreamChunk(type="error", code=code, message=message))
 
-    return StreamingResponse(_event_stream(), media_type="text/event-stream")
+    return _EventStreamResponse(_event_stream(), budget.expires_at)

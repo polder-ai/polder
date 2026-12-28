@@ -6,16 +6,18 @@
  * Agent block (snake_case):
  *   index: { roots: [{ key, path }],
  *            run: null | { id, state, phase, files_done, files_total, files_failed,
- *                          started_at, ended_at, error },
+ *                          started_at, ended_at, error, files_unclassified? },
  *            uploads_folder?: string | null,
- *            files_to_retry?: number, files_unclassified?: number }
+ *            files_to_retry?: number, files_unclassified?: number,
+ *            ocr_available?: boolean, ocr_switch?: 'on' | 'off' | 'config_off' }
  *
  * Mapping: `phase`, `filesDone` and `filesTotal` are the run's values while it is `running`,
  * else null; `failed` is the run's `files_failed` (0 without a run); `lastRun` the run with a
  * string id; `uploadsFolder` the agent's `uploads_folder` (ADR 0020), cleaned like a root path,
  * and left out when an older agent does not send it; `filesToRetry` the agent's `files_to_retry`
- * (issue #402) and `filesUnclassified` the agent's `files_unclassified` (issue #401), each left
- * out in the same way. Every other key of `/v1/status`
+ * (issue #402), `filesUnclassified` the agent's `files_unclassified` (issue #401), and
+ * `ocrAvailable` and `ocrSwitch` whether it reads scans (issues #486, #472), each left out in the
+ * same way, and so is the run's own `filesUnclassified`. Every other key of `/v1/status`
  * (`last_run`, `stats`, ...) and of the block is dropped. The run's `error` is a plain text:
  * control and bidi characters become spaces, and it is cut to ERROR_MAX_CHARS characters.
  *
@@ -30,6 +32,7 @@
 
 import { Injectable, Logger } from '@nestjs/common';
 import type {
+  IndexOcrSwitch,
   IndexPhase,
   IndexRoot,
   IndexRun,
@@ -50,6 +53,7 @@ const STATES: ReadonlySet<string> = new Set<IndexRunState>([
   'interrupted',
 ]);
 const PHASES: ReadonlySet<string> = new Set<IndexPhase>(['scan', 'parse', 'classify', 'embed']);
+const OCR_SWITCH: ReadonlySet<string> = new Set<IndexOcrSwitch>(['on', 'off', 'config_off']);
 
 /** ISO 8601 date and time, as Python's isoformat() writes it, with or without an offset. */
 const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})?$/;
@@ -154,6 +158,7 @@ function parseRun(value: Record<string, unknown>): ParsedRun {
       endedAt: endedAt === null ? null : timestamp(endedAt, 'index.run.ended_at'),
       error: error === null ? null : cleanError(error),
       filesFailed: count(value['files_failed'], 'index.run.files_failed'),
+      ...parseFilesUnclassified(value, 'index.run'),
     },
     phase: running ? (phase as IndexPhase | null) : null,
     filesDone: running ? filesDone : null,
@@ -175,12 +180,31 @@ function parseFilesToRetry(index: Record<string, unknown>): Pick<IndexStatus, 'f
   return { filesToRetry: count(index['files_to_retry'], 'index.files_to_retry') };
 }
 
-/** `filesUnclassified` of IndexStatus: absent from an agent that does not count them. */
+/** `filesUnclassified` of IndexStatus or IndexRun: absent when the agent does not say. */
 function parseFilesUnclassified(
-  index: Record<string, unknown>,
+  block: Record<string, unknown>,
+  where: string,
 ): Pick<IndexStatus, 'filesUnclassified'> {
-  if (!('files_unclassified' in index)) return {};
-  return { filesUnclassified: count(index['files_unclassified'], 'index.files_unclassified') };
+  if (!('files_unclassified' in block)) return {};
+  return { filesUnclassified: count(block['files_unclassified'], `${where}.files_unclassified`) };
+}
+
+/** Whether the agent reads scans: absent from an agent that does not say. */
+function parseOcr(index: Record<string, unknown>): Pick<IndexStatus, 'ocrAvailable' | 'ocrSwitch'> {
+  const out: Pick<IndexStatus, 'ocrAvailable' | 'ocrSwitch'> = {};
+  if ('ocr_available' in index) {
+    const available = index['ocr_available'];
+    if (typeof available !== 'boolean') throw new MalformedStatusError('index.ocr_available');
+    out.ocrAvailable = available;
+  }
+  if ('ocr_switch' in index) {
+    const state = index['ocr_switch'];
+    if (typeof state !== 'string' || !OCR_SWITCH.has(state)) {
+      throw new MalformedStatusError('index.ocr_switch');
+    }
+    out.ocrSwitch = state as IndexOcrSwitch;
+  }
+  return out;
 }
 
 /** The agent's `GET /v1/status` body as IndexStatus; MalformedStatusError on any other shape. */
@@ -192,7 +216,8 @@ export function parseIndexStatus(body: unknown): IndexStatus {
   const uploads = {
     ...parseUploadsFolder(index),
     ...parseFilesToRetry(index),
-    ...parseFilesUnclassified(index),
+    ...parseFilesUnclassified(index, 'index'),
+    ...parseOcr(index),
   };
   const run = index['run'];
   if (run === null) {

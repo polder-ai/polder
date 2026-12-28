@@ -40,6 +40,7 @@ function settingsResponse(logoId?: string): AppSettingsResponse {
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
       projects: { maxFileSizeMb: 25 },
+      feedback: { enabled: false },
     },
     overridden: [],
     locked: false,

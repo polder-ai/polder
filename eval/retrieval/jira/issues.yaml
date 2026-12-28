@@ -105,6 +105,28 @@ issues:
       - author: qa-one
         body: First dry run done on staging; the export scenario needs a larger test workspace.
 
+  - key: ROTA-106
+    type: Story
+    status: Open
+    priority: Medium
+    summary: Shift swap needs an approval flow
+    created: "2026-08-11 09:45:00.0"
+    description: |
+      Employees swap shifts among themselves, and planners only notice afterwards. The new flow:
+
+      {code:mermaid}
+      flowchart TD
+          Request[Employee_A asks for a swap] --> Accept{Employee_B accepts?}
+          Accept -->|no| Closed[Swap declined]
+
+          Accept -->|yes| Hours{Within maximum hours?}
+          Hours -->|no| Closed
+          Hours -->|yes| Planner[Planner approves]
+          Planner --> Published[Schedule published again]
+      {code}
+
+      Both employees get a notification when the schedule is published.
+
   - key: OPS-201
     type: Incident
     status: Done

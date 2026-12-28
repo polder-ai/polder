@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS files (
     -- Runs in a row in which the classifier failed on this file (an unreachable server does
     -- not count); NULL after a classification or a new parse.
     classification_attempts INTEGER,
+    -- 1 when the last parse left out pages or pictures because OCR was not available.
+    ocr_missing INTEGER,
     embedding_version INTEGER,
     embedded_text_hash TEXT,
     status TEXT NOT NULL DEFAULT 'active',
@@ -124,6 +126,7 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
     files_skipped INTEGER DEFAULT 0,
     files_missing INTEGER DEFAULT 0,
     files_failed INTEGER DEFAULT 0,
+    files_unclassified INTEGER, -- left for the classifier; NULL while running and in old rows
     error_message TEXT,
     -- Live progress, readable by any process (WAL): see pipeline/progress.py.
     phase TEXT,                -- scan | parse | classify | embed; NULL once ended
@@ -157,6 +160,7 @@ _PIPELINE_RUN_COLUMNS = (
     ("files_total", "INTEGER"),
     ("pid", "INTEGER"),
     ("rebuild_status", "TEXT"),
+    ("files_unclassified", "INTEGER"),
 )
 
 #: ``PRAGMA user_version`` once the data migrations below have run. A database opened at a lower
@@ -280,15 +284,17 @@ class Database:
         if "file_created" not in cols:
             conn.execute("ALTER TABLE files ADD COLUMN file_created REAL")
             logger.info("Migration: added files.file_created")
-        if "classification_attempts" not in cols:
+        for name in ("classification_attempts", "ocr_missing"):
+            if name in cols:
+                continue
             try:
-                conn.execute("ALTER TABLE files ADD COLUMN classification_attempts INTEGER")
+                conn.execute(f"ALTER TABLE files ADD COLUMN {name} INTEGER")
             except sqlite3.OperationalError as e:
                 # Another process opening the same old database won the race (see below).
                 if "duplicate column" not in str(e).lower():
                     raise
             else:
-                logger.info("Migration: added files.classification_attempts")
+                logger.info("Migration: added files.%s", name)
         run_cols = {r["name"] for r in conn.execute("PRAGMA table_info(pipeline_runs)")}
         for name, sql_type in _PIPELINE_RUN_COLUMNS:
             if name in run_cols:
@@ -411,6 +417,64 @@ class Database:
             (extension,),
         )
         return cur.rowcount
+
+    def files_to_read_with_ocr(
+        self, extensions: Iterable[str], messages: Iterable[str], off_since: str | None = None
+    ) -> set[int]:
+        """Ids of the files that OCR may read better than the last run without OCR did.
+
+        Files of ``extensions`` that failed with one of ``messages`` (a scan, or no text found),
+        files with text whose last parse left out scanned pages or pictures (``ocr_missing``), and
+        files with an image that has no text yet. A missing file counts too, unless it failed: it
+        is read again when it is back.
+
+        ``off_since`` is when OCR was switched off after it had been on. A file with an image that
+        was parsed since then counts too, whatever ``media`` holds: that text can come from
+        another file or an earlier reading, and this file then has at most the first characters
+        of it (the image marker), not the text itself.
+        """
+        exts, texts = tuple(extensions), tuple(messages)
+        # A dry run opens the database as it is, perhaps from before this column. Every file in it
+        # then has an older parser version, and is read again for that.
+        columns = {r["name"] for r in self._query("PRAGMA table_info(files)")}
+        left_out = (
+            "UNION SELECT id FROM files WHERE status IN ('active', 'missing') AND ocr_missing = 1 "
+            if "ocr_missing" in columns
+            else ""
+        )
+        rows = self._query(
+            "SELECT id FROM files WHERE status = 'error' "
+            f"AND extension IN ({', '.join('?' * len(exts))}) "
+            f"AND error_message IN ({', '.join('?' * len(texts))}) {left_out}"
+            "UNION SELECT f.id FROM files f "
+            "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
+            "JOIN media m ON m.media_id = r.media_id "
+            "WHERE f.status IN ('active', 'missing') AND (m.ocr_text = '' OR f.parsed_at >= ?)",
+            (*exts, *texts, off_since),
+        )
+        return {int(r["id"]) for r in rows}
+
+    def files_read_with_ocr(self) -> set[int]:
+        """Ids of the files with text from OCR: of a whole page or picture, or of an image."""
+        rows = self._query(
+            "SELECT id FROM files WHERE status IN ('active', 'missing') "
+            "AND full_text LIKE '% (OCR)]%' "
+            "UNION SELECT f.id FROM files f "
+            "JOIN media_refs r ON r.ref_kind = 'file' AND r.ref_id = f.abspath "
+            "JOIN media m ON m.media_id = r.media_id "
+            "WHERE f.status IN ('active', 'missing') AND m.ocr_text != ''"
+        )
+        return {int(r["id"]) for r in rows}
+
+    def forget_parser_versions_of(self, file_ids: Iterable[int]) -> None:
+        """As :meth:`forget_parser_versions`, for the files with these ids (the OCR switch)."""
+        with self._lock:
+            conn = self._connection
+            conn.executemany(
+                "UPDATE files SET parser_version = NULL WHERE id = ?",
+                [(file_id,) for file_id in file_ids],
+            )
+            conn.commit()
 
     def reactivate_files(self, files: list[tuple[int, str, str]], *, activate: bool = True) -> None:
         """Re-home 'missing' rows whose file is present again, and set them 'active'.
@@ -548,7 +612,7 @@ class Database:
         was readable and is now password-protected must not leave its old text in
         file_versions, where nothing would ever delete it and ``--rollback`` could
         put it back. The images the file yielded before (the LibreOffice route
-        harvests them) stop being its own too: its media_refs go, so /media/{id}
+        harvests them) stop being its own too: its media_refs go, so /v1/media/{id}
         stops serving them for this file. When the file had been
         embedded, its domain is also copied to prev_domain: that marker is what
         puts the shard on the rebuild list (get_domains_needing_embedding) and
@@ -727,12 +791,16 @@ class Database:
         self,
         file_id: int,
         full_text: str,
-        parser_version: int,
+        parser_version: int | None,
         size_bytes: int,
         mtime: float,
         content_hash: str,
+        *,
+        ocr_missing: bool = False,
     ) -> None:
         """Store parse output; nulls the embed sentinel so re-embed triggers.
+
+        ``ocr_missing``: the text lacks what only OCR can read, see :meth:`files_to_read_with_ocr`.
 
         New text starts with no failed classification attempts, and with no classification
         version (issue #400): the new hash and the reset are one UPDATE, so a run that ends
@@ -747,7 +815,7 @@ class Database:
             "parsed_at = ?, size_bytes = ?, mtime = ?, content_hash = ?, "
             "embedded_text_hash = NULL, status = 'active', error_message = NULL, "
             "classification_attempts = NULL, classification_version = NULL, "
-            "last_seen_at = ? WHERE id = ?",
+            "ocr_missing = ?, last_seen_at = ? WHERE id = ?",
             (
                 full_text,
                 compute_text_hash(full_text),
@@ -756,6 +824,7 @@ class Database:
                 size_bytes,
                 mtime,
                 content_hash,
+                int(ocr_missing),
                 _now_iso(),
                 file_id,
             ),
@@ -1230,8 +1299,8 @@ class Database:
         self._execute(
             "UPDATE pipeline_runs SET finished_at = ?, status = ?, files_scanned = ?, "
             "files_new = ?, files_changed = ?, files_resumed = ?, files_skipped = ?, "
-            "files_missing = ?, files_failed = ?, error_message = ?, phase = ?, "
-            "rebuild_status = ? WHERE id = ?",
+            "files_missing = ?, files_failed = ?, files_unclassified = ?, error_message = ?, "
+            "phase = ?, rebuild_status = ? WHERE id = ?",
             (
                 _now_iso(),
                 result.status,
@@ -1242,6 +1311,7 @@ class Database:
                 result.files_skipped,
                 result.files_missing,
                 result.files_failed,
+                result.files_unclassified,
                 _short_error(result.error_message),
                 "embed" if pending else None,
                 "pending" if pending else None,

@@ -38,6 +38,10 @@ it as one-off child processes under its own supervision. This module holds both 
                         ``{enabled: false}`` switches it off; the choice is a file next to the
                         filesystem agent's config (``polder_sdk.libreoffice``, issue #239), which
                         the runner's restart hook then makes the agent re-read
+  ``ocr``               ``{enabled: true|false}`` stores whether the filesystem agent reads scans
+                        (``polder_sdk.ocr_choice``, issue #472): a file next to the agent's
+                        config, which the restart hook then makes the agent re-read. It never
+                        overrules ``parsers.ocr.enabled: false`` in that config
   ``start-menu-shortcut`` add Polder to the user's own Start menu (``polder_launcher.shortcut``,
                         #234); takes no arguments, so no path reaches it from the request. Only a
                         Windows bundle offers it (``setup_status``'s ``start_menu_shortcut``)
@@ -59,10 +63,10 @@ it as one-off child processes under its own supervision. This module holds both 
 * **Steps** (``python tools/setup_jobs.py <step>``): ``hardware``, ``configs`` (the data directory
   and the configs setup creates, with tools/setup.py's own helpers), ``check-pack``,
   ``filesystem-root``, ``find-packs`` (:func:`find_packs`), ``find-libreoffice``,
-  ``libreoffice`` (:mod:`polder_sdk.libreoffice`) and ``start-menu-shortcut``. Planning only
-  reads the request's text; what a path leads to (links and junctions followed, a share or not,
-  whether it exists) is checked by the job's own step, so a path on an unreachable host cannot
-  block the control channel.
+  ``libreoffice`` (:mod:`polder_sdk.libreoffice`), ``ocr`` (:mod:`polder_sdk.ocr_choice`) and
+  ``start-menu-shortcut``. Planning only reads the request's text; what a path leads to (links
+  and junctions followed, a share or not, whether it exists) is checked by the job's own step,
+  so a path on an unreachable host cannot block the control channel.
 
 * **Derived status** (:func:`setup_status`): whether a profile is recorded, its models are there,
   the configs exist, and where the filesystem agent looks. Nothing of it is stored.
@@ -101,7 +105,7 @@ from typing import Any
 import yaml
 
 from control_channel import ENV_CONTROL_TOKEN, ENV_CONTROL_URL
-from polder_sdk import libreoffice, paths
+from polder_sdk import libreoffice, ocr_choice, paths
 from polder_sdk.bundle import detect_bundle
 from polder_sdk.env import UnresolvedEnvVarError, resolve_env_refs
 from polder_sdk.profile import ProfileError, read_profile_state, state_file
@@ -116,6 +120,7 @@ KINDS = (
     "find-packs",
     "find-libreoffice",
     "libreoffice",
+    "ocr",
     "start-menu-shortcut",
     "benchmark",
 )
@@ -161,6 +166,12 @@ RELOAD_FAILED = (
 LIBREOFFICE_RESTART_FAILED = (
     "The LibreOffice setting is saved, but the documents agent did not restart: restart Polder."
 )
+OCR_RESTART_FAILED = (
+    "The setting for scanned documents is saved, but the documents agent did not restart: "
+    "restart Polder."
+)
+#: Seconds the ``ocr`` step may run: it writes one small file.
+SET_OCR_TIMEOUT_S = 30.0
 #: Seconds the LibreOffice steps may run: ``find-libreoffice`` starts ``soffice --version`` once
 #: per installation found (at most FIND_LIBREOFFICE_MAX of them, each limited by
 #: ``polder_sdk.libreoffice.VERSION_TIMEOUT_S``), ``libreoffice`` once.
@@ -646,6 +657,23 @@ def plan_job(kind: str, args: object, ctx: JobContext) -> JobPlan:
             restart_failed=LIBREOFFICE_RESTART_FAILED,
             restart_failed_code="libreoffice_restart_failed",
         )
+    if kind == "ocr":
+        enabled = _args(args, {"enabled"}, {"enabled"})["enabled"]
+        if not isinstance(enabled, bool):
+            raise JobError("`enabled` must be true or false")
+        step = Step(
+            "ocr",
+            (*py, jobs_script, "ocr", "--on" if enabled else "--off"),
+            timeout_s=SET_OCR_TIMEOUT_S,
+            timeout_error="the setting could not be saved in time",
+        )
+        return JobPlan(
+            kind,
+            (step,),
+            restart_services_for=FILESYSTEM_CONFIG.as_posix(),
+            restart_failed=OCR_RESTART_FAILED,
+            restart_failed_code="ocr_restart_failed",
+        )
     if kind in ("download-models", "import-pack"):
         allowed = (
             {"profile", "accept_licenses"} if kind == "download-models" else {"profile", "path"}
@@ -744,7 +772,7 @@ _PATH_LINE = re.compile(r"^(?P<indent>\s*)path:\s*\S")
 _ITEM_LINE = re.compile(r"^\s*-\s")
 
 #: SHA-256 of ``agents/filesystem/config.example.yaml`` as each release since 0.1.0-beta.1 shipped
-#: it: 0.1.0-beta.1 (and beta.2, the same bytes) up to 0.1.0, all with ``\n`` line ends. Setup
+#: it: 0.1.0-beta.1 (and beta.2, the same bytes) up to 0.1.1, all with ``\n`` line ends. Setup
 #: copied it to the agent's config.yaml and updates keep that copy, so it still counts as
 #: untouched, also with a folder this job set (#308). Any other difference makes it edited:
 #: write_root replaces the whole file. Pin the digest of the example of every release before the
@@ -761,6 +789,8 @@ _EARLIER_EXAMPLE_SHA256 = frozenset(
         "34820336c2cb36b13a940a21044d15e2b70c6a5e6701e82e1f9fd81b9d5cf1cc",
         # 0.1.0
         "fef4b56565ff01087bcd2633120d6bffbb08385989c10779d90b0b03dba429fd",
+        # 0.1.1
+        "4b3cd648683a0a8077de8987e064d2006e6756efe5fc4b940928618cb930fe50",
     }
 )
 #: The root ``path:`` line of those examples, put back before hashing a copy.
@@ -841,7 +871,7 @@ def root_state(current: bytes | None, example: bytes) -> tuple[str, str | None]:
 
     ``missing`` (no config), ``sample`` (the example, untouched: the sample corpus), ``set`` (the
     example with a folder this job set), or ``edited`` (changed by hand: the job leaves it alone).
-    The examples that 0.1.0-beta.1 to beta.4 shipped count as the example too (#308).
+    The examples that 0.1.0-beta.1 to 0.1.1 shipped count as the example too (#308).
     """
     if current is None:
         return "missing", None
@@ -910,10 +940,37 @@ def write_root(target: Path, example: Path, folder: str) -> dict[str, Any]:
         raise JobError(str(exc)) from exc
     if not target.parent.exists():
         paths.ensure_private_dir(target.parent)
+    _replace_config(target, text)
+    return {"config": str(target), "root": folder}
+
+
+def _replace_config(target: Path, text: str) -> None:
     temporary = target.with_name(f".{target.name}.tmp")
     temporary.write_bytes(text.encode("utf-8"))
     os.replace(temporary, target)
-    return {"config": str(target), "root": folder}
+
+
+def refresh_root_config(target: Path, example: Path) -> bool:
+    """Bring an untouched filesystem config of an earlier release up to ``example``.
+
+    True when it was rewritten. Setup copied the example of that release, so its settings are
+    nobody's choice, and what a new version improves there (Dutch next to English for OCR) would
+    never reach the user. The chosen folder stays. A config that was changed by hand in any
+    other way, or that is a link to another file, is left alone. For a start of Polder, when no
+    service reads the file. Raises OSError or ValueError; the file is then as it was.
+    """
+    if target.is_symlink() or not target.is_file():
+        return False
+    current, example_bytes = target.read_bytes(), example.read_bytes()
+    state, folder = root_state(current, example_bytes)
+    template = _text(example_bytes)
+    if template is None or folder is None or state not in ("sample", "set"):
+        return False
+    text = template if state == "sample" else set_root(template, folder)
+    if text == _text(current):
+        return False
+    _replace_config(target, text)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1975,6 +2032,14 @@ def _step_libreoffice(root: Path, on: str | None) -> int:
     return 0
 
 
+def _step_ocr(root: Path, enabled: bool) -> int:
+    """Store the OCR switch next to the filesystem agent's config, where the agent reads it."""
+    config = libreoffice.agent_config_path(dict(os.environ), root)
+    ocr_choice.write_choice(ocr_choice.choice_file(config), enabled)
+    _emit("result", {"enabled": enabled})
+    return 0
+
+
 def _step_filesystem_root(root: Path, folder: str) -> int:
     warnings = folder_warnings(folder)
     setup = _load_tool(root / "tools", "setup.py", "polder_setup_for_jobs")
@@ -2099,6 +2164,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     switch = office.add_mutually_exclusive_group(required=True)
     switch.add_argument("--on", metavar="PATH", default=None)
     switch.add_argument("--off", action="store_true")
+    scans = steps.add_parser("ocr", help="switch reading scanned documents (OCR) on or off")
+    scans_switch = scans.add_mutually_exclusive_group(required=True)
+    scans_switch.add_argument("--on", action="store_true")
+    scans_switch.add_argument("--off", action="store_true")
     steps.add_parser("start-menu-shortcut", help="add Polder to the user's Start menu (Windows)")
     bench = steps.add_parser("benchmark", help="test this computer's inference speed (#313)")
     bench.add_argument("--profile", default=None)
@@ -2114,6 +2183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _step_find_libreoffice(ROOT)
         if args.step == "libreoffice":
             return _step_libreoffice(ROOT, None if args.off else args.on)
+        if args.step == "ocr":
+            return _step_ocr(ROOT, args.on)
         if args.step == "start-menu-shortcut":
             return _step_start_menu_shortcut(ROOT)
         if args.step == "benchmark":

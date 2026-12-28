@@ -134,26 +134,71 @@ export function cutOffText(language: Language): string {
   return `\n\n${CUT_OFF_TEXTS[language]}`;
 }
 
+/**
+ * The note under an answer that lacks the hits of a source (#537): it did not answer in time,
+ * failed, or answered with text the gateway could not redact (ADR 0028). The words fit each case,
+ * and one source as well as several.
+ */
+const MISSING_SOURCES_TEXTS: Readonly<Record<Language, string>> = {
+  en: 'Could not use {sources}; this answer may be incomplete, and a count or total may be too low.',
+  nl: 'Kon {sources} niet gebruiken; dit antwoord kan onvolledig zijn, en een aantal of totaal kan te laag zijn.',
+};
+
+/**
+ * The names of the built-in agents, as the web app shows them (common.json `sources`; a spec
+ * checks that they stay equal). Any other agent goes by its manifest's display name.
+ */
+export const SOURCE_NAMES: Readonly<Record<Language, Readonly<Record<string, string>>>> = {
+  en: { confluence: 'Confluence', jira: 'Jira', filesystem: 'Files' },
+  nl: { confluence: 'Confluence', jira: 'Jira', filesystem: 'Bestanden' },
+};
+
+/** The files of the chat, in or outside an incognito session, within the note. */
+const CHAT_FILES: Readonly<Record<Language, string>> = {
+  en: 'the files of this chat',
+  nl: 'de bestanden van deze chat',
+};
+
+/** The note of MISSING_SOURCES_TEXTS, as its own paragraph; '' when no source is missing. */
+export function missingSourcesText(
+  language: Language,
+  missing: readonly { id: string; displayName?: string }[] | undefined,
+): string {
+  if (!missing?.length) return '';
+  const own = SOURCE_NAMES[language];
+  const names = missing.map(({ id, displayName }) => {
+    // Reserved ids (RESERVED_SOURCE_IDS): no agent has them.
+    if (id === 'conversation' || id === 'incognito') return CHAT_FILES[language];
+    // One line: NOTE_PATTERNS matches the note as a single paragraph.
+    return (Object.hasOwn(own, id) ? own[id] : (displayName ?? id)).replace(/\s+/g, ' ');
+  });
+  const list = new Intl.ListFormat(language, { type: 'conjunction' }).format(names);
+  return `\n\n${MISSING_SOURCES_TEXTS[language].replace('{sources}', () => list)}`;
+}
+
 /** Each note the gateway appends to an answer, as a pattern for its trailing paragraph. */
 const NOTE_PATTERNS: readonly RegExp[] = [
   ...Object.values(COVERAGE_TEXTS),
   ...Object.values(SOURCES_COVERAGE_TEXTS).flatMap((t) => [t.one, t.other]),
   ...Object.values(CUT_OFF_TEXTS),
+  ...Object.values(MISSING_SOURCES_TEXTS),
 ].map(
   (template) =>
     new RegExp(
       `\\n\\n${template
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
         .replace('\\{used\\}', '\\d+')
-        .replace('\\{total\\}', '\\d+')}$`,
+        .replace('\\{total\\}', '\\d+')
+        .replace('\\{sources\\}', '[^\\n]+')}$`,
     ),
 );
 
 /**
  * `text` without the trailing notes the gateway appended, in any language: the coverage note
- * (see coverageText and sourcesCoverageText) and the cut-off note (see cutOffText), which can
- * both be there. Used where an answer is fed back to the model as history: the notes describe
- * the earlier answer, and the model would repeat them.
+ * (see coverageText and sourcesCoverageText), the cut-off note (see cutOffText) and the note
+ * about missing sources (see missingSourcesText), which can all be there. Used where an answer is
+ * fed back to the model as history: the notes describe the earlier answer, and the model would
+ * repeat them.
  */
 export function stripCoverageNote(text: string): string {
   let stripped = text;
@@ -308,7 +353,7 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     },
     firstVersion:
       'Calculations are a first version and the result can be incomplete: not every layout can ' +
-      'be read yet (for example PDF tables with several numbers on a line), and a selection of ' +
+      'be read yet, and a selection of ' +
       'periods relies on the periods and dates in the document names. Check the figures ' +
       'against the sources.',
     unnamedItem: 'the item',
@@ -390,7 +435,7 @@ export const CALCULATION_TEXTS: Readonly<Record<Language, CalculationTexts>> = {
     },
     firstVersion:
       'Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak ' +
-      'kan worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en ' +
+      'kan worden gelezen en ' +
       'een keuze van perioden gaat uit van de perioden en datums in de namen van de ' +
       'documenten. Controleer de getallen in de bronnen.',
     unnamedItem: 'het artikel',

@@ -9,6 +9,7 @@
     "access_policy_unavailable": "De toegangsinstellingen zijn nu niet te lezen. Probeer het zo opnieuw.",
     "fusion_unavailable": "{{ product }} is nog aan het opstarten, of het antwoordmodel draait niet. Probeer het zo opnieuw.",
     "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
+    "fusion_busy": "Het antwoordmodel is bezig met andere vragen. Probeer het zo opnieuw.",
     "fusion_failed": "Het antwoordmodel kon deze vraag niet beantwoorden. Probeer het opnieuw.",
     "document_tool_missing": "Kies een analyse voor het document.",
     "document_file_missing": "Het bestand is leeg of ontbreekt. Kies een ander bestand.",
@@ -53,7 +54,10 @@
     "incognito_storage_limit_reached": "Dit incognitogesprek kan geen bestanden meer bevatten. Verwijder eerst een bestand.",
     "calculation_requires_project": "Kies eerst een project: een berekening leest de documenten van één project.",
     "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
-    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder."
+    "calculation_unavailable": "Berekeningen zijn nu niet beschikbaar. Probeer het later opnieuw of vraag het je beheerder.",
+    "source_pick_unavailable": "In de bron die je hebt gekozen is niets te doorzoeken. Koos je de bestanden van dit gesprek? Voeg dan eerst een bestand toe, of haal de keuze weg.",
+    "feedback_disabled": "Feedback op antwoorden staat uit op deze server.",
+    "feedback_message_not_found": "Dit antwoord bestaat niet meer en kan dus niet worden beoordeeld."
   },
   "access": {
     "no_access_role": "Je hebt geen toegang meer.",
@@ -107,6 +111,7 @@
     "fusion_error": "Het antwoordmodel meldde een fout.",
     "fusion_unavailable": "Het lokale antwoordmodel is niet beschikbaar.",
     "fusion_context_overflow": "Voor deze vraag is meer tekst nodig dan het antwoordmodel in één keer kan lezen. Een beheerder kan het model een grotere context geven.",
+    "fusion_busy": "Het antwoordmodel is bezig met andere vragen. Probeer het zo opnieuw.",
     "stream_failed": "Er ging iets mis bij het antwoorden. Probeer het opnieuw.",
     "calculation_busy": "Er loopt al een berekening. Probeer het opnieuw als die klaar is.",
     "calculation_time_limit": "De berekening duurde te lang en is gestopt. Probeer het opnieuw met minder documenten.",

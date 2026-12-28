@@ -37,6 +37,21 @@ export function filesystemHref(path: string, fallbackUrl: string): string {
 }
 
 /**
+ * Href that opens the source of a snippet; '' for none. A path the gateway changed
+ * (`documentKey`) leads nowhere, so only the url the gateway left counts then.
+ */
+export function snippetHref(s: Snippet): string {
+  if (isOwnDocument(s)) {
+    // No link to the original in beta.1; never an empty or local href.
+    return '';
+  }
+  if (s.source === 'filesystem' && !s.documentKey) {
+    return filesystemHref((s.metadata?.['path'] as string) ?? '', s.url);
+  }
+  return s.url;
+}
+
+/**
  * Resolves a `SnippetImage.url` — a path relative to the API origin, e.g.
  * `/api/media/confluence/{id}` — against that origin, the same way
  * `ApiService` builds every other request URL (`${environment.apiBaseUrl}${path}`).

@@ -49,7 +49,7 @@ def test_serves_stored_image_with_cache_headers(client_and_store) -> None:
     data = _png_bytes()
     record = store.put(data, ext="png")
 
-    resp = client.get(f"/media/{record.media_id}")
+    resp = client.get(f"/v1/media/{record.media_id}")
 
     assert resp.status_code == 200
     assert resp.content == data
@@ -68,14 +68,14 @@ def test_mime_comes_from_the_media_table_when_available(client_and_store) -> Non
     db.upsert_media(record.media_id, "png", "image/webp", record.byte_size, 120, 90)
     db.close()
 
-    resp = client.get(f"/media/{record.media_id}")
+    resp = client.get(f"/v1/media/{record.media_id}")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/webp"
 
 
 def test_unknown_media_id_returns_404(client_and_store) -> None:
     client, _, _ = client_and_store
-    resp = client.get("/media/" + "a" * 64)
+    resp = client.get("/v1/media/" + "a" * 64)
     assert resp.status_code == 404
 
 
@@ -90,12 +90,12 @@ def test_unknown_media_id_returns_404(client_and_store) -> None:
 )
 def test_invalid_media_id_is_rejected(client_and_store, bad_id: str) -> None:
     client, _, _ = client_and_store
-    assert client.get(f"/media/{bad_id}").status_code == 404
+    assert client.get(f"/v1/media/{bad_id}").status_code == 404
 
 
 def test_path_traversal_attempt_is_rejected(client_and_store) -> None:
     client, _, _ = client_and_store
-    resp = client.get("/media/..%2F..%2Fconfig.yaml")
+    resp = client.get("/v1/media/..%2F..%2Fconfig.yaml")
     assert resp.status_code == 404
 
 
@@ -107,8 +107,8 @@ def test_thumbnail_variant_is_smaller_and_has_its_own_etag(client_and_store) -> 
     client, store, _ = client_and_store
     record = store.put(_noisy_png(1200, 900), ext="png")
 
-    full = client.get(f"/media/{record.media_id}")
-    thumb = client.get(f"/media/{record.media_id}?w=256")
+    full = client.get(f"/v1/media/{record.media_id}")
+    thumb = client.get(f"/v1/media/{record.media_id}?w=256")
 
     assert thumb.status_code == 200
     assert thumb.headers["content-type"] == "image/webp"
@@ -128,7 +128,7 @@ def test_an_unusable_width_serves_the_original(client_and_store, query: str) -> 
     data = _noisy_png(1200, 900)
     record = store.put(data, ext="png")
 
-    resp = client.get(f"/media/{record.media_id}?{query}")
+    resp = client.get(f"/v1/media/{record.media_id}?{query}")
 
     assert resp.status_code == 200
     assert resp.content == data
@@ -141,7 +141,7 @@ def test_svg_is_served_as_is(client_and_store) -> None:
     svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"/>'
     record = store.put(svg, ext="svg")
 
-    resp = client.get(f"/media/{record.media_id}?w=256")
+    resp = client.get(f"/v1/media/{record.media_id}?w=256")
 
     assert resp.content == svg
     assert resp.headers["etag"] == record.media_id
@@ -152,7 +152,7 @@ def test_a_small_original_is_not_upscaled(client_and_store) -> None:
     data = _noisy_png(120, 90)
     record = store.put(data, ext="png")
 
-    resp = client.get(f"/media/{record.media_id}?w=256")
+    resp = client.get(f"/v1/media/{record.media_id}?w=256")
 
     assert resp.content == data
     assert resp.headers["etag"] == record.media_id

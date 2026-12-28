@@ -1,8 +1,8 @@
 # Diagrams in answers
 
 Polder can answer a question about a diagram when the diagram is text: a
-[Mermaid](https://mermaid.js.org/) block in a Markdown file, such as an `erDiagram` of database
-tables or a `flowchart` of a process. When an answer contains a Mermaid block, the chat draws it.
+[Mermaid](https://mermaid.js.org/) block in a Markdown file, a Confluence page, or a Jira issue,
+such as an `erDiagram` of database tables or a `flowchart` of a process. When an answer contains a Mermaid block, the chat draws it.
 Both work offline: the drawing library ships with Polder, and a diagram that would make the
 browser load an image, a link, or a style from a URL is left as code (see
 [Diagrams in the chat](#diagrams-in-the-chat)).
@@ -25,11 +25,32 @@ how they relate" then finds all of the diagram, not one piece of it, and the ans
 This works for files in the indexed folders, in a [project](projects.md), and in a
 [chat](chat-files.md).
 
+### In Confluence and Jira
+
+A diagram on a Confluence page or in a Jira issue is found in the same way, when its Mermaid text
+stands in a code block (#462):
+
+| Source | Where the agent looks |
+|---|---|
+| Confluence | A code or `noformat` macro, and a Mermaid macro that keeps the text in the page |
+| Jira | The description and the comments: `{code:mermaid}`, `{code}`, `{noformat}`, `{mermaid}`, or a Markdown fence |
+
+Set the language of the block to `mermaid` where you can. Without it, the agent takes a block as a
+diagram when its first line can only start one, such as `flowchart TD` or `erDiagram`. The text is
+indexed as written. Not read are a Confluence app that keeps its diagrams in an attachment, a page
+from an HTML export, and a diagram in a custom field of an issue.
+
+An index from before 0.2.0 gets these diagrams when the next indexing run reads the export files
+again, so they must still be in the exports folder. Confluence pages that came through the REST API
+get them at the first sync after the update, which reads every page once.
+
+### Long diagrams
+
 A block longer than `embeddings.chunk_diagram_max_chars` (6000 characters by default) is split
 like any other text, because one chunk that long would be cut anyway: by the answer's budget per
 source (`fusion.token_budget_per_source`, 2000 tokens by default) and by the embedding model's
-input window. `0` turns the feature off. After you change the setting, rebuild the index (see
-[Known issues](known-issues.md#indexing)).
+input window. `0` turns the feature off. Each agent has this setting in its own configuration.
+After you change it, rebuild that agent's index (see [Known issues](known-issues.md#indexing)).
 
 Search matches a diagram on its first lines, roughly the first 1500 characters (the embedding
 model's input window, `embeddings.max_seq_length`). Entity and node names near the top help a
@@ -114,6 +135,5 @@ diagram as code too.
   image has no text, and a vector drawing gives at most loose labels without the lines between
   them. Reading those needs OCR or a vision model and is out of scope for now. When the PDF was
   made from a Markdown file, add that Markdown file next to it: there the diagram is text.
-- **Mermaid in the Confluence and Jira agents.** Only the filesystem agent keeps a Mermaid block
-  in one chunk (in any file whose text holds one; in practice Markdown and plain-text files). The
-  chat draws a Mermaid block whatever source it comes from.
+- **A diagram in an attachment of a Confluence page.** The text of a Word or PDF attachment has no
+  Mermaid block, unless someone typed the fences in it.

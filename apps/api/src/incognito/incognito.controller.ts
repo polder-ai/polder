@@ -23,9 +23,11 @@
  * - The upload route checks the session's owner in IncognitoSessionGuard, before the
  *   FileInterceptor buffers anything, and reserves the body in the gateway's memory budget of
  *   uploads in flight (UploadMemoryInterceptor, #386: 503 `upload_busy` when it does not fit).
- * - The question route accepts `question` and `topK` only (400 `invalid_request` for any other
- *   field), searches the agents the caller may read plus the session's files, and stores
- *   nothing. This controller injects neither ThreadsService nor ProjectsService.
+ * - The question route accepts `question`, `topK` and `picks` only (400 `invalid_request` for any
+ *   other field), searches the agents the caller may read plus the session's files, and stores
+ *   nothing. The only pick is `conversation` (#480, ADR 0030): then only the session's files are
+ *   searched, or 409 `source_pick_unavailable` in a session without files. This controller injects
+ *   neither ThreadsService nor ProjectsService.
  */
 
 import {
@@ -71,6 +73,7 @@ import {
   untrustedReason,
 } from '../admin/trusted-request.guard';
 import { AskRequestValidationError, invalidRequestBody, parseAskRequest } from '../ask/ask.dto';
+import { conversationPickUnavailable } from '../commands/source-picks';
 import { requestIdFromHeaders } from '../common/request-context';
 import type { UploadFile } from '../documents/documents.controller';
 import { forbidden } from '../auth/auth-errors';
@@ -89,7 +92,7 @@ import { IncognitoChatService } from './incognito-chat.service';
 import { IncognitoService } from './incognito.service';
 
 /** The fields an incognito question may have. */
-const ASK_FIELDS: ReadonlySet<string> = new Set(['question', 'topK']);
+const ASK_FIELDS: ReadonlySet<string> = new Set(['question', 'topK', 'picks']);
 
 /** Sets `Cache-Control: no-store` before anything else answers: guards, errors, the stream. */
 @Injectable()
@@ -268,8 +271,13 @@ export class IncognitoController {
     this.policy.assertFeature(access, 'localChat', req);
     const ask = parseIncognitoAsk(body);
     const sources = this.policy.resolveSources(access, undefined, req);
-    const sessionId = this.incognito.sessionForQuestion(userId, sid);
     const requestId = requestIdFromHeaders(req);
+    if (ask.picks !== undefined) {
+      const { uploads } = await this.incognito.get(userId, sid, { requestId });
+      if (uploads.length === 0) throw conversationPickUnavailable();
+    }
+    // After the await above: a session that ended meanwhile is a 404 here.
+    const sessionId = this.incognito.sessionForQuestion(userId, sid);
 
     res.setHeader('content-type', 'text/event-stream');
     res.setHeader('cache-control', 'no-store, no-transform');
@@ -285,6 +293,7 @@ export class IncognitoController {
     res.on('close', onClose);
     const events: Observable<StreamEvent> = this.chat.stream(ask, requestId, {
       sessionId,
+      userId,
       sources,
     });
     sub = events.subscribe({
@@ -322,7 +331,8 @@ export class IncognitoController {
 }
 
 /**
- * The body of an incognito question: `question` and `topK` only, checked like AskRequest.
+ * The body of an incognito question: `question`, `topK` and `picks` only, checked like
+ * AskRequest; `picks` can only hold `conversation`, because no agent is a known pick here.
  * Any other field (`threadId`, `projectId`, `sources`, …) is a 400 `invalid_request`: an
  * incognito question names no thread and no project.
  */
@@ -337,16 +347,18 @@ export function parseIncognitoAsk(body: unknown): IncognitoAskRequest {
       throw new BadRequestException(
         invalidRequestBody({
           field: key,
-          message: 'An incognito question takes `question` and `topK` only.',
+          message: 'An incognito question takes `question`, `topK` and `picks` only.',
         }),
       );
     }
   }
   try {
-    const parsed = parseAskRequest(body);
-    return parsed.topK === undefined
-      ? { question: parsed.question }
-      : { question: parsed.question, topK: parsed.topK };
+    const parsed = parseAskRequest(body, { conversationPick: true });
+    return {
+      question: parsed.question,
+      ...(parsed.topK !== undefined && { topK: parsed.topK }),
+      ...(parsed.picks !== undefined && { picks: parsed.picks }),
+    };
   } catch (err) {
     if (err instanceof AskRequestValidationError) {
       throw new BadRequestException(invalidRequestBody(err));

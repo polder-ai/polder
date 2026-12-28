@@ -13,6 +13,7 @@ from polder_sdk.metadata import (
     SHARD_METADATA_FORMAT_VERSION,
     load_metadata,
     load_shard_metadata,
+    peek_embedding_model,
     save_metadata,
     save_shard_metadata,
 )
@@ -122,3 +123,31 @@ def test_a_pkl_file_next_to_the_sidecar_is_never_read(tmp_path: Path) -> None:
     assert shard.format_version == SHARD_METADATA_FORMAT_VERSION
     assert pkl.read_bytes() == b"not a sidecar"
     assert not (tmp_path / "meta.json").exists()
+
+
+# --- peek_embedding_model -------------------------------------------------------------------
+
+
+def test_peek_reads_the_model_from_the_head_of_a_sidecar_that_is_cut_off(tmp_path: Path) -> None:
+    path = tmp_path / "meta.json"
+    records = [{"chunk": 'text with "records" in it ' * 500, "chunk_index": i} for i in range(3)]
+    save_shard_metadata(records, path, embedding_model='org/"records", b', vectors_sha256="ab")
+    # Only the head counts: a reader of the whole file would fail on this.
+    path.write_bytes(path.read_bytes()[:6000])
+
+    assert peek_embedding_model(path) == 'org/"records", b'
+
+
+def test_peek_knows_nothing_without_a_recorded_model(tmp_path: Path) -> None:
+    path = tmp_path / "meta.json"
+    assert peek_embedding_model(path) is None  # no file
+
+    save_shard_metadata(RECORDS, path)  # written before the model was recorded
+    assert peek_embedding_model(path) is None
+
+    save_metadata(RECORDS, path)  # format 1, a bare list
+    assert peek_embedding_model(path) is None
+
+    for content in (b"", b"{ not json", b"\xff\xfe\x00", b'{"embedding_model": 3, "records": []}'):
+        path.write_bytes(content)
+        assert peek_embedding_model(path) is None

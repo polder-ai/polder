@@ -104,6 +104,13 @@ Security rules:
   > its parent about ten times a second against the process id the agent passed it. `polder stop`
   > can return while a job still runs for up to about a second. The jobs stay in the service's
   > session, so the cleanup after a crash still reaches them.
+
+  > **Update (2026-12-27):** LibreOffice no longer leaves the session
+  > ([#459](https://github.com/polder-ai/polder/issues/459)). It ran in a session of its own,
+  > which the cleanup could not find; it now has only a process group of its own, so the cleanup
+  > stops it as "process group N" (see [ADR 0021](0021-installed-libreoffice-opt-in.md)). The
+  > Jira and Confluence pipeline commands also pass a `SIGTERM` on to the index rebuild they
+  > started, as the file-share agent's already did.
 - Pid reuse is unlikely to fool the check. Within one boot and one pid namespace, the kernel never
   reuses a pid while a process group or session with that id still exists, so while the leftovers
   live, their session cannot be someone else's. A reboot or another pid namespace could reuse the

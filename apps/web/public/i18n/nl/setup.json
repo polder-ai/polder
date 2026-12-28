@@ -167,6 +167,7 @@
       "use": "Deze map gebruiken",
       "keep": "Voorlopig de voorbeelddocumenten houden",
       "office": "{{ product }} leest oudere Word- en Excel-bestanden (.doc, .xls) met de ingebouwde lezers. Is LibreOffice geïnstalleerd, dan kun je {{ product }} het later laten gebruiken voor deze bestanden, onder Beheer > Instellingen > Oudere Office-bestanden. Dat kan alleen waar {{ product }} de netwerktoegang van LibreOffice kan blokkeren: op macOS en op Linux met bubblewrap, niet op Windows. {{ product }} zet dit niet zelf aan.",
+      "ocr": "{{ product }} kan ook gescande documenten lezen (OCR); in de versie die je downloadt, zit wat daarvoor nodig is. Het indexeren duurt er langer door. Je kunt het later uitzetten of aanzetten onder Beheer > Instellingen > Gescande documenten lezen (OCR).",
       "warnings": {
         "folder_on_share": "{{ path }} staat op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is.",
         "folder_leads_to_share": "{{ path }} leidt naar {{ target }}, op een netwerkshare: indexeren gaat trager en stopt zolang de share niet bereikbaar is."
@@ -261,6 +262,7 @@
       "find-packs": "Zoeken naar modelpakketten.",
       "find-libreoffice": "Zoeken naar een geïnstalleerde LibreOffice.",
       "libreoffice": "LibreOffice controleren en de instelling opslaan.",
+      "ocr": "De instelling voor gescande documenten opslaan.",
       "start-menu-shortcut": "De snelkoppeling in het Startmenu maken.",
       "download": "De modellen downloaden.",
       "check": "Het modelpakket controleren.",
@@ -340,6 +342,7 @@
       "libreoffice_wrong_name": "Het programma moet {{ names }} heten, niet {{ name }}.",
       "models_config_error": "De lijst met modellen is onbruikbaar: {{ detail }}",
       "no_profiles": "Er zijn geen hardwareprofielen gevonden in deze installatie.",
+      "ocr_restart_failed": "De instelling voor gescande documenten is opgeslagen, maar de documentenagent is niet opnieuw gestart. Start {{ product }} opnieuw.",
       "pack_cannot_extract": "Een bestand uit het modelpakket kon niet worden uitgepakt: {{ reason }}",
       "pack_cannot_open": "Het modelpakket {{ path }} kan niet worden geopend: {{ reason }}",
       "pack_checksum_mismatch": "Een bestand in het modelpakket komt niet overeen met zijn controlesom (verwacht {{ expected }}, ontvangen {{ actual }}). Er is niets geschreven.",

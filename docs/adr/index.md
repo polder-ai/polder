@@ -23,7 +23,7 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0014](0014-signing-and-distribution.md) | Signing and distribution | Proposed |
 | [0015](0015-process-model-and-stop-protocol.md) | Process model and stop protocol | Proposed |
 | [0016](0016-cleanup-after-a-supervisor-crash.md) | Cleaning up after a supervisor crash (macOS, Linux) | Proposed |
-| [0017](0017-projects.md) | Projects: private document collections | Accepted, upload types amended by 0019 |
+| [0017](0017-projects.md) | Projects: private document collections | Accepted, upload types amended by 0019, cleanup amended by 0032 |
 | [0018](0018-web-ui-framework.md) | Web UI framework: stay on Angular | Accepted |
 | [0019](0019-built-in-legacy-office-readers.md) | Built-in readers for legacy Word and Excel files | Accepted |
 | [0020](0020-upload-targets-and-incognito-sessions.md) | Upload targets and incognito sessions | Proposed |
@@ -33,5 +33,11 @@ A new ADR starts as a pull request and stays open for comments for at least five
 | [0024](0024-files-in-a-saved-conversation.md) | Files in a saved conversation | Accepted |
 | [0025](0025-agent-contract-v1-and-registry.md) | Agent contract v1 and registry | Proposed |
 | [0026](0026-api-key-of-the-installed-inference-tiers.md) | An API key for the installed inference tiers | Proposed |
+| [0027](0027-plan-once-execute-in-code.md) | The model plans once, the code executes | Proposed |
+| [0028](0028-guards-on-retrieved-text.md) | Rule-based guards on retrieved text | Proposed |
+| [0029](0029-bundled-tesseract.md) | The release bundle ships Tesseract, compiled from pinned source | Proposed |
+| [0030](0030-chat-commands.md) | Commands in the chat box | Proposed |
+| [0031](0031-answer-feedback.md) | Feedback on answers | Proposed |
+| [0032](0032-backup-and-the-way-back.md) | Backup, and the way back after an update | Proposed |
 
 To add one, copy the structure of an existing ADR, take the next number, and open a PR.

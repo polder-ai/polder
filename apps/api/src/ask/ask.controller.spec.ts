@@ -29,7 +29,11 @@ import {
   requestAs,
   testSettings,
 } from '../access/access.test-utils';
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import {
+  FusionBusyError,
+  FusionFailedError,
+  FusionUnavailableError,
+} from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import type { FanOutResult, GatewayService } from '../gateway/gateway.service';
 import type { ProjectsService } from '../projects/projects.service';
@@ -178,6 +182,16 @@ describe('AskController — roles and permissions', () => {
       expect(await stored()).toEqual({ threads: 0, messages: 0 });
     });
 
+    it('tells the fan-out when the caller chose the sources, not when the role did (#537)', async () => {
+      const picked = () => (fanOut.mock.calls.at(-1) as [string, { picked?: boolean }])[1].picked;
+      await controller.post({ question: 'q' }, req([REQUIRED_GROUP]));
+      expect(picked()).toBeUndefined();
+      await controller.post({ question: 'q', sources: ['jira'] }, req([REQUIRED_GROUP]));
+      expect(picked()).toBe(true);
+      await controller.post({ question: 'q', picks: ['jira'] }, req([REQUIRED_GROUP]));
+      expect(picked()).toBe(true);
+    });
+
     it('the Standard role fans out to every configured agent', async () => {
       await controller.post({ question: 'q' }, req([REQUIRED_GROUP]));
       expect(fanOutSources()).toEqual(ALL_SOURCES);
@@ -311,6 +325,33 @@ describe('AskController — fusion cannot answer yet', () => {
       expect(bad.getStatus()).toBe(502);
       expect(bad.getResponse()).toEqual({ statusCode: 502, code, message });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('HTTP 502'));
+    },
+  );
+
+  it.each([
+    [45, [['Retry-After', '45']]],
+    [undefined, []],
+  ])(
+    'answers 429 fusion_busy with the Retry-After of fusion (%s), and stores it (#300)',
+    async (seconds, headers) => {
+      const controller = await controllerWith(
+        jest.fn().mockRejectedValue(new FusionBusyError(seconds)),
+      );
+      const setHeader = jest.fn();
+      const asked = Object.assign(req(), { res: { setHeader } });
+
+      const err = await controller.post({ question: 'q' }, asked).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(HttpException);
+      expect((err as HttpException).getStatus()).toBe(429);
+      expect((err as HttpException).getResponse()).toEqual({
+        statusCode: 429,
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      expect(setHeader.mock.calls).toEqual(headers);
+      const rows = await ds.getRepository(MessageEntity).find({ order: { createdAt: 'ASC' } });
+      expect(rows.map((m) => m.content)).toContain('fusion_busy');
     },
   );
 

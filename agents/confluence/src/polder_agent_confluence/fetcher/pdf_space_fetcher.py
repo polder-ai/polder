@@ -22,6 +22,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from polder_agent_confluence.config import Settings
@@ -97,10 +98,14 @@ class PdfSpaceFetcher(BaseFetcher):
             return 0
 
         self.db.upsert_space(space.key, name=space.name, source=SOURCE)
+        self.db.set_space_export(space.key, "")  # its pages no longer come from an XML export
 
+        # The files have no better date. A page the REST sync stored after it is newer, and stays.
+        newest = max(page.path.stat().st_mtime for page in pages)
+        exported_at = datetime.fromtimestamp(newest, UTC)
         indexed: list[str] = []
         for page in pages:
-            if self._process_pdf(page, space.key):
+            if self._process_pdf(page, space.key, exported_at):
                 indexed.append(page.page_id)
 
         if not indexed:
@@ -113,9 +118,11 @@ class PdfSpaceFetcher(BaseFetcher):
 
         # The export is the whole truth about this space, just like an XML export:
         # everything the database still knows and pages.json does not was deleted in
-        # Confluence. Prune on what we actually indexed, not on pages.json, so a PDF that
-        # yielded no text keeps its existing row instead of being wiped.
-        removed = self.db.prune_pages(space.key, indexed)
+        # Confluence. Prune on the PDFs that are there, not on pages.json or on what gave text,
+        # so a PDF that yielded no text keeps its existing row instead of being wiped.
+        removed = self.db.prune_pages(
+            space.key, [page.page_id for page in pages], as_of=exported_at
+        )
         if removed:
             logger.info(
                 "PDF space %s: %d stale page(s) removed",
@@ -184,7 +191,7 @@ class PdfSpaceFetcher(BaseFetcher):
             )
         return pages
 
-    def _process_pdf(self, page: _PdfPage, space_key: str) -> bool:
+    def _process_pdf(self, page: _PdfPage, space_key: str, exported_at: datetime) -> bool:
         """Extract text from one PDF and upsert it as a page."""
         extracted = extract_attachment_text(
             str(page.path),
@@ -208,6 +215,7 @@ class PdfSpaceFetcher(BaseFetcher):
             full_text=extracted,
             extraction_version=EXTRACTION_VERSION,
             source=SOURCE,
+            as_of=exported_at,
         )
         logger.info(
             "PDF page indexed | %s | space=%s | page_id=%s | chars=%d",

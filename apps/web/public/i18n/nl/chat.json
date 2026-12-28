@@ -33,6 +33,56 @@
     "chatFileInput": "Kies een bestand om aan dit gesprek toe te voegen",
     "dropOverlayChat": "Sleep een bestand hierheen om het bij dit gesprek te bewaren tot het gesprek wordt verwijderd"
   },
+  "commands": {
+    "sources": "Zoek alleen in",
+    "actions": "Acties",
+    "picked": "Zoek alleen in deze bronnen",
+    "remove": "{{ name }} weghalen",
+    "keep": "Onthouden voor dit gesprek",
+    "added": "{{ names }} toegevoegd. De volgende vraag zoekt alleen in de bronnen die je hebt gekozen.",
+    "removed": "{{ name }} weggehaald.",
+    "countOne": "1 optie",
+    "count": "{{ count }} opties",
+    "loading": "Opties laden…",
+    "loadFailedMenu": "De opties konden niet worden geladen.",
+    "loadFailed": "Je vraag is niet verstuurd: de @-bronnen en /-acties konden niet worden geladen. Probeer het opnieuw.",
+    "noMatch": "Niets heet {{ name }}. Het blijft deel van je vraag.",
+    "nearMatch": "Niets heet {{ typed }}. Bedoel je {{ name }}?",
+    "nearMiss": "Niet verstuurd. Niets heet {{ typed }}. Bedoel je {{ name }}? Zo niet, zet er dan een woord voor.",
+    "moved": "Niet verstuurd: je hebt een ander gesprek geopend of een ander project gekozen terwijl je vraag wachtte. Verstuur de vraag opnieuw om die hier te stellen.",
+    "absent": "Niet verstuurd: deze server kan niet alleen in de gekozen bronnen zoeken. Haal ze weg om overal te zoeken.",
+    "blocked": "Niet verstuurd. {{ name }}: {{ reason }}",
+    "oneAction": "Niet verstuurd. Gebruik één /-actie tegelijk.",
+    "reason": {
+      "role": "Je rol geeft hier geen toegang toe. Vraag een beheerder om toegang.",
+      "agent_unavailable": "Deze dienst reageert nu niet. Je kunt het wel proberen.",
+      "model_unavailable": "Het antwoordmodel draait nu niet. Je kunt het wel proberen.",
+      "projects_off": "Projecten en bestanden in gesprekken zijn niet beschikbaar op deze server.",
+      "calculation_off": "Berekeningen zijn niet beschikbaar op deze server.",
+      "incognito_off": "Incognitogesprekken zijn niet beschikbaar op deze server.",
+      "single_user_only": "Dit werkt alleen op een server zonder aanmelden. Gebruik in plaats daarvan “polder index --retry-failed”.",
+      "other": "Dit kan nu niet worden gebruikt.",
+      "project_chosen": "Onder het invoervak is een project gekozen. Kies daar eerst “Alle bronnen”.",
+      "no_files": "Dit gesprek heeft nog geen bestanden. Voeg er een toe met +.",
+      "incognito_sources": "In een incognitogesprek kun je alleen de eigen bestanden kiezen.",
+      "incognito_calculate": "Dit werkt niet in een incognitogesprek."
+    },
+    "help": {
+      "title": "Bronnen en acties",
+      "intro": "Typ @ of / aan het begin van je vraag. Engelse en Nederlandse namen werken allebei.",
+      "source": {
+        "title": "@ kiest waar wordt gezocht",
+        "text": "Je kunt er meer dan één kiezen. Alleen wat je kiest, wordt doorzocht."
+      },
+      "action": {
+        "title": "/ start een actie",
+        "text": "Gebruik er één tegelijk."
+      },
+      "also": "ook {{ names }}",
+      "example": "Voorbeeld:",
+      "unavailable": "Niet beschikbaar:"
+    }
+  },
   "filePill": {
     "group": "Bijgevoegd bestand",
     "remove": "Bestand verwijderen",
@@ -101,6 +151,7 @@
   "start": {
     "examples": "Voorbeeldvragen",
     "subtitle": "Waar zoeken we naar?",
+    "commands": "Typ @ om een bron te kiezen of / voor een actie.",
     "greeting": {
       "morning": "Goedemorgen",
       "morningNamed": "Goedemorgen, {{ name }}",
@@ -207,7 +258,22 @@
     "imageStrip": "Afbeeldingen uit geciteerde bronnen",
     "cancelled": "Geannuleerd",
     "interrupted": "Antwoord onvolledig — het genereren is voortijdig gestopt. De bronnen hieronder zijn wel compleet.",
-    "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt."
+    "uncited": "Dit antwoord kon niet aan een bron worden gekoppeld. Controleer het voordat je erop vertrouwt.",
+    "picked": "Gekozen bronnen: {{ sources }}",
+    "missingSources": "Kon {{ sources }} niet gebruiken. Het antwoord staat daar misschien: probeer het later opnieuw.",
+    "chatFiles": "de bestanden van deze chat"
+  },
+  "filter": {
+    "documents": "Documenten",
+    "applied": "{{ source }}: alleen {{ what }}",
+    "nothingMatched": "{{ source }}: niets gevonden voor {{ what }}, dus alles is doorzocht",
+    "filesFrom": "{{ files }} {{ period }}",
+    "types": "{{ types }}bestanden",
+    "anyType": "bestanden",
+    "in": "uit {{ period }}",
+    "between": "van {{ from }} tot en met {{ to }}",
+    "since": "vanaf {{ from }}",
+    "until": "tot en met {{ to }}"
   },
   "diagram": {
     "label": "Diagram",
@@ -233,7 +299,7 @@
     "images": "Afbeeldingen bij deze bron",
     "moreImages": "{{ count }} meer afbeeldingen",
     "type": {
-      "filesystem": "Bestand",
+      "filesystem": "Documenten",
       "project": "Project",
       "conversation": "Dit gesprek",
       "incognito": "Incognitobestand"
@@ -261,7 +327,8 @@
     "noFields": "Deze tool gaf geen resultaten.",
     "yes": "Ja",
     "no": "Nee",
-    "evidence": "Bewijs ({{ count }})"
+    "evidence": "Bewijs ({{ count }})",
+    "notLoaded": "Het resultaat kon niet worden getoond. Laad de pagina opnieuw en probeer het nog eens."
   },
   "sidebar": {
     "renameLabel": "Nieuwe titel voor gesprek {{ title }}",
@@ -300,6 +367,36 @@
       "message": "Bestanden die je zo toevoegt, worden opgeslagen in {{ folder }}. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen, en de volgende indexering verwerkt ze zoals elk ander bestand daar. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
       "messageNoFolder": "Bestanden die je zo toevoegt, worden opgeslagen in de map met gedeelde documenten, de eerste map van de index. Iedereen die in de gedeelde documenten mag zoeken, kan ze vinden en lezen. Als deze map synchroniseert met een clouddienst zoals OneDrive, iCloud Drive of Dropbox, verlaten de bestanden ook deze computer.",
       "ok": "Bestanden toevoegen"
+    }
+  },
+  "feedback": {
+    "question": "Was dit antwoord nuttig?",
+    "up": "Nuttig",
+    "down": "Niet nuttig",
+    "why": "Wat ging er mis?",
+    "reason": {
+      "wrong": "Onjuist",
+      "incomplete": "Onvolledig",
+      "wrong_source": "Verkeerde bron",
+      "no_answer": "Geen antwoord",
+      "other": "Iets anders"
+    },
+    "status": {
+      "private": "Alleen jij ziet deze beoordeling.",
+      "neverShared": "Alleen jij ziet deze beoordeling. Dit antwoord kan niet worden gedeeld, omdat het je eigen bestanden kan gebruiken.",
+      "shared": "Gedeeld met de beheerders, zonder je naam.",
+      "removed": "Beoordeling verwijderd."
+    },
+    "share": "Delen met beheerders…",
+    "stopSharing": "Niet meer delen",
+    "takeBack": "Intrekken",
+    "panel": {
+      "intro": "Dit krijgen de beheerders te zien. Controleer het op persoonlijke gegevens.",
+      "question": "Je vraag",
+      "cited": "Documenten die het antwoord citeert",
+      "citedNone": "Geen",
+      "hidden": "Ze zien ook je beoordeling, de reden en de dag. Ze zien niet je naam en niet het antwoord.",
+      "confirm": "Delen"
     }
   }
 }

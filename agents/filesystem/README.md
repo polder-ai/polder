@@ -6,7 +6,7 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
 
 ## What it indexes
 
-- **Office and PDF:** `.pdf` (pypdf), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
+- **Office and PDF:** `.pdf` (pypdf, pdfplumber, and pdfium), `.docx` (python-docx), `.xlsx` (openpyxl), and legacy
   `.doc` (Word 97 and newer) and `.xls` (Excel 5.0 and newer) through built-in readers
   (on top of olefile) that need no LibreOffice. They read text and numbers only; see
   [Older Word and Excel files](#older-word-and-excel-files).
@@ -16,10 +16,15 @@ over HTTP on loopback (`127.0.0.1:7777` by default).
   OCR'd with Tesseract (optionally with a second pass by a local vision model). A marker at the
   image position, `[image: name — OCR excerpt]`, puts the OCR text in place in the document
   text; PDF text is split into `[page N]` blocks.
+- **Headings and tables:** they keep their shape in the document text, see
+  [Headings and tables](#headings-and-tables).
+- **Where a chunk stands:** every chunk starts with its file name, the path of headings above it
+  (`Section: Prices › Grains`), and the file's modification date, so a question finds a passage by a
+  word that only its heading has (#297). `embeddings.chunk_context: false` leaves the file name only.
 - **Mermaid diagrams:** a closed ```` ```mermaid ```` block (in practice in a Markdown file) stays
   in one chunk, fences included, so a question about the diagram retrieves all of it (#362). A
   block longer than `embeddings.chunk_diagram_max_chars` (default 6000 characters; `0` = off) is
-  chunked like other text. See `rag/diagram_chunks.py` and
+  chunked like other text. See `polder_sdk.diagram_chunks` and
   [Diagrams in answers](../../docs/diagrams.md).
 - **Metadata:** modification and creation dates, the root-relative path, and a link back to the
   file (`file://`, UNC, or drive path).
@@ -56,24 +61,65 @@ Optional extras of `polder-agent-filesystem`:
 | Extra | Adds |
 |---|---|
 | `local-embeddings` | In-process embeddings (sentence-transformers, torch) instead of the shared embedding server |
-| `ocr` | `pytesseract`; also install the Tesseract binary and the language data you need |
+| `ocr` | `pytesseract`, to read scanned PDFs and images; also install the Tesseract binary and the language data you need |
 | `classifier` | The Ollama client for LLM domain classification; needed only for `classifier.backend: ollama` |
-| `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`) as a fallback PDF extractor; also required for PDF image harvesting and OCR of scanned PDFs |
+| `pdf-fallback-agpl` | PyMuPDF (`>=1.24,<2`), required to harvest the images inside PDFs |
 
 > [!WARNING]
 > PyMuPDF is licensed under the **AGPL-3.0**. Installing the `pdf-fallback-agpl` extra makes the
 > combined work subject to the AGPL. It is never installed by default; only enable it if that
-> license works for your deployment. Without it, `pypdf` still extracts the text layer, but scanned
-> PDFs (no text layer) are not OCR'd and images inside PDFs are not harvested, even with the `ocr`
-> extra and Tesseract installed. OCR of images in Office files and of standalone images does not
-> need it.
+> license works for your deployment. Without it, the text, the tables, and OCR of scanned PDFs work;
+> only the images inside PDFs are not harvested.
 
-Runtime services, all local: an OpenAI-compatible inference server, which serves `/ask` and, by
+**Tesseract.** The program is `parsers.ocr.tesseract_path` when set, else the one a Polder bundle
+ships, else the one on `PATH`. Of the languages in `parsers.ocr.languages` (default `eng` and
+`nld`) the installed ones are used, and one warning names the others. Images whose text was read
+without a language are read again after you install it: when the set of languages in use changes, the
+next run reads the files again whose text came from OCR, once.
+
+An administrator can switch OCR off and on in the web app (**Administration > Settings**). The choice
+is `ocr.json` next to `config.yaml`; `parsers.ocr.enabled: false` in `config.yaml` always wins. When
+OCR becomes available, the next run reads the files again that failed as a scan or without text, the
+files whose scanned pages or pictures were left out, and the files with an image that has no text.
+When it goes, text that OCR read before stays, also when an update parses unchanged files again; it
+goes when the file itself changes.
+
+**Scanned pages in a PDF.** A PDF without any text is read with OCR as a whole. In a PDF that has text,
+OCR reads the pages that have fewer letters than `parsers.ocr.min_chars` and whose pictures cover at
+least half of the page; their text stands under `[page N (OCR)]`. Lines that stand on more than one
+page, such as a stamp or a fax header, do not count as letters of a page. `parsers.ocr.max_pages` is the most
+pages OCR reads of one PDF, in both cases.
+
+Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
 default, the classifier (`classifier.backend: openai`); and either the shared embedding server or
 the `local-embeddings` extra. [Ollama](https://ollama.com) is optional. You need it for
 `classifier.backend: ollama`, which the profiles without an inference server (`apple-silicon-36gb`,
 `strix-halo-128gb`) set, and for vision OCR; `tools/setup.py --with-ollama` pulls its models. Fetch models explicitly; at runtime the
 agent sets `HF_HUB_OFFLINE=1`.
+
+## Headings and tables
+
+| File | Headings | Tables |
+|---|---|---|
+| `.docx` | `#` to `######` lines, from the outline level or the heading style, also of a style based on one | One `a \| b` line per row, empty cells kept |
+| `.pdf` | The bookmarks: a line that equals a bookmark title gets `#` to `######`; a title that is not a line of its page follows `[page N]` | One `a \| b` line per row, empty cells kept |
+| `.xlsx`, `.xls` | `[sheet: name]` | One line per row, with a cell for every column the sheet uses. A sheet with fewer than one in five cells filled is written without its empty cells |
+| `.html`, `.htm` | `[h1]` to `[h4]`, each at the start of a block | One line per row; a cell that spans columns or rows is repeated |
+
+Bold or large text is never taken for a heading.
+
+A PDF does not say where its tables are. Polder finds them by their ruling lines or by the position
+of the words, and leaves out what is not certain, because a figure in the wrong column is worse than
+no table:
+
+- A table needs a header without figures, at least three rows, and a column of mostly numbers.
+- A row that does not fit, for example with merged cells or two numbers in one cell, keeps its plain
+  line. A table whose columns are not certain is not written as a table at all.
+- The table replaces the plain text only when two readers (pypdf and pdfplumber) see exactly the same
+  characters and numbers, in the same order, and no other table on the page could be meant.
+- A page with more than 10,000 crossings of ruling lines, such as graph paper, is read without them.
+
+Tables that a scan shows are not found: OCR gives plain lines.
 
 ## Configure
 
@@ -105,11 +151,12 @@ Key settings:
 | `parsers.file_timeout_s`, `parsers.file_memory_limit_mb` | Time limit in seconds (default 600) and memory cap in MB (default 2048, 0 for none) of the parse of one file; see [Parse limits and failed files](#parse-limits-and-failed-files) |
 | `classifier.*` | Backend (`openai` in the example configuration, `ollama` in code when the key is absent), inference server URL or Ollama host and model, confidence threshold, structured output |
 | `embeddings.*` | Model, chunking, shard directory, optional shared embedding server |
+| `embeddings.chunk_context` | The headings above a chunk and the date of its file in the chunk's header (on by default); `false` keeps the file name only. A change needs `polder-filesystem-rebuild-index --force-full`, which embeds nearly every chunk again |
 | `search.hybrid.*` | Hybrid search (on by default): a keyword (BM25) index next to every shard finds exact invoice numbers, years and names, and reciprocal rank fusion merges it with dense search. `dense_top_k` and `bm25_top_k` (default 20 each) are the candidates of each side, `rrf_k` (default 60) the fusion constant, `max_query_terms` (default 32) the most terms of a question matched. Chunks with an exact code from the question get at most `exact_code_places` (default 3, 0 is off) places at the top; `exact_code_min_digits` (default 3) and `exact_number_min_digits` (default 6) say what a code is; `keep_first_dense` (default `true`) keeps the best dense hit in the result. `enabled: false` searches dense only, as before. See [Hybrid search](#hybrid-search) |
 | `search.question_filters.enabled` | A period or file type named in the question ("the PDFs from 2024", "facturen sinds maart") narrows the search to those documents (on by default); `false` searches the question as it reads. See [Question filters](#question-filters) |
 | `search.neighbors.*` | Neighboring chunks (off by default): `window` (default 0) chunks on each side of a hit, from the same document, are merged into its text, at most `max_extra_chars` (default 2000) characters per hit. See [Neighboring chunks](#neighboring-chunks) |
 | `schedule.*` | Optional cron for nightly runs (off in the example) |
-| `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /status` (default 2; a new phase is always written at once) |
+| `pipeline.progress_interval_s` | How often, in seconds, a run writes its file counters to the database for `GET /v1/status` (default 2; a new phase is always written at once) |
 | `server.*` | Host (loopback only; anything else is refused), port, and the API key for the operator endpoints |
 | `projects.*` | Private document collections that users upload through the web app; see [Projects](#projects) |
 
@@ -131,7 +178,7 @@ uv run polder-filesystem-pipeline --dry-run    # partition report only; writes n
 uv run polder-filesystem-pipeline --retry-failed   # also parse unchanged files that failed before
 uv run polder-filesystem-server                # HTTP server on server.host:server.port
 uv run polder-filesystem-rebuild-index         # rebuild dirty shards (normally run for you)
-uv run polder-filesystem-rebuild-index --force-full   # embed everything again, after changing embeddings.model
+uv run polder-filesystem-rebuild-index --force-full   # embed everything again
 uv run polder-filesystem-pipeline --rollback --extension pdf   # restore the previous generation
 uv run polder-filesystem-project-ingest --project <project id>  # parse and index one project's queued documents
 ```
@@ -158,6 +205,10 @@ parsers:
   file_timeout_s: 600          # seconds per file, above 0
   file_memory_limit_mb: 2048   # MB per parse process; 0 = no memory cap
 ```
+
+Reading PDF tables and OCR stop at half of `file_timeout_s`: the file keeps the text that was read so
+far, and an image that was skipped is read when the file is parsed again. For uploads in a project
+the limit is at most half of `projects.job_timeout_s`.
 
 Each process in `max_concurrent_parse` has its own cap. Raise the time limit when OCR runs with
 the vision model (`parsers.ocr.vlm_enabled`): that can take minutes per document. How the memory
@@ -474,35 +525,38 @@ the hit's text after the final ranking (small-to-big, #435).
 - **No repeated overlap.** Two pieces of one split paragraph share `chunk_overlap_chars`
   characters; the merged text keeps them once and reads as the paragraph did. Chunks from
   different paragraphs are joined by a blank line. The document heading appears once.
-- **What changes in a hit.** Only its text (`chunk`, the contract's `text`) is longer. It keeps
-  its rank, scores, `chunk_index` (citations point at the chunk that matched), and images.
-  `/search` adds `context_chunks`, the chunk indexes the text spans in order; the key is absent
-  when nothing was added.
+- **What changes in a hit.** Only its `text` is longer. It keeps its rank, score, `chunk_index`
+  (citations point at the chunk that matched), and images.
 - **Context budget.** The fusion service budgets every snippet by tokens and cuts the end of one
   that is too long (#318, #381), so a longer text never pushes out another hit. Keep
   `chunk_max_chars` plus `max_extra_chars` within fusion's `token_budget_per_source`, about four
-  characters per token, so the hit itself is not cut. The agent's own `/ask` cuts each snippet at
-  `research.chunk_char_limit`.
+  characters per token, so the hit itself is not cut. The agent's own `/v1/ask` cuts the text of each
+  snippet at `research.chunk_char_limit`; the header above it does not count.
 - **Off.** `window: 0`, the default until the retrieval evaluation (#282) has measured it.
 
 ## Endpoints
 
+The agent manifest is [`agent.yaml`](agent.yaml). The `/v1` routes are the agent contract v1
+([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
+[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)).
+
 | Endpoint | Purpose |
 |---|---|
 | `GET /` | HTML status page (shards, files per domain) |
-| `POST /search` | Ranked hits: `{"query": "...", "top_k": 5, "domains": [...]}` |
-| `POST /ask` | Hits plus an answer synthesized by the local inference server, with `[n]` citations |
-| `GET /media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
+| `POST /v1/search` | Ranked hits, each with its `document`: `{"query": "...", "top_k": 5, "shards": [...]}`. `shards` are domains: absent routes by keyword, `[]` searches all of them |
+| `POST /v1/ask` | Hits plus an answer synthesized by the local inference server, with `[n]` citations |
+| `GET /v1/media/{media_id}` | Bytes of one harvested image (`?w=` for a thumbnail); immutable and cacheable |
 | `GET /healthz` | Liveness and shard inventory |
-| `GET /status` | Last pipeline run, counters, potential new domains, and an `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
-| `POST /api/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
-| `POST /api/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
+| `GET /v1/topics` | What the shards are about (see below) |
+| `GET /v1/status` | The `index` block: the indexed roots and the current or last run's state, phase, and file counters (see below) |
+| `POST /v1/admin/run` | Start a pipeline run (requires the `X-API-Key` header). `?retry_failed=true` also parses the unchanged files that failed before, as `--retry-failed` does, and the answer then has `files_to_retry` |
+| `POST /v1/admin/rebuild-index` | Rebuild dirty shards in a subprocess (requires the `X-API-Key` header) |
 | `/projects/...` | Store, list, delete, search, and calculate over the documents of one project; for the API gateway only (bearer token; see [Projects](#projects) and [Calculations](#calculations)) |
 | `/uploads/...` | Write one administrator's upload into the shared documents folder, report its status, delete it; for the API gateway only (the same bearer token; see [Uploads into the documents folder](#uploads-into-the-documents-folder)) |
 
 ### Index status
 
-`GET /status` includes `index`, which the API gateway serves to administrators as
+`GET /v1/status` answers with `index`, which the API gateway serves to administrators as
 `GET /api/index/status` (issue #225):
 
 ```json
@@ -511,7 +565,10 @@ the hit's text after the final ranking (small-to-big, #435).
   "run": {"id": 42, "state": "running", "phase": "parse", "files_done": 120, "files_total": 800,
           "files_failed": 3, "started_at": "2026-12-07T09:00:00+00:00", "ended_at": null, "error": null},
   "uploads_folder": "/srv/docs/Polder uploads",
-  "files_to_retry": 3
+  "files_to_retry": 3,
+  "files_unclassified": 0,
+  "ocr_available": true,
+  "ocr_switch": "on"
 }
 ```
 
@@ -520,13 +577,13 @@ the hit's text after the final ranking (small-to-big, #435).
   `finished`, `failed`, or `interrupted`; `phase` (`scan`, `parse`, `classify`, `embed`) and the
   file counters are set only while it runs, and `embed` has no counters.
 - The run is tracked in the `pipeline_runs` table, so it works whether the run started through
-  `POST /api/run`, the schedule, or a separate `polder-filesystem-pipeline` process. When the
+  `POST /v1/admin/run`, the schedule, or a separate `polder-filesystem-pipeline` process. When the
   index is rebuilt after the run (`research.auto_rebuild_index_after_pipeline`, on by default, and
   no `--no-rebuild`), the run is `finished` only after that rebuild
   (`polder-filesystem-rebuild-index --run-id` records it), and a failed shard makes it `failed`;
   otherwise it is `finished` when the pipeline ends. A run whose process is gone without an
   outcome is `interrupted`.
-- A rebuild started on its own (`POST /api/rebuild-index`, `--rebuild-only`) is not tracked.
+- A rebuild started on its own (`POST /v1/admin/rebuild-index`, `--rebuild-only`) is not tracked.
 - `uploads_folder`: the folder administrators' uploads go to, while the agent could write a file
   there now; `null` otherwise (see
   [Uploads into the documents folder](#uploads-into-the-documents-folder)). Reporting it creates
@@ -534,14 +591,14 @@ the hit's text after the final ranking (small-to-big, #435).
 - `files_to_retry`: how many files failed their last parse, and so are parsed again by a run that
   retries failed files (below). It is a count of the files in that state now, not of the last
   run's failures.
+- `files_unclassified`: how many files with text wait for the classifier now. A run that has ended
+  also has the number it left itself (`run.files_unclassified`).
+- `ocr_available`: whether scans are read: OCR is on, Tesseract runs, and it has at least one of the
+  configured languages. Tesseract is started once for this, at the first request. When it does not
+  answer within a second, the field is left out until it has.
+- `ocr_switch`: `on`, `off`, or `config_off` (`config.yaml` says `enabled: false`).
 
-The agent manifest is [`agent.yaml`](agent.yaml). The agent also serves the agent contract v1
-([ADR 0025](../../docs/adr/0025-agent-contract-v1-and-registry.md),
-[`agent-api.openapi.yaml`](../../docs/contracts/agent-api.openapi.yaml)): `POST /v1/search` and
-`POST /v1/ask` (a `shards` filter instead of `domains`, and a `Document` on every hit),
-`GET /v1/media/{media_id}`, `GET /v1/status` (the `index` block), `GET /v1/topics`, and
-`POST /v1/admin/run` and `POST /v1/admin/rebuild-index` (the same `X-API-Key` rule). The
-unversioned endpoints above stay until the API gateway calls only `/v1`.
+### Topics
 
 `GET /v1/topics` says what the shards are about, so the web app can propose example questions that
 have an answer: `{"topics": [{"shard": "HR", "name": "Human resources", "names": {"nl":
@@ -598,7 +655,7 @@ the agent still starts, logs one warning, and answers every `/projects` route wi
 subprocess, as the index rebuild does. The job parses each queued document, then adds it to the
 project's shard. A document moves through `queued`, `parsing`, and `indexing` to `ready`, or ends
 `failed` with a reason code. The agent queues documents that a crash left half-done again when it
-starts. Scanned PDFs need OCR: Tesseract, the `ocr` extra, and the `pdf-fallback-agpl` extra
+starts. Scanned PDFs need OCR: Tesseract and the `ocr` extra
 (see [Install](#install)); without them a PDF whose pages hold images but no text fails with
 `scanned`, and any other document without text with `no_text`. Uploaded `.doc` and
 `.xls` files always use the built-in readers, whatever `parsers.extensions.<ext>.method` says
@@ -813,7 +870,7 @@ the write:
 - **Too small.** A body shorter than `parsers.min_file_size_bytes` is refused before it is read
   (`422 too_small`), since the scanner would skip it.
 - **Where.** Into `uploads.subfolder` (default `Polder uploads`) of the first enabled root in
-  `sources.roots`, the first entry `GET /status` lists under `index.roots`. The agent creates the
+  `sources.roots`, the first entry `GET /v1/status` lists under `index.roots`. The agent creates the
   subfolder when it is missing. It refuses when the root cannot be reached, when any part of the
   subfolder is a symbolic link or a Windows junction, when the resolved folder lies outside the
   root or inside the projects directory, or when it cannot write there.
@@ -887,8 +944,18 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 ## Limitations
 
 - Secret redaction catches machine-shaped secrets (PEM blocks, JWTs, connection strings, labeled
-  key/value pairs). A password written in prose far from its label is not caught: exclude such
-  files with `sources.exclude_patterns`.
+  key/value pairs, and in a table the values under a password or PIN heading or next to a password
+  label). What stays visible, so exclude files with it with `sources.exclude_patterns`:
+  - a password written in prose far from its label;
+  - outside tables, one of fewer than eight characters or of several words;
+  - in a table, one of fewer than four characters; several words without a figure or a sign
+    ("correct horse battery staple"); and a short word such as "summer", unless the table also has a
+    heading for the user, the account or the server, or the label ends in a colon;
+  - one that is not in the column of its heading: in a sheet with fewer than one in five cells filled,
+    or below a cell that holds an empty line.
+
+  The reverse also happens: in a list of logins, a short remark under the password heading that is not
+  a known one ("none", "vault") is hidden.
 - File permissions are not read yet: every indexed document is visible to every caller of the
   agent. Index only what all intended users may see, and keep the agent behind the gateway.
 - Classification quality depends on the taxonomy: keywords that occur inside unrelated words
@@ -904,8 +971,14 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
   [Parse limits and failed files](#parse-limits-and-failed-files)).
 - A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
   find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
-- OCR needs Tesseract; without it those files are skipped with a warning. OCR of scanned PDFs
-  also needs the AGPL-licensed `pdf-fallback-agpl` extra (see above).
+- OCR needs Tesseract; without it scans are skipped with a warning. A picture on a page that has text,
+  or one that covers less than half of its page, is not read as text of the page. Neither is a scanned
+  page with a stamp of `parsers.ocr.min_chars` letters or more that stands on no other page, such as
+  a fax of one page.
+- An HTML file that has headings, paragraphs, lists or tables gives the text in those; words that
+  stand outside them, for example straight in a `<div>`, are left out.
+- A PDF table that continues on the next page without its header, and one with values that line up in
+  no way, stays plain text (see [Headings and tables](#headings-and-tables)).
 
 ## Tests
 

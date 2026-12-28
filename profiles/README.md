@@ -230,6 +230,7 @@ profile:
   fusion:                     # optional, read by the fusion service
     context_budget_tokens: 6000  # prompt budget that fits ctx_size (see below)
     max_tokens: 1024             # answer length limit (see below)
+    max_concurrent_answers: 1    # answers at the same time, within llama.parallel (see below)
   llama:
     backend: vulkan           # selects the llama.cpp release asset (tools/llama.yaml)
     gpu_layers: 99            # run-all adds --n-gpu-layers 99 to every llama-server
@@ -261,13 +262,15 @@ whose `profiles:` must list the profile so the model download fetches it; `ctx_s
 `tools/run-all.yaml`. Without the block (or one of its keys) the values there apply: Qwen3.5-4B
 Q4_K_M with 8192 tokens, the same as `cpu-16gb`.
 
-`fusion` holds the fusion settings that follow the context size, both whole numbers above 0:
+`fusion` holds the fusion settings that follow the hardware, all whole numbers above 0:
 `context_budget_tokens`, the estimated token budget of one answer's prompt
-(`fusion.contextBudgetTokens` in `polder.yaml`), and `max_tokens`, the answer's length limit
-(`fusion.maxTokens`). The fusion service reads them from the active profile and applies them over
-the `fusion` section of `polder.yaml`; a `POLDER_FUSION_CONTEXT_BUDGET_TOKENS` or
-`POLDER_FUSION_MAX_TOKENS` variable wins over both, and a profile value that replaces a different
-value in `polder.yaml` is logged once at startup.
+(`fusion.contextBudgetTokens` in `polder.yaml`), `max_tokens`, the answer's length limit
+(`fusion.maxTokens`), and `max_concurrent_answers`, how many answers may run at the same time
+(`fusion.maxConcurrentAnswers`, see [Answers at the same time](#answers-at-the-same-time)). The
+fusion service reads them from the active profile and applies them over the `fusion` section of
+`polder.yaml`; the matching environment variable, such as `POLDER_FUSION_CONTEXT_BUDGET_TOKENS`,
+wins over both, and a profile value that replaces a different value in `polder.yaml` is logged once
+at startup.
 
 Fusion's default budget of 6000 fits 8192 tokens, with an answer limit of 1024. A profile with
 another `ctx_size` sets the same share of its own room for the prompt: (`ctx_size` - 1024) x 6000
@@ -306,6 +309,27 @@ tests check fusion's budget against one slot. `apple-silicon-64gb` sets `paralle
 [#464](https://github.com/polder-ai/polder/issues/464), and `amd-unified-64gb` sets it with
 `ctx_size: 16384`; the other profiles leave the key unset until they are measured. See
 [Inference benchmark](../docs/operations/maintenance.md#inference-benchmark).
+
+### Answers at the same time
+
+More slots do not make fusion send more answers at once. It writes one answer at a time and lets
+the other questions wait, unless `max_concurrent_answers` in the profile, or
+`fusion.maxConcurrentAnswers`, allows more ([#529](https://github.com/polder-ai/polder/issues/529)).
+The limit is the lower of that setting and `llama.parallel`, or 1 when the profile leaves
+`parallel` unset; fusion logs it at startup, with a warning when the slots lower it.
+
+No shipped profile sets the key, because two answers at once are not a plain win. In the
+measurement of #464 on `apple-silicon-64gb`, sent straight to the inference server, the second
+answer no longer waited about 33 s for its turn, but both were written at 44 and 39 tokens per
+second instead of 62. Measure it through fusion before you set it:
+`tools/bench-inference.py --fusion-url http://127.0.0.1:8001 --parallel 2`, once with 1 and once
+with 2.
+
+Fusion keeps no slot free. The document classifier uses the same slots without fusion, and rewriting
+a follow-up question takes a free place or is skipped. If either needs room next to the answers, set
+`max_concurrent_answers` below `parallel`.
+
+### Ollama
 
 `ollama` is optional. Only a profile whose filesystem classifier runs on Ollama
 (`components.filesystem.classifier.backend: "ollama"`, as on the ingest profiles) needs it:

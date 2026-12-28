@@ -50,8 +50,9 @@ from typing import Any
 import yaml
 
 from polder_agent_filesystem.uploads.names import is_reserved_device_name
-from polder_sdk import libreoffice, paths
+from polder_sdk import libreoffice, ocr_choice, paths
 from polder_sdk.env import resolve_env_refs
+from polder_sdk.hybrid_search import HybridSearchConfig, validate_hybrid_config
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
@@ -157,21 +158,26 @@ class ParserExtensionConfig:
 
 @dataclass
 class OcrConfig:
-    """OCR fallback for image-only documents (scans, screenshots, vector PDFs).
+    """OCR for documents without text (scans, screenshots, vector PDFs), and for the scanned pages
+    of a PDF that has text on other pages.
 
-    Only consulted when the normal extraction chain yields no text. A missing
-    Tesseract binary logs one warning and skips OCR; it never fails the run.
+    Only consulted where the normal extraction chain yields no text. A missing
+    Tesseract binary logs one warning and skips OCR; it never fails the run. Of
+    ``languages`` the installed ones are used, with one warning about the others.
     """
 
     enabled: bool = False
+    # Set by apply_ocr_choice: config.yaml itself says `enabled: false`, so the administrator's
+    # switch cannot turn OCR on.
+    off_in_config: bool = False
     engine: str = "tesseract"  # currently only "tesseract"
-    tesseract_path: str = ""  # "" = resolve through PATH
-    languages: list[str] = field(default_factory=lambda: ["eng"])
-    max_pages: int = 10  # OCR at most the first N pages of a PDF
+    tesseract_path: str = ""  # "" = the one in the Polder bundle, else through PATH
+    languages: list[str] = field(default_factory=lambda: ["eng", "nld"])
+    max_pages: int = 10  # OCR at most N pages of a PDF
     max_images: int = 20  # OCR at most N embedded images per docx/xlsx
     dpi: int = 300  # render resolution for PDF pages
     timeout_s: int = 60  # per-page/image Tesseract timeout
-    min_chars: int = 25  # OCR output shorter than this counts as empty
+    min_chars: int = 25  # OCR output, or the text layer of a page, shorter than this is empty
     # Optional VLM second pass (Ollama vision model) over images whose
     # Tesseract result is too short to be useful. Tesseract ALWAYS stays the
     # first pass; the VLM only runs where it failed. Off by default: enabling it
@@ -252,6 +258,66 @@ _SECRET_LABELS = (
     r"tokens?|credentials?|connectionstring|private[ _-]?key|passphrase|"
     r"toegangscodes?|pin[ _-]?codes?|\bpwd|\bpw|\bww)\b"
 )
+# From a table cell to the next one that is filled, in the same row: tables keep their empty cells
+# ("password |  | value"). Never past the end of the line, where the next row starts.
+_NEXT_CELL = r"[ \t]*\|(?:[ \t]*\|)*[ \t]*"
+# What may stand behind a label in its cell: "**Password** |", "Password (admin): |".
+_IN_BRACKETS = r"(?:[ \t]*\([^()|\n]{1,40}\))"
+_LABEL_END = r"\*{0,3}" + _IN_BRACKETS + r"?\*{0,3}(?:[ \t]*[:=])?\*{0,3}"
+# A cell that is a column heading and no secret, also next to "Password". Only words of the eight
+# characters a secret needs (min_secret_len) matter behind a label; the shorter ones tell a header
+# row from a row with values (secret_column_pattern). All other words in a cell behind a label count
+# as its value: a password may be a word.
+_COLUMN_NAME = (
+    r"\*{0,3}(?:(?:user|account|login|log-?in|host|file|display|first|last|full)[ _-]?names?|"
+    r"names?|naam|namen|(?:gebruikers|account|inlog|host|server|bestands|voor|achter)na(?:am|men)|"
+    r"gebruikers?|users?|accounts?|logins?|e-?mail(?:[ -]?adres(?:sen)?|[ -]?address(?:es)?)?|"
+    r"(?:ip|mac)[ -]?(?:adres|address)|ip|urls?|websites?|links?|hosts?|servers?|"
+    r"syste(?:em|men|ms?)|applicaties?|applications?|apps?|databases?|apparat(?:en|uur)|"
+    r"apparaat|devices?|services?|diensten|dienst|omgeving(?:en)?|environments?|"
+    r"loca(?:tie|ties|tions?)|afdeling(?:en)?|departments?|eigena(?:ar|ren)|owners?|"
+    r"beheerders?|contact(?:persoon|person)?|telefoon(?:nummers?)?|telephone|"
+    r"phone(?:[ -]?numbers?)?|functies?|rol(?:len)?|roles?|types?|poort(?:en)?|ports?|"
+    r"versies?|versions?|status|omschrijving(?:en)?|beschrijving(?:en)?|descriptions?|"
+    r"opmerking(?:en)?|toelichting(?:en)?|comments?|remarks?|notes?|notities?|"
+    r"(?:verloop|verval|wijzigings|start|eind)?dat(?:um|a|es?)|expir(?:es|y|ation)"
+    r"(?:[ -]?date)?|expires on|(?:geldig|valid)[ -](?:tot|until)|verloopt(?: op)?|"
+    r"(?:laatst )?gewijzigd(?: op)?|(?:last )?(?:changed|modified|updated)(?: on)?|"
+    r"wachtwoord(?:en)?|passwords?|passphrases?|toegangscodes?|pin[ _-]?codes?|"
+    r"(?:snmp )?communit(?:y|ies)(?: strings?)?|credentials?|secrets?|api[ _-]?keys?|tokens?)"
+    r"\*{0,3}[ \t]*(?:\||$)"
+)
+# What makes a password something else than an ordinary word: a letter with a digit, or a sign of a
+# password.
+_NO_WORD = r"(?:(?=[^\s|]*\d)(?=[^\s|]*[^\W\d_])|(?=[^\s|]*[!@#$%^&?+=~]))"
+# The same for a whole cell ("Wachtwoord wifi | x"). Dates, web and mail addresses are not one.
+_SECRET_SHAPE = (
+    r"(?!https?://|[^\s|@]+@[^\s|@]+\.[a-z]{2,}[ \t]*(?:\||$))"
+    + _NO_WORD
+    + r"(?=[^\s|]+[ \t]*(?:\||$))"
+)
+# Up to three words between a label and the end of its cell, none of which says that the cell is
+# about passwords instead of holding one.
+_LABEL_WORDS = (
+    r"(?:[ \t]+(?!(?:policy|beleid|managers?|reset(?:ten)?|length|lengte|eisen|requirements?|"
+    r"rules?|regels|expir\w*|verlo\w+|vergeten|forgotten|hints?|history|protect\w*|type|"
+    r"is|wordt|and|en|or|of)\b)[^\W\d_][\w-]*){1,3}"
+)
+_YEAR = r"(?:19|20)\d\d[ \t]*(?:\||$)"
+# A year next to "Pincode" is a heading when another year follows it, or when the row below starts
+# with a code. On its own it can be the PIN.
+_YEAR_HEADING = (
+    r"(?:19|20)\d\d[ \t]*(?:\|[ \t]*" + _YEAR + r"|[^\n]{0,500}\n[ \t]*\|?[ \t]*\d{4,}[ \t]*\|)"
+)
+
+
+# The separator of a label in bold, "**Password:** x" or "**Password**: x". Such a label also opens
+# a paragraph ("**Tokens:** Refresh tokens expire"), so the value must look like a secret or stand
+# alone.
+_BOLD_SEPARATOR = (
+    r"(?:\*{1,3}[ \t]*[:=]|[ \t]*[:=][*_]{1,3}(?=\s))[ \t]*(?:\r?\n[ \t]*)?(?!https?://)"
+    r"(?:" + _NO_WORD + r"|(?=[^\s|]+[ \t\r]*(?:[(|*]|$)))"
+)
 
 
 @dataclass
@@ -310,10 +376,17 @@ class RedactionConfig:
     min_secret_len: int = 8
     value_shape_patterns: list[str] = field(
         default_factory=lambda: [
-            # PEM private key block: the whole match is replaced. Spans lines (re.S).
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
-            # JWT: the whole match is replaced.
-            r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b",
+            # PEM private key block: the whole match is replaced. Spans lines (re.S). Never past the
+            # start of a next block, or many of them without an end take quadratic time: a block
+            # without an end goes up to that next one, when it holds a line of a key.
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+            r"(?:(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*?-----END [A-Z ]*PRIVATE KEY-----|"
+            r"(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*?[A-Za-z0-9+/=]{40}"
+            r"(?:(?!-----BEGIN [A-Z ]*PRIVATE KEY-----).)*(?=-----BEGIN [A-Z ]*PRIVATE KEY-----))",
+            # JWT. The atomic group goes to the first "eyJ" of a run of its characters and to no
+            # other one, which keeps the time linear; a later one would end at the same dot.
+            r"(?<![A-Za-z0-9_-])(?>(?:[A-Za-z0-9_-]*?-)??(?=eyJ))"
+            r"(?P<secret>eyJ[A-Za-z0-9_-]{10,}+\.[A-Za-z0-9_-]{10,}+\.[A-Za-z0-9_-]{10,}\b)",
             # ODBC/JDBC connection string password. The value class excludes
             # WHITESPACE, not just ';': a greedy [^;]+ swallows the rest of the
             # sentence when the string is quoted inside prose ("Password=X on
@@ -326,12 +399,31 @@ class RedactionConfig:
             # ("snmp-server community <value>"), so they need their own
             # pattern: a bare space cannot go in the generic separator class
             # below without matching every sentence that mentions a password.
-            r"\bcommunity\s+(?P<secret>\S{4,})",
+            # In the last cell of a row the value is not on the next line.
+            r"\bcommunity(?:(?:[ \t]+strings?)?(?:[ \t]+(?:ro|rw|read-only|read-write)\b)?"
+            + _LABEL_END
+            + _NEXT_CELL
+            + rf"(?!{_COLUMN_NAME})"
+            + r"|[ \t]+|(?<!\| community)\s+)(?P<secret>[^\s|]\S{3,})",
             # key: value / key = value / table cells joined with " | ". After a
             # structural separator the value is always redacted, whatever it
             # looks like: a table cell or a config line holds data, not prose.
             # See _SECRET_LABELS for how the labels are anchored.
-            _SECRET_LABELS + r"\s*(?::|=|\|)\s*(?P<secret>\S{4,})",
+            # In a table the value is in the next filled cell ("password: |  | value"), unless
+            # that is a heading too. With words behind the label ("password wifi | value") the
+            # cell must look like a secret.
+            _SECRET_LABELS
+            + r"(?:"
+            + _LABEL_END
+            + _NEXT_CELL
+            + rf"(?!{_COLUMN_NAME})|"
+            + _LABEL_WORDS
+            + _LABEL_END
+            + _NEXT_CELL
+            + _SECRET_SHAPE
+            + r"|"
+            + _BOLD_SEPARATOR
+            + r"|\s*[:=]\s*)(?P<secret>[^\s|]\S{3,})",
             # The prose forms of English and Dutch documents ("the password is
             # X"), because that is how such documents are actually written.
             # Only here, the lookahead spares a letters-only first word that
@@ -351,11 +443,43 @@ class RedactionConfig:
             # four words (digits and parentheses allowed) may sit between label
             # and separator, and the code may start on the next line. A bare
             # 'pin' ("PIN: 8812") only counts with ':' or '=', since 'pin' is
-            # also an ordinary English verb.
-            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b(?:[ \t]+[\w()]+){0,4}?[ \t]*"
-            r"(?::|=| is | wordt )|\bpin\b[ \t]*[:=])"
-            r"[ \t]*\n?[ \t]*(?P<pin>\d{4,}(?:[ -]\d{2,})*)\b",
+            # also an ordinary English verb. In a table the code is in the next
+            # filled cell ("Pincode | 8812", "PIN | 8812"); in lowercase a bare
+            # 'pin' is a part there, with a price behind it.
+            r"(?:(?:toegangscodes?|pin[ _-]?codes?)\b\*{0,3}(?:[ \t]+[\w()]+){0,4}?\*{0,3}"
+            r"(?:[ \t]*(?::|=| is | wordt )\*{0,3}|(?=[ \t]*\|))|\bpin\b\*{0,3}[ \t]*[:=]\*{0,3}|"
+            r"(?-i:(?<!\w)PINs?\b)" + _LABEL_END + r"(?=[ \t]*\|))"
+            r"(?:" + _NEXT_CELL + r"|[ \t]*(?:\n[ \t]*)?)"
+            rf"(?!{_YEAR_HEADING})(?P<pin>\d{{4,}}(?:[ -]\d{{2,}})*)\b",
         ]
+    )
+    # Table columns that hold secrets, by the end of their heading, and the headings that may stand
+    # next to one. processor/redaction.py reads the tables with these; it says what a header is.
+    secret_column_pattern: str = (
+        r"wachtwoord(?:en)?|passwords?|passwd|api[ _-]?keys?|passphrases?|"
+        r"community[ \t]+strings?|snmp[ \t]+community"
+    )
+    pin_column_pattern: str = r"toegangscodes?|pin[ _-]?codes?|(?-i:(?<!\w)PINs?)"
+    column_name_pattern: str = _COLUMN_NAME
+    # In such a column a value of min_cell_secret_len characters is hidden too, when it cannot be an
+    # ordinary word ("hunter2"). A word ("geheim"), a number, or several words with a figure or a
+    # sign in them are hidden only next to a column or a row with one of these headings (a list of
+    # logins, not a comparison of login methods) and after a label with a colon ("Password: | x").
+    min_cell_secret_len: int = 4
+    login_heading_pattern: str = (
+        r"(?:user|account|login|log-?in|host|server)[ _-]?names?|"
+        r"(?:gebruikers|account|inlog|host|server)na(?:am|men)|gebruikers?|users?|accounts?|"
+        r"logins?|hosts?|servers?|ip(?:[ -]?(?:adres|address))?"
+    )
+    # Short words in such a cell that say something about the password, or are a data type.
+    no_secret_pattern: str = (
+        r"n\.?v\.?t\.?|none|geen|leeg|empty|blank|unknown|idem|same|todo|default|expired|"
+        r"weak|strong|zwak|sterk|vault|kluis|keepass|ldap|saml|oauth|string|text|varchar|char"
+    )
+    # How several words begin that are a remark, also with a figure in them ("min. 12 characters").
+    remark_pattern: str = (
+        r"(?:min|max|at least|ten ?minste|see|zie|ask|vraag|via|since|sinds|until|tot|expire|"
+        r"verloopt|changed|gewijzigd|\d+ (?:char|teken))"
     )
     log_hits: bool = True  # counts and pattern names only, never the match
 
@@ -369,7 +493,8 @@ class ParsersConfig:
     # Every file is parsed in a child process (processor/isolation.py) that is ended when it
     # runs longer than file_timeout_s or uses more memory than file_memory_limit_mb (0 = no
     # memory cap). The file then becomes an error row that is not parsed again until it or its
-    # parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+    # parser version changes (or `polder-filesystem-pipeline --retry-failed`). Reading PDF tables
+    # and OCR stop at half of file_timeout_s, so a long scan keeps the text read so far.
     file_timeout_s: float = 600.0
     file_memory_limit_mb: int = 2048
     ocr: OcrConfig = field(default_factory=OcrConfig)
@@ -458,8 +583,12 @@ class EmbeddingsConfig:
     # stays in one chunk, whatever chunk_max_chars says, so a question about the diagram
     # retrieves all of it (#362). A longer block is chunked like other text; 0 = never keep
     # whole. 6000 characters fits fusion's token_budget_per_source (2000 tokens) with a margin.
-    # See rag.diagram_chunks; changing it re-embeds the affected documents.
+    # See polder_sdk.diagram_chunks; changing it re-embeds the affected documents.
     chunk_diagram_max_chars: int = 6000
+    # Put the headings above a chunk and the file's date in its header, under the file name
+    # (#297), so a question finds a passage by a word that only its heading has. See
+    # polder_sdk.structure_chunks; changing it re-embeds nearly every chunk.
+    chunk_context: bool = True
     index_dir: str = "data"
     index_prefix: str = "fsdocs"
     embed_in_pipeline: bool = False
@@ -498,37 +627,6 @@ class RecencyBoostConfig:
     enabled: bool = True
     weight: float = 0.1  # max multiplicative bonus for a brand-new document
     half_life_days: float = 365  # the bonus halves every N days of document age
-
-
-@dataclass
-class HybridSearchConfig:
-    """Keyword (BM25) search next to the dense search, merged by reciprocal rank fusion (#296).
-
-    Dense retrieval misses exact tokens such as invoice numbers, years and surnames; the
-    keyword index of each shard matches them. Both sides return their best candidates, and
-    reciprocal rank fusion orders the union. Off: the search is dense-only, as before.
-    No re-embedding is needed to switch it either way.
-    """
-
-    enabled: bool = True
-    # Candidates the dense side contributes to the fusion (at least the requested top_k).
-    dense_top_k: int = 20
-    # Candidates the keyword side contributes to the fusion (at least the requested top_k).
-    bm25_top_k: int = 20
-    # The constant k of reciprocal rank fusion: score = sum of 1 / (rrf_k + rank). A larger
-    # value flattens the difference between the first places of each list.
-    rrf_k: int = 60
-    # At most this many terms of a question go into the keyword query.
-    max_query_terms: int = 32
-    # Chunks with an exact code from the question (an invoice number) come first: at most this
-    # many places, one per document and code (#513). 0 = off.
-    exact_code_places: int = 3
-    # A word with letters is a code when it has this many digits in a row, a year not counted.
-    exact_code_min_digits: int = 3
-    # The same for a word of digits only, so an ordinary number is not taken for a code.
-    exact_number_min_digits: int = 6
-    # The best dense hit always keeps a place, also when the fusion ranks it past top_k (#513).
-    keep_first_dense: bool = True
 
 
 @dataclass
@@ -589,8 +687,7 @@ class ServerConfig:
     # the network.
     host: str = "127.0.0.1"
     port: int = 7777
-    # Protects the operator endpoints (POST /api/run, /api/rebuild-index, and their contract v1
-    # forms POST /v1/admin/run, /v1/admin/rebuild-index).
+    # Protects the operator endpoints (POST /v1/admin/run, /v1/admin/rebuild-index).
     # Empty disables those endpoints (they answer 403).
     api_key: str = ""
 
@@ -895,6 +992,25 @@ def apply_libreoffice_choice(parsers: ParsersConfig, config_path: Path) -> None:
             cfg.method = "libreoffice" if choice.enabled else "native"
 
 
+def apply_ocr_choice(ocr: OcrConfig, data: dict[str, Any] | None, config_path: Path) -> None:
+    """Apply the administrator's OCR switch (``ocr.json`` next to the config).
+
+    ``enabled: false`` in ``config.yaml`` (``data``) always wins. Otherwise the switch decides,
+    and without one ``config.yaml`` does. A damaged file is ignored with a warning. See
+    :mod:`polder_sdk.ocr_choice`.
+    """
+    ocr.off_in_config = "enabled" in (data or {}) and not ocr.enabled
+    if ocr.off_in_config:
+        return
+    try:
+        choice = ocr_choice.read_choice(ocr_choice.choice_file(config_path))
+    except ocr_choice.OcrChoiceError as exc:
+        logger.warning("Ignoring the OCR switch: %s", exc)
+        return
+    if choice is not None:
+        ocr.enabled = choice
+
+
 def _build_extension(ext: str, data: dict[str, Any] | None) -> ParserExtensionConfig:
     """One ``parsers.extensions.<ext>`` entry, with ``method`` checked and normalized."""
     cfg: ParserExtensionConfig = _build_dataclass(ParserExtensionConfig, data)
@@ -995,7 +1111,7 @@ def _build_projects(
 ) -> ProjectsConfig:
     """Validate the ``projects:`` section and resolve its directory like the other data paths.
 
-    The directory must be a place of its own: never the media store (whose ``GET /media`` route
+    The directory must be a place of its own: never the media store (whose ``GET /v1/media`` route
     is unauthenticated) and never the domain index directory itself, nor a parent of either.
     """
     section = dict(data) if isinstance(data, dict) else {}
@@ -1111,6 +1227,14 @@ def _build_question_filters(data: Any) -> QuestionFiltersConfig:
     return filters
 
 
+def _build_embeddings(data: Any) -> EmbeddingsConfig:
+    """Validate ``embeddings``: ``chunk_context`` is true or false."""
+    embeddings: EmbeddingsConfig = _build_dataclass(EmbeddingsConfig, data)
+    if not isinstance(embeddings.chunk_context, bool):
+        raise ValueError("embeddings.chunk_context must be true or false")
+    return embeddings
+
+
 def _build_neighbors(data: Any) -> NeighborsConfig:
     """Validate ``search.neighbors``: ``window`` and ``max_extra_chars`` are 0 or more."""
     neighbors = _build_dataclass(NeighborsConfig, data)
@@ -1122,26 +1246,8 @@ def _build_neighbors(data: Any) -> NeighborsConfig:
 
 
 def _build_hybrid(data: Any) -> HybridSearchConfig:
-    """Validate ``search.hybrid``: counts at least 1, rrf_k and exact_code_places 0+."""
-    hybrid = _build_dataclass(HybridSearchConfig, data)
-    for name in ("enabled", "keep_first_dense"):
-        if not isinstance(getattr(hybrid, name), bool):
-            raise ValueError(f"search.hybrid.{name} must be true or false")
-    for name in (
-        "dense_top_k",
-        "bm25_top_k",
-        "max_query_terms",
-        "exact_code_min_digits",
-        "exact_number_min_digits",
-    ):
-        value = getattr(hybrid, name)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"search.hybrid.{name} must be a whole number of at least 1")
-    for name in ("rrf_k", "exact_code_places"):
-        value = getattr(hybrid, name)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError(f"search.hybrid.{name} must be a whole number of 0 or more")
-    return hybrid
+    """Validate ``search.hybrid`` (:func:`polder_sdk.hybrid_search.validate_hybrid_config`)."""
+    return validate_hybrid_config(_build_dataclass(HybridSearchConfig, data))
 
 
 def _build_domain(data: dict[str, Any]) -> DomainConfig:
@@ -1257,6 +1363,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         redaction=_build_dataclass(RedactionConfig, parsers_data.get("redaction")),
     )
     apply_libreoffice_choice(parsers, path)
+    apply_ocr_choice(parsers.ocr, parsers_data.get("ocr"), path)
 
     # The media store is written by pipeline workers and read by the server: two
     # entrypoints that may run with different working directories.
@@ -1281,7 +1388,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     # Anchoring index_dir matters most: a rebuild started from another working
     # directory would otherwise miss the existing shards, re-embed the whole
     # corpus, and write a stray data/ tree wherever the command happened to run.
-    embeddings = _build_dataclass(EmbeddingsConfig, raw.get("embeddings"))
+    embeddings = _build_embeddings(raw.get("embeddings"))
     embeddings.index_dir = state(embeddings.index_dir)
 
     storage = _build_dataclass(StorageConfig, raw.get("storage"))

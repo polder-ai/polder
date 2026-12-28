@@ -359,6 +359,13 @@ export interface SetupLibreOfficeResult extends LibreOfficeChoice {
   restarted?: string[];
 }
 
+/** `result` of a succeeded `ocr` job: what is stored now. A failed restart as for `libreoffice`. */
+export interface SetupOcrResult {
+  enabled: boolean;
+  /** The services run-all restarted so the agent reads the setting; empty when none ran. */
+  restarted?: string[];
+}
+
 /**
  * `result` of a succeeded `start-menu-shortcut` job (#234): the shortcut written in the user's
  * own Start menu folder, and whether it carries the bundle's `polder.ico`.
@@ -401,6 +408,7 @@ export type SetupJobResult =
   | SetupFindPacksResult
   | SetupFindLibreOfficeResult
   | SetupLibreOfficeResult
+  | SetupOcrResult
   | SetupStartMenuShortcutResult
   | SetupBenchmarkResult;
 
@@ -438,6 +446,7 @@ export interface SetupJobProgress {
  * What a setup job does. `find-packs` only lists model packs on this computer (read-only), and
  * so does `find-libreoffice` (the installed LibreOffice programs and the stored choice);
  * `libreoffice` switches the installed LibreOffice on or off for `.doc` and `.xls` (ADR 0021).
+ * `ocr` switches reading scanned documents on or off (issue #472).
  * An older run-all does not know the newer kinds and refuses them (400 `invalid`).
  */
 export type SetupJobKind =
@@ -448,6 +457,7 @@ export type SetupJobKind =
   | 'find-packs'
   | 'find-libreoffice'
   | 'libreoffice'
+  | 'ocr'
   | 'start-menu-shortcut'
   | 'benchmark';
 
@@ -472,7 +482,7 @@ export interface SetupJob extends SetupJobRef {
    * `SetupModelsResult` for `download-models` and `import-pack`, `SetupFolderResult` for
    * `filesystem-root`, `SetupFindPacksResult` for `find-packs`,
    * `SetupFindLibreOfficeResult` for `find-libreoffice`, `SetupLibreOfficeResult` for
-   * `libreoffice`.
+   * `libreoffice`, `SetupOcrResult` for `ocr`.
    */
   result: SetupJobResult | null;
   /** Why the job failed, in English; null otherwise. */
@@ -605,6 +615,11 @@ export type SetupLibreOfficeRequest =
       path: string;
     }
   | { enabled: false; path?: undefined };
+
+/** Body of POST /api/setup/ocr: read scanned documents (OCR) or not. */
+export interface SetupOcrRequest {
+  enabled: boolean;
+}
 
 /**
  * Answer of POST /api/setup/finish (202): run-all started its reload; follow it in

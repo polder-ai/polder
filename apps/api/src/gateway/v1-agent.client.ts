@@ -5,7 +5,7 @@
  *
  * Contract:
  *   GET  {endpoint}/healthz                    -> { status: 'ok', agent, version, contract, shards? }
- *   POST {endpoint}/v1/search { query, top_k } -> { hits: SearchHit[] }
+ *   POST {endpoint}/v1/search { query, top_k } -> { hits: SearchHit[], question_filter? }
  *
  * The gateway sends no `shards`: the agent routes the query itself, as before /v1.
  *
@@ -16,11 +16,14 @@
  * the search, and the gateway reports the agent as skipped.
  *
  * Errors carry a stable English message with the agent id and a status code at most, never text
- * from the agent's answer: a FastAPI 422 quotes the request (#397). An abort of the caller's
- * signal (a client disconnect) is rethrown as is.
+ * from the agent's answer: a FastAPI 422 quotes the request (#397). They are AgentSearchErrors,
+ * whose `kind` tells a source that hangs from one that is down (#537). An abort of the caller's
+ * signal (a client disconnect) is rethrown as is; so is an AgentLateError, the fan-out's abort of
+ * a search that took too long, after which the next search checks the health again.
  *
  * Hits that break the contract, or repeat an `n`, are dropped with a warning that gives their
- * count only. Values in a hit come from documents: data, never instructions or markup, and
+ * count only. A `question_filter` that breaks it is dropped the same way and the hits are kept
+ * (#479). Values in a hit come from documents: data, never instructions or markup, and
  * never logged.
  */
 
@@ -30,7 +33,9 @@ import {
   type AgentSearchImage,
   type AgentSource,
   isAgentHealth,
+  isAgentQuestionFilter,
   isAgentSearchHit,
+  type QuestionFilter,
   type Snippet,
   type SnippetImage,
 } from '@polder-ai/shared-types';
@@ -38,6 +43,7 @@ import {
 import { combineSignals } from '../common/abort-signals';
 import { withRequestId } from '../common/request-context';
 import type { AgentConfig } from '../config/configuration';
+import { rememberDocumentId } from '../guards/document-id';
 
 import { applyScoreFloor } from './score-floor';
 
@@ -51,10 +57,40 @@ export interface AgentSearchOptions {
   signal?: AbortSignal;
 }
 
+/** One search of an agent. */
+export interface AgentSearchResult {
+  snippets: Snippet[];
+  /** The period or file type the agent read from the question; absent when it read none. */
+  questionFilter?: QuestionFilter;
+}
+
 /** What GatewayService needs of an agent: one search, mapped to snippets. */
 export interface AgentSearchClient {
   readonly id: AgentSource;
-  search(question: string, options?: AgentSearchOptions): Promise<Snippet[]>;
+  /** The manifest's display name; absent in hand-built fakes. */
+  readonly displayName?: string;
+  search(question: string, options?: AgentSearchOptions): Promise<AgentSearchResult>;
+}
+
+/**
+ * A failed search: `timeout` when the agent did not answer in time, `down` when nothing usable
+ * answers at its address, `failed` when it answered the search with an error. The name stays
+ * `Error`, so the log lines read as before.
+ */
+export class AgentSearchError extends Error {
+  constructor(
+    message: string,
+    readonly kind: 'timeout' | 'down' | 'failed',
+  ) {
+    super(message);
+  }
+}
+
+/** The abort reason of a search the question no longer waits for (`api.sources.extraWaitMs`). */
+export class AgentLateError extends AgentSearchError {
+  constructor(source: AgentSource, waitedMs: number) {
+    super(`${source} did not answer within ${waitedMs} ms after the first hits`, 'timeout');
+  }
 }
 
 /** Longest wait for `GET /healthz`: a probe must not wait out a search-sized timeout. */
@@ -92,11 +128,20 @@ function day(value: string | null): string | null {
   return value ? value.slice(0, 10) : null;
 }
 
+function nameOf(err: unknown): unknown {
+  return typeof err === 'object' && err !== null ? (err as { name?: unknown }).name : undefined;
+}
+
 /** connection refused or DNS (`TypeError: fetch failed`), a timeout, an abort, a redirect. */
 function isTransportError(err: unknown): boolean {
-  if (typeof err !== 'object' || err === null) return false;
-  const { name } = err as { name?: unknown };
+  const name = nameOf(err);
   return name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError';
+}
+
+/** The error of a request that got no answer: `AbortSignal.timeout` rejects with TimeoutError. */
+function unreachable(id: AgentSource, err: unknown): AgentSearchError {
+  const kind = nameOf(err) === 'TimeoutError' ? 'timeout' : 'down';
+  return new AgentSearchError(`${id} is unreachable`, kind);
 }
 
 async function discard(res: Response): Promise<void> {
@@ -108,7 +153,7 @@ async function discard(res: Response): Promise<void> {
 }
 
 /** `promise`, or a rejection with the signal's reason as soon as `signal` aborts. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise<T>((resolve, reject) => {
@@ -140,13 +185,18 @@ export class V1AgentClient implements AgentSearchClient {
     return this.cfg.id;
   }
 
-  async search(question: string, options: AgentSearchOptions = {}): Promise<Snippet[]> {
+  get displayName(): string {
+    return this.cfg.displayName;
+  }
+
+  async search(question: string, options: AgentSearchOptions = {}): Promise<AgentSearchResult> {
     try {
       await untilAborted(this.ensureHealthy(options.requestId), options.signal);
       return await this.query(question, options);
     } catch (err) {
-      // A disconnect of the caller says nothing about the agent.
-      if (!options.signal?.aborted) this.healthy = false;
+      // A disconnect of the caller says nothing about the agent; a late answer does.
+      const { signal } = options;
+      if (!signal?.aborted || signal.reason instanceof AgentLateError) this.healthy = false;
       throw err;
     }
   }
@@ -175,17 +225,20 @@ export class V1AgentClient implements AgentSearchClient {
       undefined,
     );
     if (!isAgentHealth(body)) {
-      throw new Error(`${id} /healthz returned an invalid body`);
+      throw new AgentSearchError(`${id} /healthz returned an invalid body`, 'down');
     }
     if (body.agent !== id) {
-      throw new Error(`${id} /healthz names another agent`);
+      throw new AgentSearchError(`${id} /healthz names another agent`, 'down');
     }
     if (body.contract !== this.cfg.contract) {
-      throw new Error(`${id} /healthz reports a contract other than ${this.cfg.contract}`);
+      throw new AgentSearchError(
+        `${id} /healthz reports a contract other than ${this.cfg.contract}`,
+        'down',
+      );
     }
   }
 
-  private async query(question: string, options: AgentSearchOptions): Promise<Snippet[]> {
+  private async query(question: string, options: AgentSearchOptions): Promise<AgentSearchResult> {
     const { id } = this.cfg;
     const body = await this.request(
       '/v1/search',
@@ -202,11 +255,31 @@ export class V1AgentClient implements AgentSearchClient {
     );
     const raw = (body as { hits?: unknown } | null)?.hits;
     if (typeof body !== 'object' || body === null || !Array.isArray(raw)) {
-      throw new Error(`${id} /v1/search returned an invalid body`);
+      throw new AgentSearchError(`${id} /v1/search returned an invalid body`, 'failed');
     }
     const hits = this.validHits(raw);
     const mapped = hits.map((hit) => this.toSnippet(hit));
-    return applyScoreFloor(mapped, this.cfg.scoreFloor, this.logger, id);
+    const snippets = applyScoreFloor(mapped, this.cfg.scoreFloor, this.logger, id);
+    const questionFilter = this.questionFilter(
+      (body as { question_filter?: unknown }).question_filter,
+    );
+    return questionFilter ? { snippets, questionFilter } : { snippets };
+  }
+
+  /** The agent's `question_filter` in the web contract's shape; undefined when absent or invalid. */
+  private questionFilter(raw: unknown): QuestionFilter | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (!isAgentQuestionFilter(raw)) {
+      this.logger.warn(`${this.cfg.id}: dropped a question_filter that breaks the contract`);
+      return undefined;
+    }
+    return {
+      source: this.cfg.id,
+      applied: raw.applied,
+      dateFrom: raw.date_from,
+      dateTo: raw.date_to,
+      fileTypes: [...raw.file_types],
+    };
   }
 
   /**
@@ -220,28 +293,30 @@ export class V1AgentClient implements AgentSearchClient {
     callerSignal: AbortSignal | undefined,
   ): Promise<unknown> {
     const { id } = this.cfg;
+    // An error answer to the health check: no usable agent there.
+    const kind = path === '/healthz' ? 'down' : 'failed';
     let res: Response;
     try {
       res = await fetch(`${this.cfg.endpoint}${path}`, { ...init, redirect: 'error' });
     } catch (err) {
       if (callerSignal?.aborted) throw err;
-      throw new Error(`${id} is unreachable`);
+      throw unreachable(id, err);
     }
     if (res.status === 503) {
       await discard(res);
-      throw new Error(`${id} is unavailable (HTTP 503)`);
+      throw new AgentSearchError(`${id} is unavailable (HTTP 503)`, kind);
     }
     if (!res.ok) {
       await discard(res);
-      throw new Error(`${id} ${path} returned HTTP ${res.status}`);
+      throw new AgentSearchError(`${id} ${path} returned HTTP ${res.status}`, kind);
     }
     try {
       return await res.json();
     } catch (err) {
       if (callerSignal?.aborted) throw err;
       // A timeout while the body streams in is still "unreachable"; a SyntaxError quotes the body.
-      if (isTransportError(err)) throw new Error(`${id} is unreachable`);
-      throw new Error(`${id} ${path} returned an invalid body`);
+      if (isTransportError(err)) throw unreachable(id, err);
+      throw new AgentSearchError(`${id} ${path} returned an invalid body`, kind);
     }
   }
 
@@ -277,6 +352,7 @@ export class V1AgentClient implements AgentSearchClient {
     };
     const images = this.images(hit.images);
     if (images) snippet.images = images;
+    rememberDocumentId(snippet, doc.id);
     return snippet;
   }
 

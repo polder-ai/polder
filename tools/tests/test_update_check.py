@@ -125,12 +125,12 @@ def test_a_parser_bump_that_is_not_applied_fails(folder, monkeypatch) -> None:
 
 
 def test_a_shard_format_this_build_cannot_load_fails(folder, monkeypatch) -> None:
-    from polder_agent_filesystem.rag import index_manager
+    from polder_sdk import shard_index
 
     def unreadable(*_paths: Any) -> Any:
         raise ValueError("unknown shard metadata format")
 
-    monkeypatch.setattr(index_manager, "read_shard", unreadable)
+    monkeypatch.setattr(shard_index, "read_shard", unreadable)
     with pytest.raises(uc.UpdateCheckError, match="index does not load"):
         uc.check(*folder)
 

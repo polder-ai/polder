@@ -3,7 +3,7 @@
  *
  *   1. resolve or create a thread (when threadId is set, ownership is enforced;
  *      when absent, a new thread is auto-created from the question).
- *   2. persist the user message immediately
+ *   2. persist the user message immediately, with the options it was asked with (#458)
  *   2a. if the question asks who the assistant is ("what is your name?", see
  *      common/assistant-intent.ts), answer with the configured name
  *      (`answerCode: 'identity'`, no retrieval, no fusion call) and persist it
@@ -24,6 +24,8 @@
  *   5a. append the cut-off note when fusion reports the answer as cut off
  *      (`finishReason: 'length'`, #447), then the coverage note, to the text; not to an
  *      answer that only declines (fusion's `declined`, #519)
+ *   5b. name the sources whose hits are missing (#537) in a note after those, also under a
+ *      `no_results` answer and one that declines, and in `missingSources`
  *   6. persist the assistant message (with fusion's `uncited` flag) and bump
  *      thread counters; project snippets whose document was deleted while the
  *      answer was being made are left out (ProjectsService.persistLiveSnippets)
@@ -32,6 +34,8 @@
  *      chat stream does (#389, #458), and then still thrown; asking the same question again
  *      in that thread replaces the failed turn (ThreadsService.dropFailedTurn) instead of
  *      storing the question twice
+ *   6b. the question filters the agents searched with (#479) go into the response and the
+ *      stored answer, also on a `no_results` answer
  *   7. assemble AskResponse with full meta (latencies, request id, errors),
  *      plus `uncited: true` when fusion could not link the answer to a source and
  *      `declined: true` when the answer only says the sources do not have it
@@ -40,13 +44,7 @@
  */
 
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import type {
-  AnswerCode,
-  AskRequest,
-  AskResponse,
-  Snippet,
-  StreamErrorCode,
-} from '@polder-ai/shared-types';
+import type { AnswerCode, AskRequest, AskResponse, Snippet } from '@polder-ai/shared-types';
 
 import {
   answerText,
@@ -55,6 +53,7 @@ import {
   isAnswerText,
   GATEWAY_LANGUAGE,
   type Language,
+  missingSourcesText,
 } from '../common/answer-texts';
 import { type AssistantConfig, DEFAULT_ASSISTANT, GATEWAY_ASSISTANT } from '../common/assistant';
 import { readSetting, type SettingSource } from '../common/setting-source';
@@ -62,12 +61,12 @@ import { isAssistantIdentityQuestion } from '../common/assistant-intent';
 import { isInventoryQuestion } from '../common/inventory-intent';
 import { GatewayService } from '../gateway/gateway.service';
 import { FollowupRewriteService, REWRITE_MAX_TURNS } from '../fusion/followup-rewrite.service';
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import { streamErrorCodeOf } from '../fusion/fusion.client';
 import { FusionService } from '../fusion/fusion.service';
 import { errorSummary } from '../media/error-summary';
 import { ProjectsService } from '../projects/projects.service';
 import { RerankService } from '../rerank/rerank.service';
-import { ThreadsService } from '../threads/threads.service';
+import { storedAsk, ThreadsService } from '../threads/threads.service';
 
 import {
   projectCoverageNote,
@@ -83,15 +82,8 @@ export const IDENTITY_ANSWER_CODE: AnswerCode = 'identity';
 export interface AskInvocationContext {
   /** When omitted (e.g. legacy callers / tests), thread persistence is skipped. */
   userId?: string;
-}
-
-/** The failure code stored for an error that ended the answer, as the stream route names it. */
-function failureCode(err: unknown): StreamErrorCode {
-  if (err instanceof FusionUnavailableError) return 'fusion_unavailable';
-  if (err instanceof FusionFailedError) {
-    return err.code === 'context_overflow' ? 'fusion_context_overflow' : 'fusion_error';
-  }
-  return 'stream_failed';
+  /** True when the caller chose the sources (`picks` or `sources`): each is then waited for. */
+  picked?: boolean;
 }
 
 @Injectable()
@@ -145,6 +137,7 @@ export class AskService {
         threadId,
         role: 'user',
         content: req.question,
+        ask: storedAsk(req),
       });
     }
 
@@ -188,6 +181,7 @@ export class AskService {
 
     const fan = await this.gateway.fanOut(searchQuery, {
       sources: req.sources,
+      ...(ctx.picked && { picked: true }),
       topK: req.topK,
       requestId,
       project:
@@ -199,13 +193,19 @@ export class AskService {
             }),
     });
 
+    const { questionFilters, missing } = fan;
+    const missingSources = missing?.map(({ id }) => id);
+
     if (fan.snippets.length === 0) {
-      const noResults = answerText(NO_RESULTS_ANSWER_CODE, readSetting(this.language));
+      const language = readSetting(this.language);
+      const noResults =
+        answerText(NO_RESULTS_ANSWER_CODE, language) + missingSourcesText(language, missing);
       if (threadId) {
         await this.threads.persistMessage({
           threadId,
           role: 'assistant',
           content: noResults,
+          questionFilters,
         });
       }
       return {
@@ -220,6 +220,8 @@ export class AskService {
           Date.now() - start,
         ),
         answerCode: NO_RESULTS_ANSWER_CODE,
+        ...(questionFilters && { questionFilters }),
+        ...(missingSources && { missingSources }),
       };
     }
 
@@ -242,6 +244,7 @@ export class AskService {
       requestId,
       threadSummary,
       inventory,
+      ctx.userId,
     );
 
     // Strictly `true`: a fusion service that predates the flag omits it.
@@ -262,6 +265,7 @@ export class AskService {
       if (fusionRes.finishReason === 'length') fusionRes.answer += cutOffText(language);
       if (note !== undefined) fusionRes.answer += note;
     }
+    fusionRes.answer += missingSourcesText(language, missing);
 
     if (threadId) {
       const assistantThreadId = threadId;
@@ -273,6 +277,7 @@ export class AskService {
           citations: fusionRes.citations,
           snippets,
           uncited,
+          questionFilters,
         });
       await (this.projects && ctx.userId
         ? this.projects.persistLiveSnippets(ctx.userId, read, persist)
@@ -289,7 +294,13 @@ export class AskService {
       requestId,
       Date.now() - start,
     );
-    return { ...res, ...(uncited && { uncited: true }), ...(declined && { declined: true }) };
+    return {
+      ...res,
+      ...(uncited && { uncited: true }),
+      ...(declined && { declined: true }),
+      ...(questionFilters && { questionFilters }),
+      ...(missingSources && { missingSources }),
+    };
   }
 
   /** Records in the thread that the answer failed (#389, #458): a role `error` row; never throws. */
@@ -298,7 +309,8 @@ export class AskService {
       await this.threads.persistMessage({
         threadId,
         role: 'error',
-        content: failureCode(err),
+        // The code the stream route gives the same failure.
+        content: streamErrorCodeOf(err) ?? 'stream_failed',
       });
     } catch (recordErr) {
       this.logger.warn(`failed to record the failed answer: ${errorSummary(recordErr)}`);

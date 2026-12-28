@@ -119,6 +119,21 @@ fusion:
   # profiles/*.yaml), which wins over this one: 12800 for ctx_size 16384. A prompt the inference
   # server still refuses as too large is sent again with shorter snippets.
   contextBudgetTokens: 6000
+  # How many answers the model writes at the same time. With a system profile never more than its
+  # llama.parallel (1 when it sets none), and a profile's own value
+  # (profile.fusion.max_concurrent_answers) wins over this one. Two at once: the second starts
+  # sooner, both write slower. Measure before you raise it (see profiles/README.md).
+  maxConcurrentAnswers: 1
+  # How many more questions may wait for their turn. The next one is told that the model is busy
+  # (429 with Retry-After). 0: nobody waits. Rewriting a follow-up question
+  # (threads.followupRewrite) takes a place and a turn too.
+  maxQueuedAnswers: 8
+  # Longest wait for a turn in seconds, and never more than half of the question's own time.
+  queueTimeoutS: 300
+  # Most time one question may take in seconds, waiting included. A caller can ask for less. An
+  # answer that is still being written is cut then too: for longer answers, raise this together
+  # with api.services.fusion.streamTimeoutMs.
+  requestDeadlineS: 600
   # Seconds to wait between inference-server probes at startup ([] probes once).
   startupProbeDelaysS: [1, 2, 4, 8, 8, 8, 8]
   # Relevance gate: when the best rerank score of a question is below this, answer "no
@@ -155,6 +170,14 @@ rerank:
   # maxScoreGap: null
   # minSnippetScore: null
   # minSnippetsKept: 1
+  # Read by the API gateway (#531): after rerank, drop a snippet whose text and title (without
+  # file extension) equal those of a better-ranked one, so the next best snippet takes its place,
+  # for example the same passage in a Word file and its PDF. White space and the case of the title
+  # are ignored. Any other difference keeps both, also in the date, in a number in the folder path
+  # (2025 and 2026), or an image that only the lower-ranked one has. A project's snippets, a
+  # chat's own files and incognito uploads are never dropped. Off until measured (see
+  # docs/operations/evaluation.md).
+  # dropRepeatedSnippets: false
   # Maximum tokens per (query, document) pair; lower it to cut latency on CPU.
   maxLength: 512
   # Torch intra-op threads for scoring; 0 = auto (1 on macOS, half the logical cores elsewhere).
@@ -183,6 +206,9 @@ documentTools:
   maxPages: 200
   # Largest page render, in pixels, that OCR decodes; a bigger page is skipped. 0 = no limit.
   maxRenderPixels: 80000000
+  # Tesseract program for OCR: an absolute path or a name looked up on PATH. Empty: the one in the
+  # Polder bundle, else the one on PATH.
+  tesseractPath: ""
   # Wall-clock limit of one job in seconds; a job that runs longer is marked failed.
   jobTimeoutSeconds: 300
   # Tools offered in the web app, in this order. pdf-info reads page count, title, author, dates,
@@ -215,15 +241,37 @@ api:
   # tls:
   #   certPath: certs/server.crt
   #   keyPath: certs/server.key
+  # One source that hangs must not hold up every answer (#537). This is for a question that
+  # searches every source; a source picked with @, a project, the files of a chat and an incognito
+  # chat always wait for the timeout of the search itself (agents.<id>.timeoutMs below). The
+  # answer names a source that could not be used. The defaults are careful estimates, not
+  # measurements.
+  sources:
+    # Once one source has returned hits, the others get this much longer, in milliseconds; then the
+    # answer is made without them. The first search after a start of the source is not cut off: it
+    # loads the embedding model. Raise it when a slow but healthy source is left out. 0 turns the
+    # limit off (at most 600000).
+    extraWaitMs: 30000
+    # After this many different questions in a row timed out, a source is skipped at once for pauseMs;
+    # then one question tries it again. Any answer of the source, to any user, starts the count
+    # again, and it is skipped only next to a source that works. 0 never skips (at most 100).
+    pauseAfterTimeouts: 3
+    # How long such a source is skipped, in milliseconds (1000 to 3600000).
+    pauseMs: 300000
   # Time limits for calls to the platform services; their addresses come from their own sections.
   services:
     fusion:
       # One synchronous answer, in milliseconds.
       timeoutMs: 120000
-      # One streamed answer including queueing and prompt prefill, in milliseconds.
+      # One streamed answer including queueing and prompt prefill, in milliseconds. Fusion cuts
+      # it at fusion.requestDeadlineS, whichever comes first.
       streamTimeoutMs: 600000
       # Longest silence between two streamed chunks, in milliseconds.
       streamIdleTimeoutMs: 30000
+      # Most questions of one user at the answer model at once, waiting or being answered, so that
+      # one user cannot fill the queue (fusion.maxQueuedAnswers). The next one is told that the
+      # model is busy. Only with sign-in (identity.keycloak.enabled).
+      maxQuestionsPerUser: 3
     rerank:
       # One rerank call, in milliseconds; on a timeout the fan-out order is kept.
       timeoutMs: 5000
@@ -251,7 +299,7 @@ agents:
     # enabled: false
     # Base URL of the agent's HTTP API; default http://127.0.0.1:<port in its manifest>.
     endpoint: http://127.0.0.1:7777
-    # Search timeout in milliseconds.
+    # Search timeout in milliseconds; see also api.sources.extraWaitMs above.
     timeoutMs: 90000
     # Hits requested per question (1 to 50). Keep it above rerank.topKAfterRerank: rerank can only
     # leave out a found document, and so show the All-sources coverage note, when it gets more.
@@ -431,6 +479,24 @@ projects:
   # Drop hits scoring below this before rerank; leave out to keep every hit.
   # scoreFloor: 0.2
 
+# --- API gateway: guards on retrieved text ------------------------------------------------
+# Rule-based checks on everything the sources return, before rerank, the model, the source panel
+# and the stored chat (ADR 0028). Local: no model and no network. See docs/security.md.
+guards:
+  injection:
+    # log: a warning in the log (the agent, the document's id and the rule, never text) for a
+    # snippet that seems to give the model orders. It changes no answer. off: no check.
+    mode: log
+  # Remove invisible Unicode characters (tags and extra variation selectors): no font shows them,
+  # but a model can read them. Flags stay.
+  stripHiddenText: true
+  pii:
+    # Kinds of personal data to replace with a placeholder such as IBAN-REMOVED: any of bsn
+    # (Dutch citizen service number), iban, email, phone. Then no answer can give them. This is
+    # not anonymization: names stay, a value can be missed, and the documents, the index and
+    # images are unchanged.
+    redact: []
+
 incognito:
   # Offer incognito sessions (ADR 0020): questions and files that are deleted from Polder when
   # the session ends. They need projects; projects.enabled: false turns them off too.
@@ -445,3 +511,9 @@ incognito:
   heartbeatSeconds: 30
   # A session without a heartbeat for this long ends (a closed tab); at least two heartbeats.
   heartbeatGraceSeconds: 180
+
+feedback:
+  # Let users rate answers (ADR 0031). A rating is private until its user shares that answer with
+  # the administrators, who then see the question and the cited titles, never the user or the
+  # answer. An administrator can change this under Administration > Answer feedback.
+  enabled: false

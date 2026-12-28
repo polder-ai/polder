@@ -157,8 +157,12 @@ class Embedder:
     def _resolved_device(self) -> str:
         return self._model_and_device[1]
 
-    def embed(self, texts: list[str]) -> np.ndarray:
-        """Embed a list of texts into normalized vectors."""
+    def embed(self, texts: list[str], show_progress_bar: bool | None = None) -> np.ndarray:
+        """Embed a list of texts into normalized vectors.
+
+        ``show_progress_bar=None`` shows a bar for more than 10 texts; a caller that reports
+        its own progress (the index rebuild) passes False.
+        """
         model, device = self._model_and_device
         batch_size = _safe_batch_size(self.config, device)
 
@@ -166,7 +170,7 @@ class Embedder:
             texts,
             normalize_embeddings=True,
             batch_size=batch_size,
-            show_progress_bar=len(texts) > 10,
+            show_progress_bar=len(texts) > 10 if show_progress_bar is None else show_progress_bar,
             convert_to_numpy=True,
         )
         return np.asarray(emb, dtype="float32")
@@ -408,15 +412,18 @@ class _ServiceEmbedder:
             )
         self.local_texts += n_texts
 
-    def embed(self, texts: list[str]) -> np.ndarray:
-        """Embed a list of texts into normalized vectors via HTTP."""
+    def embed(self, texts: list[str], show_progress_bar: bool | None = None) -> np.ndarray:
+        """Embed a list of texts into normalized vectors via HTTP.
+
+        ``show_progress_bar`` only matters for the local model this falls back to.
+        """
         if not texts:
             return np.zeros((0, 0), dtype="float32")
         if self._fell_back:
             # The service is already written off for this process — go
             # straight to the local model instead of paying a timeout per batch.
             self.local_texts += len(texts)
-            return self._local_embedder().embed(texts)
+            return self._local_embedder().embed(texts, show_progress_bar=show_progress_bar)
 
         batch_size = max(1, _safe_batch_size(self.config, "cpu"))
         prepared = [self._truncate(t) for t in texts]
@@ -426,7 +433,7 @@ class _ServiceEmbedder:
                 vectors.extend(self._client.encode(prepared[start : start + batch_size]))
         except Exception as exc:  # one-shot permanent fallback
             self._fall_back(len(texts), exc)
-            return self._local_embedder().embed(texts)
+            return self._local_embedder().embed(texts, show_progress_bar=show_progress_bar)
         self.service_texts += len(texts)
         emb = np.asarray(vectors, dtype="float32")
         # Defensive L2 normalization — idempotent on already-normalized rows.

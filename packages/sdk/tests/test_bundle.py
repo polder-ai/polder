@@ -37,6 +37,62 @@ def _marker(root: Path, **overrides: Any) -> Path:
     return path
 
 
+def _with_tesseract(root: Path, **overrides: Any) -> Path:
+    runtime = {"python": "runtime/python", "tesseract": "runtime/tesseract"}
+    return _marker(root, **{"runtime": runtime, **overrides})
+
+
+@pytest.mark.parametrize(
+    ("platform", "program"), [("win32", "tesseract.exe"), ("darwin", "tesseract")]
+)
+def test_the_marker_names_the_bundled_tesseract(tmp_path, platform, program):
+    _with_tesseract(tmp_path, os=platform)
+
+    found = detect_bundle(tmp_path, platform=platform).bundle
+
+    assert found is not None
+    assert found.tesseract_dir == tmp_path / "runtime" / "tesseract"
+    assert found.tesseract == tmp_path / "runtime" / "tesseract" / program
+    assert found.tessdata_dir == tmp_path / "runtime" / "tesseract" / "tessdata"
+
+
+def test_a_bundle_without_tesseract_has_none(tmp_path):
+    _marker(tmp_path)
+
+    found = find_bundle(tmp_path)
+
+    assert found is not None
+    assert (found.tesseract_dir, found.tesseract, found.tessdata_dir) == (None, None, None)
+
+
+def test_a_tesseract_outside_the_bundle_is_refused(tmp_path):
+    _with_tesseract(tmp_path, runtime={"python": "runtime/python", "tesseract": "../tesseract"})
+
+    assert "runtime.tesseract" in detect_bundle(tmp_path).problem
+
+
+def test_the_current_bundle_is_the_one_whose_python_runs(tmp_path):
+    _with_tesseract(tmp_path / "bundle")
+    python = tmp_path / "bundle" / "runtime" / "python"
+    python.mkdir(parents=True)
+
+    found = bundle.current_bundle(python)
+
+    assert found is not None
+    assert found.root == (tmp_path / "bundle").resolve()
+
+
+def test_another_python_inside_a_bundle_folder_is_not_in_the_bundle(tmp_path, monkeypatch):
+    """Neither a venv below the bundle nor POLDER_ROOT makes this process a bundle's."""
+    _with_tesseract(tmp_path)
+    venv = tmp_path / "checkout" / ".venv"
+    venv.mkdir(parents=True)
+    monkeypatch.setenv("POLDER_ROOT", str(tmp_path))
+
+    assert bundle.current_bundle(venv) is None
+    assert bundle.current_bundle() is None
+
+
 def test_a_checkout_without_a_marker_is_no_bundle_and_no_problem(tmp_path):
     assert detect_bundle(tmp_path) == Detection(None, "")
     assert find_bundle(tmp_path) is None

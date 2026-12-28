@@ -5,9 +5,8 @@
 #   1. the inference server (:8005) and the shared embedding server (:8010) answer /health;
 #   2. fusion (:8001), rerank (:8004), document-tools (:8007) and the API gateway (:3000)
 #      answer /healthz;
-#   3. every agent answers a real `ask` through the inference server within the budget:
-#      confluence (:8888, POST /ask then GET /job/{id}), jira (:9999) and filesystem (:7777)
-#      (POST /ask, synchronous).
+#   3. every agent answers a real question (POST /v1/ask) through the inference server within
+#      the budget: confluence (:8888), jira (:9999) and filesystem (:7777).
 #
 # It proves liveness only: it does not judge answer quality and sends no data anywhere but the
 # loopback services. The agents need an index; an empty one still answers.
@@ -64,41 +63,17 @@ probe_health() {
   green "[smoke] OK  $name"
 }
 
-ask_sync() {
+ask_agent() {
   # $1 = name, $2 = base url
   local name=$1 base=$2 out n
-  info "asking $name ($base/ask, ${BUDGET_S}s budget)"
+  info "asking $name ($base/v1/ask, ${BUDGET_S}s budget)"
   out=$(curl -fsS --max-time "$BUDGET_S" -H 'Content-Type: application/json' \
-              --data "$QUESTION" "$base/ask" 2>&1) \
+              --data "$QUESTION" "$base/v1/ask" 2>&1) \
     || fail 3 "$name did not answer within ${BUDGET_S}s: $out"
   # A real answer has some substance; this filters out empty {} bodies and bare envelopes.
   n=$(printf '%s' "$out" | tr -d '[:space:]' | wc -c)
   [[ "$n" -ge 20 ]] || fail 3 "$name returned a suspiciously short response (${n} chars)"
   green "[smoke] OK  $name"
-}
-
-ask_job() {
-  # $1 = name, $2 = base url: POST /ask returns {job_id}; poll GET /job/{id} until done|error.
-  local name=$1 base=$2 out job_id deadline
-  info "asking $name ($base/ask + job polling, ${BUDGET_S}s budget)"
-  out=$(curl -fsS --max-time 15 -H 'Content-Type: application/json' \
-              --data "$QUESTION" "$base/ask" 2>&1) \
-    || fail 3 "$name /ask failed: $out"
-  job_id=$(printf '%s' "$out" | sed -n 's/.*"job_id" *: *"\([^"]*\)".*/\1/p')
-  [[ -n "$job_id" ]] || fail 3 "$name /ask returned no job_id"
-  deadline=$((SECONDS + BUDGET_S))
-  while (( SECONDS < deadline )); do
-    sleep 3
-    out=$(curl -fsS --max-time 10 "$base/job/$job_id" 2>/dev/null) || continue
-    if printf '%s' "$out" | grep -q '"status" *: *"done"'; then
-      green "[smoke] OK  $name"
-      return 0
-    fi
-    if printf '%s' "$out" | grep -q '"status" *: *"error"'; then
-      fail 3 "$name job error: $out"
-    fi
-  done
-  fail 3 "$name job not done within ${BUDGET_S}s"
 }
 
 probe_health inference "$INFERENCE/health"
@@ -108,15 +83,15 @@ probe_health rerank "$RERANK/healthz"
 probe_health document-tools "$DOCUMENT_TOOLS/healthz"
 probe_health api "$API/healthz"
 
-ask_job confluence-agent "$CONFLUENCE"
+ask_agent confluence-agent "$CONFLUENCE"
 
 if [[ "$QUICK" == "1" ]]; then
   green "[smoke] --quick: done after the health checks and one agent"
   exit 0
 fi
 
-ask_sync jira-agent "$JIRA"
-ask_sync filesystem-agent "$FILESYSTEM"
+ask_agent jira-agent "$JIRA"
+ask_agent filesystem-agent "$FILESYSTEM"
 
 green "[smoke] all checks passed"
 exit 0

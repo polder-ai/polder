@@ -241,12 +241,13 @@ class MediaStore:
                 return path
         return None
 
-    def get_ocr(self, media_id: str, *, params: str = "") -> str | None:
+    def get_ocr(self, media_id: str, *, params: str | None = "") -> str | None:
         """Return cached OCR text for media_id, or None when absent or stale.
 
         params is an opaque fingerprint of the OCR configuration, e.g.
         "tesseract|eng+fra|--psm 3". When the cached fingerprint differs from
         the requested one the cache counts as absent and None is returned.
+        params=None takes the text whatever it was read with.
         Returns "" when the cache holds a genuinely empty result (an image
         without readable text) — callers must distinguish that from None.
         Anything that is not a media id is a miss too.
@@ -264,7 +265,7 @@ class MediaStore:
         if not sep:
             # No fingerprint line at all - a truncated or foreign file.
             return None
-        if head.rstrip("\r") != _normalize_params(params):
+        if params is not None and head.rstrip("\r") != _normalize_params(params):
             return None
         return body
 

@@ -46,49 +46,42 @@ def _question(**overrides: Any) -> Any:
 # Canned agent responses (synthetic JSON, same shape as the live servers)
 # ---------------------------------------------------------------------------
 
-# Finished Confluence job as returned by GET /job/{id}: sources[] with page_id/title/images[].
-CONFLUENCE_JOB_JSON = json.dumps(
+# POST /v1/search responses ({"hits": [...]}): the keys of a contract v1 hit that the tool reads.
+CONFLUENCE_SEARCH_JSON = json.dumps(
     {
-        "job_id": "00000000-0000-0000-0000-000000000000",
-        "status": "done",
-        "answer": "synthetic answer",
-        "sources": [
+        "hits": [
             {
-                "idx": 1,
-                "title": "Another page",
-                "space_key": "DOCS",
-                "page_id": "1001",
+                "n": 1,
                 "score": 0.91,
+                "document": {"title": "Another page"},
                 "images": [],
+                "extra": {"space_key": "DOCS", "page_id": "1001"},
             },
             {
-                "idx": 2,
-                "title": "Create a signature",
-                "space_key": "DOCS",
-                "page_id": "1002",
+                "n": 2,
                 "score": 0.88,
+                "document": {"title": "Create a signature"},
                 "images": [
                     {"media_id": "a" * 64, "file_name": "image-2025-01-01_10-00-00.png"},
                     {"media_id": "b" * 64, "file_name": "company-logo.png"},
                 ],
+                "extra": {"space_key": "DOCS", "page_id": "1002"},
             },
         ],
     }
 )
 
-# POST /search response of the Jira and filesystem agents ({"hits": [...]}).
 JIRA_SEARCH_JSON = json.dumps(
     {
         "hits": [
-            {"issue_key": "PROJ-7", "summary": "something else", "score": 0.8, "images": []},
+            {"n": 1, "score": 0.8, "images": [], "extra": {"issue_key": "PROJ-7"}},
             {
-                "issue_key": "PROJ-123",
-                "summary": "screenshot issue",
+                "n": 2,
                 "score": 0.7,
                 "images": [{"media_id": "c" * 64, "file_name": "screenshot-01.png"}],
+                "extra": {"issue_key": "PROJ-123"},
             },
         ],
-        "deeplink_base": "https://jira.example.test",
     }
 )
 
@@ -96,10 +89,14 @@ FILESYSTEM_SEARCH_JSON = json.dumps(
     {
         "hits": [
             {
-                "abspath": "/srv/docs/Production/line-3/emergency-stop-manual.pdf",
-                "path": "Production/line-3/emergency-stop-manual.pdf",
+                "n": 1,
                 "score": 0.9,
+                "document": {
+                    "path": "/srv/docs/Production/line-3/emergency-stop-manual.pdf",
+                    "source_url": None,
+                },
                 "images": [{"media_id": "d" * 64, "file_name": "page-4-photo.png"}],
+                "extra": {"relpath": "Production/line-3/emergency-stop-manual.pdf"},
             },
         ],
     }
@@ -107,8 +104,7 @@ FILESYSTEM_SEARCH_JSON = json.dumps(
 
 
 def confluence_hits(top_k: int = 5) -> list[dict[str, Any]]:
-    payload = json.loads(CONFLUENCE_JOB_JSON)
-    return eval_media.hits_from_payload("confluence", payload, top_k)
+    return eval_media.hits_from_payload(json.loads(CONFLUENCE_SEARCH_JSON), top_k)
 
 
 # ---------------------------------------------------------------------------
@@ -116,24 +112,54 @@ def confluence_hits(top_k: int = 5) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def test_confluence_job_payload_yields_ranked_sources() -> None:
-    hits = confluence_hits()
-    assert [h["page_id"] for h in hits] == ["1001", "1002"]
+class _Response:
+    def __init__(self, body: str) -> None:
+        self._body = body
+
+    def __enter__(self) -> _Response:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._body.encode("utf-8")
+
+
+def test_every_agent_is_asked_over_v1_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    def urlopen(request: Any, timeout: float) -> _Response:
+        asked.append((request.full_url, json.loads(request.data)))
+        return _Response(CONFLUENCE_SEARCH_JSON)
+
+    monkeypatch.setattr(eval_media.urllib.request, "urlopen", urlopen)
+
+    hits = eval_media.fetch_hits("q", endpoint="http://127.0.0.1:8888/", top_k=1, timeout=1)
+
+    assert [h["extra"]["page_id"] for h in hits] == ["1001"]
+    assert asked == [("http://127.0.0.1:8888/v1/search", {"query": "q", "top_k": 1})]
+
+
+def test_top_k_stays_within_the_contract(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["eval-media.py", "--top-k", "51"])
+    with pytest.raises(SystemExit):
+        eval_media.main()
+    assert "between 1 and 50" in capsys.readouterr().err
 
 
 def test_search_payload_yields_hits_truncated_to_top_k() -> None:
     payload = json.loads(JIRA_SEARCH_JSON)
-    assert len(eval_media.hits_from_payload("jira", payload, 1)) == 1
-    assert len(eval_media.hits_from_payload("jira", payload, 5)) == 2
+    assert len(eval_media.hits_from_payload(payload, 1)) == 1
+    assert len(eval_media.hits_from_payload(payload, 5)) == 2
 
 
-def test_missing_hits_key_yields_empty_list() -> None:
-    assert eval_media.hits_from_payload("filesystem", {}, 5) == []
-
-
-def test_non_list_hits_is_an_agent_error() -> None:
+@pytest.mark.parametrize("payload", [{}, {"sources": []}, {"hits": "broken"}])
+def test_a_response_without_a_hits_list_is_an_agent_error(payload: dict[str, Any]) -> None:
     with pytest.raises(eval_media.AgentError):
-        eval_media.hits_from_payload("jira", {"hits": "broken"}, 5)
+        eval_media.hits_from_payload(payload, 5)
 
 
 # ---------------------------------------------------------------------------
@@ -163,7 +189,7 @@ def test_r1_misses_when_document_absent() -> None:
 
 
 def test_r1_jira_issue_key_is_exact_but_case_insensitive() -> None:
-    hits = eval_media.hits_from_payload("jira", json.loads(JIRA_SEARCH_JSON), 5)
+    hits = eval_media.hits_from_payload(json.loads(JIRA_SEARCH_JSON), 5)
     q = _question(source="jira", doc="proj-123")
     assert eval_media.score_question(q, hits).r1_rank == 2
     # "PROJ-12" is a different issue, not a fragment of PROJ-123.
@@ -172,7 +198,7 @@ def test_r1_jira_issue_key_is_exact_but_case_insensitive() -> None:
 
 
 def test_r1_filesystem_fragment_matches_across_slash_styles() -> None:
-    hits = eval_media.hits_from_payload("filesystem", json.loads(FILESYSTEM_SEARCH_JSON), 5)
+    hits = eval_media.hits_from_payload(json.loads(FILESYSTEM_SEARCH_JSON), 5)
     for fragment in ("line-3/emergency", "Line-3\\Emergency-Stop-Manual.pdf"):
         q = _question(source="filesystem", doc=fragment)
         assert eval_media.score_question(q, hits).r1_rank == 1, fragment
@@ -288,7 +314,7 @@ def test_agent_error_does_not_mark_the_agent_down() -> None:
     def fetch(source: str, text: str) -> list[dict[str, Any]]:
         calls.append(text)
         if text == "broken":
-            raise eval_media.AgentError("HTTP 500 on /search")
+            raise eval_media.AgentError("HTTP 500 on /v1/search")
         return confluence_hits()
 
     questions = [

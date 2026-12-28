@@ -24,7 +24,10 @@ filesystem agent reads it. Standard library plus :mod:`polder_sdk.paths` and
   this computer; the program gets an allowlisted environment (no proxy variables, no tokens); a
   conversion runs in its own process group and its whole tree is ended on a timeout. On Linux
   and macOS a process that is stopped itself can end the conversions it still runs first
-  (:func:`end_live_trees`): their own session would not get the signal it got.
+  (:func:`end_live_trees`): their own process group does not get the signal it got. The group
+  stays in the session of the caller, where the cleanup after a killed supervisor finds it
+  (:mod:`polder_sdk.leftovers`, ADR 0016); only a run from a terminal gets a session of its own
+  (:func:`spawn_options`).
 * **No network** (:func:`confine`, :func:`confinement_status`, ADR 0022): LibreOffice is never
   started without an operating-system block on its network access, so a document cannot make it
   fetch a linked image, a style sheet or a host name. macOS runs it under ``sandbox-exec`` with a
@@ -56,6 +59,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import glob as _glob
 import json
 import os
@@ -77,6 +81,7 @@ from typing import Any
 from polder_sdk import paths
 from polder_sdk.profile import project_root
 from polder_sdk.runfile import system_taskkill
+from polder_sdk.sigterm import sigterm_after_spawn
 
 #: The only file names accepted for the program (``soffice.bin`` is what some Linux installs run).
 BINARY_NAMES: tuple[str, ...] = ("soffice", "soffice.exe", "soffice.bin")
@@ -448,11 +453,11 @@ def _group_gone(pgid: int) -> bool:
 def end_process_tree(process: subprocess.Popen[bytes], *, grace_s: float = TERM_GRACE_S) -> None:
     """End ``process`` and everything it started.
 
-    ``process`` must lead a process group of its own: on POSIX ``process_group=0`` is enough, a
-    session of its own (``start_new_session=True``, as :func:`spawn_options` gives) works too; on
-    Windows ``CREATE_NEW_PROCESS_GROUP`` (:func:`spawn_options`). POSIX sends ``SIGTERM`` to the
-    group, so a process in it can end what it started elsewhere (:func:`end_live_trees`), and
-    ``SIGKILL`` to what is left after ``grace_s``; Windows runs ``taskkill /T /F``. Only
+    ``process`` must lead a process group of its own (:func:`spawn_options`): on POSIX
+    ``process_group=0`` or a session of its own (``start_new_session=True``), on Windows
+    ``CREATE_NEW_PROCESS_GROUP``. POSIX sends ``SIGTERM`` to the group, so a process in it can end
+    what it started elsewhere (:func:`end_live_trees`), and ``SIGKILL`` to what is left after
+    ``grace_s``; Windows runs ``taskkill /T /F``. Only
     ``.pid``, ``.kill()`` and, when present, ``.poll()`` are used, so an
     :class:`asyncio.subprocess.Process` works too. The group is signalled only while it still has
     a member: its id cannot belong to another process then. It is never this process's own group:
@@ -498,14 +503,14 @@ _LIVE_TREES: dict[int, subprocess.Popen[bytes]] = {}
 def end_live_trees() -> None:
     """Kill the process group of every :func:`run_tree` program of this process that still runs.
 
-    For a ``SIGTERM`` handler on Linux and macOS: each program runs in a session of its own, so
-    the signal that stops this process does not reach it, and after this process is gone nothing
-    would end it. Sends ``SIGKILL`` at once (the caller is being stopped and cannot wait) to every
-    registered group, also one whose leader was already reaped: a wrapper such as ``bwrap`` can
-    end while the program it started still runs in the group, and a group id is not given out
-    again while a member lives. A group that is gone (``ESRCH``) or no longer ours (``EPERM``)
-    is skipped. Does nothing on Windows, where ``taskkill /T`` and the parse processes' job
-    object end the tree.
+    For a ``SIGTERM`` handler on Linux and macOS: each program runs in a process group of its
+    own, so the signal that stops this process does not reach it, and after this process is gone
+    nothing would end it. Sends ``SIGKILL`` at once (the caller is being stopped and cannot wait)
+    to every registered group, also one whose leader was already reaped: a wrapper such as
+    ``bwrap`` can end while the program it started still runs in the group, and a group id is not
+    given out again while a member lives. A group that is gone (``ESRCH``) or no longer ours
+    (``EPERM``) is skipped. Does nothing on Windows, where ``taskkill /T`` and the parse
+    processes' job object end the tree.
     """
     if sys.platform == "win32":
         return
@@ -514,11 +519,32 @@ def end_live_trees() -> None:
             os.killpg(pgid, signal.SIGKILL)
 
 
+def _has_terminal() -> bool:
+    """True unless this process's session certainly has no controlling terminal (POSIX)."""
+    if sys.platform == "win32":
+        return False
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError as exc:
+        return exc.errno != errno.ENXIO  # ENXIO: no controlling terminal
+    os.close(fd)
+    return True
+
+
 def spawn_options() -> dict[str, Any]:
-    """``Popen`` arguments that put the child in its own session or process group."""
+    """``Popen`` arguments that make the child lead a process group of its own.
+
+    On POSIX the group stays in this process's session, because the cleanup after a killed
+    supervisor (ADR 0016) finds what is left by session. Only when this process has a controlling
+    terminal does the child get a session of its own: a program that shares the terminal can put
+    typed input into it (``TIOCSTI``) and so run commands outside its network block (ADR 0022).
+    That costs the cleanup nothing: it only covers a run-all without a terminal (``polder start``).
+    """
     if sys.platform == "win32":
         return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-    return {"start_new_session": True}
+    if _has_terminal():
+        return {"start_new_session": True}
+    return {"process_group": 0}
 
 
 @dataclass(frozen=True)
@@ -536,36 +562,44 @@ def run_tree(
     cwd: str | Path | None,
     env: Mapping[str, str],
     timeout_s: float = CONVERT_TIMEOUT_S,
+    stderr: int = subprocess.PIPE,
 ) -> ProcessResult:
     """Run ``argv`` (no shell) in its own process group and capture its output.
+
+    ``stderr=subprocess.STDOUT`` puts both streams in ``stdout``.
 
     After ``timeout_s`` the whole process tree is ended and :class:`subprocess.TimeoutExpired`
     is raised; an :class:`OSError` means the program could not be started. A process that is
     still alive when this returns or raises is ended too.
     """
-    process = subprocess.Popen(
-        list(argv),
-        cwd=cwd,
-        env=dict(env),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        **spawn_options(),
-    )
-    # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
-    _LIVE_TREES[process.pid] = process
+    process: subprocess.Popen[bytes] | None = None
     try:
-        out, err = process.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        end_process_tree(process)
-        with contextlib.suppress(subprocess.SubprocessError, OSError):
-            process.communicate(timeout=_KILL_WAIT_S)
-        raise
-    finally:
-        if process.poll() is None:
+        # Popen takes milliseconds: a SIGTERM in that time waits until end_live_trees() can find
+        # the program.
+        with sigterm_after_spawn():
+            process = subprocess.Popen(
+                list(argv),
+                cwd=cwd,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                **spawn_options(),
+            )
+            _LIVE_TREES[process.pid] = process
+        try:
+            out, err = process.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
             end_process_tree(process)
-        _LIVE_TREES.pop(process.pid, None)
-    return ProcessResult(process.returncode, out, err)
+            with contextlib.suppress(subprocess.SubprocessError, OSError):
+                process.communicate(timeout=_KILL_WAIT_S)
+            raise
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                end_process_tree(process)
+            _LIVE_TREES.pop(process.pid, None)
+    return ProcessResult(process.returncode, out, err or b"")
 
 
 # ---------------------------------------------------------------------------
@@ -869,7 +903,7 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
     a working block nothing is started), from an empty temporary folder with a
     private, throwaway profile (``-env:UserInstallation``) that carries the hardening settings,
     as an argument list, with an allowlisted environment and its output captured and capped.
-    After ``timeout_s`` the whole process tree is ended (a new session on POSIX,
+    After ``timeout_s`` the whole process tree is ended (its process group on POSIX,
     ``taskkill /T`` on Windows).
     """
     with tempfile.TemporaryDirectory(prefix="polder-lo-check-", ignore_cleanup_errors=True) as tmp:
@@ -891,44 +925,27 @@ def read_version(binary: Path, *, timeout_s: float = VERSION_TIMEOUT_S) -> str:
             ]
         )
         try:
-            process = subprocess.Popen(
-                argv,
-                cwd=work,
-                env=conversion_env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                **spawn_options(),
+            result = run_tree(
+                argv, cwd=work, env=conversion_env(), timeout_s=timeout_s, stderr=subprocess.STDOUT
             )
         except OSError as exc:
             raise LibreOfficeError(
                 f"LibreOffice could not be started: {exc.strerror or exc}",
                 "libreoffice_start_failed",
             ) from None
-        # A SIGTERM between Popen and this line misses the program: a window of a few bytecodes.
-        _LIVE_TREES[process.pid] = process
-        try:
-            out, _ = process.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            end_process_tree(process)
-            with contextlib.suppress(subprocess.SubprocessError, OSError):
-                process.communicate(timeout=_KILL_WAIT_S)
             raise LibreOfficeError(
                 f"LibreOffice did not answer within {timeout_s:g} s and was stopped",
                 "libreoffice_timeout",
                 seconds=timeout_s,
             ) from None
-        finally:
-            if process.poll() is None:
-                end_process_tree(process)
-            _LIVE_TREES.pop(process.pid, None)
-        if process.returncode != 0:
+        if result.returncode != 0:
             raise LibreOfficeError(
-                f"LibreOffice exited with status {process.returncode}",
+                f"LibreOffice exited with status {result.returncode}",
                 "libreoffice_exit_status",
-                status=process.returncode,
+                status=result.returncode,
             )
-    return parse_version(out[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
+    return parse_version(result.stdout[:_OUTPUT_CAP].decode("utf-8", errors="replace"))
 
 
 @dataclass(frozen=True)
@@ -1037,13 +1054,19 @@ def read_choice(file: Path) -> Choice | None:
 
 
 def write_choice(file: Path, choice: Choice) -> None:
-    """Store ``choice`` atomically (temporary file in the same folder, ``fsync``, rename).
+    """Store ``choice`` (:func:`write_private_json`)."""
+    write_private_json(file, choice.to_dict())
 
-    The file is readable by this user only (mode 0o600).
+
+def write_private_json(file: Path, content: Mapping[str, Any]) -> None:
+    """Write ``content`` atomically (temporary file in the same folder, ``fsync``, rename).
+
+    The file is readable by this user only (mode 0o600). Also used for the OCR switch
+    (:mod:`polder_sdk.ocr_choice`), which lies next to this one.
     """
     if not file.parent.exists():
         paths.ensure_private_dir(file.parent)
-    data = (json.dumps(choice.to_dict(), indent=2) + "\n").encode("utf-8")
+    data = (json.dumps(content, indent=2) + "\n").encode("utf-8")
     descriptor, name = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as handle:

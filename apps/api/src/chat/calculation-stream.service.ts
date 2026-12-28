@@ -17,7 +17,8 @@
  *   3. `POST /projects/{pid}/calculate` is sent and its status awaited: the agent's 429
  *      `calculation_busy` (one calculation at a time) becomes 429 `calculation_busy`, its 409,
  *      503 or no answer 409 `calculation_unavailable`. An empty project skips the agent.
- *   4. The thread is resolved or created and the question stored, as the chat does.
+ *   4. The thread is resolved or created and the question stored, as the chat does, with its
+ *      options (`ask`: the mode and the project, #458), so a retry calculates again.
  *
  * The returned stream then emits `calculation.start`, `calculation.reading` with meta
  * `{done, total}` per `progress` line, `calculation.explaining` once every document is read,
@@ -28,6 +29,11 @@
  *
  * The answer's language (texts, number notation, the agent's explanation) is the saved answer
  * language, else the page's (`AskRequest.language`), else polder.yaml's (answerLanguage).
+ *
+ * The snippets and the document names pass the guards (#284, ADR 0028), since no fan-out does it
+ * here. The figures come from the agent's values and are never redacted, and neither is the
+ * number in an excerpt that a figure was read from (guardedSnippets). When the redaction fails,
+ * the calculation ends with `stream_failed`.
  *
  * No model sees document text here: the agent reads the values, computes the figures in code
  * and writes at most a short explanation with placeholders for document names.
@@ -46,7 +52,7 @@
  * Logs carry ids and counts only: never the question, a document name, a value or an excerpt.
  */
 
-import { Inject, Injectable, Logger, type HttpException } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import type {
   AskRequest,
@@ -65,6 +71,7 @@ import {
   SAVED_LANGUAGE,
 } from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
+import { GuardsService } from '../guards/guards.service';
 import {
   type AgentCalculationEvent,
   type AgentCalculationResult,
@@ -76,9 +83,9 @@ import {
 } from '../projects/projects.client';
 import { projectError } from '../projects/projects.errors';
 import { type CalculationTarget, ProjectsService } from '../projects/projects.service';
-import { ThreadsService } from '../threads/threads.service';
+import { storedAsk, ThreadsService } from '../threads/threads.service';
 
-import { buildCalculationAnswer } from './calculation-answer';
+import { buildCalculationAnswer, type CalculationAnswer } from './calculation-answer';
 import { orderByPeriod, periodKey } from './calculation-order';
 
 /** The stream error codes a calculation ends with. */
@@ -121,9 +128,18 @@ const EMPTY_PROJECT_RESULT: AgentCalculationResult = {
 export const calculationUnavailable = (): HttpException =>
   projectError(409, 'calculation_unavailable', ERROR_MESSAGES.calculation_unavailable);
 
-/** 429 `calculation_busy`, before any SSE header. */
-export const calculationBusy = (): HttpException =>
-  projectError(429, 'calculation_busy', ERROR_MESSAGES.calculation_busy);
+/**
+ * 429 `calculation_busy`, before any SSE header. An HttpException carries no headers, so the
+ * controller sets `Retry-After` from `retryAfterS` (the agent's, when it sent one).
+ */
+export class CalculationBusyException extends HttpException {
+  constructor(readonly retryAfterS?: number) {
+    super(
+      projectError(429, 'calculation_busy', ERROR_MESSAGES.calculation_busy).getResponse(),
+      429,
+    );
+  }
+}
 
 /** A calculation that ended without an answer; `code` says why. */
 export class CalculationFailedError extends Error {
@@ -166,6 +182,8 @@ export class CalculationStreamService {
     /** The answer language an admin saved, which wins over the page's; read per request. */
     @Inject(SAVED_LANGUAGE)
     private readonly savedLanguage: () => Language | undefined = () => undefined,
+    /** The default (the default guards) serves hand-built specs. */
+    @Inject(GuardsService) private readonly guards: GuardsService = new GuardsService(),
   ) {}
 
   /**
@@ -295,14 +313,20 @@ export class CalculationStreamService {
     if (signal.aborted) return;
     const agentLatencyMs = Date.now() - startedAt;
 
-    const answer = buildCalculationAnswer(result, targets, projectId, language);
+    // The answer text names documents, so their names are guarded before it is written.
+    const named = targets.map((t) => ({
+      ...t,
+      name: this.guards.applyToName(t.name, { requestId }),
+    }));
+    const answer = buildCalculationAnswer(result, named, projectId, language);
+    const snippets = this.guardedSnippets(answer, requestId);
     emit({ type: 'token', text: answer.text });
     const messageId = await this.persistAnswer(
       userId,
       threadId,
       answer.text,
       answer.citations,
-      answer.snippets,
+      snippets,
     );
     this.logger.log({
       msg: 'calculation answered',
@@ -316,7 +340,7 @@ export class CalculationStreamService {
     const done: DoneEvent = {
       type: 'done',
       citations: answer.citations,
-      snippets: answer.snippets,
+      snippets,
       meta: {
         requestId,
         durationMs: Date.now() - startedAt,
@@ -327,6 +351,17 @@ export class CalculationStreamService {
     };
     if (messageId) done.thread = { threadId, messageId };
     emit(done);
+  }
+
+  /**
+   * The answer's snippets after the guards. Each keeps the number its figure was read from, also
+   * when that has the form of a phone number: the answer shows it in the table next to it.
+   */
+  private guardedSnippets(answer: CalculationAnswer, requestId: string): Snippet[] {
+    const figures = new Map(answer.summary.rows.map((row) => [row.snippetId, row.value]));
+    return answer.snippets.flatMap((snippet) =>
+      this.guards.apply([snippet], { requestId, figure: figures.get(snippet.id) }),
+    );
   }
 
   /** The agent's result, emitting the reading progress on the way. */
@@ -393,7 +428,12 @@ export class CalculationStreamService {
     } else {
       threadId = (await this.threads.create(userId, this.threads.deriveTitle(req.question))).id;
     }
-    await this.threads.persistMessage({ threadId, role: 'user', content: req.question });
+    await this.threads.persistMessage({
+      threadId,
+      role: 'user',
+      content: req.question,
+      ask: storedAsk(req),
+    });
     return threadId;
   }
 
@@ -442,7 +482,9 @@ export class CalculationStreamService {
 
 /** The JSON refusal of an agent call that did not start: 429 busy, else 409 unavailable. */
 function refusalOf(err: unknown): unknown {
-  if (err instanceof ProjectsCalculationBusyError) return calculationBusy();
+  if (err instanceof ProjectsCalculationBusyError) {
+    return new CalculationBusyException(err.retryAfterS);
+  }
   if (
     err instanceof ProjectsAgentUnavailableError ||
     err instanceof ProjectsCalculationTimeoutError ||

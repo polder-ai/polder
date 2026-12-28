@@ -48,6 +48,7 @@ import yaml
 
 from polder_sdk import paths
 from polder_sdk.env import resolve_env_refs
+from polder_sdk.hybrid_search import HybridSearchConfig, validate_hybrid_config
 from polder_sdk.locale import Catalog, load_catalog
 from polder_sdk.net import require_loopback
 from polder_sdk.profile import apply_overlay, project_root
@@ -98,6 +99,10 @@ class ApiConfig:
     max_retries: int = 3
     request_delay_seconds: float = 0.5
     incremental: bool = True
+    # A sync that would remove more of the pages it stored in a space than this share, and more than
+    # this number, removes none and reports the space as failed.
+    max_removed_share: float = 0.25
+    max_removed_pages: int = 10
 
 
 @dataclass
@@ -116,6 +121,15 @@ class EmbeddingsConfig:
     # Merge consecutive short paragraphs up to this many characters (0 = off). See
     # polder_sdk.chunking.pack_chunks; changing it re-embeds the affected documents.
     chunk_pack_chars: int = 0
+    # A Mermaid diagram up to this many characters stays in one chunk, whatever chunk_max_chars
+    # says, so a question about the diagram retrieves all of it (#462). A longer one is chunked
+    # like other text; 0 = never keep whole. 6000 characters fits fusion's token_budget_per_source
+    # (2000 tokens) with a margin. Changing it re-embeds the affected documents.
+    chunk_diagram_max_chars: int = 6000
+    # Put the headings above a chunk in its header, under the page title (#462), so a question
+    # finds a passage by a word that only its heading has. See polder_sdk.structure_chunks;
+    # changing it re-embeds the chunks of every page with headings.
+    chunk_context: bool = True
     index_dir: str = "data"
     index_prefix: str = "confluence"
     embed_in_pipeline: bool = False
@@ -240,18 +254,20 @@ class MediaConfig:
 
 @dataclass
 class OcrConfig:
-    """Tesseract languages and the optional VLM second pass (hybrid OCR).
+    """The Tesseract program, its languages, and the optional VLM second pass (hybrid OCR).
 
-    The Tesseract binary is found through ``PATH`` (``shutil.which("tesseract")``,
-    no fixed install paths) and its page-segmentation mode is a constant in
-    ``processor/content_extractor.py``. ``languages`` is part of the OCR cache
-    fingerprint: changing it re-OCRs every image on the next run, and changes
-    full_text. With ``vlm_enabled`` False (the default) the VLM pass stays out of
-    the behavior and out of the fingerprint.
+    The page-segmentation mode is a constant in ``processor/content_extractor.py``.
+    ``languages`` is part of the OCR cache fingerprint: changing it re-OCRs every
+    image on the next run, and changes full_text. With ``vlm_enabled`` False (the
+    default) the VLM pass stays out of the behavior and out of the fingerprint.
     """
 
+    # Tesseract binary: an absolute path or a name looked up on PATH.
+    # "" = the one in the Polder bundle, else "tesseract" on PATH.
+    tesseract_path: str = ""
     # Tesseract language codes; install the traineddata for each one.
     languages: list[str] = field(default_factory=lambda: ["eng"])
+    timeout_s: int = 60  # per-image Tesseract timeout; 0 = no limit
     vlm_enabled: bool = False
     vlm_host: str = "http://localhost:11434"
     vlm_model: str = "qwen3-vl:8b"
@@ -292,6 +308,12 @@ class RetrievalConfig:
 
 
 @dataclass
+class SearchConfig:
+    # Keyword (BM25) search next to the dense search (#478); the same keys as the other agents.
+    hybrid: HybridSearchConfig = field(default_factory=HybridSearchConfig)
+
+
+@dataclass
 class TopicsConfig:
     # Keys of the spaces the start screen of the web app may propose questions about. Everyone who
     # may search this source sees their names, so the default is none: opt in per space.
@@ -318,6 +340,7 @@ class Settings:
     storage: StorageConfig = field(default_factory=StorageConfig)
     embeddings: EmbeddingsConfig = field(default_factory=EmbeddingsConfig)
     retrieval: RetrievalConfig = field(default_factory=RetrievalConfig)
+    search: SearchConfig = field(default_factory=SearchConfig)
     research: ResearchConfig = field(default_factory=ResearchConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     deeplink: DeeplinkConfig = field(default_factory=DeeplinkConfig)
@@ -461,6 +484,23 @@ def _build_topics(data: Any) -> TopicsConfig:
     return topics
 
 
+def _build_embeddings(data: Any) -> EmbeddingsConfig:
+    """Validate ``embeddings``: ``chunk_context`` is true or false."""
+    embeddings: EmbeddingsConfig = _build_dataclass(EmbeddingsConfig, data)
+    if not isinstance(embeddings.chunk_context, bool):
+        raise ValueError("embeddings.chunk_context must be true or false")
+    return embeddings
+
+
+def _build_search(data: Any) -> SearchConfig:
+    """The ``search`` section, with ``search.hybrid`` checked key by key."""
+    section = {} if data is None else data
+    hybrid = section.get("hybrid") if isinstance(section, dict) else section
+    if not isinstance(section, dict) or not isinstance(hybrid, dict | None):
+        raise ValueError("search.hybrid must be a section, such as {enabled: false}")
+    return SearchConfig(hybrid=validate_hybrid_config(_build_dataclass(HybridSearchConfig, hybrid)))
+
+
 def load_config(config_path: str | Path | None = None) -> Settings:
     """Load the configuration, resolving ``${VAR}`` references and the system profile.
 
@@ -472,7 +512,8 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         FileNotFoundError: the configuration file is missing.
         polder_sdk.env.UnresolvedEnvVarError: a required ``${VAR}`` is not set.
         ValueError: the file is not a mapping, ``language`` has no message catalog,
-            ``topics.spaces`` is not a list of keys, or ``server.host`` is not a loopback address.
+            ``topics.spaces`` is not a list of keys, ``search.hybrid`` has a wrong value, or
+            ``server.host`` is not a loopback address.
     """
     path = resolve_config_path(config_path)
     if not path.is_file():
@@ -529,7 +570,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
     # Anchoring index_dir matters most: a rebuild started from another working
     # directory would otherwise miss the existing shards, re-embed the whole
     # corpus, and write a stray data/ tree wherever the command happened to run.
-    embeddings = _build_dataclass(EmbeddingsConfig, raw.get("embeddings"))
+    embeddings = _build_embeddings(raw.get("embeddings"))
     embeddings.index_dir = state(embeddings.index_dir)
 
     # The media store is written by the pipeline and read by the server: two
@@ -556,6 +597,7 @@ def load_config(config_path: str | Path | None = None) -> Settings:
         storage=storage,
         embeddings=embeddings,
         retrieval=_build_retrieval(raw.get("retrieval")),
+        search=_build_search(raw.get("search")),
         research=research,
         logging=logging_cfg,
         deeplink=_build_dataclass(DeeplinkConfig, raw.get("deeplink")),

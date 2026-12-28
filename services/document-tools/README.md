@@ -34,8 +34,8 @@ Any 16 to 512 characters from `A-Z a-z 0-9 . _ ~ + / = -` will do, for example t
 `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Without a valid token the service
 still starts, logs a warning, and refuses everything except `GET /healthz`.
 
-For OCR of scanned PDFs with `pdf-origin`, also install the optional `ocr` extra and the
-Tesseract binary (plus the language data you need):
+For OCR of scanned PDFs with `pdf-origin`, the Polder bundle has all it needs. In a source checkout,
+also install the optional `ocr` extra and the Tesseract binary (plus the language data you need):
 
 ```bash
 uv sync --all-packages --extra ocr
@@ -152,6 +152,7 @@ project root, or the path in `POLDER_CONFIG`). Environment variables with the pr
 | `janitorIntervalSeconds` | `POLDER_DOCUMENT_TOOLS_JANITOR_INTERVAL_SECONDS` | `30` | How often expired jobs are scrubbed |
 | `maxPages` | `POLDER_DOCUMENT_TOOLS_MAX_PAGES` | `200` | PDF pages read per job; later pages are never parsed |
 | `maxRenderPixels` | `POLDER_DOCUMENT_TOOLS_MAX_RENDER_PIXELS` | `80000000` | OCR skips a page whose render would exceed this many pixels |
+| `tesseractPath` | `POLDER_DOCUMENT_TOOLS_TESSERACT_PATH` | empty | Tesseract program for OCR; empty = the one in the Polder bundle, else the one on `PATH` |
 | `jobTimeoutSeconds` | `POLDER_DOCUMENT_TOOLS_JOB_TIMEOUT_SECONDS` | `300` | A job that runs longer is marked failed |
 | `uploadDir` | `POLDER_DOCUMENT_TOOLS_UPLOAD_DIR` | empty | Upload directory; empty = a private temporary directory per process |
 | `language` | `POLDER_DOCUMENT_TOOLS_LANGUAGE` | `en` | Language of tool labels and descriptions (`en`, `nl`) |
@@ -190,7 +191,9 @@ Its payload has two `countries` fields, `originCountries` and `dispatchCountries
 
 OCR is requested per job with the option `{"ocr": true}` and only runs on PDFs that have (almost)
 no text layer. It needs the `ocr` extra (see [Install and run](#install-and-run)); without it, the
-option is ignored and a warning is logged.
+option is ignored and a warning is logged. It reads English and Dutch when Tesseract has the data for
+both, else the one it has. The pages it reads share `jobTimeoutSeconds` equally: one that takes longer
+than its part is skipped.
 
 ## Adding a tool
 

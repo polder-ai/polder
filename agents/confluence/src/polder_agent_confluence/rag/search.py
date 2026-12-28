@@ -8,6 +8,11 @@ Space selection:
 - No keyword match → all spaces (fallback_all_spaces: true) or an empty result.
 - Only shards that exist on disk are loaded: missing spaces raise no errors.
 
+Hybrid search (``search.hybrid``, #478) is shared with the other agents: see
+:mod:`polder_sdk.hybrid_search`. Both sides search exactly the selected shards. The context bonus
+is added to the dense score of every candidate, a keyword-only one too, so ``score`` keeps its
+meaning (``media.min_score_ratio_for_images`` compares it); the fusion decides the order.
+
 Known retrieval limitations (left for a later phase, behavior is unchanged here):
 - Keyword routing matches substrings (``kw in query``): a short keyword such as ``erp`` or
   ``nx`` also fires inside unrelated words, and a matched route restricts the search to its
@@ -18,12 +23,14 @@ Known retrieval limitations (left for a later phase, behavior is unchanged here)
 
 import logging
 import threading
-from dataclasses import asdict
+from collections.abc import Callable
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from polder_agent_confluence.config import EmbeddingsConfig, Settings
 from polder_agent_confluence.rag.embedder import get_query_embedder
 from polder_agent_confluence.rag.index_manager import IndexManager, _shard_paths
+from polder_sdk.hybrid_search import hybrid_hits
 from polder_sdk.retrieval_boost import (
     BoostWeights,
     apply_context_boost,
@@ -150,6 +157,20 @@ def invalidate_shard_cache(space_key: str | None = None) -> None:
             _shard_cache.pop(space_key, None)
 
 
+def _context_booster(query: str, weights: BoostWeights) -> Callable[[list[dict]], None]:
+    """:func:`apply_context_boost` in the form ``hybrid_hits`` takes: it changes the hits in place.
+
+    The original returns a boosted hit as a copy, and sorts. One hit at a time, so each copy
+    goes back into the hit it came from.
+    """
+
+    def boost(hits: list[dict]) -> None:
+        for hit in hits:
+            hit.update(apply_context_boost([hit], query, weights)[0])
+
+    return boost
+
+
 def search(
     query: str,
     settings: Settings,
@@ -167,8 +188,9 @@ def search(
             An empty list searches every available shard.
 
     Returns:
-        Result dicts with score, title, chunk text, and metadata, sorted by
-        descending score, at most k results.
+        Result dicts with score, title, chunk text, and metadata, best first, at
+        most k results. With hybrid search the fused rank decides the order, not
+        the score.
     """
     config = settings.embeddings
 
@@ -218,16 +240,28 @@ def search(
     factor = max(1, int(getattr(retrieval, "candidate_factor", 1) or 1))
     per_shard = k if weights.is_off() else k * factor
 
-    all_hits: list[dict] = []
+    shards: list[IndexManager] = []
     for space_key in target_spaces:
         mgr = _get_shard(config, space_key)
-        if mgr is None or mgr.total_vectors == 0:
-            continue
+        if mgr is not None and mgr.total_vectors > 0:
+            shards.append(mgr)
+
+    hybrid = settings.search.hybrid
+    if hybrid.enabled:
+        # The same wider field for the dense side, for the same reason.
+        cfg = replace(hybrid, dense_top_k=max(hybrid.dense_top_k, per_shard))
+        fused = hybrid_hits(shards, query, q_emb, k, cfg, boost=_context_booster(query, weights))
+        if not weights.is_off():
+            logger.info("search: %s", summarize(fused))
+        return fused
+
+    all_hits: list[dict] = []
+    for mgr in shards:
         hits = mgr.search_with_embedded_query(q_emb, k=per_shard)
         all_hits.extend(hits)
         logger.debug(
             "[%s] %d hits (top score=%.3f)",
-            space_key,
+            mgr.space_key,
             len(hits),
             hits[0]["score"] if hits else 0.0,
         )
@@ -248,7 +282,7 @@ def rebuild_shard(settings: Settings, space_key: str, documents: list[dict]) -> 
     Invalidates the cache so the server does a fresh load after the rewrite.
     """
     config = settings.embeddings
-    mgr = IndexManager(config, space_key=space_key)
+    mgr = IndexManager(config, space_key=space_key, hybrid=settings.search.hybrid.enabled)
     mgr.rebuild_from(documents)
     mgr.save()
     invalidate_shard_cache(space_key)

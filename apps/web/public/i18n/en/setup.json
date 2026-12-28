@@ -167,6 +167,7 @@
       "use": "Use this folder",
       "keep": "Keep the sample documents for now",
       "office": "{{ product }} reads older Word and Excel files (.doc, .xls) with its built-in readers. If LibreOffice is installed, you can later let {{ product }} use it for these files under Administration > Settings > Older Office files. That works only where {{ product }} can block LibreOffice's network access: on macOS, and on Linux with bubblewrap, not on Windows. {{ product }} does not switch it on by itself.",
+      "ocr": "{{ product }} can also read scanned documents (OCR); the version you download includes what this needs. It makes indexing slower. You can turn it off or on later under Administration > Settings > Read scanned documents (OCR).",
       "warnings": {
         "folder_on_share": "{{ path }} is on a network share: indexing is slower, and stops while the share cannot be reached.",
         "folder_leads_to_share": "{{ path }} leads to {{ target }}, which is on a network share: indexing is slower, and stops while the share cannot be reached."
@@ -261,6 +262,7 @@
       "find-packs": "Searching for model packs.",
       "find-libreoffice": "Searching for an installed LibreOffice.",
       "libreoffice": "Checking LibreOffice and saving the setting.",
+      "ocr": "Saving the setting for scanned documents.",
       "start-menu-shortcut": "Adding the Start menu shortcut.",
       "download": "Downloading the models.",
       "check": "Checking the model pack.",
@@ -340,6 +342,7 @@
       "libreoffice_wrong_name": "The program must be named {{ names }}, not {{ name }}.",
       "models_config_error": "The list of models cannot be used: {{ detail }}",
       "no_profiles": "No hardware profiles were found in this installation.",
+      "ocr_restart_failed": "The setting for scanned documents is saved, but the documents agent did not restart. Restart {{ product }}.",
       "pack_cannot_extract": "A file of the model pack could not be extracted: {{ reason }}",
       "pack_cannot_open": "The model pack {{ path }} cannot be opened: {{ reason }}",
       "pack_checksum_mismatch": "A file in the model pack does not match its checksum (expected {{ expected }}, got {{ actual }}). Nothing was written.",

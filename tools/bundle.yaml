@@ -1,6 +1,7 @@
 # Pinned runtimes for tools/build-bundle.py: the per-OS bundles (ADR 0006, issue #49).
 #
-# A bundle ships its own CPython, Node.js, and llama.cpp, so a user installs nothing else.
+# A bundle ships its own CPython, Node.js, llama.cpp, and Tesseract, so a user installs nothing
+# else.
 # build-bundle.py downloads each archive below from its official host, checks its size and
 # its `sha256` BEFORE it unpacks anything, and refuses a mismatch. A missing pin is refused
 # too: there is no `--allow-unpinned` here. llama.cpp is pinned in tools/llama.yaml (one pin
@@ -25,6 +26,21 @@
 #       openssl dgst -sha512 -binary pnpm-<version>.tgz | openssl base64 -A
 #     and optionally its registry signature (`dist.signatures`; `npm audit signatures` on an
 #     install of it). `size` is the byte count of that tarball.
+#   - Tesseract, its libraries, and its language data (`ocr`): these projects publish no digest
+#     for what is downloaded here, so there is no second party to compare with. Every URL names a
+#     commit, never a branch or a tag. The hashes were computed on 2026-12-27 from downloads from
+#     GitHub, and the contents were compared with the git history fetched separately
+#     (`git clone --bare --filter=blob:none`):
+#       archives: every file of the unpacked archive has the blob id that
+#         `git ls-tree -r <commit>` lists, no file is missing, and none is extra;
+#       language data: `git hash-object <file>` equals the blob id at the commit. These files were
+#         downloaded from raw.githubusercontent.com, where the github.com URL below redirects to.
+#     The commit is the one the release tag points at (`git ls-remote`). The tags of zlib, libpng,
+#     and Tesseract are signed; the signatures were NOT verified (no trusted copy of the keys was
+#     at hand), and Leptonica's tag is not signed. So the pins prove that a build uses these
+#     commits as GitHub served them, not who wrote them.
+#     GitHub generates the archives on request. Should it ever compress them differently, the
+#     build stops on the hash: compare the contents as above before pinning the new one.
 #
 # Upgrading
 #   1. Python: pick a python-build-standalone release that has been out for a while, keep the
@@ -41,7 +57,10 @@
 #      below for the new tag (the build refuses a mismatch).
 #   5. pnpm: bump `packageManager` in package.json and the `pnpm` block below together (the
 #      build refuses a mismatch), and read `integrity` and `size` as above.
-#   6. Build a bundle per target and start it (`Polder.cmd doctor`, `Polder.cmd start`).
+#   6. Tesseract (`ocr`): it reads files from others, so take fixes soon. Look up the commit of the
+#      release tag, and pin and compare as above; read `options` against the project's
+#      CMakeLists.txt. The build compares `tesseract --version` with the versions here.
+#   7. Build a bundle per target and start it (`Polder.cmd doctor`, `Polder.cmd start`).
 #
 # Licenses: CPython is PSF-2.0 (its LICENSE.txt); Node.js is MIT and lists its bundled
 # dependencies in its LICENSE file; llama.cpp is MIT. `license_files` name where those files
@@ -50,7 +69,9 @@
 # CPython links (OpenSSL, SQLite, libffi, ...); those are in deploy/bundle/licenses/cpython/
 # (manifest.yaml there), and the build refuses a target or a CPython pin they do not cover.
 # pnpm (MIT) is build-only: the build runs it with the bundled Node.js in its work folder, and
-# it never ships, so it has no `license_files`.
+# it never ships, so it has no `license_files`. Tesseract and its language data are Apache-2.0,
+# Leptonica is BSD-2-Clause, libpng is libpng-2.0, and zlib is Zlib; their texts come out of the
+# same archives.
 
 # Only HTTPS downloads from these hosts are accepted (GitHub redirects release downloads to
 # its asset CDN; the pinned hash is what makes that safe).
@@ -141,6 +162,104 @@ llama_cpp:
     size: 1078
     sha256: "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
 
+# Tesseract, which reads scans (ADR 0029, issue #472). Upstream publishes source only, so the build
+# compiles it, with CMake and the C++ compiler of the build machine (MSVC, Xcode's clang, or GCC),
+# as one program with its libraries linked in. `sources` are built in the order listed.
+#   license_file  the license text in the archive; the bundle gets a copy.
+#   options       what CMake is told on every target. Where to find the libraries, the compiler
+#                 flags, and what differs per operating system is in build-bundle.py.
+# PNG is the only compressed image format in it: Polder decodes a picture itself and hands
+# Tesseract a PNG. The rest is off, because it would be unused code that parses files or opens
+# connections: the other image libraries, libarchive, libcurl, the ScrollView debug window, and the
+# engine from before LSTM (the language data has no model for it). OpenMP is off too: Polder lets
+# each Tesseract use one thread.
+ocr:
+  archive_url_template: "https://github.com/{repository}/archive/{commit}.tar.gz"
+  # The oldest macOS the program runs on (CMAKE_OSX_DEPLOYMENT_TARGET): what the torch wheel in
+  # the macOS bundle needs too. Without it, the program would need the build machine's macOS.
+  macos_deployment_target: "14.0"
+  sources:
+    zlib:
+      version: "1.4"  # tag v1.4
+      published: "2026-11-04"
+      license: "Zlib"
+      homepage: "https://zlib.net/"
+      repository: "madler/zlib"
+      commit: "99623ef7097352da7993ba614161fd6a311e046e"
+      size: 1569285
+      sha256: "f0d590dd90243a12f551ee13359bf6c634249c55b316fa2b7dbecabe7ae9a904"
+      license_file: "LICENSE"
+      options: ["ZLIB_BUILD_SHARED=OFF", "ZLIB_BUILD_TESTING=OFF"]
+    libpng:
+      version: "1.6.59"  # tag v1.6.59
+      published: "2026-09-28"
+      license: "libpng-2.0"
+      homepage: "http://www.libpng.org/pub/png/libpng.html"
+      repository: "pnggroup/libpng"
+      commit: "cd952f49f95bb27154ae77dbb103032d95f6e580"
+      size: 1601579
+      sha256: "ef1bccad2b2a58eb3c09e06ffe3b72b8604abda8b5011e4c4bb5391989040f26"
+      license_file: "LICENSE"
+      options: ["PNG_SHARED=OFF", "PNG_FRAMEWORK=OFF", "PNG_TESTS=OFF", "PNG_TOOLS=OFF"]
+    leptonica:
+      version: "1.87.0"  # tag 1.87.0
+      published: "2025-12-24"
+      license: "BSD-2-Clause"
+      homepage: "http://www.leptonica.org/"
+      repository: "DanBloomberg/leptonica"
+      commit: "13275a278eb55b5746e33f95fbf5a2c8f604b3ab"
+      size: 13725547
+      sha256: "e72242133adf678e8584081a506ca3a665c8f6f6de8c3fe7b47d1d5fcf9a4ce4"
+      license_file: "leptonica-license.txt"
+      options:
+        - "BUILD_PROG=OFF"
+        - "SW_BUILD=OFF"
+        - "STRICT_CONF=ON"  # fail when zlib or libpng is not found, instead of leaving PNG out
+        - "ENABLE_GIF=OFF"
+        - "ENABLE_JPEG=OFF"
+        - "ENABLE_TIFF=OFF"
+        - "ENABLE_WEBP=OFF"
+        - "ENABLE_OPENJPEG=OFF"
+    tesseract:
+      version: "5.5.6"  # tag 5.5.6
+      published: "2026-12-19"
+      license: "Apache-2.0"
+      homepage: "https://github.com/tesseract-ocr/tesseract"
+      repository: "tesseract-ocr/tesseract"
+      commit: "fd17c671c51d6f752f5497345b8cd789297042a6"
+      size: 2199736
+      sha256: "4db5e15f270712bb7a86926c478a2bcf2aea4cd90f7ff20f333237742f8b3547"
+      license_file: "LICENSE"
+      options:
+        - "BUILD_TRAINING_TOOLS=OFF"
+        - "BUILD_TESTS=OFF"
+        - "DISABLE_ARCHIVE=ON"
+        - "DISABLE_CURL=ON"
+        - "DISABLE_TIFF=ON"
+        - "DISABLED_LEGACY_ENGINE=ON"
+        - "GRAPHICS_DISABLED=ON"
+        - "OPENMP_BUILD=OFF"
+        - "ENABLE_NATIVE=OFF"  # no flags for the CPU of the build machine; it picks SIMD at run time
+        - "ENABLE_CCACHE=OFF"
+        # Where the program looks without TESSDATA_PREFIX. Polder always sets that; unset, the
+        # built-in place would be the working directory.
+        - "TESSDATA_PREFIX=/nonexistent"
+  # The `eng` and `nld` models of tessdata_fast: the ones `parsers.ocr.languages` names by default.
+  language_data:
+    version: "4.1.0"  # tag 4.1.0; the two files are the same on the main branch of 2026-12-27
+    license: "Apache-2.0"  # the repository's LICENSE is the file Tesseract ships, byte for byte
+    homepage: "https://github.com/tesseract-ocr/tessdata_fast"
+    repository: "tesseract-ocr/tessdata_fast"
+    commit: "65727574dfcd264acbb0c3e07860e4e9e9b22185"
+    url_template: "https://github.com/{repository}/raw/{commit}/{name}"
+    files:
+      eng:  # git blob bbef4675053b5b468cdb477053e28b1c698ba08e
+        size: 4113088
+        sha256: "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+      nld:  # git blob 53ce95a9c2488a9a0228939944a184157373d0ae
+        size: 6050296
+        sha256: "ced0e5e046a84c908a6aa7accbef9a232c4a5d9a8276691b81c6ee64d02963f6"
+
 # Pruning (issue #305). A bundle holds tens of thousands of small files, and Windows computers
 # with real-time protection scan each of them while the ZIP is extracted. The build removes what
 # nothing reads at run time, in every bundle, after the install and before the checks, so the
@@ -213,26 +332,27 @@ prune:
 # that runtime/llama.cpp/active.json names, the others sit next to it for a profile that picks
 # them. `python_extras` are the optional extras of the workspace packages that the bundle
 # installs: what the shipped profiles for that machine recommend (`setup.extras`), because a
-# bundle has no setup step that could add them later. An extra ending in -agpl is refused.
+# bundle has no setup step that could add them later, and `ocr` (pytesseract, which starts the
+# bundled Tesseract). An extra ending in -agpl is refused.
 # Linux is best effort: PyPI's Linux torch wheels pull in the CUDA libraries (several GB).
 targets:
   windows-x86_64:
     os: win32
     arch: x86_64
     llama_backends: [cpu, vulkan]
-    python_extras: [classifier, model]
+    python_extras: [classifier, model, ocr]
   macos-arm64:
     os: darwin
     arch: arm64
     llama_backends: [metal]
-    python_extras: [classifier, model, local-models, local-embeddings]
+    python_extras: [classifier, model, ocr, local-models, local-embeddings]
   linux-x86_64:
     os: linux
     arch: x86_64
     llama_backends: [cpu, vulkan]
-    python_extras: [classifier, model]
+    python_extras: [classifier, model, ocr]
   linux-arm64:
     os: linux
     arch: arm64
     llama_backends: [cpu, vulkan]
-    python_extras: [classifier, model]
+    python_extras: [classifier, model, ocr]

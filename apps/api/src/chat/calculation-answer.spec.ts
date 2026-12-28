@@ -25,12 +25,12 @@ const PID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const NOTES = {
   en:
     '*Calculations are a first version and the result can be incomplete: not every layout can ' +
-    'be read yet (for example PDF tables with several numbers on a line), and a selection of ' +
+    'be read yet, and a selection of ' +
     'periods relies on the periods and dates in the document names. Check the figures against ' +
     'the sources.*',
   nl:
     '*Rekenen is een eerste versie en de uitkomst kan onvolledig zijn: nog niet elke opmaak kan ' +
-    'worden gelezen (bijvoorbeeld pdf-tabellen met meerdere getallen op een regel) en een ' +
+    'worden gelezen en een ' +
     'keuze van perioden gaat uit van de perioden en datums in de namen van de documenten. ' +
     'Controleer de getallen in de bronnen.*',
 } as const;

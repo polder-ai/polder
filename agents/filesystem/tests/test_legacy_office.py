@@ -601,6 +601,13 @@ def test_the_type_sniff_tells_word_from_excel(tmp_path):
 # --- .xls: what the reader returns -------------------------------------------
 
 
+def _filled(text: str) -> str:
+    """The rows without their empty cells, for the tests that are about the cells themselves."""
+    return "\n".join(
+        " | ".join(cell for cell in line.split(" | ") if cell.strip()) for line in text.split("\n")
+    )
+
+
 def test_sheets_rows_and_empty_cells(tmp_path):
     path = b.build_xls(
         tmp_path / "a.xls",
@@ -611,7 +618,7 @@ def test_sheets_rows_and_empty_cells(tmp_path):
         },
     )
     assert read_xls(path) == (
-        "[sheet: Prices]\nitem | price\napple | 3\npear\n\n[sheet: Notes]\na note"
+        "[sheet: Prices]\nitem | price\napple | 3\n | pear\n\n[sheet: Notes]\na note"
     )
 
 
@@ -657,11 +664,41 @@ def test_cells_render_like_the_xlsx_reader(tmp_path):
         read_xls(xls, 100)
         == expected
         == (
-            "[sheet: Sheet]\ntext | 1 | 2.5 | True | False | -3 | 42 | 1e+20 | 1e-06\n"
+            "[sheet: Sheet]\ntext | 1 | 2.5 | True | False |  | -3 | 42 | 1e+20 | 1e-06\n"
             "2026-01-02 00:00:00 | 13:45:00 | 2026-03-04 05:06:07 | #DIV/0! | 123456789.123"
-            " | é ü €\n\n[sheet: Other]\nz"
+            " | é ü € |  |  |  | \n\n[sheet: Other]\nz"
         )
     )
+
+
+def test_an_empty_cell_does_not_move_a_password_out_of_its_column(tmp_path):
+    rows = [["Host", "User", "Password"], ["web01", None, "Zomer26"], ["web02", "beheerteam1", ""]]
+    path = b.build_xls(tmp_path / "beheer.xls", {"S": rows})
+    assert extract_document(str(path), "xls", _parsers()).text == (
+        "[sheet: S]\nHost | User | Password\nweb01 |  | ******\nweb02 | beheerteam1 |"
+    )
+
+
+@pytest.mark.parametrize("columns", [6, 5])
+def test_a_mostly_empty_sheet_is_written_without_its_empty_cells(tmp_path, columns):
+    """As by the .xlsx reader: one filled cell in five, and the columns are kept."""
+    from openpyxl import Workbook
+
+    rows = [["x" if c == r else None for c in range(columns)] for r in range(columns)]
+    xls = b.build_xls(tmp_path / "a.xls", {"Sheet": rows})
+    wb = Workbook()
+    wb.active.title = "Sheet"
+    for row in rows:
+        wb.active.append(row)
+    xlsx = tmp_path / "a.xlsx"
+    wb.save(str(xlsx))
+
+    text = read_xls(xls, 100)
+
+    assert text == parser_registry._read_xlsx_text(
+        xlsx, ParserExtensionConfig(max_rows_per_sheet=100), data_only=True
+    )
+    assert (" | " in text) is (columns == 5)
 
 
 def test_the_1904_date_system(tmp_path):
@@ -778,7 +815,7 @@ def test_a_workbook_using_all_of_biff8_reads_every_cell(tmp_path):
     a split shared string table with rich text and phonetic data, a custom date format,
     RSTRING, LABEL, MULRK, an embedded chart, and records that hold no cell around them."""
     path = b.build_cfb(tmp_path / "a.xls", {"Workbook": _rich_biff8_stream()})
-    assert read_xls(path) == _RICH_TEXT
+    assert _filled(read_xls(path)) == _RICH_TEXT
 
 
 # Opcodes the reader reads: in the globals, and in a sheet. Any other record is stepped over.
@@ -795,7 +832,7 @@ def test_records_the_reader_does_not_read_change_no_cell(tmp_path):
     rng = random.Random(237)
     sheets = {"S": [["a", 1, True], [dt.date(2026, 1, 2), b.XlsError(7)]], "T": [["z"]]}
     plain = read_xls(_xls_stream_path(tmp_path, b.xls_stream(sheets), "plain.xls"))
-    assert plain == "[sheet: S]\na | 1 | True\n2026-01-02 00:00:00 | #DIV/0!\n\n[sheet: T]\nz"
+    assert plain == "[sheet: S]\na | 1 | True\n2026-01-02 00:00:00 | #DIV/0! | \n\n[sheet: T]\nz"
     pool = [op for op in range(0x10000) if op not in _READ_IN_GLOBALS | _READ_IN_SHEETS]
     junk = b"".join(
         _rec(opcode, rng.randbytes(rng.randrange(40))) for opcode in rng.sample(pool, 200)
@@ -877,7 +914,7 @@ def test_rk_numbers(tmp_path):
         + _rk_cell(3, 1, _rk_int(-(2**29)))
     )
     stream = b.xls_stream({"RK": []}, sheet_extras={"RK": cells})
-    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+    assert _filled(read_xls(_xls_stream_path(tmp_path, stream))) == (
         "[sheet: RK]\n7 | -5 | 123.45 | -0.01\n1.5 | 0.015 | -2.5 | 0.09999990463256836\n"
         "2026-01-02 00:00:00 | 12:00:00 | 2026-01-02 00:00:00\n536870911 | -536870912"
     )
@@ -901,7 +938,7 @@ def test_mulrk_runs_of_numbers(tmp_path):
     )
     stream = b.xls_stream({"M": []}, sheet_extras={"M": cells})
     assert read_xls(_xls_stream_path(tmp_path, stream)) == (
-        "[sheet: M]\n1 | 2026-01-02 00:00:00 | 2.5 | 0.07\n9 | 3\n10 | 99 | 30"
+        "[sheet: M]\n1 | 2026-01-02 00:00:00 | 2.5 | 0.07\n9 |  | 3 | \n | 10 | 99 | 30"
     )
 
 
@@ -935,7 +972,7 @@ def test_cells_out_of_order_and_cells_written_twice(tmp_path):
     )
     stream = b.xls_stream({"O": []}, sheet_extras={"O": cells})
     assert read_xls(_xls_stream_path(tmp_path, stream)) == (
-        "[sheet: O]\n2 | overwritten formula\none-zero | one-two\n30 | 31"
+        "[sheet: O]\n2 | overwritten formula | \none-zero |  | one-two\n30 | 31 | "
     )
 
 
@@ -1039,7 +1076,7 @@ def test_cached_formula_results(tmp_path):
         + _string("  after tableop  ")
     )
     stream = b.xls_stream({"F": []}, sheet_extras={"F": cells})
-    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+    assert _filled(read_xls(_xls_stream_path(tmp_path, stream))) == (
         "[sheet: F]\nFalse | True | True\n#N/A | #NULL! | #N/A\n2026-01-02 06:00:00 | -7.25\n"
         "✓ ok | after array | after tableop"
     )
@@ -1068,7 +1105,7 @@ def test_boolean_and_error_cells(tmp_path):
         _rec(0x0205, struct.pack("<HHHBB", 1, c, 15, value, 0)) for c, value in enumerate((0, 1, 2))
     )
     stream = b.xls_stream({"E": []}, sheet_extras={"E": errors + bools})
-    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+    assert _filled(read_xls(_xls_stream_path(tmp_path, stream))) == (
         "[sheet: E]\n#NULL! | #DIV/0! | #VALUE! | #REF! | #NAME? | #NUM! | #N/A | #N/A\n"
         "False | True | True"
     )
@@ -1114,7 +1151,7 @@ def test_numbers_and_dates_at_the_edges(tmp_path, datemode, dates):
     cells = b"".join(_number(0, c, v) for c, v in enumerate(_EDGE_NUMBERS))
     cells += b"".join(_number(1, c, v, xf=17) for c, v in enumerate(_EDGE_DATES))
     stream = b.xls_stream({"N": []}, sheet_extras={"N": cells}, datemode=datemode)
-    assert read_xls(_xls_stream_path(tmp_path, stream)) == (
+    assert _filled(read_xls(_xls_stream_path(tmp_path, stream))) == (
         f"[sheet: N]\n{_EDGE_NUMBERS_TEXT}\n{dates}"
     )
 
@@ -1617,12 +1654,13 @@ def _rk(row: int, col: int) -> bytes:
 
 
 @pytest.mark.parametrize("max_rows", [2000, 65535])
-def test_one_cell_at_the_last_column_of_every_row_costs_no_padding(tmp_path, max_rows):
+def test_one_cell_at_the_last_column_of_every_row_costs_no_wide_padding(tmp_path, max_rows):
     """65,535 rows x 256 columns for a 0.9 MB file: 165 MB in a grid that pads every row to
-    its last cell. Only the cells that exist are kept, 11 bytes each."""
+    its last cell. Only the cells that exist are kept, 11 bytes each, and a row is written with
+    the columns that the sheet uses: here two."""
     path = _xls_with(tmp_path, b"".join(_rk(r, 255) for r in range(65535)))
     text, peak = _peak_bytes(lambda: read_xls(path, max_rows))
-    assert text == "[sheet: S]\nhello | 1\n" + "\n".join(["1"] * (max_rows - 1))
+    assert text == "[sheet: S]\nhello | 1\n" + "\n".join([" | 1"] * (max_rows - 1))
     assert peak < 6_000_000
 
 
@@ -1709,7 +1747,7 @@ def test_the_cell_cap_counts_the_cells_kept(tmp_path, monkeypatch):
     # "hello" and the RK in row 0 are two cells of one place; the RK in row 4 is the third.
     path = _xls_with(tmp_path, _rk(0, 0) + _rk(4, 2))
     monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 3)
-    assert read_xls(path) == "[sheet: S]\n1\n1"
+    assert read_xls(path) == "[sheet: S]\n1 | \n | 1"
     monkeypatch.setattr(legacy_office, "XLS_MAX_SHEET_CELLS", 2)
     assert read_xls(path, 1) == "[sheet: S]\n1"  # rows beyond the row cap are not kept
     with pytest.raises(LegacyCorrupt, match="holds more than 2 cells"):
@@ -1721,7 +1759,7 @@ def test_a_cell_beyond_the_last_column_is_stepped_over(tmp_path):
     is read. A MULRK that runs past it keeps the cells up to it."""
     run = _mulrk(1, 254, [(15, _rk_int(n)) for n in (254, 255, 256, 257)])
     path = _xls_with(tmp_path, _rk(0, 300) + _rk(0, 65535) + run + _rk(2, 0))
-    assert read_xls(path) == "[sheet: S]\nhello\n254 | 255\n1"
+    assert read_xls(path) == "[sheet: S]\nhello |  | \n | 254 | 255\n1 |  | "
 
 
 def test_worksheets_that_share_bytes_are_refused(tmp_path):
@@ -2010,7 +2048,7 @@ def test_formatting_runs_in_the_shared_strings_are_stepped_over_whatever_their_n
     parts.append(part)
     cells = _labelsst(1, 0, 0) + _labelsst(1, 1, count - 1)
     stream = b.xls_stream({"S": [[1]]}, sst=_sst(count, *parts), sheet_extras={"S": cells})
-    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: S]\n1\ns00000 | s19999"
+    assert read_xls(_xls_stream_path(tmp_path, stream)) == "[sheet: S]\n1 | \ns00000 | s19999"
 
 
 def test_shared_strings_that_run_past_their_table_are_refused(tmp_path):

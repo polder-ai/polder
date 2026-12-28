@@ -12,7 +12,8 @@
  * knows topics (SuggestionsService). Loading, a failure and "nothing known"
  * look the same: no questions, and a hint that promises nothing. An incognito
  * chat and a chosen project have their own hint, as those topics do not belong
- * there. A click emits the question; the page puts it in the composer and does
+ * there, and neither does the line about `@` and `/` (#480): not every source can
+ * be picked there. A click emits the question; the page puts it in the composer and does
  * not send it.
  *
  * Topic labels and names are data from elsewhere: they go in with
@@ -47,6 +48,9 @@ export type MascotState = 'shown' | 'hidden' | 'off';
       <h2 class="greeting" data-testid="start-greeting">{{ greeting() }}</h2>
       @if (subtitleKey(); as key) {
         <p class="subtitle" data-testid="start-subtitle">{{ key | transloco }}</p>
+      }
+      @if (scope() === 'all') {
+        <p class="commands" data-testid="start-commands">{{ 'chat.start.commands' | transloco }}</p>
       }
       @if (questions().length > 0) {
         <ul class="questions" [attr.aria-label]="'chat.start.examples' | transloco">
@@ -110,6 +114,12 @@ export type MascotState = 'shown' | 'hidden' | 'off';
       .subtitle {
         margin: 0;
         font-size: 0.95rem;
+        line-height: 1.45;
+        color: var(--pl-fg-muted);
+      }
+      .commands {
+        margin: 4px 0 0;
+        font-size: 0.85rem;
         line-height: 1.45;
         color: var(--pl-fg-muted);
       }

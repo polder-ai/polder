@@ -1,8 +1,7 @@
 """The agent contract v1 (ADR 0025) for the Jira agent: request models and hit mapping.
 
-The ``/v1`` routes in :mod:`polder_agent_jira.server.app` run the same search, synthesis, and
-media logic as the unversioned routes; this module only translates. The contract is
-``docs/contracts/agent-api.openapi.yaml``.
+The routes are in :mod:`polder_agent_jira.server.app`; this module only translates. The contract
+is ``docs/contracts/agent-api.openapi.yaml``.
 
 How a hit from :func:`polder_agent_jira.rag.search.search` becomes a ``SearchHit``:
 
@@ -72,7 +71,7 @@ Text = Annotated[str, StringConstraints(min_length=1, pattern=r"\S")]
 class SearchRequestV1(BaseModel):
     """``SearchRequest``: ``shards`` null routes by keyword, ``[]`` searches every project.
 
-    Without ``top_k`` the route uses ``research.top_k``, as ``/search`` does.
+    Without ``top_k`` the route uses ``research.top_k``.
     """
 
     query: Text

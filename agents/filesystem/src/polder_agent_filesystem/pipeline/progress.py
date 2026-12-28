@@ -17,7 +17,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from polder_agent_filesystem.config import Settings
+from polder_agent_filesystem.config import OcrConfig, Settings
+from polder_agent_filesystem.processor.ocr import ocr_status
 from polder_agent_filesystem.storage.database import (
     INTERRUPTED_REASON,
     RUN_ERROR_MAX_CHARS,
@@ -160,12 +161,26 @@ def _run_state(row: dict[str, Any], pid_alive: Callable[[int], bool]) -> tuple[s
     return "failed", error
 
 
+def _ocr_switch(ocr: OcrConfig) -> str:
+    """``on``, ``off`` (the administrator's switch can turn it on), or ``config_off``
+    (``config.yaml`` says ``enabled: false``, which the switch does not overrule)."""
+    if ocr.enabled:
+        return "on"
+    return "config_off" if ocr.off_in_config else "off"
+
+
 def index_status(
     db: Database, settings: Settings, pid_alive: Callable[[int], bool]
 ) -> dict[str, Any]:
     """The ``index`` block of GET /status: the configured roots, the current or last run,
-    ``files_to_retry``, the number of files a run with ``--retry-failed`` would parse again, and
-    ``files_unclassified``, the number of files with text that wait for the classifier.
+    ``files_to_retry``, the number of files a run with ``--retry-failed`` would parse again,
+    ``files_unclassified``, the number of files with text that wait for the classifier,
+    ``ocr_available``, whether this agent can read scans, and ``ocr_switch``, whether OCR is
+    switched on. The first call with OCR on starts Tesseract once; the answer is kept, and
+    ``ocr_available`` is absent until it is there.
+
+    ``run.files_unclassified`` is what that run left for the classifier; absent while it runs and
+    for a run of an earlier release.
 
     State rules for ``run.state``:
 
@@ -176,7 +191,7 @@ def index_status(
     - row ``failed``, or a failed rebuild: ``failed``.
 
     ``phase`` is set only while running; ``files_done``/``files_total`` are null during the
-    scan and embed phases. A rebuild started on its own (POST /api/rebuild-index,
+    scan and embed phases. A rebuild started on its own (POST /v1/admin/rebuild-index,
     ``--rebuild-only``) is not tracked. Pure apart from the database read: ``pid_alive`` is
     injected (``polder_sdk.runfile.pid_alive`` in the server).
     """
@@ -205,7 +220,9 @@ def index_status(
             "ended_at": None if state == "running" else row.get("finished_at"),
             "error": error if state in ("failed", "interrupted") else None,
         }
-    return {
+        if row.get("files_unclassified") is not None:
+            run["files_unclassified"] = max(0, int(row["files_unclassified"]))
+    status: dict[str, Any] = {
         "roots": _roots(settings),
         "run": run,
         # What a run started with ``--retry-failed`` would parse again (issue #402).
@@ -213,4 +230,9 @@ def index_status(
         # Parsed, but not classified yet: the classifier was down or failed, or a run ended
         # between the two steps. The next run classifies them (issue #401).
         "files_unclassified": db.count_unclassified_files(),
+        "ocr_switch": _ocr_switch(settings.parsers.ocr),
     }
+    available = ocr_status(settings.parsers.ocr)
+    if available is not None:
+        status["ocr_available"] = available
+    return status

@@ -27,6 +27,7 @@ const SETTINGS: AppSettings = {
   assistant: { name: 'Berta', gender: 'female' },
   language: 'en',
   projects: { maxFileSizeMb: 25 },
+  feedback: { enabled: false },
 };
 
 function response(patch: Partial<AppSettingsResponse> = {}): AppSettingsResponse {

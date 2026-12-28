@@ -28,10 +28,11 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 import argparse
 import logging
-import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from polder_sdk.sigterm import run_child
 
 if TYPE_CHECKING:
     from polder_agent_jira.config import Settings
@@ -75,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force-full",
         action="store_true",
-        help="Embed every chunk of ALL shards again; needed after changing embeddings.model.",
+        help="Embed every chunk of ALL shards again. Not needed after changing embeddings.model: "
+        "an ordinary run does that.",
     )
     parser.add_argument(
         "--dry-run",
@@ -180,17 +182,18 @@ def run_rebuild_subprocess(config_path: str, *, force_full: bool = False) -> int
     """Run the index rebuild in a child process and return its exit code.
 
     A subprocess, never in-process: the embedding libraries are not fork-safe on macOS, so
-    the rebuild needs its own interpreter whose environment prelude runs before they load.
+    the rebuild needs its own interpreter whose environment prelude runs before they load. A
+    ``SIGTERM`` to this process ends the rebuild too (``polder_sdk.sigterm``).
     """
     cmd = [sys.executable, "-m", REBUILD_MODULE, "--config", config_path]
     if force_full:
         cmd.append("--force-full")
 
     logger.info("[rebuild] %s", " ".join(cmd))
-    result = subprocess.run(cmd, check=False)
-    if result.returncode != 0:
-        logger.error("[rebuild] %s exited with code %d", REBUILD_MODULE, result.returncode)
-    return result.returncode
+    returncode = run_child(cmd)
+    if returncode != 0:
+        logger.error("[rebuild] %s exited with code %d", REBUILD_MODULE, returncode)
+    return returncode
 
 
 if __name__ == "__main__":

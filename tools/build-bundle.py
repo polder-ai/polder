@@ -16,6 +16,8 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
     runtime/node/                 the official Node.js binary and its LICENSE
     runtime/llama.cpp/            llama.cpp from tools/llama.yaml, laid out as setup-llama.py
                                   lays it out (active.json names the default backend)
+    runtime/tesseract/            Tesseract, compiled by this build, which reads scans; tessdata/
+                                  holds the English and Dutch language data, licenses/ the texts
     runtime/sources.json          where each runtime came from (URL, SHA-256, license), the
                                   libraries CPython links, and the commit it was built from
     apps/api/                     the built gateway with its production node_modules
@@ -30,6 +32,9 @@ A bundle (ADR 0006) carries its own runtimes and the built apps; the layout and 
 Never in a bundle: models, data, databases, indices, secrets, ``.env``, ``.git``, caches, or
 development dependencies. Polder's own files ship only when git tracks them, and the build
 checks the finished tree against an exclude list and fails when anything matches.
+
+It needs CMake and a C++ compiler for Tesseract: Visual Studio's C++ build tools on Windows,
+Xcode's command line tools on macOS, and GCC or Clang on Linux.
 
 Run it on the operating system you build for, from a synced checkout (``uv sync
 --all-packages``) without local changes: a bundle is built from a commit, which
@@ -91,11 +96,18 @@ Why each step is the way it is:
   never touched, and the build then imports the packages ``prune.smoke_imports`` lists and loads
   every production dependency of the gateway, and refuses a ``node_modules`` file that refers
   into a removed folder.
+- Tesseract is compiled from pinned source (``ocr`` in ``tools/bundle.yaml``, ADR 0029), because
+  its project publishes no programs: zlib, libpng, and Leptonica as static libraries, then the
+  program with them linked in, so nothing has to be installed next to it. The build then checks
+  that it reports exactly the pinned versions and no other library, that it needs only libraries
+  of the operating system, and, once the bundle is complete, that the bundled Python reads an
+  English and a Dutch scan with it, each with only its own language data.
 - ``@polder-ai/shared-types`` is published as TypeScript source in the workspace; Node.js
   does not strip types below ``node_modules``, so the bundle gets its compiled JavaScript.
 - The ZIP is deterministic: sorted entries, one timestamp (``SOURCE_DATE_EPOCH``, else the
   time of the last commit), and fixed modes (``0o755`` for executables, ``Polder.command``
-  and the program of ``Polder.app`` included, ``0o644`` for the rest).
+  and the program of ``Polder.app`` included, ``0o644`` for the rest). Only another version of the
+  C++ compiler gives another Tesseract; ``runtime/sources.json`` names the one that was used.
 
 Standard library plus PyYAML (from the workspace environment); uv and pnpm run as
 subprocesses.
@@ -119,6 +131,7 @@ import plistlib
 import re
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tomllib
@@ -158,6 +171,7 @@ PYTHON_DIR = "runtime/python"
 CPYTHON_LICENSES_DIR = "runtime/python/licenses"
 NODE_DIR = "runtime/node"
 LLAMA_DIR = "runtime/llama.cpp"
+TESSERACT_DIR = "runtime/tesseract"
 API_PACKAGE = "@polder-ai/api"
 API_DIR = "apps/api"
 API_MAIN = "dist/main.js"
@@ -195,6 +209,11 @@ MACOS_APP = "deploy/bundle/Polder.app"
 MACOS_APP_EXECUTABLE = "Contents/MacOS/Polder"
 MACOS_APP_PLIST = "Contents/Info.plist"
 MACOS_APP_FILES = (MACOS_APP_PLIST, MACOS_APP_EXECUTABLE, "Contents/Resources/Polder.icns")
+
+#: The archives of the ``ocr`` block, in build order: each one needs the ones before it.
+OCR_SOURCES = ("zlib", "libpng", "leptonica", "tesseract")
+GIT_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+CMAKE_OPTION_RE = re.compile(r"^[A-Za-z0-9_]+=[A-Za-z0-9_./-]+$")
 
 #: Windows: a path may hold 259 characters. This many are left for the folder the user unpacks
 #: into (%USERPROFILE%/Downloads/polder-<release>-windows-x86_64/ and some slack), so no path
@@ -333,6 +352,39 @@ class PnpmSpec:
 
 
 @dataclass(frozen=True)
+class OcrSource:
+    """One source archive the build compiles for Tesseract (``ocr.sources`` in bundle.yaml)."""
+
+    name: str
+    version: str
+    license: str
+    homepage: str
+    #: The license text in the archive, relative to its top folder.
+    license_file: str
+    #: ``NAME=VALUE`` settings for CMake, the same on every target.
+    options: tuple[str, ...]
+    pin: Pin
+
+
+@dataclass(frozen=True)
+class OcrSpec:
+    """Tesseract, the libraries linked into it, and its language data (ADR 0029)."""
+
+    #: In build order (:data:`OCR_SOURCES`); Tesseract is the last one.
+    sources: tuple[OcrSource, ...]
+    macos_deployment_target: str
+    data_version: str
+    data_license: str
+    data_homepage: str
+    #: ``<language>.traineddata`` per language.
+    languages: Mapping[str, Pin]
+
+    @property
+    def pins(self) -> list[Pin]:
+        return [*(source.pin for source in self.sources), *self.languages.values()]
+
+
+@dataclass(frozen=True)
 class PruneScope:
     """What the build removes below one folder of the bundle (``prune`` in bundle.yaml).
 
@@ -381,6 +433,7 @@ class BundleConfig:
     llama: LlamaLicense
     targets: Mapping[str, Target]
     pnpm: PnpmSpec
+    ocr: OcrSpec
     prune: PruneRules = field(default_factory=PruneRules)
 
 
@@ -536,6 +589,77 @@ def _runtime(raw: object, where: str, allowed: frozenset[str]) -> RuntimeSpec:
     )
 
 
+def _commit_url(block: Mapping[str, Any], template: object, where: str, name: str = "") -> str:
+    """A download URL at a commit: a branch or a tag can move, so neither is accepted."""
+    repository = str(block.get("repository") or "").strip()
+    commit = str(block.get("commit") or "").strip()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository):
+        raise BuildError(f"{where}: `repository` must be <owner>/<name>, not {repository!r}")
+    if not GIT_COMMIT_RE.match(commit):
+        raise BuildError(f"{where}: `commit` must be a full commit id (40 hex), not {commit!r}")
+    text = str(template or "").strip()
+    if "{commit}" not in text:
+        raise BuildError(f"{where}: the URL template must contain {{commit}}")
+    try:
+        return text.format(repository=repository, commit=commit, name=name)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise BuildError(f"{where}: the URL template has an unknown field") from exc
+
+
+def _required_text(block: Mapping[str, Any], where: str, *keys: str) -> dict[str, str]:
+    found = {key: str(block.get(key) or "").strip() for key in keys}
+    missing = [f"`{key}`" for key, value in found.items() if not value]
+    if missing:
+        raise BuildError(f"{where}: {', '.join(missing)} required")
+    return found
+
+
+def _ocr(raw: object, where: str, allowed: frozenset[str]) -> OcrSpec:
+    if raw is None:
+        raise BuildError(f"{where}: the block is required: every bundle reads scans (ADR 0029)")
+    block = _mapping(raw, where)
+    entries = _mapping(block.get("sources"), f"{where}.sources")
+    if tuple(entries) != OCR_SOURCES:
+        raise BuildError(f"{where}.sources must list {', '.join(OCR_SOURCES)}, in that order")
+    sources = []
+    for name, item in entries.items():
+        at = f"{where}.sources.{name}"
+        entry = _mapping(item, at)
+        text = _required_text(entry, at, "version", "license", "homepage", "license_file")
+        options = _strings(entry.get("options"), f"{at}.options")
+        bad = [option for option in options if not CMAKE_OPTION_RE.match(option)]
+        if bad:
+            raise BuildError(f"{at}.options: {bad[0]!r} is not NAME=VALUE")
+        url = _commit_url(entry, block.get("archive_url_template"), at)
+        pin = _pin_of(entry, f"{name}-{text['version']}.tar.gz", url, at, allowed)
+        sources.append(OcrSource(name=name, options=options, pin=pin, **text))
+    at = f"{where}.language_data"
+    data = _mapping(block.get("language_data"), at)
+    text = _required_text(data, at, "version", "license", "homepage")
+    languages = {}
+    for language, item in _mapping(data.get("files"), f"{at}.files").items():
+        if not re.fullmatch(r"[a-z]{3}(?:_[a-z]+)*", str(language)):
+            raise BuildError(f"{at}.files: {language!r} is not a Tesseract language code")
+        name = f"{language}.traineddata"
+        entry = _mapping(item, f"{at}.files.{language}")
+        url = _commit_url(data, data.get("url_template"), at, name)
+        pin_name = f"tessdata-{text['version']}-{name}"
+        languages[str(language)] = _pin_of(entry, pin_name, url, f"{at}.files.{language}", allowed)
+    if not languages:
+        raise BuildError(f"{at}.files: list at least one language")
+    macos = _required_text(block, where, "macos_deployment_target")["macos_deployment_target"]
+    if not re.fullmatch(r"\d+\.\d+", macos):
+        raise BuildError(f'{where}: `macos_deployment_target` must be quoted, such as "13.3"')
+    return OcrSpec(
+        sources=tuple(sources),
+        macos_deployment_target=macos,
+        data_version=text["version"],
+        data_license=text["license"],
+        data_homepage=text["homepage"],
+        languages=languages,
+    )
+
+
 def _patterns(raw: object, where: str, *, paths: bool = False) -> tuple[str, ...]:
     """A list of ``fnmatch`` patterns; ``paths`` allows ``/`` (a folder path, ``**`` included)."""
     patterns = _strings(raw, where)
@@ -601,6 +725,7 @@ def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
     node = _runtime(top.get("node"), f"{where}: node", allowed)
     llama = _llama_license(top.get("llama_cpp"), f"{where}: llama_cpp", allowed)
     pnpm = _pnpm(top.get("pnpm"), f"{where}: pnpm", allowed)
+    ocr = _ocr(top.get("ocr"), f"{where}: ocr", allowed)
     targets: dict[str, Target] = {}
     for key, item in _mapping(top.get("targets"), f"{where}: targets").items():
         entry = _mapping(item, f"{where}: targets.{key}")
@@ -628,7 +753,7 @@ def parse_config(raw: object, where: str = "bundle.yaml") -> BundleConfig:
     if not targets:
         raise BuildError(f"{where}: no `targets` listed")
     prune = _prune_rules(top.get("prune"), f"{where}: prune")
-    return BundleConfig(allowed, python, node, llama, targets, pnpm, prune)
+    return BundleConfig(allowed, python, node, llama, targets, pnpm, ocr, prune)
 
 
 def load_config(path: Path = DEFAULT_CONFIG) -> BundleConfig:
@@ -1140,13 +1265,14 @@ def launcher_for(target: Target) -> str:
 
 
 def executables_for(target: Target) -> tuple[str, ...]:
-    """Polder's own files that must be executable in a target's bundle (bundle-relative)."""
+    """Files the build itself adds that must be executable in a target's bundle (bundle-relative):
+    Polder's own, and the Tesseract it compiled."""
     if target.is_windows:
         return ()
-    launcher = PurePosixPath(launcher_for(target)).name
+    files = (PurePosixPath(launcher_for(target)).name, f"{TESSERACT_DIR}/tesseract")
     if target.os != "darwin":
-        return (launcher,)
-    return (launcher, f"{PurePosixPath(MACOS_APP).name}/{MACOS_APP_EXECUTABLE}")
+        return files
+    return (*files, f"{PurePosixPath(MACOS_APP).name}/{MACOS_APP_EXECUTABLE}")
 
 
 _APP_VERSION_RE = re.compile(r"\d+(?:\.\d+){0,2}")
@@ -1448,7 +1574,12 @@ def bundle_marker(release: str, target: Target) -> dict[str, Any]:
         "release": release,
         "os": target.os,
         "arch": target.arch,
-        "runtime": {"python": PYTHON_DIR, "node": NODE_DIR, "llama_cpp": LLAMA_DIR},
+        "runtime": {
+            "python": PYTHON_DIR,
+            "node": NODE_DIR,
+            "llama_cpp": LLAMA_DIR,
+            "tesseract": TESSERACT_DIR,
+        },
         "node_apps": {API_PACKAGE: {"dir": API_DIR, "main": API_MAIN}},
     }
 
@@ -1462,6 +1593,46 @@ def _present(bundle: Path, base: str, candidates: Iterable[str]) -> list[str]:
     return [f"{base}/{name}" for name in candidates if (bundle / base / name).exists()]
 
 
+def ocr_components(bundle: Path, ocr: OcrSpec, compiler: str = "") -> list[dict[str, Any]]:
+    """Tesseract, the libraries in it, and its language data, for ``runtime/sources.json``.
+
+    ``compiler`` is what compiled them (``GNU 13.3.0``): unlike the other runtimes, the program is
+    not a download with a published digest, so this is part of where it came from.
+    """
+    components = []
+    for source in reversed(ocr.sources):  # the program first, then what is linked into it
+        program = source.name == "tesseract"
+        component: dict[str, Any] = {
+            "name": "Tesseract" if program else f"{source.name} (linked into Tesseract)",
+            "version": source.version,
+            "license": source.license,
+            "homepage": source.homepage,
+            "path": TESSERACT_DIR,
+            "license_files": _present(bundle, TESSERACT_DIR, [ocr_license_path(source)]),
+            "source": source.pin.url,
+            "sha256": source.pin.sha256,
+        }
+        if compiler:
+            component["compiled_with"] = compiler
+        components.append(component)
+    # tessdata_fast has the same license text as Tesseract, byte for byte.
+    text = _present(bundle, TESSERACT_DIR, [ocr_license_path(ocr.sources[-1])])
+    for language, pin in ocr.languages.items():
+        components.append(
+            {
+                "name": f"Tesseract language data ({language})",
+                "version": ocr.data_version,
+                "license": ocr.data_license,
+                "homepage": ocr.data_homepage,
+                "path": f"{TESSERACT_DIR}/tessdata/{language}.traineddata",
+                "license_files": text,
+                "source": pin.url,
+                "sha256": pin.sha256,
+            }
+        )
+    return components
+
+
 def runtime_sources(
     bundle: Path,
     config: BundleConfig,
@@ -1469,12 +1640,14 @@ def runtime_sources(
     llama: Sequence[tuple[str, str, Pin]],
     libraries: Sequence[LibraryLicense] = (),
     build: Mapping[str, Any] | None = None,
+    ocr_compiler: str = "",
 ) -> dict[str, Any]:
     """``runtime/sources.json``: where each bundled runtime came from, for the license file.
 
     ``llama`` holds (backend, install folder, pin) per bundled llama.cpp build, ``libraries``
-    the libraries linked into CPython (their texts are in ``runtime/python/licenses/``), and
-    ``build`` what the bundle was built from (``commit``, ``dirty``).
+    the libraries linked into CPython (their texts are in ``runtime/python/licenses/``),
+    ``build`` what the bundle was built from (``commit``, ``dirty``), and ``ocr_compiler`` what
+    compiled Tesseract.
     """
     python_pin = config.python.assets[target.key]
     node_pin = config.node.assets[target.key]
@@ -1514,6 +1687,7 @@ def runtime_sources(
                 "sha256": pin.sha256,
             }
         )
+    components.extend(ocr_components(bundle, config.ocr, ocr_compiler))
     linked = [
         {
             "name": library.name,
@@ -1825,6 +1999,13 @@ def _uv() -> list[str]:
     return [found]
 
 
+def _cmake() -> str:
+    found = shutil.which("cmake")
+    if not found:
+        raise BuildError("cmake is not on PATH: the build compiles Tesseract with it (ADR 0029)")
+    return found
+
+
 def python_executable(python_dir: Path, target: Target) -> Path:
     if target.is_windows:
         return python_dir / "python.exe"
@@ -1953,6 +2134,261 @@ def uv_commands(root: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Tesseract (the `ocr` block, ADR 0029)
+# ---------------------------------------------------------------------------
+
+#: What a build machine may set that would change the compiler flags or let CMake find another
+#: copy of a library. (On Windows, `CL`, `LINK`, `INCLUDE`, and `LIB` do that for MSVC.)
+OCR_BUILD_ENV_DROPPED = frozenset(
+    {
+        "CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "PKG_CONFIG_PATH", "HOMEBREW_PREFIX", "CL", "_CL_",
+        "LINK", "_LINK_", "INCLUDE", "LIB", "TESSDATA_PREFIX", "MACOSX_DEPLOYMENT_TARGET",
+    }
+)  # fmt: skip
+
+#: Other libraries `tesseract --version` would name: the build must not have picked one up.
+OCR_UNWANTED = re.compile(
+    r"libcurl|libarchive|openmp|libjpeg|libtiff|libwebp|libopenjp2|libgif|libicu|pango",
+    re.IGNORECASE,
+)
+
+#: Shared libraries the program may need, per ``Target.os``: part of the operating system, or, on
+#: Linux, what the llama.cpp build in the same bundle needs too.
+OCR_SYSTEM_LIBRARIES = {
+    "win32": re.compile(
+        r"(?:kernel32|advapi32|user32|gdi32|ws2_32|shell32|ole32|shlwapi|dbghelp|ntdll"
+        r"|bcrypt(?:primitives)?)\.dll"
+        r"|(?:api|ext)-ms-win-(?!crt)[\w-]+\.dll",
+        re.IGNORECASE,
+    ),
+    "darwin": re.compile(r"/usr/lib/.+|/System/Library/.+"),
+    "linux": re.compile(r"(?:lib(?:c|m|pthread|dl|rt|stdc\+\+|gcc_s)|ld-linux[\w-]*)\.so\.\d+"),
+}
+
+#: The sentence of each generated scan, with a word only that language has.
+OCR_SENTENCES = {
+    "eng": "The invoice for the delivery of wheat must be paid within thirty days",
+    "nld": "De factuur voor de levering van tarwe moet binnen dertig dagen worden betaald",
+}
+
+#: Run by the bundled Python: draw a page, save it as a PDF without text, and read it as indexing
+#: does. Only the language given is configured, so data that is missing cannot stay unnoticed.
+OCR_CHECK = """
+import sys, tempfile
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from polder_agent_filesystem.config import OcrConfig, ParserExtensionConfig, ParsersConfig
+from polder_agent_filesystem.processor.ocr import get_ocr_engine
+from polder_agent_filesystem.processor.parser_registry import extract_document
+from polder_sdk.bundle import current_bundle
+
+language, sentence = sys.argv[1:]
+bundle = current_bundle()
+if bundle is None or bundle.tesseract is None:
+    raise SystemExit("this Python does not find the Tesseract of its bundle")
+words = sentence.split()
+page = Image.new("L", (1240, 1754), 255)
+font = ImageFont.load_default(40)
+lines = [" ".join(words[i : i + 5]) for i in range(0, len(words), 5)]
+ImageDraw.Draw(page).multiline_text((130, 200), "\\n".join(lines), fill=20, font=font, spacing=24)
+page = page.rotate(0.5, fillcolor=255)
+config = ParsersConfig(
+    extensions={"pdf": ParserExtensionConfig()},
+    ocr=OcrConfig(enabled=True, languages=[language]),
+)
+with tempfile.TemporaryDirectory() as folder:
+    scan = Path(folder) / "scan.pdf"
+    page.save(scan, resolution=150)
+    text = extract_document(str(scan), "pdf", config).text
+if get_ocr_engine(config.ocr)._command() != str(bundle.tesseract):
+    raise SystemExit("the scan was not read with the Tesseract of the bundle")
+found = text.casefold().split()
+missing = [word for word in words if word.casefold() not in found]
+if missing:
+    raise SystemExit(f"{language}: the scan was read without {missing}: {text!r}")
+print("read a scan:", language, "with", bundle.tesseract.name)
+"""
+
+
+def ocr_license_path(source: OcrSource) -> str:
+    """Where a source's license text goes, relative to ``runtime/tesseract``."""
+    return f"licenses/{source.name}-{source.version}/LICENSE"
+
+
+def ocr_build_env(target: Target, work: Path, prefix: Path) -> dict[str, str]:
+    """The environment CMake configures with: this build's compiler flags and nobody else's.
+
+    CMake adds ``CFLAGS`` and so on to its own flags; ``-DCMAKE_CXX_FLAGS`` would replace them
+    (with MSVC, ``/EHsc`` among them). The flags keep ``work`` out of the program, which names its
+    source files in assertions; :func:`build_path_leaks` checks that. They also drop unused code,
+    and, on Windows, the time of the build, so that one compiler gives one program.
+    """
+    env = {k: v for k, v in os.environ.items() if k.upper() not in OCR_BUILD_ENV_DROPPED}
+    for name in [name for name in env if name.upper().startswith("CMAKE_")]:
+        del env[name]
+    if target.is_windows:
+        trim = f"/d1trimfile:{work}\\"
+        if " " in trim:
+            trim = f'"{trim}\\"'  # the backslash before a quote is written twice
+        compile_flags = f"{trim} /Brepro /Gy"
+        link_flags = "/Brepro /OPT:REF /OPT:ICF"
+    else:
+        compile_flags = f'"-ffile-prefix-map={work}=ocr" -ffunction-sections -fdata-sections'
+        link_flags = "-Wl,--gc-sections -Wl,-s"
+        if target.os == "darwin":
+            # ld signs the program (ad hoc) as it writes it: strip here, not afterwards.
+            link_flags = "-Wl,-dead_strip -Wl,-x -Wl,-S"
+    # pkg-config looks only here: the libraries of this build.
+    env.update(
+        CFLAGS=compile_flags,
+        CXXFLAGS=compile_flags,
+        LDFLAGS=link_flags,
+        PKG_CONFIG_LIBDIR=str(prefix / "lib" / "pkgconfig"),
+    )
+    return env
+
+
+def ocr_cmake_options(target: Target, ocr: OcrSpec, prefix: Path) -> list[str]:
+    """The CMake settings every source of the ``ocr`` block gets on a target."""
+    options = [
+        "CMAKE_BUILD_TYPE=Release",
+        "BUILD_SHARED_LIBS=OFF",
+        f"CMAKE_INSTALL_PREFIX={prefix.as_posix()}",
+        "CMAKE_INSTALL_LIBDIR=lib",
+        # Where CMake looks first. It would go on to the folders of PATH, where a Windows runner
+        # has another zlib and libpng (Strawberry Perl): ocr_library_options() names those two,
+        # `options` in bundle.yaml switch every other library off, and check_tesseract() checks.
+        f"CMAKE_PREFIX_PATH={prefix.as_posix()}",
+    ]
+    if target.is_windows:
+        # The C++ runtime goes into the program: the computer may not have it.
+        options += ["CMAKE_POLICY_DEFAULT_CMP0091=NEW", "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"]
+    if target.os == "darwin":
+        options += [
+            f"CMAKE_OSX_DEPLOYMENT_TARGET={ocr.macos_deployment_target}",
+            f"CMAKE_OSX_ARCHITECTURES={target.arch}",
+            "CMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local",
+        ]
+    return options
+
+
+#: libpng takes the ``pnglibconf.h`` that comes with it, and generates none, when AWK is empty.
+#: With an AWK (a Windows runner has one), it writes the compiler flags of :func:`ocr_build_env`
+#: into a CMake script without quotes; there CMake 4 reads the backslash of a Windows path as
+#: an invalid escape and stops. Set here and not in ``bundle.yaml``: an option there needs a value.
+LIBPNG_WITHOUT_AWK = "AWK="
+
+
+def ocr_library_options(prefix: Path) -> list[str]:
+    """zlib and libpng by path (those that are built already), for libpng and Leptonica.
+
+    Their static libraries have another name on Windows (``libzs.lib``, ``libpng16_static.lib``),
+    which CMake's own search does not know in every version.
+    """
+    options = []
+    for package, pattern, include in (
+        ("ZLIB", "libz*", "ZLIB_INCLUDE_DIR"),
+        ("PNG", "libpng16*", "PNG_PNG_INCLUDE_DIR"),
+    ):
+        found = [
+            path
+            for path in sorted((prefix / "lib").glob(pattern))
+            if path.suffix in (".a", ".lib") and not path.is_symlink()
+        ]
+        if len(found) > 1:
+            raise BuildError(f"several {package} libraries in {prefix / 'lib'}: {found}")
+        for path in found:
+            options.append(f"{package}_LIBRARY={path.as_posix()}")
+            options.append(f"{include}={(prefix / 'include').as_posix()}")
+    return options
+
+
+def cmake_compiler(build: Path) -> str:
+    """The C++ compiler of a CMake build folder, such as ``GNU 13.3.0``."""
+    found = sorted(build.glob("CMakeFiles/*/CMakeCXXCompiler.cmake"))
+    if not found:
+        raise BuildError(f"{build.name}: CMake recorded no C++ compiler")
+    text = found[-1].read_text(encoding="utf-8")
+    values = [
+        re.search(rf'^set\(CMAKE_CXX_COMPILER_{key} "([^"]+)"\)', text, re.M)
+        for key in ("ID", "VERSION")
+    ]
+    return " ".join(match.group(1) for match in values if match)
+
+
+def pe_imports(program: Path) -> list[str]:
+    """The DLLs a 64-bit Windows program loads at its start (its import table)."""
+    data = program.read_bytes()
+    try:
+        header = struct.unpack_from("<I", data, 0x3C)[0]
+        if data[:2] != b"MZ" or data[header : header + 4] != b"PE\0\0":
+            raise BuildError(f"{program.name} is not a Windows program")
+        sections, optional_size = struct.unpack_from("<H12xH", data, header + 6)
+        optional = header + 24
+        if struct.unpack_from("<H", data, optional)[0] != 0x20B:
+            raise BuildError(f"{program.name} is not a 64-bit program")
+        table = struct.unpack_from("<I", data, optional + 120)[0]  # data directory 1
+
+        def offset(address: int) -> int:
+            for index in range(sections):
+                size, start, raw_size, raw = struct.unpack_from(
+                    "<4I", data, optional + optional_size + 40 * index + 8
+                )
+                if start <= address < start + max(size, raw_size):
+                    return int(address - start + raw)
+            raise BuildError(f"{program.name}: an import lies outside its sections")
+
+        names: list[str] = []
+        entry = offset(table) if table else 0
+        while table:
+            name = struct.unpack_from("<12xI", data, entry)[0]
+            if not name:
+                break
+            begin = offset(name)
+            names.append(data[begin : data.index(b"\0", begin)].decode("ascii"))
+            entry += 20
+    except (struct.error, ValueError) as exc:
+        raise BuildError(f"cannot read the imports of {program.name}: {exc}") from exc
+    return names
+
+
+def shared_libraries(program: Path, target: Target) -> list[str]:
+    """The shared libraries a program names: import table, ``otool -L``, or ``readelf -d``."""
+    if target.is_windows:
+        return pe_imports(program)
+    if target.os == "darwin":
+        lines = run(["otool", "-L", str(program)], capture=True).splitlines()[1:]
+        return [line.strip().split(" (", 1)[0] for line in lines if line.strip()]
+    text = run(["readelf", "-d", str(program)], capture=True, env={**os.environ, "LC_ALL": "C"})
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", text)
+
+
+def foreign_libraries(names: Iterable[str], target: Target) -> list[str]:
+    """The names that are no part of the operating system (:data:`OCR_SYSTEM_LIBRARIES`)."""
+    known = OCR_SYSTEM_LIBRARIES[target.os]
+    return [name for name in names if not known.fullmatch(name)]
+
+
+def ocr_version_problems(output: str, ocr: OcrSpec) -> list[str]:
+    """What ``tesseract --version`` says that differs from the pins.
+
+    Another copy of a library that CMake found on the build machine shows up here: with another
+    version, or as a library that has no pin.
+    """
+    versions = {source.name: re.escape(source.version) for source in ocr.sources}
+    problems = [
+        f"it does not report {name} {version}".replace("\\", "")
+        for name, version in versions.items()
+        if not re.search(rf"(?<![\w.]){name}[- ]v?{version}(?![\w.])", output)
+    ]
+    problems += [f"it reports {name}" for name in sorted(set(OCR_UNWANTED.findall(output)))]
+    return problems
+
+
+# ---------------------------------------------------------------------------
 # The build
 # ---------------------------------------------------------------------------
 
@@ -1973,6 +2409,8 @@ class Build:
     dirty: bool = False
     llama_installed: list[tuple[str, str, Pin]] = field(default_factory=list)
     cpython_libraries: list[LibraryLicense] = field(default_factory=list)
+    #: The C++ compiler Tesseract was compiled with (:func:`cmake_compiler`).
+    ocr_compiler: str = ""
 
     @property
     def name(self) -> str:
@@ -2046,6 +2484,7 @@ class Build:
             self.config.node.assets[self.target.key],
             self.pnpm_pin(),
             *(pin for _backend, _folder, pin in self.llama_pins()),
+            *self.config.ocr.pins,
         ]
         license_pin = self.llama_license_pin()
         if license_pin is not None:
@@ -2123,6 +2562,61 @@ class Build:
                 if not target.exists():
                     copy_file(archives[license_pin.name], target)
         self.llama_installed = pins
+
+    def build_tesseract(self, archives: Mapping[str, Path]) -> None:
+        """Compile Tesseract with its libraries linked in; the bundle gets the program, the
+        language data, and the license texts, and nothing else of the build."""
+        ocr = self.config.ocr
+        cmake = _cmake()
+        base = self.work / "ocr"
+        prefix = base / "prefix"
+        remove_tree(base)
+        dest = self.bundle / TESSERACT_DIR
+        program = "tesseract.exe" if self.target.is_windows else "tesseract"
+        env = ocr_build_env(self.target, self.work, prefix)
+        common = ocr_cmake_options(self.target, ocr, prefix)
+        jobs = str(os.cpu_count() or 1)
+        for source in ocr.sources:
+            info(f"compiling {source.name} {source.version}")
+            tree = self.unpack(archives[source.pin.name], source.name)
+            build = base / source.name
+            options = [*common, *source.options]
+            if source.name in ("libpng", "leptonica"):
+                options += ocr_library_options(prefix)
+            if source.name == "libpng":
+                options.append(LIBPNG_WITHOUT_AWK)
+            configure = [cmake, "-S", str(tree), "-B", str(build)]
+            run([*configure, *(f"-D{option}" for option in options)], env=env)
+            compile_ = [cmake, "--build", str(build), "--config", "Release", "--parallel", jobs]
+            if source.name == "tesseract":
+                run([*compile_, "--target", "tesseract"], env=env)
+                # Visual Studio builds into a folder per configuration.
+                built = [build / "bin" / "Release" / program, build / "bin" / program]
+                found = next((path for path in built if path.is_file()), None)
+                if found is None:
+                    raise BuildError(f"the Tesseract build left no {program} in {build / 'bin'}")
+                copy_file(found, dest / program)
+                # pytesseract names this configuration file on every call.
+                copy_file(tree / "tessdata/configs/txt", dest / "tessdata/configs/txt")
+                self.ocr_compiler = cmake_compiler(build)
+            else:
+                run(compile_, env=env)
+                run([cmake, "--install", str(build), "--config", "Release"], env=env)
+            copy_file(tree / source.license_file, dest / ocr_license_path(source))
+        for language, pin in ocr.languages.items():
+            copy_file(archives[pin.name], dest / "tessdata" / f"{language}.traineddata")
+        self.check_tesseract(dest / program)
+
+    def check_tesseract(self, program: Path) -> None:
+        """Refuse a Tesseract that is not what the pins say, or needs more than the system has."""
+        foreign = foreign_libraries(shared_libraries(program, self.target), self.target)
+        if foreign:
+            raise BuildError(f"{program.name} needs libraries a bundle lacks: {', '.join(foreign)}")
+        output = run([str(program), "--version"], capture=True)
+        problems = ocr_version_problems(output, self.config.ocr)
+        if problems:
+            raise BuildError(f"{program.name}: {'; '.join(problems)}. It says:\n{output}")
+        info(f"Tesseract works; compiled with {self.ocr_compiler}")
 
     # -- Python packages ----------------------------------------------------------------------
 
@@ -2222,6 +2716,16 @@ class Build:
                 "        print('imported', name)\n"
             )
             run([str(python), "-I", "-B", "-c", smoke, *modules], cwd=self.bundle)
+
+    def check_ocr(self, python: Path) -> None:
+        """The bundled Python reads a generated scan in each bundled language."""
+        script = self.work / "read-a-scan.py"  # a file, so the log shows one short command
+        script.write_text(OCR_CHECK, encoding="utf-8", newline="\n")
+        for language in self.config.ocr.languages:
+            sentence = OCR_SENTENCES.get(language)
+            if sentence is None:
+                raise BuildError(f"add a sentence for {language} to OCR_SENTENCES")
+            run([str(python), "-I", "-B", str(script), language, sentence], cwd=self.bundle)
 
     def compile_bytecode(self, python: Path) -> None:
         """Compile the bundled Python's modules once everything is installed and checked.
@@ -2392,6 +2896,7 @@ class Build:
             self.llama_installed,
             self.cpython_libraries,
             {"commit": self.commit, "dirty": self.dirty},
+            self.ocr_compiler,
         )
         write_json(self.bundle / SOURCES_FILE, sources)
         tool = self.root / "tools" / "third_party_licenses.py"
@@ -2441,10 +2946,15 @@ class Build:
         )
         checksum = write_checksum(self.archive)
         info(f"{self.archive.name}: {count} files, {self.archive.stat().st_size:,} bytes")
+        with zipfile.ZipFile(self.archive) as zf:
+            ocr = [item for item in zf.infolist() if item.filename.startswith(f"{TESSERACT_DIR}/")]
+        packed, unpacked = sum(i.compress_size for i in ocr), sum(i.file_size for i in ocr)
+        info(f"of which {TESSERACT_DIR}: {packed:,} bytes, {unpacked:,} bytes unpacked")
         return self.archive, checksum
 
     def run(self) -> tuple[Path, Path]:
         checked_cpython_licenses(self.config, self.target)  # fail before any download
+        _cmake()
         archives = self.fetch_all()
         remove_tree(self.bundle)
         remove_tree(self.work)
@@ -2456,12 +2966,14 @@ class Build:
             build_node = self.build_node(archives)
             pnpm_dir = self.unpack_pnpm(archives)
             self.add_llama(archives)
+            self.build_tesseract(archives)
             self.install_python_packages(python)
             self.prune_python()
             self.build_node_apps(build_node, pnpm_dir)
             self.add_project_files()
             self.write_marker()
             self.check_python(python)
+            self.check_ocr(python)
             self.check_node()
             self.compile_bytecode(python)
             self.write_licenses()
@@ -2631,6 +3143,8 @@ def _print_targets(config: BundleConfig) -> None:
         for runtime in (config.python, config.node):
             pin = runtime.assets[target.key]
             print(f"      {pin.name}  sha256={pin.sha256}")
+    for pin in config.ocr.pins:
+        print(f"  {pin.name} (OCR) sha256={pin.sha256}")
     print(f"  pnpm {config.pnpm.version} (build only) sha512={config.pnpm.pin.sha512}")
 
 

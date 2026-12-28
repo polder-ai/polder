@@ -294,11 +294,11 @@ def test_search_hits_get_source_url_and_old_entries_stay_bare(
     monkeypatch.setattr(search_mod, "search", lambda *args, **kwargs: hits)
 
     client = TestClient(create_app(settings, project_root=tmp_path))
-    body = client.post("/search", json={"query": "anything"}).json()
+    body = client.post("/v1/search", json={"query": "anything"}).json()
 
     images = body["hits"][0]["images"]
     assert images[0]["source_url"] == (f"{ATTACHMENT_BASE}/78512564/screen%20shot.png")
-    assert "source_url" not in images[1]
+    assert images[1]["source_url"] is None
     assert body["hits"][1]["images"] == []
 
 

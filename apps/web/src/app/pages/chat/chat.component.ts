@@ -15,8 +15,9 @@
  *     lists documents as unavailable, `no_chat`): no attach button,
  *     drop-zone or tool picker, so the tool list is never fetched;
  *   - no local chat: the composer is disabled with the reason;
- *   - a policy 403 on a question: the inline notice above the composer, and
- *     the question back in the composer (ChatService.composerRestore);
+ *   - a policy 403 on a question, or a refused pick (#480): the inline notice
+ *     above the composer, and the question back in the composer with its picks
+ *     (ChatService.composerRestore);
  *   - no access at all: the blocking overlay.
  *
  * Files of a chat (#413, ADR 0024), while projects are available and the role
@@ -73,13 +74,13 @@ import {
 import { NgComponentOutlet } from '@angular/common';
 import { Title } from '@angular/platform-browser';
 import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
-import type { DocumentTool, Snippet } from '@polder-ai/shared-types';
+import type { DocumentTool, Snippet, SourcePick } from '@polder-ai/shared-types';
 
 import { AccessBlockedOverlayComponent } from '../../components/access-blocked-overlay.component';
 import { AdminEntryButtonComponent } from '../../components/admin-entry-button.component';
 import { AuthStatusComponent } from '../../components/auth-status.component';
 import { BrandLogoComponent } from '../../components/brand-logo.component';
-import { ChatInputComponent } from '../../components/chat-input.component';
+import { ChatInputComponent, type PickedQuestion } from '../../components/chat-input.component';
 import { CitationPanelComponent } from '../../components/citation-panel.component';
 import { ConfirmDialogComponent } from '../../components/confirm-dialog.component';
 import type { CowComponent, CowPresence } from '../../components/cow/cow.component';
@@ -334,6 +335,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
           [phase]="chat.phase()"
           [waiting]="chat.waitingForFiles()"
           [errorState]="chat.errorState()"
+          [feedback]="feedbackOffered()"
           (citationClick)="onCitationClick($event)"
           (retry)="chat.retryLast()"
           (imageClick)="onImageClick($event)"
@@ -458,6 +460,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             [preset]="presetQuestion()"
             [disabled]="docToolRunning() || chat.askBlocked() !== null || incognito.starting()"
             [streaming]="chat.streaming()"
+            [destination]="chat.surface() + ' ' + (chat.projectId() ?? '')"
             [incognito]="incognito.active()"
             [attachEnabled]="documentsAllowed() && !incognito.active()"
             [chatFilesEnabled]="chatFilesOffered()"
@@ -474,6 +477,7 @@ function mediaQuerySignal(query: string): Signal<boolean> {
             (input)="onComposerInput($event)"
             (submitQuestion)="onSubmitQuestion($event)"
             (submitCalculation)="onSubmitCalculation($event)"
+            (submitPicked)="onSubmitPicked($event)"
             (stopAnswer)="chat.cancel()"
             (attach)="onAttachFile($event)"
             (attachToChat)="chatFiles.add($event)"
@@ -1010,6 +1014,11 @@ export class ChatPageComponent implements OnDestroy {
     return projects?.available === true && projects.calculate === true;
   });
 
+  /** Answers can be rated (#299): an administrator turned it on. Never in an incognito chat. */
+  protected readonly feedbackOffered = computed<boolean>(
+    () => this.chat.capabilities().feedback?.enabled === true && !this.incognito.active(),
+  );
+
   /** A new chat without a message: the start screen shows. */
   protected readonly chatEmpty = computed<boolean>(
     () => this.chat.messages().length === 0 && !this.chat.loading(),
@@ -1489,16 +1498,29 @@ export class ChatPageComponent implements OnDestroy {
    * for it (#413).
    */
   onSubmitQuestion(question: string): void {
-    const waitForFiles = this.chatFiles.pending() && !this.incognito.active();
+    this.ask(question);
+  }
+
+  /** A question for the picked sources only (#480); it waits for files only when they are picked. */
+  onSubmitPicked({ question, picks }: PickedQuestion): void {
+    this.ask(question, picks);
+  }
+
+  private ask(question: string, picks?: readonly SourcePick[]): void {
+    const waitForFiles =
+      this.chatFiles.pending() &&
+      !this.incognito.active() &&
+      (!picks || picks.includes('conversation'));
     this.chat.submit(
       question,
       'answer',
       waitForFiles ? (signal) => this.chatFiles.whenReady(signal) : undefined,
+      picks,
     );
   }
 
   /**
-   * A question sent with the composer's "Calculate" pill: a calculation over
+   * A question sent with the composer's "Calculate" chip: a calculation over
    * the selected project's documents. An attached PDF plays no part in it.
    */
   onSubmitCalculation(question: string): void {

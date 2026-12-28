@@ -41,10 +41,12 @@ __all__ = [
     "CONTRACT_VERSION",
     "ERROR_FIELDS",
     "HEALTH_FIELDS",
+    "INDEX_OCR_SWITCH_STATES",
     "INDEX_ROOT_FIELDS",
     "INDEX_RUN_FIELDS",
     "INDEX_RUN_PHASES",
     "INDEX_RUN_STATES",
+    "RETIRED_ROUTES",
     "ROUTE_CAPABILITIES",
     "SEARCH_HIT_FIELDS",
     "SEARCH_IMAGE_FIELDS",
@@ -100,6 +102,7 @@ TOPIC_FIELDS = ("shard", "name", "documents", "latest")
 ERROR_FIELDS = ("detail",)
 INDEX_RUN_STATES = ("running", "finished", "failed", "interrupted")
 INDEX_RUN_PHASES = ("scan", "parse", "classify", "embed")
+INDEX_OCR_SWITCH_STATES = ("on", "off", "config_off")
 _ADMIN_STATUSES = ("started", "already-running")
 #: The optional keys of ``SearchImage``: strings or null, and sizes (integers >= 1) or null.
 _IMAGE_OPTIONAL_STRINGS = ("file_name", "mime", "caption", "source_url")
@@ -124,6 +127,18 @@ ROUTE_CAPABILITIES: Mapping[tuple[str, str], str] = {
     ("post", "/v1/admin/run"): "admin",
     ("post", "/v1/admin/rebuild-index"): "admin",
 }
+
+#: The unversioned routes agents served before ``/v1`` (ADR 0025, step 5). No agent serves them
+#: any more: each must answer 404, whatever the manifest declares.
+RETIRED_ROUTES: tuple[tuple[str, str], ...] = (
+    ("POST", "/search"),
+    ("POST", "/ask"),
+    ("GET", "/job/{job_id}"),
+    ("GET", "/media/{media_id}"),
+    ("GET", "/status"),
+    ("POST", "/api/run"),
+    ("POST", "/api/rebuild-index"),
+)
 
 #: Sent on every request of the suite: agents accept it and use it for log correlation only.
 _REQUEST_ID = "contract-test-0001"
@@ -315,6 +330,8 @@ def _validate_run(value: object, where: str) -> None:
     _optional_int(run["files_total"], f"{where}.files_total", minimum=0)
     if not _is_int(run["files_failed"]) or run["files_failed"] < 0:
         raise _fail(f"{where}.files_failed", "must be an integer >= 0")
+    if "files_unclassified" in run:
+        _count(run["files_unclassified"], f"{where}.files_unclassified")
     _string(run["started_at"], f"{where}.started_at")
     _optional_string(run["ended_at"], f"{where}.ended_at")
     _optional_string(run["error"], f"{where}.error")
@@ -343,6 +360,11 @@ def validate_status_response(body: object) -> Mapping[str, Any]:
         _count(index["files_to_retry"], "status.index.files_to_retry")
     if "files_unclassified" in index:
         _count(index["files_unclassified"], "status.index.files_unclassified")
+    if "ocr_available" in index and not isinstance(index["ocr_available"], bool):
+        raise _fail("status.index.ocr_available", "must be true or false")
+    if "ocr_switch" in index and index["ocr_switch"] not in INDEX_OCR_SWITCH_STATES:
+        states = ", ".join(INDEX_OCR_SWITCH_STATES)
+        raise _fail("status.index.ocr_switch", f"must be one of {states}")
     return index
 
 
@@ -559,6 +581,7 @@ def check_agent_contract(
       ``POST /v1/admin/*`` (403 without a configured key, else 401 without the right one; the
       suite never sends the real key). A route whose capability the manifest does not declare
       must answer 404 or 405.
+    - the unversioned routes from before v1 (:data:`RETIRED_ROUTES`): each a 404.
 
     The agent under test runs offline: its search and inference layers are the caller's stubs.
     Raises :class:`ContractViolation` at the first mismatch.
@@ -648,6 +671,9 @@ def check_agent_contract(
             )
     if "admin" in capabilities:
         checks.append("admin")
+
+    _check_retired(client, query)
+    checks.append("retired-routes")
     return checks
 
 
@@ -663,6 +689,21 @@ def _check_stored_media(client: httpx.Client, media_id: str) -> None:
         raise _fail("GET /v1/media", "the Cache-Control header is not immutable for a year")
     if response.headers.get("x-content-type-options") != "nosniff":
         raise _fail("GET /v1/media", "X-Content-Type-Options is not nosniff")
+
+
+def _check_retired(client: httpx.Client, query: str) -> None:
+    for method, template in RETIRED_ROUTES:
+        path = template.format(job_id="contract-test", media_id=_UNKNOWN_MEDIA_ID)
+        body = {"query": query, "question": query} if method == "POST" else None
+        # PATCH as well: a route that is still there answers it with a 405, while its own method
+        # gives a 404 for an id it does not know.
+        for sent, payload in ((method, body), ("PATCH", None)):
+            status = _call(client, sent, path, json=payload).status_code
+            if status != 404:
+                raise _fail(
+                    f"{method} {template}",
+                    f"{sent} answered {status}, expected 404: the unversioned routes are removed",
+                )
 
 
 def _check_absent(client: httpx.Client, method: str, path: str, json: object) -> None:

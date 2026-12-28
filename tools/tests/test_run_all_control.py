@@ -139,6 +139,14 @@ def _wait_for(path: Path, timeout_s: float = 10.0) -> None:
         time.sleep(0.02)
 
 
+def _wait_for_children(started: list[Any], count: int, timeout_s: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while len(started) < count:
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{len(started)} of {count} services started")
+        time.sleep(0.02)
+
+
 def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, Any]]:
     connection = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=30)
     connection.request(
@@ -151,6 +159,20 @@ def _call(info: dict[str, Any], method: str, path: str) -> tuple[int, dict[str, 
     body = json.loads(response.read() or b"{}")
     connection.close()
     return response.status, body
+
+
+def _status_once_running(info: dict[str, Any], timeout_s: float = 10.0):
+    """`GET /status`, once every service runs: the channel opens before the first one starts.
+
+    Returns the last answer after `timeout_s`, so a service that never runs fails the test.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        code, status = _call(info, "GET", "/status")
+        running = all(s["state"] == "running" for s in status.get("services", []))
+        if running or time.monotonic() > deadline:
+            return code, status
+        time.sleep(0.02)
 
 
 def _in_background(
@@ -226,9 +248,7 @@ def test_a_stop_through_the_channel_asks_in_reverse_order_and_cleans_up(
     options = run_all.ControlOptions(
         profile="cpu-16gb", gateway_url="http://127.0.0.1:3000/", step_s=0.2, run_file=run_file
     )
-    thread, result = _in_background(
-        _stop_when_ready(run_file, also=lambda info: _call(info, "GET", "/status"))
-    )
+    thread, result = _in_background(_stop_when_ready(run_file, also=_status_once_running))
 
     rc = run_all.run(
         [_spec("inference", 8005), _spec("fusion", 8001), _spec("api", 3000, gateway=True)],
@@ -297,19 +317,20 @@ def test_detached_services_get_their_own_process_group_and_the_group_is_signalle
     _free_ports(monkeypatch)
     started, _events, _honors = children
     groups: list[tuple[int, int]] = []
-    by_pid = {}
 
     def killpg(pgid: int, sig: int) -> None:
         groups.append((pgid, sig))
-        if sig in (signal.SIGTERM, signal.SIGKILL) and pgid in by_pid:
-            by_pid[pgid].rc = 0
+        # `started` as it is now: run-all writes the run file before it starts the services, so
+        # when the stop below is called on a busy machine they may not all be there yet.
+        for child in started:
+            if child.pid == pgid and sig in (signal.SIGTERM, signal.SIGKILL):
+                child.rc = 0
 
     monkeypatch.setattr(run_all.os, "killpg", killpg)
     run_file = tmp_path / "run.json"
 
     def stop():
         _wait_for(run_file)
-        by_pid.update({c.pid: c for c in started})
         return _call(json.loads(run_file.read_text(encoding="utf-8")), "POST", "/stop")
 
     thread, result = _in_background(stop, on_error=_interrupt_run_all)
@@ -546,7 +567,7 @@ def test_a_console_service_starts_without_a_group_of_its_own(children):
 
 AGENT = "filesystem-agent"
 INDEX = {
-    "run_path": "/api/run",
+    "run_path": "/v1/admin/run",
     "api_key_env": "POLDER_EXAMPLE_API_KEY",
     "pipeline": "polder-example-pipeline",
 }
@@ -691,7 +712,7 @@ def test_retry_failed_asks_the_agent_for_it_and_reports_how_many_files(
         "results": [{"service": AGENT, "status": "started", "via": "agent", "files_to_retry": 3}],
         "retry_failed": True,
     }
-    assert AgentStub.paths == ["/api/run?retry_failed=true"]
+    assert AgentStub.paths == ["/v1/admin/run?retry_failed=true"]
     assert AgentStub.keys == ["k-123"]
 
 
@@ -704,7 +725,7 @@ def test_a_plain_index_asks_for_no_retry(children, agent_stub, monkeypatch):
     assert code == 202
     assert "retry_failed" not in body
     assert "files_to_retry" not in body["results"][0]
-    assert AgentStub.paths == ["/api/run"]
+    assert AgentStub.paths == ["/v1/admin/run"]
 
 
 def test_retry_failed_runs_the_pipeline_with_its_option_when_there_is_no_key(children, monkeypatch):
@@ -1520,7 +1541,7 @@ def test_the_shipped_inventory_marks_the_gateway_and_the_indexing_agent():
     assert [n for n, s in services.items() if s.get("gateway")] == ["api"]
     block = run_all.index_block("filesystem-agent", services["filesystem-agent"])
     assert block == {
-        "run_path": "/api/run",
+        "run_path": "/v1/admin/run",
         "api_key_env": "POLDER_FILESYSTEM_API_KEY",
         "pipeline": "polder-filesystem-pipeline",
         "retry_query": "retry_failed=true",
@@ -1828,6 +1849,7 @@ def test_only_groups_alive_when_the_stop_began_are_swept(tmp_path, monkeypatch, 
 
     def stop():
         _wait_for(run_file)
+        _wait_for_children(started, 2)  # the run file is there before the first one starts
         crashed = started[0]
         crashed.rc = 1  # crashed earlier: the supervisor loop forgets it
         time.sleep(0.8)
@@ -1886,7 +1908,7 @@ def redirect_pair():
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     _Collect.seen = []
-    _Redirect.target = f"http://127.0.0.1:{servers[1].server_address[1]}/api/run"
+    _Redirect.target = f"http://127.0.0.1:{servers[1].server_address[1]}/v1/admin/run"
     yield servers[0].server_address[1]
     for server in servers:
         server.shutdown()
@@ -1895,7 +1917,7 @@ def redirect_pair():
 
 def test_the_api_key_never_follows_a_redirect(redirect_pair):
     status, _body = run_all._post_loopback(
-        f"http://127.0.0.1:{redirect_pair}/api/run", {"X-API-Key": "k-123"}
+        f"http://127.0.0.1:{redirect_pair}/v1/admin/run", {"X-API-Key": "k-123"}
     )
 
     assert status == 307

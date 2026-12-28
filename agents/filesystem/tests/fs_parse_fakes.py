@@ -145,8 +145,8 @@ def report_pid_and_spin(task: Any) -> Any:
 FAKE_SOFFICE = 'sleep 300 & echo $! > "$1/child.pid"; echo $$ > "$1/leader.pid"; wait'
 
 
-def convert_in_own_session(task: str) -> Any:
-    """Run the fake soffice through ``run_tree`` (its own session), as the LibreOffice parser does.
+def convert_in_own_group(task: str) -> Any:
+    """Run the fake soffice through ``run_tree`` (its own process group), as the parser does.
 
     ``task`` is the directory for the process ids. The conversion never ends on its own.
     """
@@ -167,7 +167,7 @@ WORK_ENV = "FS_PARSE_FAKES_WORK"
 def converting_parse_worker(task: tuple[str, str, str], *args: Any, **kwargs: Any) -> Any:
     """Record this process's id, then run a conversion that never ends (directory: WORK_ENV)."""
     _record(str(os.getpid()))
-    return convert_in_own_session(os.environ[WORK_ENV])
+    return convert_in_own_group(os.environ[WORK_ENV])
 
 
 def record_pid_then_hang(task: Any, *args: Any, **kwargs: Any) -> Any:
@@ -257,3 +257,13 @@ def upload_in_unsupported_format(task: tuple[str, str], **kwargs: Any) -> Any:
         task,
         kwargs,
     )
+
+
+def parse_worker_without_fitz(*args: Any, **kwargs: Any) -> Any:
+    """The real parse worker, as in the bundle: PyMuPDF is not installed."""
+    import sys
+
+    from polder_agent_filesystem.pipeline.parse_worker import parse_worker
+
+    sys.modules["fitz"] = None  # type: ignore[assignment]
+    return parse_worker(*args, **kwargs)

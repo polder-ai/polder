@@ -212,21 +212,26 @@ parsers:
   # file_timeout_s seconds or uses more than file_memory_limit_mb megabytes (0 = no
   # memory cap). The file then becomes an error row that is not parsed again until
   # it or its parser version changes (or `polder-filesystem-pipeline --retry-failed`).
+  # Reading PDF tables and OCR stop at half of file_timeout_s: a long scan then keeps
+  # the text that was read so far.
   file_timeout_s: 600
   file_memory_limit_mb: 2048
-  # OCR fallback for image-only documents (scans, screenshots, vector PDFs).
+  # OCR for documents without text (scans, screenshots, vector PDFs) and for the scanned
+  # pages of a PDF that has text on other pages.
   # Needs the Tesseract binary and the traineddata for each language. Without
-  # the binary OCR is skipped with one warning per run.
+  # the binary OCR is skipped with one warning per run; a language without
+  # traineddata is left out with one warning. "Read scanned documents (OCR)" under
+  # Administration > Settings switches it off and on; `enabled: false` here always wins.
   ocr:
     enabled: true
     engine: "tesseract"                   # currently only tesseract
-    tesseract_path: ""                    # "" = look up on PATH
-    languages: ["eng"]                    # Tesseract language codes, e.g. ["eng", "deu"]
-    max_pages: 10                         # OCR at most the first N pages of a PDF
+    tesseract_path: ""                    # "" = the one in the Polder bundle, else on PATH
+    languages: ["eng", "nld"]             # Tesseract language codes, e.g. ["eng", "deu"]
+    max_pages: 10                         # OCR at most N pages of a PDF
     max_images: 20                        # OCR at most N embedded images per docx/xlsx
     dpi: 300                              # render resolution for PDF pages
     timeout_s: 60                         # per page or image
-    min_chars: 25                         # shorter OCR output counts as empty
+    min_chars: 25                         # shorter OCR output, or text of a page, counts as empty
     # Optional second pass with an Ollama vision model for images where
     # Tesseract finds almost nothing. Enabling it changes full_text, which
     # calls for a PARSER_VERSIONS bump and a re-ingest.
@@ -241,7 +246,7 @@ parsers:
 # Raster images inside PDF/DOCX/XLSX files go to a content-addressed store
 # (<dir>/<sha256[:2]>/<sha256>.<ext>) and get a marker in full_text at their
 # position, so the OCR text is embedded in place and clients can show the
-# images that belong to a citation (GET /media/{media_id}). The store can be
+# images that belong to a citation (GET /v1/media/{media_id}). The store can be
 # rebuilt from the source files. The filters keep decoration (bullets, logos,
 # spacers) out; they do not judge content.
 media:
@@ -305,7 +310,7 @@ potential_domains:
   summary_file: "logs/potential-domains.csv"  # one row per unique suggestion; "" disables
 
 # --- Scheduling ------------------------------------------------------------------
-# Manual runs are always available: polder-filesystem-pipeline and POST /api/run.
+# Manual runs are always available: polder-filesystem-pipeline and POST /v1/admin/run.
 schedule:
   enabled: false                          # true = run the pipeline on the cron below
   cron: "0 1 * * *"                       # daily at 01:00 (5-field cron)
@@ -324,8 +329,13 @@ embeddings:
   batch_size: 32
   chunk_max_chars: 2000
   chunk_overlap_chars: 200
-  chunk_pack_chars: 1200            # merge short paragraphs (checklists, lists) up to ~300 tokens; 0 = off
+  chunk_pack_chars: 1200            # merge short paragraphs (lists) up to ~300 tokens, header included; 0 = off
   chunk_diagram_max_chars: 6000     # a Mermaid diagram up to this size stays in one chunk; 0 = split as text
+  # Start every chunk with the headings above it and the date of its file, under the file
+  # name. A question then finds a passage by a word that only its heading has, and the model
+  # sees which chapter a figure belongs to. false = the file name only. After a change, run
+  # polder-filesystem-rebuild-index --force-full; it embeds nearly every chunk again.
+  chunk_context: true
   index_dir: "data"                       # shards: <index_prefix>_<DOMAIN>.faiss + metadata JSON
   index_prefix: "fsdocs"
   embed_in_pipeline: false                # keep false: embedding runs in the rebuild subprocess
@@ -397,9 +407,8 @@ links:
 server:
   host: "127.0.0.1"                       # loopback only; expose through the API gateway
   port: 7777
-  # Key for POST /api/run and /api/rebuild-index, and for their contract v1 forms
-  # POST /v1/admin/run and /v1/admin/rebuild-index (X-API-Key header). Empty disables all
-  # four endpoints; the pipeline CLI works without it.
+  # Key for POST /v1/admin/run and /v1/admin/rebuild-index (X-API-Key header). Empty disables
+  # both endpoints; the pipeline CLI works without it.
   api_key: "${POLDER_FILESYSTEM_API_KEY:-}"
 
 # --- Projects: private document collections uploaded through the web app ---------------

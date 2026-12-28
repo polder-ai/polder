@@ -14,6 +14,10 @@
  * all: it refuses the connection (not started yet, or restarting) or it
  * answers 503. It throws FusionFailedError when fusion answers 502: its model
  * gave no answer (#318), for the reason in `detail.code` (FusionErrorCode).
+ * Both calls throw FusionBusyError when fusion answers 429: too many questions
+ * wait for the model (#300). A stream that has started reports the same as an
+ * `error` chunk with code `busy`. `streamErrorCode` and `streamErrorCodeOf`
+ * give the code the gateway's clients see for each failure.
  */
 
 import { Inject, Injectable, Logger } from '@nestjs/common';
@@ -24,10 +28,12 @@ import {
   type FusionRequest,
   type FusionResponse,
   type FusionStreamChunk,
+  type StreamErrorCode,
 } from '@polder-ai/shared-types';
 
 import { withRequestId } from '../common/request-context';
 import { combineSignals } from '../common/abort-signals';
+import { retryAfterSeconds } from '../common/retry-after';
 import type { FusionConfig } from '../config/configuration';
 
 import { FUSION_CONFIG } from './fusion.tokens';
@@ -52,6 +58,25 @@ export class FusionUnavailableError extends Error {
 export const FUSION_CONTEXT_OVERFLOW_MESSAGE =
   'This question needs more text than the answer model can read at once. An administrator can give the model a larger context.';
 
+/** English fallback for a busy model (the web app shows its own text for the code). */
+export const FUSION_BUSY_MESSAGE =
+  'The answer model is busy with other questions. Try again in a moment.';
+
+/**
+ * Fusion did not ask its model: too many questions already wait for it (HTTP 429, #300), or too
+ * many of this user are there, and the gateway did not send this one (user-share.ts).
+ * `retryAfterS` is fusion's `Retry-After`: the seconds after which trying again makes sense.
+ */
+export class FusionBusyError extends Error {
+  constructor(
+    readonly retryAfterS?: number,
+    message = 'fusion is busy (HTTP 429)',
+  ) {
+    super(message);
+    this.name = 'FusionBusyError';
+  }
+}
+
 /**
  * Fusion's model gave no answer: the prompt did not fit its context
  * (`context_overflow`), or it failed or timed out. `message` is for the
@@ -68,6 +93,30 @@ export class FusionFailedError extends Error {
   }
 }
 
+/** The stream error codes of a fusion failure; a thread stores the same code (#389). */
+export type FusionStreamErrorCode = Extract<StreamErrorCode, `fusion_${string}`>;
+
+/** The gateway's own text for the codes that have one, instead of the upstream message. */
+export const FUSION_ERROR_MESSAGES: Partial<Record<FusionStreamErrorCode, string>> = {
+  fusion_busy: FUSION_BUSY_MESSAGE,
+  fusion_context_overflow: FUSION_CONTEXT_OVERFLOW_MESSAGE,
+};
+
+/** What the gateway calls a failure that fusion reported with `code`. */
+export function streamErrorCode(code: FusionErrorCode | undefined): FusionStreamErrorCode {
+  if (code === 'busy') return 'fusion_busy';
+  if (code === 'context_overflow') return 'fusion_context_overflow';
+  return 'fusion_error';
+}
+
+/** The same for an error this client threw; undefined for any other error. */
+export function streamErrorCodeOf(err: unknown): FusionStreamErrorCode | undefined {
+  if (err instanceof FusionBusyError) return 'fusion_busy';
+  if (err instanceof FusionUnavailableError) return 'fusion_unavailable';
+  if (err instanceof FusionFailedError) return streamErrorCode(err.code);
+  return undefined;
+}
+
 /** The FusionErrorCode of fusion's 502 body (`{"detail": {"code": ...}}`), else `inference_failed`. */
 async function failureCode(res: Response): Promise<FusionErrorCode> {
   try {
@@ -80,6 +129,15 @@ async function failureCode(res: Response): Promise<FusionErrorCode> {
     /* not JSON: an unknown failure */
   }
   return 'inference_failed';
+}
+
+/**
+ * The `timeoutMs` fusion gets for a call the gateway gives up after `limitMs`: up to a second
+ * less, so that fusion's own answer (busy, or no answer in time) arrives before the gateway
+ * stops waiting. A whole number, as fusion requires.
+ */
+function fusionBudgetMs(limitMs: number): number {
+  return Math.max(1, Math.floor(limitMs - Math.min(1000, limitMs / 10)));
 }
 
 type CodedCause = { code?: unknown; errors?: unknown };
@@ -133,7 +191,7 @@ export class FusionClient {
       res = await fetch(`${this.cfg.endpoint}/synthesize`, {
         method: 'POST',
         headers,
-        body: JSON.stringify(req),
+        body: JSON.stringify({ ...req, timeoutMs: fusionBudgetMs(this.cfg.timeoutMs) }),
         signal: AbortSignal.timeout(this.cfg.timeoutMs),
       });
     } catch (err) {
@@ -151,6 +209,7 @@ export class FusionClient {
       await res.body?.cancel().catch(() => undefined);
       throw new FusionUnavailableError('fusion /synthesize returned HTTP 503');
     }
+    if (res.status === 429) throw await this.busyError(res);
     if (res.status === 502) {
       // Fusion's body has fixed text only; the code is all the gateway needs.
       const code = await failureCode(res);
@@ -161,6 +220,12 @@ export class FusionClient {
       throw new Error(`fusion /synthesize returned HTTP ${res.status}`);
     }
     return (await res.json()) as FusionResponse;
+  }
+
+  /** The error for fusion's 429; its body holds nothing the header does not. */
+  private async busyError(res: Response): Promise<FusionBusyError> {
+    await this.discardErrorBody(res);
+    return new FusionBusyError(retryAfterSeconds(res));
   }
 
   /**
@@ -180,7 +245,8 @@ export class FusionClient {
    *   data: {"type":"done","citations":[...],"invalidCitations":[...]}\n\n
    *
    * Two time limits apply. `streamTimeoutMs` caps the whole call, including
-   * queueing behind the fusion single-flight lock and prompt prefill.
+   * the wait for a place at the model (fusion's queue) and prompt prefill;
+   * fusion gets it as the request's `timeoutMs`.
    * `streamIdleTimeoutMs` caps the silence between two chunks, and is armed
    * only once the first bytes arrived: waiting for a busy model is legitimate,
    * a model that stops mid-answer is not. A fixed cap alone used to cut
@@ -235,13 +301,17 @@ export class FusionClient {
           res = await fetch(`${this.cfg.endpoint}/synthesize/stream`, {
             method: 'POST',
             headers,
-            body: JSON.stringify(req),
+            body: JSON.stringify({ ...req, timeoutMs: fusionBudgetMs(this.cfg.streamTimeoutMs) }),
             signal,
           });
         } catch (err) {
           if (!cancelled) {
             subscriber.error(describeFailure(err));
           }
+          return;
+        }
+        if (res.status === 429) {
+          subscriber.error(await this.busyError(res));
           return;
         }
         if (!res.ok) {

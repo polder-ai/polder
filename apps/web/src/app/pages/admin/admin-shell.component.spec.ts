@@ -2,7 +2,7 @@
  * The admin section's shell: its navigation, and it watches the gateway.
  *
  * The shell is "Administration" with one group in its sub-navigation:
- * Access (Roles, Change log); up to 800 px it becomes a row of tabs. Texts
+ * Access (Roles, Change log); up to 800 px it becomes tabs that wrap. Texts
  * are asserted in English, the catalog tests run with.
  *
  * An admin page can be the first page opened (a bookmark, a reload), with no
@@ -18,7 +18,7 @@
 
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 
 import { environment } from '../../../environments/environment';
 import { AuthService, type SessionUser } from '../../services/auth.service';
@@ -130,6 +130,7 @@ describe('AdminShellComponent', () => {
         links: [
           ['Settings', '/settings'],
           ['Indexing', '/indexing'],
+          ['Answer feedback', '/feedback'],
         ],
       },
     ]);
@@ -151,6 +152,7 @@ describe('AdminShellComponent', () => {
     ).toEqual([
       ['Settings', '/settings'],
       ['Indexing', '/indexing'],
+      ['Answer feedback', '/feedback'],
       ['Documents folder', '/setup'],
     ]);
   });
@@ -166,7 +168,18 @@ describe('AdminShellComponent', () => {
     expect(actions).toEqual(['pl-language-switch', 'pl-theme-toggle', 'pl-auth-status']);
   });
 
-  it('turns the groups into one row of tabs up to 800 px', async () => {
+  it('says which page is open, not by color alone', async () => {
+    TestBed.inject(Router).resetConfig([{ path: 'audit', children: [] }]);
+    const { fixture, el } = await open();
+    await TestBed.inject(Router).navigateByUrl('/audit');
+    await settle(fixture);
+    const current = [...el.querySelectorAll('a.nav-item[aria-current]')];
+    expect(current.map((a) => [a.textContent?.trim(), a.getAttribute('aria-current')])).toEqual([
+      ['Change log', 'page'],
+    ]);
+  });
+
+  it('turns the groups into tabs that wrap up to 800 px', async () => {
     await open();
     // jsdom applies no media queries: check the phone rules exist. On a wide
     // screen both lists run in a column, so a row can only be the phone rule.
@@ -176,6 +189,10 @@ describe('AdminShellComponent', () => {
     expect(css).toMatch(/@media \(max-width: ?800px\)/);
     expect(css).toMatch(/\.admin-nav[^{]*\{[^}]*flex-direction: ?row/);
     expect(css).toMatch(/\.nav-group[^{]*\{[^}]*flex-direction: ?row/);
+    // No tab is out of view: both lists wrap, and neither scrolls.
+    expect(css).toMatch(/\.admin-nav[^{]*\{[^}]*flex-wrap: ?wrap/);
+    expect(css).toMatch(/\.nav-group[^{]*\{[^}]*flex-wrap: ?wrap/);
+    expect(css).not.toMatch(/\.admin-nav[^{]*\{[^}]*overflow-x/);
   });
 
   it('starts the connectivity poll: its first probe asks the gateway at once', async () => {

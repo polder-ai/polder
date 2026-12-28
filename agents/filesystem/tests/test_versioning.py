@@ -134,8 +134,46 @@ def test_docx_letterhead_ocr_bump_covers_docx_and_doc_only():
     from polder_agent_filesystem.pipeline.versioning import _DOCX_LETTERHEAD_OCR_BUMP
 
     for ext in ("docx", "doc"):
-        assert PARSER_VERSIONS[ext] == 9
+        # Later bumps may follow (#297); this one stays at version 9.
+        assert PARSER_VERSIONS[ext] >= 9
         assert PARSER_VERSION_HISTORY[ext][9] is _DOCX_LETTERHEAD_OCR_BUMP
     for ext, history in PARSER_VERSION_HISTORY.items():
         if ext not in ("docx", "doc"):
             assert _DOCX_LETTERHEAD_OCR_BUMP not in history.values()
+
+
+def test_structure_bump_covers_every_parser_that_writes_headings_or_tables():
+    """#297/#352/#472: headings and tables keep their shape, so these files are read again once;
+    the parsers whose text did not change get the redaction entry of the same release only."""
+    assert {ext: PARSER_VERSIONS[ext] for ext in ("pdf", "docx", "doc", "xlsx", "html", "htm")} == {
+        "pdf": 7,
+        "docx": 10,
+        "doc": 10,
+        "xlsx": 7,
+        "html": 4,
+        "htm": 4,
+    }
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        bumped = [v for v, text in history.items() if "keep their shape in full_text" in text]
+        changed = ext in ("pdf", "docx", "doc", "xlsx", "html", "htm")
+        assert bumped == ([PARSER_VERSIONS[ext]] if changed else []), ext
+
+
+def test_table_redaction_is_in_the_one_bump_of_every_extension():
+    """#297: the redaction patterns changed for every parser, so an extension that keeps its
+    version keeps readable secrets in the index. One step above 0.1.1 each, not two."""
+    from polder_agent_filesystem.pipeline.versioning import _TABLE_REDACTION
+
+    released = {"pdf": 6, "docx": 9, "xlsx": 6, "doc": 9, "xls": 6, "json": 3, "xml": 3}
+    released |= {"xsl": 3, "xslt": 3, "html": 3, "htm": 3, "txt": 2, "md": 2}
+    assert {ext: version - 1 for ext, version in PARSER_VERSIONS.items()} == released
+    for ext, history in PARSER_VERSION_HISTORY.items():
+        bumped = [version for version, text in history.items() if _TABLE_REDACTION in text]
+        assert bumped == [PARSER_VERSIONS[ext]], ext
+
+
+def test_the_xls_bump_covers_the_rows_of_both_readers():
+    """The built-in reader and parse_xlsx (method "libreoffice") write the same rows."""
+    entry = PARSER_VERSION_HISTORY["xls"][PARSER_VERSIONS["xls"]]
+    assert "whichever reader reads the file" in entry
+    assert "a cell for every column" in entry

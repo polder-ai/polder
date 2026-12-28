@@ -1,4 +1,6 @@
-"""A run while the classifier server is down: the files are classified again later (#260).
+"""A run while the classifier server is down or busy: the files are classified again later.
+
+An outage is #260, a server that answers 429 or 503 is #300.
 
 End to end through the real orchestrator, DomainClassifier and OpenAIBackend; only HTTP is
 mocked (pytest-httpx). A callback plays the inference server, up or down per test step.
@@ -20,6 +22,7 @@ import pytest
 import tenacity
 from pytest_httpx import HTTPXMock
 
+from polder_agent_filesystem.classifier import busy, domain_classifier
 from polder_agent_filesystem.classifier.openai_backend import OpenAIBackend
 from polder_agent_filesystem.config import (
     ClassifierConfig,
@@ -33,6 +36,7 @@ from polder_agent_filesystem.config import (
     SourceRootConfig,
     SourcesConfig,
 )
+from polder_agent_filesystem.pipeline import orchestrator as orchestrator_module
 from polder_agent_filesystem.pipeline.orchestrator import PipelineOrchestrator
 from polder_agent_filesystem.pipeline.versioning import CLASSIFICATION_VERSION
 from polder_agent_filesystem.storage.database import Database
@@ -47,6 +51,7 @@ class FakeServer:
 
     def __init__(self) -> None:
         self.down = False
+        self.busy: httpx.Response | None = None  # the answer to every question while set
         self.questions: list[str] = []
         # Called with each question before it is answered, on the requesting thread.
         self.before: Callable[[str], None] | None = None
@@ -58,6 +63,8 @@ class FakeServer:
             self.before(question)
         if self.down:
             raise httpx.ConnectError("connection refused", request=request)
+        if self.busy is not None:
+            return self.busy
         if "reset" in question:
             # The server dropped this one request: a failure on the file, not an outage.
             raise httpx.ReadError("connection reset by peer", request=request)
@@ -204,6 +211,135 @@ def test_files_classified_while_the_server_is_down_are_classified_again(
     again = _run(settings, db)
     assert again.files_skipped == 3
     assert server.questions == []
+
+
+def _no_wait(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Make the waits for a busy server take no time; returns the waits asked for."""
+    waits: list[float] = []
+
+    def wait_s(error: BaseException, attempt: int) -> float:
+        waits.append(busy.busy_wait_s(error, attempt))
+        return 0.0
+
+    monkeypatch.setattr(domain_classifier, "busy_wait_s", wait_s)
+    return waits
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_server_that_stays_busy_leaves_the_files_for_the_next_run(
+    env,
+    server: FakeServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+) -> None:
+    settings, db, root = env
+    settings.classifier.keyword_pre_pass = True
+    settings.classifier.max_failed_classifications = 1  # one counted failure would be final
+    waits = _no_wait(monkeypatch)
+    (root / "a.txt").write_text("Annex to the agreement.", encoding="utf-8")
+    (root / "b.txt").write_text("General terms of the agreement.", encoding="utf-8")
+    (root / "finance").mkdir()
+    (root / "finance" / "z.txt").write_text("Budget for next year.", encoding="utf-8")
+
+    server.busy = httpx.Response(status, headers={"Retry-After": "7"}, text="busy")
+    with caplog.at_level(logging.INFO):
+        result = _run(settings, db)
+
+    assert result.files_unclassified == 2
+    # One file was sent, six times; after that the run used the keywords only.
+    assert len(server.questions) == busy.MAX_BUSY_ATTEMPTS == 6
+    assert len(server.files_asked()) == 1
+    assert waits == [7.0] * 5
+    rows = _rows(db)
+    assert rows["z.txt"]["domain"] == "FINANCE"
+    for name in ("a.txt", "b.txt"):
+        assert rows[name]["domain"] == "GENERAL"
+        assert rows[name]["classification_version"] is None
+    attempts = db._query("SELECT DISTINCT classification_attempts AS n FROM files")
+    assert [r["n"] for r in attempts] == [None]
+    assert "too busy" in caplog.text
+
+    server.busy = None
+    back = _run(settings, db)
+    assert back.files_unclassified == 0
+    assert _rows(db)["a.txt"]["domain"] == "LEGAL"
+
+
+def test_a_server_that_is_busy_for_a_moment_costs_no_file(
+    env, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings, db, root = env
+    _no_wait(monkeypatch)
+    (root / "a.txt").write_text("The agreement.", encoding="utf-8")
+    server.busy = httpx.Response(429)
+
+    def free_after_two(_question: str) -> None:
+        if len(server.questions) == 3:
+            server.busy = None
+
+    server.before = free_after_two
+    assert _run(settings, db).files_unclassified == 0
+    assert len(server.questions) == 3
+    assert _rows(db)["a.txt"]["domain"] == "LEGAL"
+
+
+def test_a_stop_ends_the_wait_for_a_busy_server(env, server: FakeServer) -> None:
+    settings, db, root = env
+    (root / "a.txt").write_text("The agreement.", encoding="utf-8")
+    server.busy = httpx.Response(429, headers={"Retry-After": "120"})
+    stop = threading.Event()
+    asked = threading.Event()
+    server.before = lambda _question: asked.set()
+    results: list[Any] = []
+    run = threading.Thread(
+        target=lambda: results.append(PipelineOrchestrator(settings, db).run(stop=stop)),
+        daemon=True,
+    )
+    run.start()
+    assert asked.wait(30)
+    stop.set()
+    run.join(30)  # far below the two minutes the server asked for
+
+    assert not run.is_alive()
+    assert results[0].status == "interrupted"
+    assert len(server.questions) == 1
+    assert _rows(db)["a.txt"]["classification_version"] is None
+
+
+def test_ctrl_c_ends_the_wait_for_a_busy_server(
+    env, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pipeline command runs without a stop event; Ctrl-C raises in its main thread."""
+    settings, db, root = env
+    (root / "contract.txt").write_text("A lease between two parties.", encoding="utf-8")
+    server.busy = httpx.Response(503, headers={"Retry-After": "60"}, text="busy")
+    asked = threading.Event()
+    server.before = lambda _question: asked.set()
+
+    def interrupted(*_args: Any, **_kwargs: Any) -> None:
+        assert asked.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(orchestrator_module, "wait", interrupted)
+    pipeline = PipelineOrchestrator(settings, db)
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            pipeline.run()
+        except KeyboardInterrupt as e:
+            raised.append(e)
+
+    running = threading.Thread(target=run, daemon=True)
+    running.start()
+    running.join(10)
+    ended = not running.is_alive()
+    pipeline._get_classifier().stop.set()  # a run that hangs ends here, not after its waits
+    running.join(10)
+
+    assert ended
+    assert len(raised) == 1
 
 
 def test_a_deliberate_fallback_answer_is_final(env, server: FakeServer) -> None:

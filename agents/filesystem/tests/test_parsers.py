@@ -4,7 +4,7 @@ Fixtures are always built in-test (python-docx / openpyxl / pypdf / Pillow);
 nothing here reads real documents or data directories.
 
 PyMuPDF (``fitz``) is an optional AGPL extra. Tests that need it, either to
-exercise the PyMuPDF paths or to build a fixture PDF with embedded images, carry
+exercise the image harvest or to build a fixture PDF with embedded images, carry
 ``@pytest.mark.agpl`` and skip cleanly through the ``require_fitz`` fixture when
 it is not installed. The rest of the suite, including the "PyMuPDF is missing"
 degradation tests, runs without it.
@@ -257,7 +257,7 @@ def test_docx_paragraphs_and_tables_keep_body_order(tmp_path, parsers):
     d.save(str(f))
 
     assert extract_text(str(f), "docx", parsers) == (
-        "Section A: grains\n\n"
+        "# Section A: grains\n\n"
         "Item | Price\nExample grain B | 254\n\n"
         "Section B: fruit\n\n"
         "Item | Unit | Price\nExample fruit A |  | 2,40\n\n"
@@ -435,9 +435,7 @@ def test_legacy_office_silent_failure_still_reports_a_reason(tmp_path, monkeypat
         parser_registry.parse_legacy_office(f, cfg.extensions["doc"], cfg)
 
 
-@pytest.mark.agpl
-@pytest.mark.usefixtures("require_fitz")
-def test_pdf_pymupdf_fallback_recovers_text(tmp_path, parsers, monkeypatch):
+def test_pdf_pdfium_fallback_recovers_text(tmp_path, parsers, monkeypatch, no_fitz):
     import pypdf
 
     f = tmp_path / "encoded.pdf"
@@ -552,24 +550,19 @@ def test_pdf_text_layer_is_extracted_without_pymupdf(tmp_path, parsers, media_cf
     assert "[image:" not in parsed.text
 
 
-def test_pdf_without_text_and_without_pymupdf_is_empty_not_an_import_error(
-    tmp_path,
-    parsers,
-    media_cfg,
-    no_fitz,
-    monkeypatch,
+def test_blank_pdf_without_pymupdf_is_empty_not_an_import_error(
+    tmp_path, parsers, media_cfg, no_fitz, monkeypatch
 ):
-    """Neither pypdf nor the missing fallback may surface as a ModuleNotFoundError,
-    and scanned-PDF OCR (which renders pages through PyMuPDF) is skipped."""
+    """The missing extra may not surface as a ModuleNotFoundError; OCR runs and finds nothing."""
     parsers.ocr = OcrConfig(enabled=True, min_chars=5)
-    fake = FakeOcr()
+    fake = FakeOcr(text="")
     monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
     f = tmp_path / "blank.pdf"
     _make_blank_pdf(f)
 
-    with pytest.raises(EmptyContentError):
+    with pytest.raises(EmptyContentError, match=re.escape(parser_registry.EMPTY_MESSAGE)):
         extract_document(str(f), "pdf", parsers, media_cfg)
-    assert fake.calls == 0
+    assert fake.calls == 1
 
 
 def test_missing_pymupdf_is_reported_once_per_process(

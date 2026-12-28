@@ -22,8 +22,7 @@ shard_unit: domain
 # Default of server.port in config.example.yaml; the server binds to 127.0.0.1.
 port: 7777
 # Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
-# for readers that predate it. The unversioned routes (/search, /ask, /media/{media_id},
-# /status, /api/run, /api/rebuild-index) stay next to /v1 until the gateway calls only /v1.
+# for readers that predate it.
 health: /healthz
 entrypoints:
   server: polder_agent_filesystem.cli.run_server:main

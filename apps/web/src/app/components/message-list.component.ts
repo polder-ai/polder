@@ -48,6 +48,7 @@ import type { ChatErrorState } from '../services/chat.service';
         @for (msg of messages(); track msg.id) {
           <pl-message
             [message]="msg"
+            [feedback]="feedback()"
             (citationClick)="citationClick.emit({ messageId: msg.id, ref: $event })"
             (imageClick)="imageClick.emit($event)"
           />
@@ -87,6 +88,8 @@ export class MessageListComponent {
   /** The question waits for the chat's files (#413): "Reading the file…". */
   readonly waiting = input<boolean>(false);
   readonly errorState = input<ChatErrorState | null>(null);
+  /** The user may rate answers (#299). */
+  readonly feedback = input<boolean>(false);
   readonly citationClick = output<{ messageId: string; ref: CitationRef }>();
   readonly retry = output<void>();
   /** Bubbles up a thumbnail click (message strip or nested sources-list) so

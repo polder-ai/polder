@@ -33,6 +33,56 @@
     "chatFileInput": "Choose a file to add to this chat",
     "dropOverlayChat": "Drop a file to keep it with this chat until the chat is deleted"
   },
+  "commands": {
+    "sources": "Search only in",
+    "actions": "Actions",
+    "picked": "Search only in these sources",
+    "remove": "Remove {{ name }}",
+    "keep": "Remember for this chat",
+    "added": "{{ names }} added. The next question searches only the sources you picked.",
+    "removed": "{{ name }} removed.",
+    "countOne": "1 option",
+    "count": "{{ count }} options",
+    "loading": "Loading the options…",
+    "loadFailedMenu": "The options could not be loaded.",
+    "loadFailed": "Your question was not sent: the @ sources and / actions could not be loaded. Try again.",
+    "noMatch": "Nothing is called {{ name }}. It stays part of your question.",
+    "nearMatch": "Nothing is called {{ typed }}. Did you mean {{ name }}?",
+    "nearMiss": "Not sent. Nothing is called {{ typed }}. Did you mean {{ name }}? If not, put a word in front of it.",
+    "moved": "Not sent: you opened another chat or chose another project while your question was waiting. Send it again to ask it here.",
+    "absent": "Not sent: this server cannot search only in the sources you picked. Remove them to search everything.",
+    "blocked": "Not sent. {{ name }}: {{ reason }}",
+    "oneAction": "Not sent. Use one / action at a time.",
+    "reason": {
+      "role": "Your role does not give access to this. Ask an administrator for access.",
+      "agent_unavailable": "This service does not answer right now. You can still try.",
+      "model_unavailable": "The answer model is not running right now. You can still try.",
+      "projects_off": "Projects and files in chats are not available on this server.",
+      "calculation_off": "Calculations are not available on this server.",
+      "incognito_off": "Incognito chats are not available on this server.",
+      "single_user_only": "This only works on a server without sign-in. Use “polder index --retry-failed” instead.",
+      "other": "This cannot be used right now.",
+      "project_chosen": "A project is chosen under the box. Choose “All sources” there first.",
+      "no_files": "There are no files in this chat yet. Add one with +.",
+      "incognito_sources": "An incognito chat can only pick its own files.",
+      "incognito_calculate": "This does not work in an incognito chat."
+    },
+    "help": {
+      "title": "Sources and actions",
+      "intro": "Type @ or / at the start of your question. English and Dutch names both work.",
+      "source": {
+        "title": "@ chooses where to search",
+        "text": "You can pick more than one. Only what you pick is searched."
+      },
+      "action": {
+        "title": "/ starts an action",
+        "text": "Use one at a time."
+      },
+      "also": "also {{ names }}",
+      "example": "Example:",
+      "unavailable": "Not available:"
+    }
+  },
   "filePill": {
     "group": "Attached file",
     "remove": "Remove file",
@@ -101,6 +151,7 @@
   "start": {
     "examples": "Example questions",
     "subtitle": "What are we looking for?",
+    "commands": "Type @ to choose a source or / for an action.",
     "greeting": {
       "morning": "Good morning",
       "morningNamed": "Good morning, {{ name }}",
@@ -207,7 +258,22 @@
     "imageStrip": "Images from cited sources",
     "cancelled": "Cancelled",
     "interrupted": "Answer incomplete — generation stopped early. The sources below are complete.",
-    "uncited": "This answer could not be linked to a source. Check it before you rely on it."
+    "uncited": "This answer could not be linked to a source. Check it before you rely on it.",
+    "picked": "Picked sources: {{ sources }}",
+    "missingSources": "Could not use {{ sources }}. The answer may be there: try again later.",
+    "chatFiles": "the files of this chat"
+  },
+  "filter": {
+    "documents": "Documents",
+    "applied": "{{ source }}: only {{ what }}",
+    "nothingMatched": "{{ source }}: no match for {{ what }}, so everything was searched",
+    "filesFrom": "{{ files }} {{ period }}",
+    "types": "{{ types }} files",
+    "anyType": "files",
+    "in": "from {{ period }}",
+    "between": "from {{ from }} to {{ to }}",
+    "since": "from {{ from }} or later",
+    "until": "from {{ to }} or earlier"
   },
   "diagram": {
     "label": "Diagram",
@@ -233,7 +299,7 @@
     "images": "Images for this source",
     "moreImages": "{{ count }} more images",
     "type": {
-      "filesystem": "File",
+      "filesystem": "Documents",
       "project": "Project",
       "conversation": "This chat",
       "incognito": "Incognito file"
@@ -261,7 +327,8 @@
     "noFields": "This tool returned no results.",
     "yes": "Yes",
     "no": "No",
-    "evidence": "Evidence ({{ count }})"
+    "evidence": "Evidence ({{ count }})",
+    "notLoaded": "The result could not be shown. Reload the page and try again."
   },
   "sidebar": {
     "renameLabel": "New title for conversation {{ title }}",
@@ -300,6 +367,36 @@
       "message": "Files you add this way are saved in {{ folder }}. Everyone who may search the shared documents can find and read them, and the next index run processes them like any other file there. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
       "messageNoFolder": "Files you add this way are saved in the shared documents folder, the first folder of the index. Everyone who may search the shared documents can find and read them. If this folder syncs with a cloud service such as OneDrive, iCloud Drive or Dropbox, the files leave this computer too.",
       "ok": "Add files"
+    }
+  },
+  "feedback": {
+    "question": "Was this answer helpful?",
+    "up": "Helpful",
+    "down": "Not helpful",
+    "why": "What was wrong?",
+    "reason": {
+      "wrong": "Incorrect",
+      "incomplete": "Incomplete",
+      "wrong_source": "Wrong source",
+      "no_answer": "No answer",
+      "other": "Something else"
+    },
+    "status": {
+      "private": "Only you can see this rating.",
+      "neverShared": "Only you can see this rating. This answer cannot be shared, because it may use your own files.",
+      "shared": "Shared with the administrators, without your name.",
+      "removed": "Rating removed."
+    },
+    "share": "Share with administrators…",
+    "stopSharing": "Stop sharing",
+    "takeBack": "Take back",
+    "panel": {
+      "intro": "This is what the administrators will see. Check it for personal details.",
+      "question": "Your question",
+      "cited": "Documents the answer cites",
+      "citedNone": "None",
+      "hidden": "They also see your rating, the reason and the day. They do not see your name or the answer.",
+      "confirm": "Share"
     }
   }
 }

@@ -37,6 +37,7 @@ import type { AdminSessionService } from '../admin/admin-session.service';
 import { GATEWAY_ASSISTANT } from '../common/assistant';
 import type { ProjectsService } from '../projects/projects.service';
 import type { IncognitoService } from '../incognito/incognito.service';
+import type { SettingsService } from '../settings/settings.service';
 import type { UploadsService } from '../uploads/uploads.service';
 
 import { CapabilitiesController } from './capabilities.controller';
@@ -94,6 +95,24 @@ describe('CapabilitiesController', () => {
         );
       expect(await as(true)).toEqual({ assistantName: 'Berta', agents: AGENTS, admin: true });
       expect(await as(false)).toEqual({ assistantName: 'Berta', agents: AGENTS });
+    });
+
+    it('says that answers can be rated only while the runtime setting is on (#299)', async () => {
+      let enabled = false;
+      const settings = { effective: () => ({ feedback: { enabled } }) };
+      const controller = new CapabilitiesController(
+        flagOff(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        settings as unknown as SettingsService,
+      );
+      expect(await controller.capabilities(requestAs([]))).not.toHaveProperty('feedback');
+      enabled = true;
+      const res = await controller.capabilities(requestAs([]));
+      expect(res.feedback).toEqual({ enabled: true });
     });
 
     it('reads the assistant name per request (runtime settings)', async () => {

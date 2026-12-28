@@ -16,8 +16,7 @@ shard_unit: project
 # Default of server.port in config.example.yaml; the server binds to loopback only.
 port: 9999
 # Served by server/app.py. Deprecated by the contract, which fixes liveness at GET /healthz; kept
-# for readers that predate it. The unversioned routes (/search, /ask, /media/{media_id}) stay
-# next to /v1 until the gateway calls only /v1.
+# for readers that predate it.
 health: /healthz
 entrypoints:
   server: polder_agent_jira.cli.run_server:main

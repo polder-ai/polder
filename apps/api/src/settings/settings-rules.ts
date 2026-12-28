@@ -39,10 +39,10 @@ export const normalizeMaxFileSizeMb: SettingRule = (raw) => {
 };
 
 /**
- * `branding.mascot`: `'true'` or `'false'` (also with surrounding white space), or a JSON boolean;
+ * An on/off key: `'true'` or `'false'` (also with surrounding white space), or a JSON boolean;
  * normalized to the string. The web app sends a string, as for every key.
  */
-export const normalizeMascot: SettingRule = (raw) => {
+const onOff: SettingRule = (raw) => {
   const text = typeof raw === 'string' ? raw.trim() : typeof raw === 'boolean' ? String(raw) : '';
   if (text !== 'true' && text !== 'false') throw new Error('must be true or false');
   return text;
@@ -54,7 +54,7 @@ export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
   'branding.colors.light.secondary': color,
   'branding.colors.dark.accent': color,
   'branding.colors.dark.secondary': color,
-  'branding.mascot': normalizeMascot,
+  'branding.mascot': onOff,
   'assistant.name': normalizeAssistantName,
   'assistant.gender': (raw) => {
     if (!isAssistantGender(raw)) {
@@ -69,6 +69,7 @@ export const SETTING_RULES: Readonly<Record<AppSettingKey, SettingRule>> = {
     return raw;
   },
   'projects.maxFileSizeMb': normalizeMaxFileSizeMb,
+  'feedback.enabled': onOff,
 };
 
 /** The themes with a brand color among `keys`: the ones the contrast gate checks. */
@@ -106,6 +107,8 @@ export function settingValue(settings: AppSettings, key: AppSettingKey): string 
       return settings.language;
     case 'projects.maxFileSizeMb':
       return String(settings.projects.maxFileSizeMb);
+    case 'feedback.enabled':
+      return String(settings.feedback.enabled);
   }
 }
 
@@ -145,6 +148,9 @@ export function withSetting(settings: AppSettings, key: AppSettingKey, value: st
       break;
     case 'projects.maxFileSizeMb':
       next.projects.maxFileSizeMb = Number(value);
+      break;
+    case 'feedback.enabled':
+      next.feedback.enabled = value === 'true';
       break;
   }
   return next;

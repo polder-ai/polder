@@ -283,6 +283,11 @@ class Database:
 
     # --- Issue management ---
 
+    def get_issue_update_times(self) -> dict[str, str]:
+        """``{issue_key: updated}`` of every stored issue, as the backup wrote it."""
+        rows = self._get_conn().execute("SELECT issue_key, updated FROM issues").fetchall()
+        return {r["issue_key"]: r["updated"] or "" for r in rows}
+
     def upsert_issue(
         self,
         project_key: str,

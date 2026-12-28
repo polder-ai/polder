@@ -16,7 +16,12 @@ import { i18nText } from '../../i18n/i18n-text';
 import { IndexingPageComponent } from './indexing.component';
 
 function answerWith(
-  extra: { filesToRetry?: number; state?: 'finished' | 'running'; id?: string } = {},
+  extra: {
+    filesToRetry?: number;
+    state?: 'finished' | 'running';
+    id?: string;
+    ocrAvailable?: boolean;
+  } = {},
 ): IndexStatusResponse {
   const running = extra.state === 'running';
   return {
@@ -36,6 +41,7 @@ function answerWith(
         filesFailed: 0,
       },
       ...(extra.filesToRetry === undefined ? {} : { filesToRetry: extra.filesToRetry }),
+      ...(extra.ocrAvailable === undefined ? {} : { ocrAvailable: extra.ocrAvailable }),
     },
   };
 }
@@ -92,6 +98,18 @@ describe('IndexingPageComponent', () => {
     await open(answerWith({ filesToRetry: 7 }));
     expect(button()?.textContent?.trim()).toBe('Retry failed files (7)');
     expect(button()?.disabled).toBe(false);
+  });
+
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, false],
+  ])('names OCR in the hint unless scans cannot be read (%s) (#486)', async (available, named) => {
+    await open(answerWith({ filesToRetry: 7, ocrAvailable: available }));
+    const hint = el().querySelector('#retry-hint')!.textContent!;
+    expect(hint.includes('OCR')).toBe(named);
+    expect(hint).toContain('LibreOffice');
+    expect(hint).toContain('raised a limit');
   });
 
   it('asks for a run that retries the failed files, and says how many it reads again', async () => {

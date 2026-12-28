@@ -80,20 +80,23 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 
 ## Indexing
 
-- **The release bundle does not read scans.** The shared index has no OCR in the release bundle:
-  text in scanned pages and in pictures is not indexed. A scanned file is counted as a file that
-  could not be processed, which the indexing page shows, and its error says "scanned document".
-  OCR in the bundle is planned ([#472](https://github.com/polder-ai/polder/issues/472)).
+- **Scans are read with limits.** The release bundle reads scans in Dutch and English (OCR). It reads
+  at most 10 pages of a PDF this way: the first ones when the file has no text at all, and otherwise
+  the scanned pages between the pages with text. A smaller picture on a page with text is not read.
+  Tables in a scan become plain lines. See [Scanned PDFs](projects.md#scanned-pdfs).
+- **After an update from 0.1, a configuration that you edited still reads scans as English.** The
+  bundle renews the documents agent's configuration only when it is unchanged. In an edited one, add
+  Dutch as [Install](install.md#update) says.
 - **Changed chunk settings do not rebuild unchanged files.** The indexer rebuilds a shard when a
   file changed or the embedding version is older. It does not look at `chunk_max_chars`,
-  `chunk_overlap_chars`, `chunk_pack_chars`, or `chunk_diagram_max_chars` in the `embeddings`
-  section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
+  `chunk_overlap_chars`, `chunk_pack_chars`, `chunk_diagram_max_chars`, or `chunk_context` in the
+  `embeddings` section. After you change one, run `uv run polder-filesystem-rebuild-index --force-full` with
   `POLDER_PROFILE` set. That embeds every chunk of every shard again, which can take long on a CPU.
-- **A changed embedding model does not start a rebuild on its own.** After you change
-  `embeddings.model`, run the `rebuild-index` command of each agent with `--force-full`, for example
-  `uv run polder-filesystem-rebuild-index --force-full`. Until then the agent logs a warning when it
-  loads a shard of the previous model, and its search results are unreliable. A shard last written
-  by 0.1.0 or older does not name its model, so there is no warning for it. The index of a project
+- **After a change of the embedding model, search is unreliable until the next indexing run ends.**
+  That run embeds every shard of the previous model again; until then the agent logs a warning when
+  it loads one. A shard last written by 0.1 does not name its model, so there is no warning and no
+  rebuild for it: run the `rebuild-index` command of each agent once with `--force-full`, for example
+  `uv run polder-filesystem-rebuild-index --force-full`. The index of a project
   is rebuilt at its next upload, but not when 0.1.0 or older wrote it last: make such a project
   again.
 - **Older Word and Excel files give text and numbers only.** The built-in readers for `.doc` and
@@ -111,11 +114,9 @@ Found something that is not here? Open a "Beta test report" and attach a diagnos
 - **Text files in a project must be UTF-8.** A `.txt`, `.md`, or `.html` file in another encoding,
   including UTF-16, is refused with "The content of the file does not match its file type".
   Save the file as UTF-8 and upload it again. See [Projects](projects.md).
-- **The release bundle does not read scans.** It has no OCR, so a scanned PDF ends as failed with
-  "Scanned document: this version of Polder does not read scans (no OCR)". OCR in the bundle is
-  planned ([#472](https://github.com/polder-ai/polder/issues/472)). In a source checkout it needs
-  three extra parts: Tesseract, the `ocr` extra, and the AGPL-licensed `pdf-fallback-agpl` extra.
-  See [Scanned PDFs](projects.md#scanned-pdfs).
+- **Project files are not read again.** A scan that you added before Polder could read it, or while
+  OCR was switched off, stays failed: add the file again. See
+  [Scanned PDFs](projects.md#scanned-pdfs).
 - **Deleting a project has not been checked on Windows.** Windows refuses to delete a folder
   while a program holds a file in it. The agent keeps its database connections short and retries
   the removal, but nobody has run it on real hardware yet. If a delete fails there, try it again

@@ -26,6 +26,7 @@ import { AppSettingEntity } from './entities/app-setting.entity';
 import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
 import { UploadEntity } from './entities/upload.entity';
+import { MessageFeedbackEntity } from './entities/message-feedback.entity';
 import { Initial0000011700000000000 } from './migrations/000001-initial';
 import { Specials0000021700000000000 } from './migrations/000002-specials';
 import { PepperVersioning0000031700000000000 } from './migrations/000003-pepper-versioning';
@@ -41,6 +42,8 @@ import { Projects0000121700000000000 } from './migrations/000012-projects';
 import { Uploads0000131700000000000 } from './migrations/000013-uploads';
 import { ProjectInbox0000141700000000000 } from './migrations/000014-project-inbox';
 import { ProjectConversation0000151700000000000 } from './migrations/000015-project-conversation';
+import { MessageAskOptions0000161700000000000 } from './migrations/000016-message-ask-options';
+import { MessageFeedback0000171700000000000 } from './migrations/000017-message-feedback';
 
 /**
  * Resolve a database path against the project root (the same root the config loader uses:
@@ -72,6 +75,8 @@ export const MIGRATIONS = [
   Uploads0000131700000000000,
   ProjectInbox0000141700000000000,
   ProjectConversation0000151700000000000,
+  MessageAskOptions0000161700000000000,
+  MessageFeedback0000171700000000000,
 ] as const;
 
 export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): DataSourceOptions {
@@ -90,6 +95,7 @@ export function buildDataSourceOptions(overrides?: Partial<DataSourceOptions>): 
       ProjectEntity,
       ProjectDocumentEntity,
       UploadEntity,
+      MessageFeedbackEntity,
     ],
     migrations: [...MIGRATIONS],
     migrationsRun: false,

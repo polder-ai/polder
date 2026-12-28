@@ -1,20 +1,17 @@
 """FastAPI server for the Jira agent (binds to loopback; see ``server.host``).
 
-Endpoints:
-    POST /ask              submit a question, get an answer with cited Jira sources
-    POST /search           semantic search only, no LLM synthesis
-    GET  /media/{media_id} raw bytes of a harvested attachment image
-    GET  /healthz          liveness and shard inventory
-    GET  /                 minimal HTML page
+Endpoints (the /v1 routes are the agent contract v1: ADR 0025,
+docs/contracts/agent-api.openapi.yaml):
+    POST /v1/ask              submit a question, get an answer with cited Jira sources
+    POST /v1/search           semantic search only, no LLM synthesis
+    GET  /v1/media/{media_id} raw bytes of a harvested attachment image
+    GET  /v1/topics           what the shards are about (polder_agent_jira.server.topics)
+    GET  /healthz             liveness, ``agent``, ``version``, ``contract``, and the shards
+    GET  /                    minimal HTML page
 
-The agent contract v1 (ADR 0025, docs/contracts/agent-api.openapi.yaml) is served next to the
-unversioned routes above, which the gateway still calls: POST /v1/search, POST /v1/ask, and
-GET /v1/media/{media_id}. Each runs the same handler logic as its unversioned twin;
-polder_agent_jira.server.v1 maps the hits to the v1 shapes. GET /v1/topics has no twin
-(polder_agent_jira.server.topics). GET /healthz also reports ``agent``, ``version``, and
-``contract``.
+polder_agent_jira.server.v1 has the request models and maps the hits to the v1 shapes.
 
-The synthesizer is loaded lazily on the first /ask. /search hits FAISS only and skips the
+The synthesizer is loaded lazily on the first /v1/ask. /v1/search hits FAISS only and skips the
 LLM entirely. Both run their blocking work (embedding, FAISS, SQLite) in a worker thread, so
 one slow request never stalls the event loop for the others.
 
@@ -38,7 +35,6 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel
 
 from polder_agent_jira.config import Settings, message_catalog, resolve_media_root
 from polder_agent_jira.server.v1 import (
@@ -83,18 +79,6 @@ _SCRIPT_TEXT_KEYS = (
 
 class _SynthesisFailed(Exception):
     """Synthesis raised; the cause is chained, and never reaches a response body."""
-
-
-class AskRequest(BaseModel):
-    question: str
-    top_k: int | None = None
-    project_keys: list[str] | None = None
-
-
-class SearchRequest(BaseModel):
-    query: str
-    top_k: int | None = None
-    project_keys: list[str] | None = None
 
 
 _PAGE = Template("""<!doctype html>
@@ -150,6 +134,8 @@ function link(url, text) {
   a.rel = 'noopener noreferrer';
   return a;
 }
+// The title of a document is the issue key and the summary.
+function documentLink(d) { return link((d || {}).source_url, (d || {}).title || ''); }
 function score(value) { return Number(value || 0).toFixed(3); }
 function show(nodes) { out.replaceChildren(...nodes); }
 async function post(path, payload) {
@@ -164,20 +150,22 @@ function question() { return document.getElementById('q').value.trim(); }
 async function ask() {
   const q = question(); if (!q) return;
   show([el('p', '', T.busy)]);
-  render(await post('/ask', {question: q}));
+  render(await post('/v1/ask', {question: q}));
 }
 async function search() {
   const q = question(); if (!q) return;
   show([el('p', '', T.busy)]);
-  renderSearch(await post('/search', {query: q}));
+  renderSearch(await post('/v1/search', {query: q}));
 }
 function render(j) {
   const nodes = [el('div', 'ans', j.answer || T.no_answer), el('h3', '', T.sources_heading)];
   for (const s of (j.sources || [])) {
     const row = el('div', 'src');
-    row.append('[' + s.n + '] ', link(s.url, s.issue_key), ' — ' + (s.summary || '') + ' ');
-    row.append(el('span', 'small', '(' + (s.status || '') + ', '
-      + String(s.updated || '').slice(0, 10) + ', ' + T.score_label + ' ' + score(s.score) + ')'));
+    const extra = s.extra || {};
+    row.append('[' + s.n + '] ', documentLink(s.document), ' ');
+    row.append(el('span', 'small', '(' + (extra.status || '') + ', '
+      + String(extra.updated || '').slice(0, 10) + ', '
+      + T.score_label + ' ' + score(s.score) + ')'));
     nodes.push(row);
   }
   show(nodes);
@@ -186,11 +174,10 @@ function renderSearch(j) {
   const nodes = [el('h3', '', T.results_heading)];
   for (const h of (j.hits || [])) {
     const row = el('div', 'src');
-    row.append(link(j.deeplink_base + '/' + (h.issue_key || ''), h.issue_key),
-      ' — ' + (h.summary || '') + ' ');
-    row.append(el('span', 'small', '(' + (h.status || '') + ', '
+    row.append(documentLink(h.document), ' ');
+    row.append(el('span', 'small', '(' + ((h.extra || {}).status || '') + ', '
       + T.score_label + ' ' + score(h.score) + ')'));
-    row.append(el('div', 'small snippet', String(h.chunk || '').slice(0, 400) + '…'));
+    row.append(el('div', 'small snippet', String(h.text || '').slice(0, 400) + '…'));
     nodes.push(row);
   }
   show(nodes);
@@ -280,7 +267,6 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
             "deeplink_base": settings.deeplink.base_url,
         }
 
-    @app.get("/media/{media_id}")
     @app.get("/v1/media/{media_id}")
     async def get_media(media_id: str, w: str | None = None) -> Response:
         """Serve harvested image bytes.
@@ -317,7 +303,7 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         return response
 
     def _search_hits(query: str, k: int, project_keys: list[str] | None) -> list[dict[str, Any]]:
-        """Blocking part of /search and /v1/search: query embedding, FAISS, SQLite ref counts."""
+        """Blocking part of /v1/search: query embedding, FAISS, SQLite ref counts."""
         from polder_agent_jira.rag import search as search_mod
         from polder_agent_jira.rag.media_filter import filter_boilerplate_images
         from polder_agent_jira.rag.synthesize import enrich_images_with_source_url
@@ -346,24 +332,13 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
             )
         return hits
 
-    @app.post("/search")
-    async def post_search(req: SearchRequest) -> JSONResponse:
-        # Embedding the query and scanning FAISS shards block for as long as
-        # they take; run them off the event loop.
-        k = req.top_k or settings.research.top_k
-        hits = await asyncio.to_thread(_search_hits, req.query, k, req.project_keys)
-        return JSONResponse(
-            {
-                "hits": hits,
-                "deeplink_base": settings.deeplink.base_url.rstrip("/"),
-            }
-        )
-
     @app.post("/v1/search")
     async def post_search_v1(req: SearchRequestV1) -> dict[str, Any]:
-        # ``shards`` has the meaning ``project_keys`` has: null routes by keyword, [] searches
-        # every project, a list restricts to those projects.
+        # ``shards`` are project keys: null routes by keyword, [] searches every project, a list
+        # restricts to those projects.
         k = resolve_top_k(req.top_k, settings.research.top_k, SEARCH_TOP_K_MAX)
+        # Embedding the query and scanning FAISS shards block for as long as
+        # they take; run them off the event loop.
         hits = await asyncio.to_thread(_search_hits, req.query, k, req.shards)
         return {"hits": to_v1_hits(hits, settings.deeplink.base_url)}
 
@@ -402,12 +377,6 @@ def create_app(settings: Settings, project_root: Path | None = None) -> FastAPI:
         except Exception as exc:
             raise _SynthesisFailed from exc
         return result, hits
-
-    @app.post("/ask")
-    async def post_ask(req: AskRequest) -> JSONResponse:
-        k = req.top_k or settings.research.top_k
-        result, _hits = await _ask(req.question, k, req.project_keys)
-        return JSONResponse(result)
 
     @app.post("/v1/ask", response_model=None)
     async def post_ask_v1(req: AskRequestV1) -> dict[str, Any] | JSONResponse:

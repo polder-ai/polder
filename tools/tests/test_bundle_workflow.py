@@ -144,6 +144,21 @@ def test_path_filter_covers_the_issue_files_and_the_workflow_itself(
     assert ".github/workflows/release.yml" in paths
 
 
+def test_path_filter_covers_what_the_ocr_check_runs(workflow: dict[str, Any]) -> None:
+    """The build ends with reading a scan through these modules (Build.check_ocr)."""
+    paths = set(_triggers(workflow)["pull_request"]["paths"])
+    agent = "agents/filesystem/src/polder_agent_filesystem"
+    needed = {
+        f"{agent}/config.py",
+        f"{agent}/processor/ocr.py",
+        f"{agent}/processor/parser_registry.py",
+        "packages/sdk/src/polder_sdk/bundle.py",
+        "packages/sdk/src/polder_sdk/tesseract.py",
+    }
+    assert paths >= needed
+    assert all((REPO_ROOT / path).is_file() for path in needed)
+
+
 def test_path_filter_covers_the_node_inputs(workflow: dict[str, Any]) -> None:
     # The gateway in the bundle is installed from these files (#163).
     paths = set(_triggers(workflow)["pull_request"]["paths"])

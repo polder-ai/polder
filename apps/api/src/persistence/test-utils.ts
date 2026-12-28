@@ -18,6 +18,7 @@ import { AppSettingEntity } from './entities/app-setting.entity';
 import { ProjectEntity } from './entities/project.entity';
 import { ProjectDocumentEntity } from './entities/project-document.entity';
 import { UploadEntity } from './entities/upload.entity';
+import { MessageFeedbackEntity } from './entities/message-feedback.entity';
 
 export async function createInMemoryDataSource(): Promise<DataSource> {
   const ds = new DataSource({
@@ -33,6 +34,7 @@ export async function createInMemoryDataSource(): Promise<DataSource> {
       ProjectEntity,
       ProjectDocumentEntity,
       UploadEntity,
+      MessageFeedbackEntity,
     ],
     synchronize: true, // tests only — production uses migrations
     logging: false,

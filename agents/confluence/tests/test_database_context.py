@@ -5,7 +5,9 @@ In-memory SQLite; no export is opened.
 
 from __future__ import annotations
 
-from polder_agent_confluence.storage.database import Database
+import pytest
+
+from polder_agent_confluence.storage.database import Database, compute_text_hash
 from polder_sdk.document_context import DocumentContext
 
 
@@ -78,3 +80,45 @@ def test_pruning_a_page_takes_its_context_with_it() -> None:
     assert conn.execute("SELECT COUNT(*) c FROM page_labels").fetchone()["c"] == 1
     assert conn.execute("SELECT COUNT(*) c FROM page_ancestors").fetchone()["c"] == 1
     assert db.get_context_for_page("HANDBOOK", "10001").labels == ("mailclient",)
+
+
+def _embedded(db: Database) -> int:
+    """A page with a label and an ancestor whose text is in the shard."""
+    db_id = _page(db)
+    db.replace_page_context(db_id, labels=["mail"], ancestors=["HANDBOOK"])
+    db.mark_embedded(db_id, 4, compute_text_hash("text"))
+    assert db.get_spaces_needing_embedding(4) == []
+    return db_id
+
+
+@pytest.mark.parametrize(
+    ("title", "labels", "ancestors", "again"),
+    [
+        ("t", ["mail"], ["HANDBOOK"], False),
+        ("renamed", ["mail"], ["HANDBOOK"], True),
+        ("t", ["mail", "signature"], ["HANDBOOK"], True),
+        ("t", [], ["HANDBOOK"], True),
+        ("t", ["mail"], ["HANDBOOK", "Mail client"], True),
+    ],
+)
+def test_a_new_title_label_or_ancestor_embeds_the_page_again(
+    title: str, labels: list[str], ancestors: list[str], again: bool
+) -> None:
+    """They are in the header or the record of every chunk, while the text stays the same."""
+    db = _db()
+    db_id = _embedded(db)
+
+    db.upsert_page("HANDBOOK", "10001", title, "text", 3)
+    db.replace_page_context(db_id, labels=labels, ancestors=ancestors)
+
+    assert db.get_spaces_needing_embedding(4) == (["HANDBOOK"] if again else [])
+
+
+def test_a_renamed_attachment_is_embedded_again() -> None:
+    db = _db()
+    row = db.upsert_attachment("HANDBOOK", "a1", "text", 3, file_name="old.pdf")
+    db.mark_attachment_embedded(row, 4, compute_text_hash("text"))
+    db.upsert_attachment("HANDBOOK", "a1", "text", 3, file_name="old.pdf")
+    assert db.get_spaces_needing_embedding(4) == []
+    db.upsert_attachment("HANDBOOK", "a1", "text", 3, file_name="new.pdf")
+    assert db.get_spaces_needing_embedding(4) == ["HANDBOOK"]

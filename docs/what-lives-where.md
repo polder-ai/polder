@@ -71,7 +71,8 @@ the computer's administrators.
 | Their log files | the agents | `agents/<id>/logs/` | `<data>/logs/<id>/` | grows with use |
 | `state.json`: the chosen system profile and a fingerprint of the hardware it was chosen for (OS, CPU and GPU names, memory) | `tools/setup.py`, after a successful run with a profile (`python -m polder_sdk.profile record`) | `data/state.json` | `<data>/state.json` | none (under a kilobyte) |
 | `index-state.json`: when run-all last started an index run (`index_started_at`); the setup wizard and `polder doctor` read it | `tools/run-all.py`, when an index request starts an agent or finds one running; never on a refused request | `data/index-state.json`, next to `state.json` | `<data>/index-state.json` | none (under a kilobyte) |
-| `threads.db` (chat threads, roles, saved settings, audit log, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads.db` (chat threads, roles, saved settings, audit log, ratings of answers, and the names, owners, and document names of projects) | the API gateway, on first start | `data/` | `<data>/db/` | grows with use |
+| `threads-before-update-<number>.db` in `before-update/`: a copy of `threads.db` from before an update changed it, readable only by you; the last three stay, and they also hold chats you deleted since (see [Go back to the previous version](install.md#go-back-to-the-previous-version)) | the API gateway, on the first start of a version that changes the database | `data/before-update/` | `<data>/db/before-update/` | at most three times `threads.db` |
 | `admin-token` (single-user mode only; see [Settings and the admin token](operations/settings.md)) | the API gateway, on first start | `data/` | `<data>/admin-token` | none (a few bytes) |
 | The uploaded logo: one folder with a random name, holding the logo and its icons as PNG files (see [The logo](operations/settings.md#the-logo)); a new upload replaces it | the API gateway, when an admin uploads a logo | `data/branding/` | `<data>/branding/` | none (at most about 8 MB) |
 | `logo-<id>.ico`: the uploaded logo as a Windows icon, for the status icon and the Start menu shortcut; `.\Polder.cmd shortcut` removes the ones of earlier logos | the launcher (Windows), when the status icon starts or `.\Polder.cmd shortcut` runs while a logo is uploaded | none | `<data>/launcher/` | none (under 50 KB each) |
@@ -80,6 +81,7 @@ the computer's administrators.
 | `run-all.console.log`: what run-all prints before its daily log is open (at most 1 MB, readable only by you), overwritten on every start | `uv run polder start` | `data/logs/run-all/` | `<data>/logs/run-all/` | none (a few kilobytes) |
 | `run.json`: the port and token of run-all's control channel, readable only by you (mode 600 on Linux and macOS, an owner-only access list on Windows); on macOS and Linux it also records the process groups of the services, so `polder` can stop the leftovers of a crashed run; removed when run-all exits, and a leftover is removed by the next `polder start` or `polder stop` | `tools/run-all.py`, while it runs | `data/run.json`, next to `state.json` | `<data>/run.json` | none (under a kilobyte) |
 | `tray.lock`: an empty lock file that the running macOS menu bar icon holds, so only one icon runs per user and installation; the file stays after the icon ends | the status icon (macOS) | `data/tray.lock`, next to `run.json` | `<data>/tray.lock` | none (empty) |
+| `tray.json`: whether the Windows status icon shows notifications; without the file it does | the status icon (Windows), when you choose "Show notifications" in its menu | `data/tray.json`, next to `run.json` | `<data>/tray.json` | none (under a kilobyte) |
 | `tray.log`: errors of the macOS menu bar icon, never document contents (at most 256 KB, plus one older copy) | the status icon (macOS) | `data/logs/tray/` | `<data>/logs/tray/` | none (under 512 KB) |
 
 `<data>` is the data directory and `<id>` an agent: `confluence` or `jira`.
@@ -114,9 +116,46 @@ In the table above that is the Projects row. These rules follow from it:
   document are in `threads.db`. The filesystem agent only knows ids. Deleting a project in the
   web app removes both sides. If you delete a project's folder by hand, the project stays in the
   list and its documents show as failed with "The stored file is missing on the server".
+- **Files without a name stay.** After you put an older `threads.db` back, the files of newer projects
+  have no name in it. Polder 0.2.0 and later do not show those projects and do not delete them; version
+  0.1.1 and older can delete them at their start (see [Go back to the previous
+  version](install.md#go-back-to-the-previous-version)). At each start the
+  gateway logs their ids ("the agent has projects this database does not know"). The uploads are in
+  `files/` in the folder with that id. When you do not need them, stop Polder and delete the folder.
 
 Everything in the project folder is plain, so keep the data directory private to your operating
 system account.
+
+## What a backup holds
+
+`polder backup <folder>` makes a new folder `polder-backup-<date>-<time>` in the folder you name, which
+only you can open, and copies there what Polder cannot make again: `threads.db`, the configuration, the
+uploaded logo, the project folders without their search index, and `uploads.db`, the list of files that
+Polder put in your documents folder. In a checkout that includes `.env`, `polder.yaml`, and the
+`config.yaml`, `domains.yaml`, `libreoffice.json`, and `ocr.json` of each agent. A configuration file
+that a variable names, such as `POLDER_CONFIG` in the shell or in `.env`, goes to
+`config/from-environment/<variable>/`. The other folders are always those of the data directory. The
+databases are written again for the copy, so the text of chats and documents you deleted is not in it.
+
+It never holds the models, the logs, the search indexes and databases of the agents, incognito
+sessions, `admin-token`, `state.json`, or the copies in `before-update/`. The backup is not encrypted.
+The command refuses a folder that Polder indexes: a backup there would be searchable.
+See [Back up your data](install.md#back-up-your-data) for the command and the way back.
+
+## Ratings of answers
+
+When an administrator has turned on [ratings of answers](security.md#ratings-of-answers), they are in
+`threads.db`, next to the chats:
+
+- **A private rating** is deleted with its chat, also when Polder deletes the oldest chats
+  (`threads.lastN`).
+- **A shared rating** also holds a copy of the question and the titles of the cited documents. It is
+  deleted when the user deletes the chat. When Polder deletes the chat because of `threads.lastN`,
+  the copy stays, without the user and the chat, until an administrator removes it.
+- **Turning ratings off deletes nothing.** They are there again when you turn them on.
+
+An export of shared ratings is a file in the download folder of the administrator's browser. Polder
+keeps no copy and does not delete it.
 
 ## How data-directory mode finds and moves files
 

@@ -31,6 +31,7 @@ import type { AccessPolicyService } from '../access/access-policy.service';
 import { coverageText, sourcesCoverageText, type Language } from '../common/answer-texts';
 import { mapAgentError, projectNotFound } from '../projects/projects.errors';
 import type { ProjectsService } from '../projects/projects.service';
+import { keptCopyId } from '../rerank/repeats';
 
 /** The skipped reason when a failure maps to no ApiErrorCode. */
 const FALLBACK_REASON = 'project_agent_error';
@@ -236,8 +237,10 @@ export function projectCoverageText(
  * found.", in `language`. `found` are the snippets before rerank, `used` the ones the model
  * read (snippetsRead: what fusion got, without the ones it left out for its budget, #381).
  * Documents are counted as the web app's source list groups them (one entry per document, see
- * documentKey). The chat's own files (`conversation`) are never cut and do not count. Undefined
- * for a project question (projectCoverageNote covers it) and when no document was left out.
+ * documentKey). The chat's own files (`conversation`) are never cut and do not count. A snippet
+ * rerank dropped as a repeat (#531) is covered when the model read the copy that stayed, so its
+ * document is not left out on that account. Undefined for a project question
+ * (projectCoverageNote covers it) and when no document was left out.
  */
 export function sourcesCoverageNote(
   projectId: string | undefined,
@@ -248,20 +251,26 @@ export function sourcesCoverageNote(
   if (projectId !== undefined) return undefined;
   const usedDocuments = new Set(used.filter((s) => !isConversation(s)).map(documentKey));
   if (usedDocuments.size === 0) return undefined;
-  const leftOut = found.some((s) => !isConversation(s) && !usedDocuments.has(documentKey(s)));
+  const readIds = new Set(used.map((s) => s.id));
+  const covered = (s: Snippet): boolean => {
+    const copy = keptCopyId(s);
+    return usedDocuments.has(documentKey(s)) || (copy !== undefined && readIds.has(copy));
+  };
+  const leftOut = found.some((s) => !isConversation(s) && !covered(s));
   return leftOut ? sourcesCoverageText(language, usedDocuments.size) : undefined;
 }
 
 /**
  * The document a snippet comes from, as the web app's source list groups snippets
  * (sources-list.component.ts, groupKey): a project document by its `documentId`, any other by
- * its link, else its path, else its title.
+ * the `documentKey` of the guards when it has one, else its link, its path, or its title.
  */
 function documentKey(s: Snippet): string {
   const documentId = s.metadata?.['documentId'];
   if (s.source === 'project' || s.source === 'conversation') {
     return `${s.source}|${typeof documentId === 'string' ? documentId : s.title}`;
   }
+  if (s.documentKey) return `${s.source}|${s.documentKey}`;
   const path = s.metadata?.['path'];
   return `${s.source}|${s.url || (typeof path === 'string' ? path : '') || s.title}`;
 }

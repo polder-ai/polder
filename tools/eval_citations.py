@@ -20,6 +20,14 @@ expected-source hit counts only when the answer cites each document, and its ret
 when snippets of each were retrieved. Over those questions the report gives the multi-source
 coherence rate: the share of runs whose cited answer draws on every expected source.
 
+The report also gives the share of answered runs, and of questions, in which the snippets the
+model read held a repeat: two with the same text and the same title without its file extension,
+ignoring case and white space. That is the rule of the gateway's ``rerank.dropRepeatedSnippets``
+(#531), so measure with it off. ``--runs 1`` is enough for this count. The verdict line says to
+try the setting when at least ``--repeat-threshold`` of the questions (0.05 by default) had one.
+Snippets with the same text that the rule keeps apart, such as a Word file and its PDF with another
+date, are counted separately.
+
 For questions with ``form: diagram`` the report also says how often the answer held a complete
 Mermaid diagram, how often that answer was cited, and how often its only citations stood inside a
 code block, where fusion counts none (#513, #519).
@@ -69,10 +77,11 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -81,6 +90,8 @@ from typing import Any
 DEFAULT_BASE_URL = "http://127.0.0.1:3000"
 DEFAULT_RUNS = 5
 DEFAULT_TIMEOUT_S = 300.0
+#: The share of questions with a repeated snippet from which dropping them is worth a try (#531).
+DEFAULT_REPEAT_THRESHOLD = 0.05
 ASK_PATH = "/api/ask"
 HEALTH_PATH = "/healthz"
 NO_RESULTS = "no_results"
@@ -323,6 +334,69 @@ def snippet_matches(snippet: dict[str, Any], expected: str) -> bool:
     return False
 
 
+# The rule of apps/api/src/rerank/repeats.ts (#531); keep the two in step.
+_UNCOMPARED_SOURCES = frozenset({"project", "conversation", "incognito"})
+_EXTENSION_RE = re.compile(
+    r"\.(?:pdf|docx?|docm|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|txt|md|markdown|html?|csv|json|xml)\Z"
+)
+
+
+def _same_text_key(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFC", text).split())
+
+
+def _folder_numbers(snippet: Mapping[str, Any]) -> list[str] | None:
+    """The numbers in the folders above the document; None when its path is not known."""
+    path = (snippet.get("metadata") or {}).get("path")
+    if not isinstance(path, str):
+        return None
+    return re.findall(r"[0-9]+", "/".join(re.split(r"[\\/]", path)[:-1]))
+
+
+def _differs(snippet: Mapping[str, Any], kept: Mapping[str, Any]) -> bool:
+    """Whether something else than title and text sets ``snippet`` apart from ``kept``."""
+    metadata, kept_metadata = snippet.get("metadata") or {}, kept.get("metadata") or {}
+    pairs = [(metadata.get(key), kept_metadata.get(key)) for key in ("modified_at", "created_at")]
+    pairs.append((_folder_numbers(snippet), _folder_numbers(kept)))
+    if any(one is not None and other is not None and one != other for one, other in pairs):
+        return True
+    images, kept_images = (
+        {image.get("id") for image in s.get("images") or []} for s in (snippet, kept)
+    )
+    return not images <= kept_images
+
+
+def repeated_snippets(snippets: Sequence[dict[str, Any]]) -> int:
+    """How many snippets repeat an earlier one: equal full text and title without extension.
+
+    Not a repeat: another day or folder number, or an image the earlier one lacks. The user's own
+    files (project, chat, incognito upload) are not compared.
+    """
+    kept: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    repeats = 0
+    for s in snippets:
+        if s.get("source") in _UNCOMPARED_SOURCES:
+            continue
+        title = _EXTENSION_RE.sub("", _same_text_key(str(s.get("title") or "")).lower())
+        alike = kept.setdefault((title, _same_text_key(str(s.get("text") or ""))), [])
+        if any(not _differs(s, other) for other in alike):
+            repeats += 1
+        else:
+            alike.append(s)
+    return repeats
+
+
+def compared_snippets(snippets: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The snippets the rule of :func:`repeated_snippets` looks at."""
+    return [s for s in snippets if s.get("source") not in _UNCOMPARED_SOURCES]
+
+
+def same_text_snippets(snippets: Sequence[dict[str, Any]]) -> int:
+    """How many snippets have the full text of an earlier one, whatever else sets them apart."""
+    texts = [_same_text_key(str(s.get("text") or "")) for s in compared_snippets(snippets)]
+    return len(texts) - len(set(texts))
+
+
 # A fenced code block, up to its closing fence or, without one, the end of the answer. Local and
 # simpler than fusion's scanner, so the tool keeps running with plain ``python3``.
 _CODE_BLOCK_RE = re.compile(
@@ -365,6 +439,11 @@ class RunResult:
     cited_documents: list[str] = field(default_factory=list)
     expected_hit: bool | None = None
     expected_retrieved: bool | None = None
+    #: The places the model read (the user's own files left out), and how many of them held a
+    #: repeat, or only the same text as an earlier one.
+    snippets: int = 0
+    repeated_snippets: int = 0
+    same_text_snippets: int = 0
     answer_code: str | None = None
     # For a ``form: diagram`` question: a complete diagram, and citations only inside code.
     diagram: bool | None = None
@@ -398,12 +477,14 @@ def score_response(
         )
     )
     cited = [by_id[i] for i in valid_ids]
+    # The gateway adds a note to an answer that lacks a source (#537), also to one that abstains.
+    said = answer.partition("\n\n")[0] if body.get("missingSources") else answer
     answer_code = body.get("answerCode") if isinstance(body.get("answerCode"), str) else None
 
     if (
         answer_code == NO_RESULTS
         or body.get("declined") is True
-        or any(_fold(answer) == _fold(p) for p in abstain_phrases)
+        or any(_fold(said) == _fold(p) for p in abstain_phrases)
     ):
         outcome = "abstained"
     elif body.get("uncited") is True or not cited:
@@ -421,6 +502,9 @@ def score_response(
         valid_citations=len(valid_ids),
         cited_documents=list(dict.fromkeys(_label(s) for s in cited)),
         answer_code=answer_code,
+        snippets=len(compared_snippets(snippets)),
+        repeated_snippets=repeated_snippets(snippets),
+        same_text_snippets=same_text_snippets(snippets),
         answer=answer if show_answers else None,
     )
     if question.expected:
@@ -517,6 +601,7 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
     coherence = [r for r in answered if r.question_id in multi_source]
     correct = sum(_is_correct(r, expect_abstain) for r in answered)
     latencies = [r.latency_ms for r in answered]
+    repeats = [r for r in answered if r.repeated_snippets]
     diagrams = [r for r in answered if r.diagram is not None]
     diagram_summary = {
         "diagram_runs": len(diagrams),
@@ -552,6 +637,14 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
         "multi_source_coherence_rate": _rate(
             sum(bool(r.expected_hit) for r in coherence), len(coherence)
         ),
+        "repeat_runs": len(repeats),
+        "repeat_rate": _rate(len(repeats), len(answered)),
+        "repeat_question_rate": _rate(
+            len({r.question_id for r in repeats}), len({r.question_id for r in answered})
+        ),
+        "repeated_snippets": sum(r.repeated_snippets for r in repeats),
+        "snippet_places": sum(r.snippets for r in answered),
+        "same_text_snippets": sum(r.same_text_snippets for r in answered),
         "latency_ms_p50": percentile(latencies, 50),
         "latency_ms_p95": percentile(latencies, 95),
         **(diagram_summary if any(q.diagram for q in questions) else {}),
@@ -559,7 +652,12 @@ def summarize(runs: list[RunResult], questions: list[Question]) -> dict[str, Any
 
 
 def build_report(
-    questions: list[Question], runs: list[RunResult], *, base_url: str, show_answers: bool
+    questions: list[Question],
+    runs: list[RunResult],
+    *,
+    base_url: str,
+    show_answers: bool,
+    repeat_threshold: float = DEFAULT_REPEAT_THRESHOLD,
 ) -> dict[str, Any]:
     """The JSON report: settings, overall summary, per-question summaries, and every run."""
     per_question = []
@@ -575,11 +673,13 @@ def build_report(
         if show_answers:
             entry["question"] = q.question
         per_question.append(entry)
+    overall = summarize(runs, questions)
     return {
         "started_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "base_url": base_url,
         "runs_per_question": max((r.run for r in runs), default=0),
-        "overall": summarize(runs, questions),
+        "overall": overall,
+        "repeat_verdict": repeat_verdict(overall, repeat_threshold),
         "questions": per_question,
         "runs": [asdict(r) for r in runs],
     }
@@ -587,6 +687,17 @@ def build_report(
 
 def _pct(value: float | None) -> str:
     return "n/a" if value is None else f"{100 * value:.0f}%"
+
+
+def repeat_verdict(overall: dict[str, Any], threshold: float) -> str:
+    """Whether repeats occur often enough to try ``rerank.dropRepeatedSnippets`` (#531)."""
+    rate = overall["repeat_question_rate"]
+    if rate is None or not overall["snippet_places"]:
+        return "NONE: no answered question had snippets to compare"
+    share = f"{rate:.1%} of the questions had a repeat, the threshold is {threshold:.1%}"
+    if rate >= threshold:
+        return f"TRY rerank.dropRepeatedSnippets: {share}"
+    return f"LEAVE rerank.dropRepeatedSnippets off: {share}"
 
 
 def _ms(value: float | None) -> str:
@@ -620,6 +731,16 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"Multi-source coherence: {_pct(o['multi_source_coherence_rate'])} of "
             f"{o['multi_source_runs']} runs cite every expected source.",
         ]
+    lines += [
+        "",
+        f"Repeated snippets: {_pct(o['repeat_rate'])} of runs and "
+        f"{_pct(o['repeat_question_rate'])} of questions read a snippet with the text and title "
+        f"of an earlier one ({o['repeated_snippets']} of {o['snippet_places']} places). "
+        f"{o['same_text_snippets'] - o['repeated_snippets']} more had the same text with another "
+        "title, date, folder number or image.",
+        "",
+        f"Verdict on repeats: {report['repeat_verdict']}",
+    ]
     if o.get("diagram_runs"):
         lines += [
             "",
@@ -748,6 +869,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--delay", type=float, default=0.0, help="seconds between requests (default 0)"
     )
     parser.add_argument(
+        "--repeat-threshold",
+        type=float,
+        default=DEFAULT_REPEAT_THRESHOLD,
+        help="share of questions with a repeated snippet from which the verdict says to try "
+        f"rerank.dropRepeatedSnippets (default {DEFAULT_REPEAT_THRESHOLD:g})",
+    )
+    parser.add_argument(
         "--abstain-phrase",
         action="append",
         default=[],
@@ -771,6 +899,8 @@ def main(argv: list[str] | None = None, transport: Transport = urllib_transport)
     try:
         if args.runs < 1:
             raise SetupError("--runs must be at least 1")
+        if not 0 < args.repeat_threshold <= 1:
+            raise SetupError("--repeat-threshold must be above 0 and at most 1")
         base_url = check_base_url(args.base_url, allow_remote=args.allow_remote)
         questions = load_questions(args.questions)
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
@@ -799,7 +929,13 @@ def main(argv: list[str] | None = None, transport: Transport = urllib_transport)
         delay_s=args.delay,
         progress=lambda line: print(line, file=sys.stderr, flush=True),
     )
-    report = build_report(questions, runs, base_url=base_url, show_answers=args.show_answers)
+    report = build_report(
+        questions,
+        runs,
+        base_url=base_url,
+        show_answers=args.show_answers,
+        repeat_threshold=args.repeat_threshold,
+    )
     markdown = render_markdown(report)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")

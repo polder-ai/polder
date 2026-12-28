@@ -47,7 +47,7 @@ Open the project, then drag files onto the page or choose "Choose files".
 
 | Allowed type | Notes |
 |---|---|
-| `pdf` | Text is read directly. The release bundle does not read scanned pages, see [Scanned PDFs](#scanned-pdfs). |
+| `pdf` | Text is read directly. A PDF without any text is read as a scan, see [Scanned PDFs](#scanned-pdfs). |
 | `docx`, `xlsx` | Word and Excel files in the current format. |
 | `doc`, `xls` | Word 97 and newer, and Excel 5.0 and newer. Polder reads text and numbers only: no images, and for a `.doc` only the main body (no headers, footers, footnotes, comments, or text boxes). It never runs LibreOffice on an upload. A password-protected file, Word 6.0/95 and older, and Excel 4.0 and older end as failed. |
 | `txt`, `md`, `html` | Must be UTF-8 (a byte-order mark is fine). See [Known issues](known-issues.md#projects). |
@@ -127,7 +127,7 @@ soon as a document is ready.
 | Status | Meaning |
 |---|---|
 | Waiting (`queued`) | Stored, waiting for its turn |
-| Reading (`parsing`) | Polder extracts the text. The release bundle runs no OCR, so text in pictures is not read |
+| Reading (`parsing`) | Polder extracts the text. A scan takes longer |
 | Indexing (`indexing`) | Polder embeds the text with the local embedding server |
 | Ready (`ready`) | You can search it |
 | Failed (`failed`) | It will not become searchable. The page shows the reason. |
@@ -139,7 +139,7 @@ filesystem agent starts.
 
 | Reason on the page | What to do |
 |---|---|
-| Scanned document: this version of Polder does not read scans (no OCR) | The PDF holds pages as pictures and no text. The release bundle cannot read it. Add a version of the file that has real text. See [Scanned PDFs](#scanned-pdfs). |
+| Scanned document: text recognition (OCR) is off or not available here | The PDF holds pages as pictures and no text. Add a version of the file that has real text, or have an administrator turn on OCR and add the file again. See [Scanned PDFs](#scanned-pdfs). |
 | No text could be found in this file | The file has no readable text, for example because it is empty. See [Scanned PDFs](#scanned-pdfs). |
 | The content of this file does not match its file type | The file is not what its extension says. Convert it and upload it again. |
 | The content of this file is too large to process | The file passed the upload limit, but what is inside is too big, for example a DOCX or XLSX that unpacks to a huge size, or an image with too many pixels. Split or shrink it. |
@@ -149,28 +149,32 @@ filesystem agent starts.
 
 ### Scanned PDFs
 
-**The release bundle does not read scans.** It has no OCR (text recognition): text in scanned
-pages and text inside pictures is not read, and so it is not searchable. A PDF whose pages hold
-pictures and no text ends as failed with "Scanned document: this version of Polder does not read
-scans (no OCR)". Add a version of the file that has a text layer, for example the original export
-instead of a scan. OCR in the release bundle is planned
-([#472](https://github.com/polder-ai/polder/issues/472)).
+Polder reads scans with OCR (text recognition). The release bundle has all it needs for Dutch and
+English, and nothing is downloaded. What it reads:
 
-A PDF with no text and no pictures, and any other file without text, ends as failed with "No text
-could be found in this file". Files that carry a text layer need no OCR.
+- **A PDF without any text:** the first 10 pages (`parsers.ocr.max_pages` in the filesystem agent's
+  `config.yaml`).
+- **Scanned pages in a PDF that also has text:** pages with hardly any text of which a picture fills at
+  least half, at most as many as above. A smaller picture on a page with text is not read.
+- **Pictures in a Word or Excel file** (`docx`, `xlsx`).
 
-If you run Polder from a source checkout, you can add OCR yourself. That needs three things on the
-machine that runs the filesystem agent:
+OCR makes mistakes, above all in poor scans, and a table in a scan becomes plain lines. Check a
+figure against the document.
 
-- The Tesseract program, installed and on `PATH`, with the language data you need
-  (`parsers.ocr.languages` in the agent's `config.yaml`, `eng` by default).
-- The `ocr` extra of the filesystem agent.
-- The `pdf-fallback-agpl` extra, which installs PyMuPDF. It is licensed under the AGPL-3.0, so
-  read the license first. Polder never installs it for you.
+Reading scans takes longer. An administrator can turn it off and on under **Administration >
+Settings > Read scanned documents (OCR)** ([Settings](operations/settings.md#scanned-documents-ocr)).
+While it is off, a PDF with pictures and no text ends as failed with "Scanned document: text
+recognition (OCR) is off or not available here". Polder does not read project files again when OCR is
+turned on: add the file again, and it replaces the failed one.
 
-[Deployment](deployment.md#1-bootstrap) lists the extras and how to add them. Polder reads
-only the first `parsers.ocr.max_pages` pages of a scan (10 by default). A scan that this OCR
-cannot read ends as "No text could be found in this file".
+A PDF with no text and no pictures, any other file without text, and a scan in which OCR finds no
+text end as failed with "No text could be found in this file".
+
+A source checkout needs two things for OCR on the machine that runs the filesystem agent:
+
+- The Tesseract program, on `PATH`, with the data of the languages you need
+  (`parsers.ocr.languages` in the agent's `config.yaml`, `eng` and `nld` by default).
+- The `ocr` extra of the filesystem agent ([Deployment](deployment.md#1-bootstrap)).
 
 A Word file with a scan under a letterhead that was added with 0.1.0 may hold only the letterhead
 and the first words of the scan. Polder does not read project files again after an update: remove
@@ -233,9 +237,10 @@ A question such as "what is the average price of item X over all periods?" needs
 arithmetic that is exactly right. An ordinary answer cannot promise either, so a project has
 calculations: Polder reads the value from every document and computes the figures in code.
 
-Calculations are a first version, and a result can be incomplete: not every layout can be read yet
-(for example PDF tables with several numbers on a line), and a selection of periods relies on the
-periods and dates in the document names. Check the figures against the sources.
+Calculations are a first version, and a result can be incomplete: not every layout can be read yet.
+Polder reads a PDF table only when it is certain which column each figure belongs to, and it finds no
+tables in a scan. A selection of periods relies on the periods and dates in the document names. Check
+the figures against the sources.
 
 1. In the composer, choose your project under "Answer from".
 2. Open the "+" menu and choose **Calculate**. A "Calculate" label appears in the box. Without a

@@ -1112,6 +1112,7 @@ def test_a_second_calculation_while_one_runs_is_busy_at_once(settings, client, m
     assert slot is not None
     response = _post(client, ids=IDS[:1])
     assert (response.status_code, response.json()) == (429, {"detail": "calculation_busy"})
+    assert response.headers["Retry-After"] == "10"
     assert model.bodies == []
     slot.release()
     slot.release()  # only the first release counts

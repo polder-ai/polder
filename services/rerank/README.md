@@ -99,6 +99,12 @@ snippets, the gateway logs their number and scores, never their text or the ques
 thresholds ship off until a value is measured on hardware: see
 [Evaluation](../../docs/operations/evaluation.md#score-cut-after-rerank).
 
+The gateway reads one more key here, for repeated snippets (#531):
+
+| YAML key | Environment variable | Default | Purpose |
+|---|---|---|---|
+| `dropRepeatedSnippets` | `POLDER_RERANK_DROP_REPEATED_SNIPPETS` | `false` | Drop a snippet that repeats a better-ranked one, so the next best takes its place; see [Evaluation](../../docs/operations/evaluation.md#repeated-snippets) |
+
 On a memory-constrained host, switch to a smaller cross-encoder with `modelName`.
 
 ## Model and licenses

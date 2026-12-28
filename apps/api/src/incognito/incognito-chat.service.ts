@@ -7,11 +7,12 @@
  *      (`agent.incognito.*`, source `incognito`); a follow-up, with
  *      `threads.followupRewrite.enabled`, is searched (and reranked) as the standalone query
  *      FollowupRewriteService makes from the session's in-memory turns (#433), which stores
- *      nothing
+ *      nothing. With `picks`, which can only be the session's files here (#480), no agent is asked
  *   3. rerank, `fusion.start`, then either the `no_results` answer or the fusion stream, with
  *      the session's in-memory history as the thread summary
- *   4. a `done` without `thread`: nothing is stored, and a finished answer is kept only in the
- *      session's memory for the next question (IncognitoService.recordTurn)
+ *   4. a `done` with the question filters the agents searched with (#479) and without `thread`:
+ *      nothing is stored, and a finished answer is kept only in the session's memory for the
+ *      next question (IncognitoService.recordTurn)
  *
  * It injects neither ThreadsService nor ProjectsService: no code path from here can store a
  * thread, a message or a snippet. Cancellation works as in ChatStreamService: unsubscribing
@@ -27,6 +28,7 @@ import type {
   DoneEvent,
   FusionFinishReason,
   IncognitoAskRequest,
+  QuestionFilter,
   RetrievalSource,
   Snippet,
   StreamEvent,
@@ -43,7 +45,7 @@ import {
   type Language,
 } from '../common/answer-texts';
 import { readSetting, type SettingSource } from '../common/setting-source';
-import { FUSION_CONTEXT_OVERFLOW_MESSAGE } from '../fusion/fusion.client';
+import { FUSION_ERROR_MESSAGES, streamErrorCode, streamErrorCodeOf } from '../fusion/fusion.client';
 import { FollowupRewriteService } from '../fusion/followup-rewrite.service';
 import { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
@@ -54,6 +56,8 @@ import { IncognitoService } from './incognito.service';
 export interface IncognitoStreamContext {
   /** The session (IncognitoService.sessionForQuestion checked that it is the caller's). */
   sessionId: string;
+  /** The caller, only to bound the questions of one user at fusion (fusion/user-share.ts). */
+  userId?: string;
   /** The agents the caller may read: AccessPolicyService.resolveSources(). */
   sources: AgentSource[] | undefined;
 }
@@ -83,6 +87,7 @@ export class IncognitoChatService {
       const latencies: Partial<Record<RetrievalSource, number | null>> = {};
       const errors: Partial<Record<RetrievalSource, string>> = {};
       const snippets: Snippet[] = [];
+      const questionFilters: QuestionFilter[] = [];
       const answer: string[] = [];
       let cancelled = false;
       let fusionSub: { unsubscribe(): void } | null = null;
@@ -121,7 +126,8 @@ export class IncognitoChatService {
           switchMap((query) => {
             searchQuery = query;
             return this.gateway.fanOutObservable(query, {
-              sources: ctx.sources,
+              // The only pick of an incognito question is the session's files: no shared source.
+              sources: req.picks === undefined ? ctx.sources : [],
               topK: req.topK,
               requestId,
               signal: controller.signal,
@@ -141,6 +147,7 @@ export class IncognitoChatService {
                 snippets.push(...evt.snippets);
                 m['snippetCount'] = evt.snippets.length;
               }
+              if (evt.questionFilter) questionFilters.push(evt.questionFilter);
               if (typeof evt.latencyMs === 'number') {
                 latencies[evt.source] = evt.latencyMs;
                 m['latencyMs'] = evt.latencyMs;
@@ -200,6 +207,7 @@ export class IncognitoChatService {
             snippets: [],
             meta: meta(0),
             answerCode: NO_RESULTS_ANSWER_CODE,
+            ...(questionFilters.length > 0 && { questionFilters }),
           });
           subscriber.complete();
           return;
@@ -242,6 +250,7 @@ export class IncognitoChatService {
           if (invalidCitations && invalidCitations.length > 0) {
             done.invalidCitations = invalidCitations;
           }
+          if (questionFilters.length > 0) done.questionFilters = questionFilters;
           if (interrupted) done.interrupted = true;
           else {
             if (uncited) done.uncited = true;
@@ -258,6 +267,8 @@ export class IncognitoChatService {
             requestId,
             this.incognito.historySummary(ctx.sessionId, req.question),
             controller.signal,
+            undefined,
+            ctx.userId,
           )
           .subscribe({
             next: (chunk) => {
@@ -282,14 +293,12 @@ export class IncognitoChatService {
                   interrupted = true;
                 } else {
                   failed = true;
-                  const overflow = chunk.code === 'context_overflow';
+                  const code = streamErrorCode(chunk.code);
                   subscriber.next({
                     type: 'error',
                     source: 'fusion',
-                    code: overflow ? 'fusion_context_overflow' : 'fusion_error',
-                    message: overflow
-                      ? FUSION_CONTEXT_OVERFLOW_MESSAGE
-                      : (chunk.message ?? 'fusion service error'),
+                    code,
+                    message: FUSION_ERROR_MESSAGES[code] ?? chunk.message ?? 'fusion service error',
                   });
                 }
               }
@@ -302,11 +311,13 @@ export class IncognitoChatService {
                 return;
               }
               this.logger.warn(`incognito fusion stream failed: ${errorName(err)}`);
+              const code = streamErrorCodeOf(err) ?? 'fusion_unavailable';
               subscriber.next({
                 type: 'error',
                 source: 'fusion',
-                code: 'fusion_unavailable',
-                message: err instanceof Error ? err.message : String(err),
+                code,
+                message:
+                  FUSION_ERROR_MESSAGES[code] ?? (err instanceof Error ? err.message : String(err)),
               });
               subscriber.complete();
             },

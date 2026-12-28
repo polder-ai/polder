@@ -4,7 +4,7 @@
  * order, the store and its rollback, the live status merge, the delete order (agent first,
  * nothing deleted while it is down) with the snippet purge, searchProject's snippets, storing
  * an answer without the snippets of deleted documents (also while a delete runs), the
- * capability, the startup orphan cleanup with its two refusals, and that names never reach the
+ * capability, the startup check that keeps projects without a row, and that names never reach the
  * log.
  */
 
@@ -1752,77 +1752,45 @@ describe('ProjectsService', () => {
     });
   });
 
-  describe('startup orphan cleanup', () => {
-    it('deletes the agent’s projects without a row, keeps the others, goes on after a failure', async () => {
+  describe('the agent’s projects without a row, at startup (#536)', () => {
+    const newerA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const newerB = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
+
+    it('keeps every one after an older database was put back, and names the ids, no names', async () => {
       const svc = service();
       const kept = await svc.create('user-a', 'Kept');
       const keptToo = await svc.create('user-b', 'Kept too');
-      const orphanA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-      const orphanB = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
-      // Two orphans of four listed projects: exactly half still counts as orphans.
-      agent.listProjects.mockResolvedValueOnce([
-        kept.id,
-        orphanA,
-        'not-a-uuid',
-        keptToo.id,
-        orphanB,
-      ]);
-      agent.deleteProject
-        .mockRejectedValueOnce(new ProjectsAgentHttpError(500, ''))
-        .mockResolvedValueOnce(0);
-      expect(await svc.cleanupOrphans()).toBe(1);
-      expect(agent.deleteProject.mock.calls.map((c) => c[0])).toEqual([orphanA, orphanB]);
-      expect(await svc.requireProject('user-a', kept.id)).toBeDefined();
-      expect(await svc.requireProject('user-b', keptToo.id)).toBeDefined();
-    });
-
-    it('removes nothing when more than half of the agent’s projects have no row (older database)', async () => {
-      const svc = service();
-      const kept = await svc.create('user-a', 'Kept');
-      const newerA = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-      const newerB = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
-      agent.listProjects.mockResolvedValueOnce([kept.id, newerA, newerB]);
+      const third = await svc.create('user-b', 'Third');
+      // One newer project of four: the older cleanup took that for a leftover and deleted it.
+      agent.listProjects.mockResolvedValue([kept.id, newerA, 'not-a-uuid', keptToo.id, third.id]);
       const warn = jest.spyOn(Logger.prototype, 'warn');
-      expect(await svc.cleanupOrphans()).toBe(0);
-      expect(agent.deleteProject).not.toHaveBeenCalled();
+      svc.onApplicationBootstrap();
+      for (let i = 0; i < 100 && warn.mock.calls.length === 0; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+      svc.onModuleDestroy();
       expect(warn).toHaveBeenCalledWith({
-        msg: 'project orphan cleanup skipped: most of the agent projects are unknown here',
-        agentProjects: 3,
-        gatewayProjects: 1,
-        orphans: 2,
+        msg: 'the agent has projects this database does not know (an older database?); kept',
+        agentProjects: 4,
+        unknown: 1,
+        projectIds: [newerA],
       });
+      expect(agent.deleteProject).not.toHaveBeenCalled();
       expect(logged()).not.toContain('Kept');
     });
 
-    it('removes nothing when the gateway has no projects but the agent has (wrong database)', async () => {
+    it('keeps them with an empty database too, and says nothing when every project is known', async () => {
       const svc = service();
-      agent.listProjects.mockResolvedValueOnce([
-        'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-        'ffffffff-ffff-4fff-bfff-ffffffffffff',
-      ]);
-      const warn = jest.spyOn(Logger.prototype, 'warn');
-      expect(await svc.cleanupOrphans()).toBe(0);
+      agent.listProjects.mockResolvedValueOnce([newerA, newerB]);
+      expect(await svc.reportUnknownProjects()).toBe(2);
       expect(agent.deleteProject).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        expect.objectContaining({ agentProjects: 2, gatewayProjects: 0 }),
-      );
-    });
-
-    it('always logs how many orphans it removed', async () => {
-      const svc = service();
       const kept = await svc.create('user-a', 'Kept');
-      const log = jest.spyOn(Logger.prototype, 'log');
-      agent.listProjects.mockResolvedValueOnce([kept.id, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']);
-      expect(await svc.cleanupOrphans()).toBe(1);
-      expect(log).toHaveBeenCalledWith(
-        expect.objectContaining({ msg: 'project orphan cleanup done', orphans: 1, removed: 1 }),
-      );
-      log.mockClear();
+      const warn = jest.spyOn(Logger.prototype, 'warn');
+      warn.mockClear();
       agent.listProjects.mockResolvedValueOnce([kept.id]);
-      expect(await svc.cleanupOrphans()).toBe(0);
-      expect(log).toHaveBeenCalledWith(
-        expect.objectContaining({ msg: 'project orphan cleanup done', orphans: 0, removed: 0 }),
-      );
+      expect(await svc.reportUnknownProjects()).toBe(0);
+      expect(warn).not.toHaveBeenCalled();
+      expect(agent.deleteProject).not.toHaveBeenCalled();
     });
 
     it('never blocks or fails the boot, and does nothing without a token', async () => {
@@ -2298,7 +2266,7 @@ describe('ProjectsService', () => {
       expect(left).toEqual([kept.id, ordinary.id].sort());
     });
 
-    it('the sweep stops while the agent cannot be reached, and runs at boot before the orphan cleanup', async () => {
+    it('the sweep stops while the agent cannot be reached, and runs at boot before the check of unknown projects', async () => {
       const svc = service();
       const gone = await chat();
       const orphan = (await svc.conversation('user-a', gone)).project;
@@ -2340,7 +2308,7 @@ describe('ProjectsService', () => {
       expect(stored.outcome).toBe('added');
     });
 
-    it('sweeps at boot while projects are off too (with the agent token), without the orphan cleanup', async () => {
+    it('sweeps at boot while projects are off too (with the agent token), without the check of unknown projects', async () => {
       const on = service();
       const gone = await chat();
       const orphan = (await on.conversation('user-a', gone)).project;

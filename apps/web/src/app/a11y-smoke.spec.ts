@@ -4,7 +4,7 @@
  * Renders each listed component with TestBed (minimal inputs, stubbed
  * services, no network) in the states that surface its interactive markup,
  * then queries the real DOM and requires every `button`, `a[href]`, `input`,
- * `select`, `textarea` and `[role=button]` to have an accessible name: text
+ * `select`, `textarea`, `[role=button]` and `[role=option]` to have an accessible name: text
  * content, `aria-label`, `aria-labelledby`, `title`, or an associated
  * `<label>`.
  *
@@ -32,6 +32,7 @@ import type {
   AccessStatusResponse,
   AppSettingsResponse,
   CapabilitiesResponse,
+  CommandInfo,
   DocumentTool,
   EffectiveAccess,
   ListThreadsResponse,
@@ -40,6 +41,7 @@ import type {
   SetupStatus,
   Snippet,
   SnippetImage,
+  SourcePick,
   StreamEvent,
   SuggestionsResponse,
   Project,
@@ -51,10 +53,18 @@ import type {
 
 import { AccessBlockedOverlayComponent } from './components/access-blocked-overlay.component';
 import { AdminEntryButtonComponent } from './components/admin-entry-button.component';
+import { AnswerFeedbackComponent } from './components/answer-feedback/answer-feedback.component';
 import { AuthStatusComponent } from './components/auth-status.component';
 import { ChatInputComponent } from './components/chat-input.component';
 import { ChatInputMenuComponent } from './components/chat-input-menu.component';
 import { CitationPanelComponent } from './components/citation-panel.component';
+import { CommandHelpComponent } from './components/command-help/command-help.component';
+import { CommandBarComponent } from './components/command-menu/command-bar.component';
+import {
+  CommandMenuComponent,
+  type CommandOption,
+} from './components/command-menu/command-menu.component';
+import type { ComposerHandle } from './components/command-menu/composer-handle';
 import { ErrorBannerComponent } from './components/error-banner.component';
 import { ErrorInlineComponent } from './components/error-inline.component';
 import { ImageLightboxComponent } from './components/image-lightbox.component';
@@ -71,6 +81,7 @@ import { AccessAuditPageComponent } from './pages/admin/access-audit.component';
 import { AccessPreviewComponent } from './pages/admin/access-preview.component';
 import { AccessRolesPageComponent } from './pages/admin/access-roles.component';
 import { AdminShellComponent } from './pages/admin/admin-shell.component';
+import { FeedbackPageComponent } from './pages/admin/feedback.component';
 import { ChatPageComponent } from './pages/chat/chat.component';
 import { ProjectDetailPageComponent } from './pages/projects/project-detail.component';
 import { ProjectsListPageComponent } from './pages/projects/projects-list.component';
@@ -91,9 +102,11 @@ import { HIDDEN_VIEW, type LoginView, manualView } from './services/login-flow';
 import { ChatService, type ChatErrorKind, type ChatErrorState } from './services/chat.service';
 import { ConnectivityService } from './services/connectivity.service';
 import { DocumentToolsService } from './services/document-tools.service';
+import { FeedbackService } from './services/feedback.service';
 import { ProjectsService } from './services/projects.service';
 
-const INTERACTIVE_SELECTOR = 'button, a[href], input, select, textarea, [role="button"]';
+const INTERACTIVE_SELECTOR =
+  'button, a[href], input, select, textarea, [role="button"], [role="option"]';
 const THEME_STORAGE_KEY = 'polder.theme';
 
 /**
@@ -703,7 +716,7 @@ function setupPageProviders(status: SetupStatus): (Provider | EnvironmentProvide
   ];
 }
 
-function brandingProviders(): (Provider | EnvironmentProviders)[] {
+function brandingProviders(feedback = false): (Provider | EnvironmentProviders)[] {
   const settings: AppSettingsResponse = {
     settings: {
       branding: {
@@ -717,6 +730,7 @@ function brandingProviders(): (Provider | EnvironmentProviders)[] {
       assistant: { name: 'Berta', gender: 'female' },
       language: 'en',
       projects: { maxFileSizeMb: 25 },
+      feedback: { enabled: feedback },
     },
     overridden: [],
     locked: false,
@@ -748,6 +762,42 @@ async function clickTestId<T>(fixture: ComponentFixture<T>, testId: string): Pro
     await flush(fixture);
   }
   throw new Error(`${testId} did not render`);
+}
+
+const JIRA_COMMAND: CommandInfo = {
+  id: 'jira',
+  kind: 'source',
+  names: { en: 'jira', nl: 'jira' },
+  aliases: { en: [], nl: [] },
+  description: { en: 'Only Jira issues', nl: 'Alleen Jira-issues' },
+  example: { en: '@jira What is open?', nl: '@jira Wat staat er open?' },
+  available: true,
+};
+const HELP_COMMAND: CommandInfo = {
+  ...JIRA_COMMAND,
+  id: 'help',
+  kind: 'action',
+  names: { en: 'help', nl: 'hulp' },
+};
+const COMMAND_OPTIONS: readonly CommandOption[] = [
+  { command: JIRA_COMMAND, block: null, warning: null },
+  { command: HELP_COMMAND, block: { key: 'chat.commands.reason.other' }, warning: null },
+];
+
+/** The chat box with a picked source and `@` typed. */
+function composerHandle(): ComposerHandle {
+  return {
+    text: signal('@'),
+    caret: signal(1),
+    locked: signal(false),
+    picks: signal<readonly SourcePick[]>(['jira']),
+    calculateReady: signal(false),
+    notice: signal(null),
+    setText: () => undefined,
+    focus: () => undefined,
+    startCalculation: () => undefined,
+    send: () => undefined,
+  };
 }
 
 // ---------------------------------------------------------------- scenarios
@@ -955,6 +1005,49 @@ const CANDIDATES: Candidate[] = [
     ],
   },
   {
+    name: 'CommandMenuComponent',
+    scenarios: [
+      {
+        name: 'one command that works and one that does not',
+        render: () =>
+          mount(CommandMenuComponent, {
+            inputs: { kind: 'source', options: COMMAND_OPTIONS, listId: 'menu', active: 'jira' },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'CommandBarComponent',
+    scenarios: [
+      {
+        name: 'a picked source and the open menu',
+        render: () =>
+          mount(CommandBarComponent, {
+            providers: [
+              {
+                provide: ApiService,
+                useValue: { ...apiStub(), getCommands: () => of({ commands: [JIRA_COMMAND] }) },
+              },
+            ],
+            inputs: { composer: composerHandle() },
+            act: (f) => {
+              requireRendered(f, '[data-testid="source-chips"]');
+              requireRendered(f, '[role="option"]');
+            },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'CommandHelpComponent',
+    scenarios: [
+      {
+        name: 'overview',
+        render: () => mount(CommandHelpComponent, { inputs: { options: COMMAND_OPTIONS } }),
+      },
+    ],
+  },
+  {
     name: 'CitationPanelComponent',
     scenarios: [
       {
@@ -1027,6 +1120,65 @@ const CANDIDATES: Candidate[] = [
             act: (f) => {
               const root = f.nativeElement as HTMLElement;
               root.querySelector<HTMLButtonElement>('.sources-toggle')?.click();
+            },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'AnswerFeedbackComponent',
+    scenarios: [
+      {
+        name: 'not helpful, with the panel that shares it',
+        render: () =>
+          mount(AnswerFeedbackComponent, {
+            providers: [{ provide: ChatService, useValue: {} }],
+            inputs: {
+              answer: { threadId: 't1', messageId: 'a1' },
+              feedback: {
+                rating: 'down',
+                shared: false,
+                preview: { question: 'Question', citedTitles: ['plan.pdf'] },
+              },
+            },
+            act: async (f) => {
+              await clickTestId(f, 'feedback-share');
+              requireRendered(f, '[data-testid="feedback-share-confirm"]');
+            },
+          }),
+      },
+    ],
+  },
+  {
+    name: 'FeedbackPageComponent',
+    scenarios: [
+      {
+        name: 'shared ratings, one chosen',
+        render: () =>
+          mount(FeedbackPageComponent, {
+            providers: [
+              ...brandingProviders(true),
+              {
+                provide: FeedbackService,
+                useValue: {
+                  shared: async () => ({
+                    items: [
+                      {
+                        id: 'f1',
+                        rating: 'up',
+                        question: 'Question',
+                        citedTitles: ['plan.pdf'],
+                        sources: ['filesystem'],
+                        createdAt: '2026-12-24T00:00:00.000Z',
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+            act: async (f) => {
+              await clickTestId(f, 'feedback-all');
+              requireRendered(f, '[data-testid="feedback-expected"]');
             },
           }),
       },

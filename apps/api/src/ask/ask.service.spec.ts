@@ -6,7 +6,11 @@
 
 import type { Snippet } from '@polder-ai/shared-types';
 
-import { FusionFailedError, FusionUnavailableError } from '../fusion/fusion.client';
+import {
+  FusionBusyError,
+  FusionFailedError,
+  FusionUnavailableError,
+} from '../fusion/fusion.client';
 
 import { AskService } from './ask.service';
 import { GatewayService } from '../gateway/gateway.service';
@@ -210,7 +214,14 @@ describe('AskService', () => {
     expect(res.meta.fusionLatencyMs).toBe(250);
     expect(res.meta.agentLatencies['filesystem']).toBeNull();
     expect(res.meta.agentErrors?.['filesystem']).toMatch(/connection refused/);
-    expect(fusion.synthesize).toHaveBeenCalledWith('q', snippets, 'req-2', undefined, false);
+    expect(fusion.synthesize).toHaveBeenCalledWith(
+      'q',
+      snippets,
+      'req-2',
+      undefined,
+      false,
+      undefined,
+    );
   });
 
   describe('uncited answers (issue #26)', () => {
@@ -260,6 +271,56 @@ describe('AskService', () => {
     });
   });
 
+  describe('a missing source (#537)', () => {
+    const NOTE =
+      '\n\nCould not use Jira; this answer may be incomplete, and a count or total may be too low.';
+
+    async function ask(snippets: Snippet[], response: Record<string, unknown>) {
+      const gateway = {
+        fanOut: jest.fn().mockResolvedValue({
+          snippets,
+          latencies: { jira: null },
+          errors: { jira: 'jira is unreachable' },
+          missing: [{ id: 'jira', displayName: 'Jira issues' }],
+        }),
+      } as unknown as GatewayService;
+      const fusion = {
+        synthesize: jest.fn().mockResolvedValue({ response, fusionLatencyMs: 5 }),
+      } as unknown as FusionService;
+      const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+      const threads = {
+        ...noopThreads,
+        create: jest.fn().mockResolvedValue({ id: 't-1' }),
+        persistMessage,
+      } as unknown as ThreadsService;
+      const svc = new AskService(gateway, fusion, passthroughRerank, threads);
+      const res = await svc.ask({ question: 'q' }, 'req-m', { userId: 'u-1' });
+      return { res, stored: persistMessage.mock.calls.at(-1)?.[0] as { content: string } };
+    }
+
+    it.each([
+      ['an answer', { answer: 'Five.', citations: [] }, 'Five.'],
+      [
+        'an answer that declines',
+        { answer: 'Unknown.', citations: [], declined: true },
+        'Unknown.',
+      ],
+    ])('is named under %s, in the response and in the thread', async (_label, response, text) => {
+      const { res, stored } = await ask([snippet('conf-1')], response);
+      expect(res.answer).toBe(text + NOTE);
+      expect(res.missingSources).toEqual(['jira']);
+      expect(stored.content).toBe(res.answer);
+    });
+
+    it('is named when nothing was found', async () => {
+      const { res, stored } = await ask([], {});
+      expect(res.answerCode).toBe('no_results');
+      expect(res.answer).toBe(`No information found in the sources.${NOTE}`);
+      expect(res.missingSources).toEqual(['jira']);
+      expect(stored.content).toBe(res.answer);
+    });
+  });
+
   it('forwards the rerankered snippets (and order) to fusion', async () => {
     const original = [snippet('conf-1'), snippet('jira-1'), snippet('fs-1')];
     const reordered = [snippet('jira-1'), snippet('conf-1'), snippet('fs-1')];
@@ -285,7 +346,7 @@ describe('AskService', () => {
     const svc = new AskService(gateway, fusion, reranker, noopThreads);
     const res = await svc.ask({ question: 'q' }, 'req-rr');
     // Fusion received the reordered snippets in the rerankered order.
-    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined, false);
+    expect(synth).toHaveBeenCalledWith('q', reordered, 'req-rr', undefined, false, undefined);
     // Response snippets reflect the post-rerank ordering, not the raw fan-out one.
     expect(res.snippets.map((s) => s.id)).toEqual(['jira-1', 'conf-1', 'fs-1']);
   });
@@ -527,6 +588,7 @@ describe('AskService failed answers (#458)', () => {
 
   it.each([
     [new FusionUnavailableError('down'), 'fusion_unavailable'],
+    [new FusionBusyError(45), 'fusion_busy'],
     [new FusionFailedError('too long', 'context_overflow'), 'fusion_context_overflow'],
     [new FusionFailedError('model failed', 'inference_failed'), 'fusion_error'],
     [new Error('boom'), 'stream_failed'],
@@ -602,5 +664,57 @@ describe('AskService failed answers (#458)', () => {
     await svc.ask({ question: 'q', threadId: 't-1' }, 'r', { userId: 'u-1' });
     expect(dropFailedTurn).toHaveBeenCalledWith('t-1', 'q');
     expect(order).toEqual(['drop', 'user', 'assistant']);
+  });
+});
+
+describe('AskService stored options and question filters (#458, #479)', () => {
+  const questionFilters = [
+    {
+      source: 'filesystem',
+      applied: true,
+      dateFrom: '2024-01-01',
+      dateTo: '2024-12-31',
+      fileTypes: ['pdf'],
+    },
+  ];
+
+  function setup(snippets: Snippet[]) {
+    const persistMessage = jest.fn().mockResolvedValue({ id: 'm-1' });
+    const threads = {
+      ...noopThreads,
+      create: jest.fn().mockResolvedValue({ id: 't-new' }),
+      persistMessage,
+    } as unknown as ThreadsService;
+    const gateway = {
+      fanOut: jest.fn().mockResolvedValue({ snippets, latencies: {}, errors: {}, questionFilters }),
+    } as unknown as GatewayService;
+    const fusion = {
+      synthesize: jest
+        .fn()
+        .mockResolvedValue({ response: { answer: 'A', citations: [] }, fusionLatencyMs: 1 }),
+    } as unknown as FusionService;
+    return { svc: new AskService(gateway, fusion, passthroughRerank, threads), persistMessage };
+  }
+
+  it('stores the options with the question', async () => {
+    const { svc, persistMessage } = setup([]);
+    await svc.ask({ question: 'q', picks: ['jira'] }, 'r', { userId: 'u-1' });
+    expect(persistMessage.mock.calls[0][0]).toMatchObject({
+      role: 'user',
+      ask: { picks: ['jira'] },
+    });
+  });
+
+  it.each([
+    ['a model answer', [snippet('conf-1')], undefined],
+    ['a no_results answer', [], 'no_results'],
+  ])('returns and stores the filters with %s', async (_label, snippets, answerCode) => {
+    const { svc, persistMessage } = setup(snippets);
+    const res = await svc.ask({ question: 'q' }, 'r', { userId: 'u-1' });
+    expect(res.answerCode).toBe(answerCode);
+    expect(res.questionFilters).toEqual(questionFilters);
+    expect(persistMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ role: 'assistant', questionFilters }),
+    );
   });
 });

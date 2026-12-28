@@ -22,6 +22,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import type {
@@ -37,6 +38,7 @@ import type {
 } from '@polder-ai/shared-types';
 
 import { environment } from '../../../environments/environment';
+import { ChatInputComponent } from '../../components/chat-input.component';
 import { ApiService } from '../../services/api.service';
 import { AuthService } from '../../services/auth.service';
 import { ConnectivityService } from '../../services/connectivity.service';
@@ -359,6 +361,39 @@ describe('ChatPageComponent — files of a chat (#413)', () => {
     await nextPoll([doc({ status: 'ready' })]);
     expect(asked).toEqual([{ question: 'What does the contract say?', threadId: TID }]);
     expect(thinking()).not.toContain('Reading the file…');
+  });
+
+  it('a question with picks waits for the file only when the files are picked (#480)', async () => {
+    await render();
+    await addInNewChat();
+    const input = fixture.debugElement.query(By.directive(ChatInputComponent))
+      .componentInstance as ChatInputComponent;
+    input.submitPicked.emit({ question: 'What is open?', picks: ['jira'] });
+    await flush();
+    expect(asked).toEqual([{ question: 'What is open?', threadId: TID, picks: ['jira'] }]);
+
+    input.submitPicked.emit({ question: 'What does it say?', picks: ['conversation'] });
+    await flush();
+    expect(asked).toHaveLength(1);
+    await nextPoll([doc({ status: 'ready' })]);
+    expect(asked[1]).toEqual({
+      question: 'What does it say?',
+      threadId: TID,
+      picks: ['conversation'],
+    });
+  });
+
+  it('tells the composer when a question would go to another chat, not when a file is added', async () => {
+    await render();
+    const input = fixture.debugElement.query(By.directive(ChatInputComponent))
+      .componentInstance as ChatInputComponent;
+    const before = input.destination();
+    await addInNewChat();
+    await nextPoll([doc({ status: 'ready' })]);
+    expect(input.destination()).toBe(before);
+    fixture.componentInstance.chat.clearForNewChat();
+    await flush();
+    expect(input.destination()).not.toBe(before);
   });
 
   it('Stop ends the wait: the question goes back into the composer and is never sent', async () => {

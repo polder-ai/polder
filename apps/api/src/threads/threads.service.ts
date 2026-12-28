@@ -22,18 +22,25 @@
  * down). Pruning is automatic and must neither fail nor delay a request:
  * `afterPrune` is started once the rows are gone and not awaited, and a
  * failure there is logged (counts and the user id only) and ignored.
+ *
+ * Detail decorators (#299, ADR 0031): what the owner sees with a message but is kept elsewhere
+ * (the ratings, by FeedbackService) is added through `onDetail`, for the same reason.
  */
 
 import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { In, Repository } from 'typeorm';
-import type {
-  ApiErrorBody,
-  Citation,
-  Snippet,
-  Thread,
-  ThreadMessage,
+import {
+  type ApiErrorBody,
+  type AskRequest,
+  type Citation,
+  isAskMode,
+  type QuestionFilter,
+  type Snippet,
+  type StoredAsk,
+  type Thread,
+  type ThreadMessage,
 } from '@polder-ai/shared-types';
 
 import { stripCoverageNote } from '../common/answer-texts';
@@ -66,6 +73,25 @@ export interface PersistMessageInput {
   interrupted?: boolean;
   /** Marks `content` as a model answer without a valid citation (fusion's `uncited`). */
   uncited?: boolean;
+  /** The options of a user message (storedAsk). */
+  ask?: StoredAsk;
+  /** The question filters the agents searched with for this answer. */
+  questionFilters?: QuestionFilter[];
+}
+
+/**
+ * The options of `req` to store with its question (#458), undefined for an ordinary question.
+ * The question, the thread and `topK` are not among them.
+ */
+export function storedAsk(
+  req: Pick<AskRequest, 'mode' | 'projectId' | 'picks'>,
+): StoredAsk | undefined {
+  const ask: StoredAsk = {
+    ...(req.mode !== undefined && req.mode !== 'answer' && { mode: req.mode }),
+    ...(req.projectId !== undefined && { projectId: req.projectId }),
+    ...(req.picks !== undefined && req.picks.length > 0 && { picks: req.picks }),
+  };
+  return Object.keys(ask).length > 0 ? ask : undefined;
 }
 
 /** Something that lives as long as a thread, outside the threads and messages tables. */
@@ -82,11 +108,23 @@ export interface ThreadRemovalListener {
   afterPrune(userId: string, threadIds: string[]): Promise<void>;
 }
 
+/**
+ * Adds to `messages`, the answer of GET /api/threads/:id to its owner, what is kept elsewhere;
+ * `rows` are the stored messages, in the same order. A rejection is logged, and the thread
+ * shows without it.
+ */
+export type ThreadDetailDecorator = (
+  thread: ThreadEntity,
+  rows: readonly MessageEntity[],
+  messages: ThreadMessage[],
+) => Promise<void>;
+
 @Injectable()
 export class ThreadsService {
   private readonly logger = new Logger(ThreadsService.name);
 
   private readonly removalListeners = new Set<ThreadRemovalListener>();
+  private readonly detailDecorators = new Set<ThreadDetailDecorator>();
 
   constructor(
     private readonly cfg: ConfigService,
@@ -112,6 +150,14 @@ export class ThreadsService {
     this.removalListeners.add(listener);
     return () => {
       this.removalListeners.delete(listener);
+    };
+  }
+
+  /** Registers `decorate` for `detail`; returns the function that removes it. */
+  onDetail(decorate: ThreadDetailDecorator): () => void {
+    this.detailDecorators.add(decorate);
+    return () => {
+      this.detailDecorators.delete(decorate);
     };
   }
 
@@ -141,14 +187,22 @@ export class ThreadsService {
     threadId: string,
   ): Promise<{ thread: Thread; messages: ThreadMessage[] }> {
     const thread = await this.getOwned(userId, threadId);
-    const messages = await this.messages.find({
+    const rows = await this.messages.find({
       where: { threadId },
       order: { createdAt: 'ASC' },
     });
-    return {
-      thread: toThreadDto(thread),
-      messages: messages.map(toMessageDto),
-    };
+    const messages = rows.map(toMessageDto);
+    for (const decorate of this.detailDecorators) {
+      try {
+        await decorate(thread, rows, messages);
+      } catch (err) {
+        this.logger.warn({
+          msg: 'thread detail: a decorator failed',
+          outcome: err instanceof Error ? err.name : 'unknown',
+        });
+      }
+    }
+    return { thread: toThreadDto(thread), messages };
   }
 
   async create(userId: string, title?: string): Promise<Thread> {
@@ -235,6 +289,11 @@ export class ThreadsService {
       snippets: input.snippets && input.snippets.length > 0 ? JSON.stringify(input.snippets) : '',
       interrupted: input.interrupted ? 1 : 0,
       uncited: input.uncited ? 1 : 0,
+      ask: input.ask ? JSON.stringify(input.ask) : '',
+      questionFilters:
+        input.questionFilters && input.questionFilters.length > 0
+          ? JSON.stringify(input.questionFilters)
+          : '',
       createdAt: now,
     });
     await this.messages.insert(row);
@@ -477,5 +536,36 @@ function toMessageDto(row: MessageEntity): ThreadMessage {
       // ignore
     }
   }
+  const ask = parseStoredAsk(row.ask);
+  if (ask) m.ask = ask;
+  const questionFilters = parseJson(row.questionFilters);
+  if (Array.isArray(questionFilters) && questionFilters.length > 0) {
+    m.questionFilters = questionFilters as QuestionFilter[];
+  }
   return m;
+}
+
+/** The value of a JSON column; undefined when it is empty or corrupt. */
+function parseJson(raw: string): unknown {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The `ask` column: only the options this version knows, undefined when none is left. */
+function parseStoredAsk(raw: string): StoredAsk | undefined {
+  const value = parseJson(raw);
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { mode, projectId, picks } = value as Record<string, unknown>;
+  return storedAsk({
+    mode: isAskMode(mode) ? mode : undefined,
+    projectId: typeof projectId === 'string' ? projectId : undefined,
+    picks:
+      Array.isArray(picks) && picks.every((p) => typeof p === 'string')
+        ? (picks as string[])
+        : undefined,
+  });
 }

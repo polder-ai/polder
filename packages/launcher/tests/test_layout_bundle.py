@@ -24,6 +24,8 @@ from polder_sdk import paths
 
 REPO = Path(__file__).resolve().parents[3]
 BUNDLE_ENTRIES = REPO / "deploy" / "bundle"
+SHIPPED_EXAMPLE = REPO / "agents" / "filesystem" / "config.example.yaml"
+EXAMPLE_OF_0_1_1 = REPO / "tools/tests/fixtures/filesystem-config.example.0.1.1.yaml"
 EXAMPLE_PLATFORM = "# synthetic polder.example.yaml for a test\napi:\n  port: 3000\n"
 EXAMPLE_FILESYSTEM = "# synthetic filesystem config.example.yaml for a test\nsources: {}\n"
 
@@ -153,7 +155,7 @@ def _failing_preflight(cmd, **kwargs):
 def _bundle_with_setup(root: Path) -> Path:
     """A bundle with setup's helpers and the example configs, but no SDK sources."""
     _root(root, _marker())
-    for name in ("setup.py", "bootstrap_helpers.py"):
+    for name in ("setup.py", "bootstrap_helpers.py", "setup_jobs.py", "control_channel.py"):
         shutil.copyfile(REPO / "tools" / name, root / "tools" / name)
     _write(root / "polder.example.yaml", EXAMPLE_PLATFORM)
     _write(root / "agents" / "filesystem" / "config.example.yaml", EXAMPLE_FILESYSTEM)
@@ -196,6 +198,64 @@ def test_a_second_start_keeps_the_configs_a_user_edited(tmp_path, user):
     cli.cmd_start(_start_args(), ctx)
 
     assert edited.read_text(encoding="utf-8") == "# mine\n"
+
+
+def _filesystem_config_after_a_start(tmp_path, user, text: str) -> tuple[str, list[str]]:
+    """Start a bundle with the real example over a data folder whose config is ``text``."""
+    root = _bundle_with_setup(tmp_path / "bundle")
+    shutil.copyfile(SHIPPED_EXAMPLE, root / "agents" / "filesystem" / "config.example.yaml")
+    installation = load_installation(env=user, cwd=root, module_file=root / "x.py")
+    data = installation.data_dir
+    assert data is not None
+    config = _write(data / "config" / "agents" / "filesystem" / "config.yaml", text)
+    lines: list[str] = []
+    ctx = Context(load=lambda: installation, run=_failing_preflight, out=lines.append)
+    cli.cmd_start(_start_args(), ctx)
+    return config.read_text(encoding="utf-8"), lines
+
+
+@pytest.mark.parametrize("folder", ["/srv/documents", None], ids=["own folder", "sample"])
+def test_an_update_refreshes_the_untouched_config_of_an_earlier_release(tmp_path, user, folder):
+    """0.1.1 named English only for OCR; nobody chose that, so the update brings Dutch too."""
+    old, new = (path.read_text(encoding="utf-8") for path in (EXAMPLE_OF_0_1_1, SHIPPED_EXAMPLE))
+    sample = 'path: "${POLDER_FILESYSTEM_ROOT:-../../examples/corpus}"'
+    assert sample in old
+    assert sample in new
+    if folder is not None:
+        old, new = (text.replace(sample, f'path: "{folder}"') for text in (old, new))
+    assert 'languages: ["eng"] ' in old
+
+    text, lines = _filesystem_config_after_a_start(tmp_path, user, old)
+
+    assert text == new
+    assert 'languages: ["eng", "nld"]' in text
+    assert any("your documents folder is kept" in line for line in lines)
+    assert "polder_setup_jobs_for_launcher" not in sys.modules
+
+
+def test_an_update_leaves_a_config_changed_by_hand(tmp_path, user):
+    old = EXAMPLE_OF_0_1_1.read_text(encoding="utf-8")
+    edited = old.replace("max_pages: 10 ", "max_pages: 25 ")
+    assert edited != old
+
+    text, lines = _filesystem_config_after_a_start(tmp_path, user, edited)
+
+    assert text == edited
+    assert not any("documents folder is kept" in line for line in lines)
+
+
+def test_a_refresh_that_fails_does_not_stop_the_start(tmp_path, user, monkeypatch):
+    def fail(*_args):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(os, "replace", fail)
+    old = EXAMPLE_OF_0_1_1.read_text(encoding="utf-8")
+
+    text, lines = _filesystem_config_after_a_start(tmp_path, user, old)
+
+    assert text == old
+    assert any("stay as they are" in line and "read-only" in line for line in lines)
+    assert any("Polder cannot start" in line for line in lines)  # the preflight, reached
 
 
 def test_an_unusable_bundle_does_not_start_or_write_anything(tmp_path, user):

@@ -104,6 +104,21 @@ describe('httpLogLevel through a real pino-http instance', () => {
       },
     );
 
+    it('does not log who rated an answer, unless it failed', async () => {
+      const url = '/api/threads/t-1/messages/m-1/feedback';
+      const { server, lines } = startServer('info');
+      await request(server).put(url).expect(200);
+      await request(server).delete(url).expect(200);
+      expect(completedFor(lines, url)).toHaveLength(0);
+
+      const failing = startServer('info', () => 409);
+      await request(failing.server).put(url).expect(409);
+      expect(completedFor(failing.lines, url)).toHaveLength(1);
+
+      await request(server).get('/api/feedback').expect(200);
+      expect(completedFor(lines, '/api/feedback')).toHaveLength(1);
+    });
+
     it('still logs a non-GET request to /healthz', async () => {
       const { server, lines } = startServer('info');
       await request(server).post('/healthz').expect(200);

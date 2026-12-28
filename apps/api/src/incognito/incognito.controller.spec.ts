@@ -273,7 +273,61 @@ describe('/api/incognito over HTTP', () => {
     expect(ok.headers['cache-control']).toContain('no-store');
     expect(chat.stream).toHaveBeenCalledWith({ question: 'Q?', topK: 3 }, expect.any(String), {
       sessionId: sid,
+      userId: 'user-a',
       sources: ['filesystem'],
+    });
+  });
+
+  describe('picked sources (#480)', () => {
+    const ask = (sid: string, picks: unknown, user?: string): request.Test =>
+      call('post', `/api/incognito/sessions/${sid}/chat/stream`, user).send({
+        question: 'Q?',
+        picks,
+      });
+
+    async function sessionWithFile(): Promise<string> {
+      const sid = await newSession();
+      const added = await call('post', `/api/incognito/sessions/${sid}/uploads`).attach(
+        'file',
+        syntheticFile('pdf'),
+        'Synthetic report.pdf',
+      );
+      expect(added.status).toBe(202);
+      return sid;
+    }
+
+    it('takes the session’s files as the only pick', async () => {
+      await start();
+      const sid = await sessionWithFile();
+      expect((await ask(sid, ['conversation'])).status).toBe(200);
+      expect(chat.stream).toHaveBeenCalledWith(
+        { question: 'Q?', picks: ['conversation'] },
+        expect.any(String),
+        expect.objectContaining({ sessionId: sid }),
+      );
+    });
+
+    it('refuses a shared source, an unknown one and an empty list, before the stream', async () => {
+      await start();
+      const sid = await sessionWithFile();
+      for (const picks of [['filesystem'], ['conversation', 'filesystem'], ['incognito'], []]) {
+        const res = await ask(sid, picks);
+        expect(res.status).toBe(400);
+        expect(res.body).toMatchObject({ code: 'invalid_request', field: 'picks' });
+      }
+      expect(chat.stream).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 without files, and 404 for the session of another user', async () => {
+      await start();
+      const empty = await ask(await newSession(), ['conversation']);
+      expect(empty.status).toBe(409);
+      expect(empty.body).toMatchObject({ code: 'source_pick_unavailable', field: 'picks' });
+      expect(empty.headers['cache-control']).toBe('no-store');
+      const foreign = await ask(await sessionWithFile(), ['conversation'], 'user-b');
+      expect(foreign.status).toBe(404);
+      expect(foreign.body.code).toBe('incognito_session_not_found');
+      expect(chat.stream).not.toHaveBeenCalled();
     });
   });
 

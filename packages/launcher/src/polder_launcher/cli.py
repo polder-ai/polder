@@ -16,6 +16,8 @@
     polder doctor                                check what Polder needs; plain-language fixes
     polder diagnostics [--markdown] [--out FILE] a redacted report to paste into a bug report;
                                                  never sent anywhere
+    polder backup FOLDER                         copy your chats, settings, and project files to a
+                                                 new folder in FOLDER, also while Polder runs
     polder shortcut [--remove]                   (Windows bundle) add or remove the user's
                                                  Start menu shortcut
     polder tray [--autostart on|off]             (Windows, macOS) show the status icon in the
@@ -51,7 +53,7 @@ from types import ModuleType
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from polder_launcher import doctor, shortcut, tray
+from polder_launcher import backup, doctor, shortcut, tray
 from polder_launcher.client import (
     ChannelError,
     ControlClient,
@@ -97,6 +99,9 @@ CONFIG_PROBLEM_PREFIX = "configuration problem: "
 #: A packaged installation prepares its data directory with the helpers of setup.
 SETUP_TOOL = Path("tools") / "setup.py"
 _SETUP_MODULE = "polder_setup_for_launcher"
+#: Knows whether the filesystem agent's config is still the example an earlier release shipped.
+SETUP_JOBS_TOOL = Path("tools") / "setup_jobs.py"
+_SETUP_JOBS_MODULE = "polder_setup_jobs_for_launcher"
 #: The diagnostics report of the installation (``polder diagnostics``), loaded like setup: a
 #: bundle has no uv to run it with (#283).
 DIAGNOSTICS_TOOL = Path("tools") / "diagnostics.py"
@@ -358,11 +363,30 @@ def _load_setup(root: Path) -> ModuleType:
     return _load_tool(root / SETUP_TOOL, _SETUP_MODULE)
 
 
+def _refresh_filesystem_config(setup: ModuleType, installation: Installation) -> str:
+    """The first start after an update; what it did, or "". A failure never stops the start."""
+    target = setup.filesystem_config_target(installation.root, installation.env)
+    example = installation.root / setup.FILESYSTEM_CONFIG_EXAMPLE
+    try:
+        jobs = _load_tool(installation.root / SETUP_JOBS_TOOL, _SETUP_JOBS_MODULE)
+        if not jobs.refresh_root_config(target, example):
+            return ""
+    except (OSError, ValueError, LauncherError) as exc:
+        return f"The settings of the documents agent stay as they are ({target}): {exc}"
+    finally:
+        sys.modules.pop(_SETUP_JOBS_MODULE, None)
+    return (
+        f"Updated {target} to the settings of this version. It was still the file an earlier "
+        "version made; your documents folder is kept."
+    )
+
+
 def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
     """Create the data directory and the configs a first start needs; False when that failed.
 
     The same steps as setup, with setup's own helpers: the folders owner-only, ``polder.yaml``
-    copied from the example, and the filesystem agent's config. Existing files are kept.
+    copied from the example, and the filesystem agent's config. Existing files are kept, but a
+    filesystem config that is still the example of an earlier release becomes this one's.
     """
     data = installation.data_dir
     ctx.out(f"Your Polder data: {data}")
@@ -379,6 +403,9 @@ def _prepare_packaged_install(ctx: Context, installation: Installation) -> bool:
             setup.prepare_data_dir(installation.env)
             setup.ensure_platform_config(root=installation.root, env=installation.env)
             setup.ensure_filesystem_config(root=installation.root, env=installation.env)
+            refreshed = _refresh_filesystem_config(setup, installation)
+        if refreshed:
+            lines.append(refreshed)
     except (OSError, ValueError, LauncherError) as exc:
         lines.append(f"Polder cannot prepare {data}: {exc}")
         return False
@@ -1149,6 +1176,42 @@ def cmd_diagnostics(args: argparse.Namespace, ctx: Context) -> int:
     return code
 
 
+def _size(count: int) -> str:
+    """A number of bytes for people: ``812 KB``, ``1.4 GB``."""
+    if count < 1_000_000:
+        return f"{max(1, round(count / 1000)) if count else 0} KB"
+    if count < 1_000_000_000:
+        return f"{count / 1_000_000:.1f} MB"
+    return f"{count / 1_000_000_000:.1f} GB"
+
+
+def cmd_backup(args: argparse.Namespace, ctx: Context) -> int:
+    """Copy what Polder cannot make again to a folder of the user's choice (#536)."""
+    installation = ctx.load()
+    ctx.out(f"Making a backup of Polder in {installation.data_dir or installation.root}...")
+    result = backup.make_backup(
+        installation, args.folder, warn=lambda text: ctx.out(f"Warning: {text}")
+    )
+    for part in result.parts:
+        if part.files:
+            files = "1 file" if part.files == 1 else f"{part.files} files"
+            ctx.out(f"  {part.name}: {files}, {_size(part.bytes)}")
+    ctx.out("Not in the backup:")
+    for text in backup.LEFT_OUT:
+        ctx.out(f"  {text}")
+    for text in result.warnings:
+        ctx.out(f"Warning: {text}")
+    ctx.out(
+        "This backup is not encrypted. It holds your chats and the documents of your projects, and "
+        "its config folder can hold passwords and keys. Keep it where only you can read it."
+    )
+    for text in result.problems:
+        ctx.out(f"The backup is not complete: {text}")
+    ctx.out(f"The backup is in {result.target}")
+    ctx.out('To put it back, see "Put a backup back" in the install guide (docs/install.md).')
+    return EXIT_FAILED if result.problems else EXIT_OK
+
+
 def cmd_shortcut(args: argparse.Namespace, ctx: Context) -> int:
     """Add, refresh, or remove the user's Start menu shortcut (Windows bundle, #234)."""
     installation = ctx.load()
@@ -1327,6 +1390,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--verify", action="store_true", help="also hash the model files (slow; reads each file)"
     )
     report.set_defaults(handler=cmd_diagnostics)
+
+    copy = sub.add_parser(
+        "backup",
+        help="copy your chats, settings, and project files to a new folder",
+        description=(
+            "Copy what Polder cannot make again to a new folder in FOLDER: chats, settings, "
+            "configuration, the logo, and the files of projects. Not the models, the logs, the "
+            "search index, or incognito chats. Polder may keep running. The backup is not "
+            "encrypted, and nothing is sent anywhere."
+        ),
+    )
+    copy.add_argument(
+        "folder",
+        metavar="FOLDER",
+        help="a folder outside Polder and outside the folders it indexes, with its full path",
+    )
+    copy.set_defaults(handler=cmd_backup)
 
     link = sub.add_parser(
         "shortcut", help="(Windows) add Polder to the Start menu, so Windows search finds it"

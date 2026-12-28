@@ -25,6 +25,14 @@ def _store(tmp_path) -> MediaStore:
     return MediaStore(tmp_path / "media")
 
 
+def test_get_ocr_without_params_takes_text_read_with_any_settings(tmp_path) -> None:
+    store = _store(tmp_path)
+    assert store.get_ocr(MEDIA_ID, params=None) is None
+    store.put_ocr(MEDIA_ID, "Emergency stop", params=PARAMS)
+    assert store.get_ocr(MEDIA_ID, params=None) == "Emergency stop"
+    assert store.get_ocr(MEDIA_ID, params="other settings") is None
+
+
 def test_get_ocr_returns_none_when_nothing_cached(tmp_path) -> None:
     assert _store(tmp_path).get_ocr(MEDIA_ID, params=PARAMS) is None
 

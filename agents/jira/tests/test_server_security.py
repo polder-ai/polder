@@ -4,7 +4,7 @@
    ``innerHTML`` and no escaping, so an issue summary such as ``<img src=x onerror=...>``
    (or a model answer echoing it) ran script in the operator's browser. The page now
    escapes every server-side value and renders results as text nodes only.
-2. The async ``/search`` endpoint ran the query embedding and the FAISS scan directly on the
+2. The async ``/v1/search`` endpoint ran the query embedding and the FAISS scan directly on the
    event loop, stalling every other request for as long as a search took. The blocking work
    now runs in a worker thread.
 
@@ -101,6 +101,11 @@ def test_results_are_rendered_as_text_never_as_html(tmp_path: Path) -> None:
     assert "node.textContent = String(text)" in script
 
 
+def test_the_page_script_asks_only_v1_routes(tmp_path: Path) -> None:
+    script = _script(_page(tmp_path))
+    assert re.findall(r"await post\('([^']+)'", script) == ["/v1/ask", "/v1/search"]
+
+
 def test_links_only_leave_the_page_for_http_urls(tmp_path: Path) -> None:
     """A javascript: or data: URL in a source is rendered as plain text, not as a link."""
     script = _script(_page(tmp_path))
@@ -119,7 +124,7 @@ def test_the_page_follows_the_configured_language(tmp_path: Path) -> None:
     assert message_catalog("en").get("server.ui.ask_button") in english
 
 
-# --- 2. /search off the event loop -------------------------------------------------
+# --- 2. /v1/search off the event loop ----------------------------------------------
 
 
 def _on_event_loop() -> bool:
@@ -144,9 +149,9 @@ def test_search_runs_its_blocking_work_off_the_event_loop(
     monkeypatch.setattr(search_mod, "search", _blocking_search)
     client = TestClient(create_app(_settings(tmp_path)))
 
-    body = client.post("/search", json={"query": "anything"}).json()
+    body = client.post("/v1/search", json={"query": "anything"}).json()
 
-    assert body["hits"][0]["issue_key"] == "PROJ-1"
+    assert body["hits"][0]["extra"]["issue_key"] == "PROJ-1"
     assert len(seen) == 1
     on_loop, thread_name = seen[0]
     assert on_loop is False, "the FAISS/embedding search ran on the event loop"
@@ -175,7 +180,7 @@ def test_a_slow_search_does_not_block_other_requests(
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
-            search = asyncio.create_task(client.post("/search", json={"query": "slow"}))
+            search = asyncio.create_task(client.post("/v1/search", json={"query": "slow"}))
             await asyncio.to_thread(entered.wait, 10)
             # With the old code the event loop itself was stuck inside the
             # search, so this request could not even start.

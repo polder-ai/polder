@@ -13,6 +13,10 @@
  * explicitly. With access.enabled false the policy grants everything, so
  * the checks are no-ops.
  *
+ * Picked sources (`picks`, #480, ADR 0030) pass the same check and are then
+ * the only sources searched. This route does not search the files of a chat,
+ * so the pick `conversation` is a 400.
+ *
  * A question about a project (`projectId`, ADR 0017) skips the source
  * resolution: it searches only the user's own project, whatever sources the
  * role grants. Instead it needs the `documents` feature and a project of the
@@ -24,6 +28,8 @@
  * never the upstream error. A model that gave no answer is a 502 with fixed
  * text, never an empty answer (#318): `fusion_context_overflow` when the
  * question draws on more text than its context holds, else `fusion_failed`.
+ * A model that is busy with other questions is a 429 `fusion_busy` with
+ * fusion's `Retry-After` (#300).
  */
 
 import {
@@ -31,6 +37,8 @@ import {
   BadRequestException,
   Body,
   Controller,
+  HttpException,
+  HttpStatus,
   Logger,
   Post,
   Req,
@@ -41,8 +49,11 @@ import type { AgentSource, ApiErrorBody, AskResponse } from '@polder-ai/shared-t
 
 import { AccessPolicyService } from '../access/access-policy.service';
 import { requestIdFromHeaders } from '../common/request-context';
+import { setRetryAfter } from '../common/retry-after';
 import {
+  FUSION_BUSY_MESSAGE,
   FUSION_CONTEXT_OVERFLOW_MESSAGE,
+  FusionBusyError,
   FusionFailedError,
   FusionUnavailableError,
 } from '../fusion/fusion.client';
@@ -57,6 +68,13 @@ const FUSION_UNAVAILABLE_BODY: ApiErrorBody = {
   statusCode: 503,
   code: 'fusion_unavailable',
   message: 'Polder is still starting, or the answer model is not running. Try again in a moment.',
+};
+
+/** What POST /api/ask answers, with `Retry-After`, while the model is busy. */
+const FUSION_BUSY_BODY: ApiErrorBody = {
+  statusCode: 429,
+  code: 'fusion_busy',
+  message: FUSION_BUSY_MESSAGE,
 };
 
 /** What POST /api/ask answers when the question draws on more text than the model can read. */
@@ -101,17 +119,27 @@ export class AskController {
     if (parsed.projectId !== undefined) {
       await assertProjectAccess(this.projects, this.policy, access, req, parsed.projectId);
     } else {
-      sources = this.policy.resolveSources(access, parsed.sources, req);
+      sources = this.policy.resolveSources(access, parsed.picks ?? parsed.sources, req);
     }
 
     const requestId = requestIdFromHeaders(req);
     const userId = (req as Request & { userId?: string }).userId;
     try {
-      return await this.ask.ask({ ...parsed, sources }, requestId, { userId });
+      // `sources` is always filled in from here on; whether the caller chose them is not in it.
+      const picked = parsed.picks !== undefined || parsed.sources !== undefined;
+      return await this.ask.ask({ ...parsed, sources }, requestId, {
+        userId,
+        ...(picked && { picked }),
+      });
     } catch (err) {
       if (err instanceof FusionUnavailableError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);
         throw new ServiceUnavailableException(FUSION_UNAVAILABLE_BODY);
+      }
+      if (err instanceof FusionBusyError) {
+        this.logger.warn(`POST /api/ask: ${err.message}`);
+        setRetryAfter(req.res, err.retryAfterS);
+        throw new HttpException(FUSION_BUSY_BODY, HttpStatus.TOO_MANY_REQUESTS);
       }
       if (err instanceof FusionFailedError) {
         this.logger.warn(`POST /api/ask: ${err.message}`);

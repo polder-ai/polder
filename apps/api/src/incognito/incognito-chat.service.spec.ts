@@ -4,10 +4,11 @@
  * keeps the turn in the session's memory only (no ThreadsService exists in this test at all).
  */
 
-import { Observable, of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import type { FusionStreamChunk, Snippet, StreamEvent } from '@polder-ai/shared-types';
 
 import type { FollowupRewriteService } from '../fusion/followup-rewrite.service';
+import { FusionBusyError } from '../fusion/fusion.client';
 import type { FusionService } from '../fusion/fusion.service';
 import { GatewayService } from '../gateway/gateway.service';
 import type { RerankService } from '../rerank/rerank.service';
@@ -56,8 +57,8 @@ describe('IncognitoChatService', () => {
   const make = (language: 'en' | 'nl' = 'en', rewrite?: FollowupRewriteService) => {
     const gateway = new GatewayService(
       new Map([
-        ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue([]) }],
-        ['jira', { id: 'jira', search: jest.fn().mockResolvedValue([]) }],
+        ['confluence', { id: 'confluence', search: jest.fn().mockResolvedValue({ snippets: [] }) }],
+        ['jira', { id: 'jira', search: jest.fn().mockResolvedValue({ snippets: [] }) }],
         ['filesystem', { id: 'filesystem', ...filesystem }],
       ] as const),
     );
@@ -81,7 +82,7 @@ describe('IncognitoChatService', () => {
       recordTurn: jest.fn(),
       followupTurns: jest.fn().mockReturnValue([{ question: 'Who is ACME?', answer: 'A firm.' }]),
     };
-    filesystem = { search: jest.fn().mockResolvedValue([SHARED]) };
+    filesystem = { search: jest.fn().mockResolvedValue({ snippets: [SHARED] }) };
     fusionChunks = [
       { type: 'token', text: 'The answer ' },
       { type: 'token', text: '[inc-0-1].' },
@@ -94,6 +95,7 @@ describe('IncognitoChatService', () => {
     const events = await collect(
       make().stream({ question: 'What did I add?', topK: 4 }, 'req-1', {
         sessionId: SID,
+        userId: 'ann',
         sources: ['filesystem'],
       }),
     );
@@ -116,6 +118,8 @@ describe('IncognitoChatService', () => {
     expect(done.thread).toBeUndefined();
     expect(done.snippets.map((s) => s.source).sort()).toEqual(['filesystem', 'incognito']);
     expect(fusion.synthesizeStream.mock.calls[0][3]).toBe('Previous question: before?');
+    // Whose question it is, for the bound per user (#300).
+    expect(fusion.synthesizeStream.mock.calls[0][6]).toBe('ann');
     // The new question decides whether the history goes along (#420).
     expect(incognito.historySummary).toHaveBeenCalledWith(SID, 'What did I add?');
     expect(incognito.recordTurn).toHaveBeenCalledWith(
@@ -123,6 +127,19 @@ describe('IncognitoChatService', () => {
       'What did I add?',
       'The answer [inc-0-1].',
     );
+  });
+
+  it('searches only the session’s files when they are picked (#480)', async () => {
+    const events = await collect(
+      make().stream({ question: 'What did I add?', picks: ['conversation'] }, 'req-1', {
+        sessionId: SID,
+        sources: ['filesystem'],
+      }),
+    );
+    expect(filesystem.search).not.toHaveBeenCalled();
+    const done = events.at(-1);
+    if (done?.type !== 'done') throw new Error('no done');
+    expect(done.snippets.map((s) => s.source)).toEqual(['incognito']);
   });
 
   it('searches a follow-up as its standalone query and keeps only the question (#433)', async () => {
@@ -170,7 +187,7 @@ describe('IncognitoChatService', () => {
 
   it('answers no_results without a thread and keeps that turn too', async () => {
     incognito.search.mockResolvedValue([]);
-    filesystem.search.mockResolvedValue([]);
+    filesystem.search.mockResolvedValue({ snippets: [] });
     const events = await collect(
       make().stream({ question: 'Anything?' }, 'req-2', {
         sessionId: SID,
@@ -182,6 +199,27 @@ describe('IncognitoChatService', () => {
     expect(done && 'thread' in done).toBe(false);
     expect(fusion.synthesizeStream).not.toHaveBeenCalled();
     expect(incognito.recordTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the question filters with an answer and with no_results (#479)', async () => {
+    const questionFilter = {
+      source: 'filesystem',
+      applied: true,
+      dateFrom: null,
+      dateTo: null,
+      fileTypes: ['pdf'],
+    };
+    for (const found of [[SHARED], []]) {
+      incognito.search.mockResolvedValue([]);
+      filesystem.search.mockResolvedValue({ snippets: found, questionFilter });
+      const events = await collect(
+        make().stream({ question: 'The PDFs?' }, 'req-6', {
+          sessionId: SID,
+          sources: ['filesystem'],
+        }),
+      );
+      expect(events.at(-1)).toMatchObject({ type: 'done', questionFilters: [questionFilter] });
+    }
   });
 
   it('keeps no history of an interrupted answer, and reports a failed session search', async () => {
@@ -198,6 +236,27 @@ describe('IncognitoChatService', () => {
     expect(events.at(-1)).toMatchObject({ type: 'done', interrupted: true });
     expect(incognito.recordTurn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['a chunk', of({ type: 'error', code: 'busy', message: 'upstream', retryAfterS: 45 } as const)],
+    ['a 429', throwError(() => new FusionBusyError(45))],
+  ])(
+    'ends with fusion_busy when fusion says so in %s, and keeps no turn (#300)',
+    async (_w, out) => {
+      const svc = make();
+      fusion.synthesizeStream.mockReturnValue(out);
+      const events = await collect(
+        svc.stream({ question: 'Q?' }, 'req-b', { sessionId: SID, sources: ['filesystem'] }),
+      );
+      expect(events.at(-1)).toEqual({
+        type: 'error',
+        source: 'fusion',
+        code: 'fusion_busy',
+        message: 'The answer model is busy with other questions. Try again in a moment.',
+      });
+      expect(incognito.recordTurn).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     [

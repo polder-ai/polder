@@ -524,14 +524,14 @@ def _build_prompt(
         space_key = escape_angle_brackets(str(c.get("space_key") or c.get("space") or ""))
         page_id = escape_angle_brackets(str(c.get("page_id") or ""))
         url = escape_angle_brackets(resolve_page_url(c, deeplink_base))
-        chunk_text = (c.get("chunk") or "")[:char_limit]
+        chunk_text = c.get("chunk") or ""
 
-        # Strip the "### Title\n\n" prefix that index_manager adds, to save space
+        # Strip the header that index_manager adds, to save space, before the cut
         if chunk_text.startswith("### "):
             nl = chunk_text.find("\n\n")
             if nl != -1:
                 chunk_text = chunk_text[nl + 2 :]
-        chunk_text = escape_angle_brackets(chunk_text)
+        chunk_text = escape_angle_brackets(chunk_text[:char_limit])
 
         lines.append(_text(language, "source_label", idx=idx))
         lines.append(_text(language, "title_label", title=title))
@@ -739,7 +739,7 @@ def build_sources(
 ) -> list[dict]:
     """Numbered source list for a set of FAISS hits, without generating an answer.
 
-    Shared by synthesize() and the retrieval-only POST /search endpoint, so
+    Shared by synthesize() and the retrieval-only POST /v1/search endpoint, so
     both apply the same deeplinks, C2 boilerplate filter and C5 image
     relevance floor.
     """

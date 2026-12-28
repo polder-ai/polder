@@ -105,6 +105,19 @@ describe('StartScreenComponent', () => {
     expect(text('start-greeting')).toBe('Good afternoon');
   });
 
+  it('says what @ and / do where they can be used (#480)', () => {
+    render(new Date(2026, 4, 15, 9));
+    expect(text('start-commands')).toBe('Type @ to choose a source or / for an action.');
+    TestBed.inject(LanguageService).set('nl');
+    fixture.detectChanges();
+    expect(text('start-commands')).toBe('Typ @ om een bron te kiezen of / voor een actie.');
+    for (const scope of ['project', 'incognito', 'blocked']) {
+      fixture.componentRef.setInput('scope', scope);
+      fixture.detectChanges();
+      expect(q('start-commands')).toBeNull();
+    }
+  });
+
   it('makes a question per topic in the UI language, and follows a switch', () => {
     topics.set([
       {
