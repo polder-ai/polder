@@ -9,3 +9,5 @@
   a list of logins also words, numbers and passwords of several words. Upgrading: the
   next indexing run applies this to every file; the text from before stays in the database as the
   previous version until you run `polder-filesystem-purge-full-text --yes`.
+- A file with very many unfinished private keys or JSON Web Tokens no longer makes the redaction of
+  secrets slow, and a private key that is cut off by the next one is hidden too.

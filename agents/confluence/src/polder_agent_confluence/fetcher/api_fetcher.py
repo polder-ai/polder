@@ -11,7 +11,9 @@ Uses the Confluence REST API v2:
 Every sync lists all pages of a space, without their text (250 per request), and then fetches only
 the pages that are new or whose version differs from the stored one. The list has no documented
 filter on the modification date, and it is what tells which pages were deleted. A page that is not
-in a complete list is removed; after a list that failed halfway nothing is.
+in a complete list is removed when its stored copy came from this API; after a list that failed
+halfway nothing is. A copy from an export stays until a newer export: the list only shows what the
+account may see.
 
 Auth: Basic auth with api.username and api.token from config.yaml (typically the
 ${POLDER_CONFLUENCE_API_USER} and ${POLDER_CONFLUENCE_API_TOKEN} environment references).
@@ -128,18 +130,19 @@ class ApiFetcher(BaseFetcher):
     def sync_space(self, space_key: str, space_id: str, space_name: str = "") -> int:
         """Bring one space up to date. Returns the number of pages fetched and stored.
 
-        Pages that are no longer in the space are removed. ``last_synced`` only moves when every
-        changed page was stored, and then to the time this sync started (#532). With a page
-        missing it stays, the next sync fetches that page again, and the space is reported in
-        ``failed_sources``. A page that no longer exists is removed, and is no failure.
+        Pages that are no longer in the space are removed, see :meth:`_remove_deleted`.
+        ``last_synced`` only moves when every changed page was stored, and then to the time this
+        sync started (#532). With a page missing it stays, the next sync fetches that page again,
+        and the space is reported in ``failed_sources``. So it is when too many pages are gone. A
+        page that no longer exists is no failure.
         """
         started_at = datetime.now(UTC).isoformat()
         self.db.upsert_space(space_key, name=space_name, source="api")
         last_synced = self.db.get_space_last_synced(space_key)
 
         listed = self._list_pages(space_id)  # complete, or it raises and nothing is touched
-        self._remove_deleted(space_key, set(listed))
         stored = self.db.get_stored_pages(space_key)
+        gone = set(stored) - set(listed)
         changed = [
             page
             for page_id, page in listed.items()
@@ -160,8 +163,8 @@ class ApiFetcher(BaseFetcher):
             try:
                 full_content = self._get_page_content(page_id)
             except _PageGoneError:
-                removed = self.db.delete_page(space_key, page_id)
-                logger.info("Page %s no longer exists%s", page_id, ", removed" if removed else "")
+                logger.info("Page %s no longer exists", page_id)
+                gone.add(page_id)
                 continue
             if full_content is None:
                 logger.warning("Could not fetch content for page %s", page_id)
@@ -180,8 +183,10 @@ class ApiFetcher(BaseFetcher):
             pages_synced += 1
             time.sleep(self.settings.api.request_delay_seconds)
 
-        if pages_failed:
+        removed = self._remove_deleted(space_key, gone, bool(listed))
+        if pages_failed or not removed:
             self.failed_sources.append(f"{space_key} (REST API)")
+        if pages_failed:
             logger.error(
                 "Space %s: %d page(s) could not be fetched; %d stored. The next sync tries them "
                 "again",
@@ -189,6 +194,7 @@ class ApiFetcher(BaseFetcher):
                 pages_failed,
                 pages_synced,
             )
+        if pages_failed or not removed:
             return pages_synced
 
         self.db.update_space_synced_at(space_key, started_at)
@@ -209,19 +215,34 @@ class ApiFetcher(BaseFetcher):
                 raise RuntimeError("the list of pages does not end: its next page is the same")
             followed.add(cursor)
 
-    def _remove_deleted(self, space_key: str, listed: set[str]) -> None:
-        """Remove the stored pages that are not in the complete list of the space.
+    def _remove_deleted(self, space_key: str, gone: set[str], listed_any: bool) -> bool:
+        """Remove the stored pages in ``gone`` whose copy came from the API.
 
-        Pages from an HTML export stay: their id is a path, so the list says nothing about them.
-        As after an export, an empty list removes nothing (``prune_pages``): that is more likely an
-        account without access than a space without its home page.
+        Returns False when that would be too many at once: they all stay then. That is more likely
+        an account that lost access than a cleanup, and so is an empty list, because every space
+        has a home page. ``api.max_removed_share`` and ``api.max_removed_pages`` set the limit.
         """
-        if listed:
-            others = {pid for pid in self.db.get_stored_pages(space_key) if not pid.isdecimal()}
-            listed |= others
-        removed = self.db.prune_pages(space_key, listed)
-        if removed:
-            logger.info("Space %s: %d page(s) no longer in Confluence, removed", space_key, removed)
+        cfg = self.settings.api
+        synced = {
+            p for p, page in self.db.get_stored_pages(space_key).items() if page.source == "api"
+        }
+        stale = sorted(gone & synced)
+        limit = max(cfg.max_removed_pages, cfg.max_removed_share * len(synced))
+        if stale and (not listed_any or len(stale) > limit):
+            logger.error(
+                "Space %s: Confluence no longer shows %d of the %d page(s) that came from it. "
+                "Nothing removed: check what the account in api.username may see. If they were "
+                "really deleted, raise api.max_removed_share for one sync",
+                space_key,
+                len(stale),
+                len(synced),
+            )
+            return False
+        for page_id in stale:
+            self.db.delete_page(space_key, page_id)
+        if stale:
+            logger.info("Space %s: %d page(s) gone in Confluence, removed", space_key, len(stale))
+        return True
 
     def _get_client(self):
         """Lazy-initialize httpx client with Basic auth."""
@@ -264,7 +285,7 @@ class ApiFetcher(BaseFetcher):
             r = client.get("/wiki/api/v2/spaces", params=params)
             r.raise_for_status()
             data = r.json()
-            return data.get("results", []), _next_cursor(data)
+            return _results(data), _next_cursor(data)
 
         return _fetch()
 
@@ -299,7 +320,7 @@ class ApiFetcher(BaseFetcher):
             r = client.get("/wiki/api/v2/pages", params=params)
             r.raise_for_status()
             data = r.json()
-            return data.get("results", []), _next_cursor(data)
+            return _results(data), _next_cursor(data)
 
         return _fetch()
 
@@ -341,12 +362,26 @@ class ApiFetcher(BaseFetcher):
             self._client = None
 
 
+def _results(data: dict) -> list[dict]:
+    """The items of one page of a list. Raises without them: that is no empty list."""
+    results = data.get("results")
+    if not isinstance(results, list):
+        raise ValueError("a list from Confluence has no results")
+    return results
+
+
 def _next_cursor(data: dict) -> str | None:
-    """The cursor in the link to the next page of a list, or None on the last page."""
-    link = data.get("_links", {}).get("next")
+    """The cursor in the link to the next page of a list, or None on the last page.
+
+    Raises when there is a link without a cursor: the list is not complete then.
+    """
+    link = (data.get("_links") or {}).get("next")
     if not link:
         return None
-    return parse_qs(urlparse(link).query).get("cursor", [None])[0]
+    cursor = parse_qs(urlparse(link).query).get("cursor")
+    if not cursor:
+        raise ValueError("the link to the next page of a list from Confluence has no cursor")
+    return cursor[0]
 
 
 def _modified(page: dict) -> str:

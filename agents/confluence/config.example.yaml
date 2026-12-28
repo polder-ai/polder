@@ -67,6 +67,11 @@ api:
   max_retries: 3
   request_delay_seconds: 0.5
   incremental: true
+  # A sync removes the pages that Confluence no longer shows. When that is more than this share
+  # of the synced pages of a space, and more than max_removed_pages, it removes none and reports
+  # the space as failed: the account probably lost access. 1.0 turns the check off.
+  max_removed_share: 0.25
+  max_removed_pages: 10
 
 storage:
   database_path: "data/confluence.db"

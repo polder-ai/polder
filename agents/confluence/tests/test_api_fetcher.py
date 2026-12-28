@@ -258,7 +258,7 @@ def test_a_page_that_no_longer_exists_is_removed_and_no_failure(
 ) -> None:
     settings.api.max_retries = 3  # one answer is enough
     db.upsert_space("HANDBOOK")
-    db.upsert_page("HANDBOOK", "1", "Page", "text", EXTRACTION_VERSION)
+    db.upsert_page("HANDBOOK", "1", "Page", "text", EXTRACTION_VERSION, source="api")
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", "1", "2")
     _page(httpx_mock, "1", status=status)
@@ -378,20 +378,138 @@ def three_pages(db: Database) -> Database:
     return db
 
 
-@pytest.mark.parametrize("gone", ["1", "2"])
-def test_a_page_that_is_no_longer_listed_is_removed(
-    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database, gone: str
+def test_a_synced_page_that_is_no_longer_listed_is_removed(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
 ) -> None:
-    kept = {"1": "2", "2": "1"}[gone]
     _spaces(httpx_mock, "HANDBOOK")
     _listing(httpx_mock, "HANDBOOK", following="abc")
-    _listing(httpx_mock, "HANDBOOK", kept)  # on the second page of the list
+    _listing(httpx_mock, "HANDBOOK", "2")  # on the second page of the list
 
     assert fetcher.fetch() == {"HANDBOOK": 0}
 
-    assert sorted(_stored(three_pages, "HANDBOOK")) == ["/exports/Old page.html", kept]
+    assert sorted(_stored(three_pages, "HANDBOOK")) == ["/exports/Old page.html", "2"]
     assert three_pages.get_shard_stale("HANDBOOK") == 1  # its chunks leave with the next rebuild
     assert fetcher.failed_sources == []
+
+
+def test_a_page_from_an_export_stays_when_the_account_cannot_see_it(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
+) -> None:
+    """The same export would not bring it back: it is not read twice."""
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1")
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(three_pages, "HANDBOOK")) == 3
+    assert fetcher.failed_sources == []
+
+
+def test_a_page_from_an_export_stays_when_its_text_is_refused(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "1", "2", modified="2026-12-24T10:00:00.000Z")
+    _page(httpx_mock, "1")
+    _page(httpx_mock, "2", status=404)
+
+    assert fetcher.fetch() == {"HANDBOOK": 1}
+
+    assert _stored(three_pages, "HANDBOOK")["2"] == "text"
+    assert fetcher.failed_sources == []
+
+
+@pytest.fixture
+def forty_pages(db: Database) -> Database:
+    db.upsert_space("HANDBOOK", source="api")
+    for n in range(40):
+        db.upsert_page("HANDBOOK", str(n), "P", "text", EXTRACTION_VERSION, "", LISTED, "api")
+    db.update_space_synced_at("HANDBOOK", "2026-12-20T00:00:00+00:00")
+    return db
+
+
+def test_a_sync_that_would_remove_many_pages_at_once_removes_none(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, forty_pages: Database
+) -> None:
+    """More likely an account that lost access. What is new is still stored."""
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", *map(str, range(20)), "new")
+    _page(httpx_mock, "new")
+
+    assert fetcher.fetch() == {"HANDBOOK": 1}
+
+    assert len(_stored(forty_pages, "HANDBOOK")) == 41
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+    assert forty_pages.get_space_last_synced("HANDBOOK") == "2026-12-20T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(("left", "share"), [(30, 0.25), (1, 1.0)])
+def test_pages_within_the_limit_are_removed(
+    httpx_mock: HTTPXMock,
+    fetcher: ApiFetcher,
+    forty_pages: Database,
+    settings: Settings,
+    left: int,
+    share: float,
+) -> None:
+    settings.api.max_removed_share = share
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", *map(str, range(left)))
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(forty_pages, "HANDBOOK")) == left
+    assert fetcher.failed_sources == []
+
+
+def test_text_requests_that_are_all_refused_remove_nothing(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, forty_pages: Database
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", *map(str, range(40)), modified="2026-12-24T10:00:00.000Z")
+    httpx_mock.add_response(
+        url=re.compile(rf"{BASE}/wiki/api/v2/pages/\d+\?.*"), status_code=404, is_reusable=True
+    )
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(forty_pages, "HANDBOOK")) == 40
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"results": [{"id": "9"}], "_links": {"next": "/wiki/api/v2/pages?limit=250"}},
+        {"message": "try again later"},
+        {"results": None},
+    ],
+    ids=["next page without a cursor", "no results", "empty results"],
+)
+def test_an_incomplete_list_removes_nothing(
+    httpx_mock: HTTPXMock, fetcher: ApiFetcher, three_pages: Database, answer: dict
+) -> None:
+    _spaces(httpx_mock, "HANDBOOK")
+    _listing(httpx_mock, "HANDBOOK", "9", following="abc")
+    httpx_mock.add_response(url=re.compile(r".*[?&]cursor=abc.*"), json=answer)
+
+    assert fetcher.fetch() == {"HANDBOOK": 0}
+
+    assert len(_stored(three_pages, "HANDBOOK")) == 3
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+
+
+def test_an_incomplete_list_of_spaces_fails_the_run(
+    httpx_mock: HTTPXMock, settings: Settings, db: Database, tmp_path: Path
+) -> None:
+    (tmp_path / "exports").mkdir()
+    httpx_mock.add_response(url=SPACES, json={"message": "try again later"})
+
+    result = Orchestrator(settings, db, project_root=tmp_path).run(
+        sync_api=True, exports_dir=tmp_path / "exports"
+    )
+
+    assert result.error_message == "Sources not ingested: REST API"
 
 
 def test_a_list_that_fails_halfway_removes_nothing(
@@ -431,3 +549,4 @@ def test_an_empty_list_does_not_empty_a_space(
     assert fetcher.fetch() == {"HANDBOOK": 0}
 
     assert len(_stored(three_pages, "HANDBOOK")) == 3
+    assert fetcher.failed_sources == ["HANDBOOK (REST API)"]

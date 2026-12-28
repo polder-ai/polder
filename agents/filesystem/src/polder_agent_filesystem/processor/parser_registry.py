@@ -77,6 +77,7 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1309,8 +1310,26 @@ def _letters(text: str) -> int:
     return sum(map(str.isalnum, text))
 
 
+def _line_key(line: str) -> str:
+    """A line without what differs per page: "Page 3 of 10", the time in a fax header."""
+    return re.sub(r"\d+", "0", _title_key(line))
+
+
+def _stamps(page_texts: dict[int, str]) -> set[str]:
+    """The lines (:func:`_line_key`) that stand on more than one page, such as a stamp."""
+    pages: Counter[str] = Counter()
+    for text in page_texts.values():
+        pages.update({_line_key(line) for line in text.split("\n")})
+    return {line for line, count in pages.items() if count > 1}
+
+
+def _own_letters(text: str, stamps: set[str]) -> int:
+    """How many letters and digits a page has, apart from the ``stamps``."""
+    return sum(_letters(line) for line in text.split("\n") if _line_key(line) not in stamps)
+
+
 def _missed_pages(
-    path: Path, page_texts: dict[int, str], sparse: list[int], min_chars: int
+    path: Path, page_texts: dict[int, str], sparse: list[int], min_chars: int, stamps: set[str]
 ) -> tuple[dict[int, str], list[int]]:
     """The ``sparse`` pages (almost no text according to pypdf) of a PDF, looked at with pdfium.
 
@@ -1332,7 +1351,7 @@ def _missed_pages(
                         if not text and (text := _pdfium_text(page)):
                             decoded[page_no] = text
                         if (
-                            _letters(text) < min_chars
+                            _own_letters(text, stamps) < min_chars
                             and _picture_coverage(page) >= SCAN_MIN_COVERAGE
                         ):
                             scans.append(page_no)
@@ -1426,7 +1445,8 @@ def _with_scanned_pages(
     """The page blocks of a PDF that has text, with the text of its scanned pages.
 
     A scanned page is one with fewer letters than OCR text needs to count (``ocr.min_chars``; a
-    scan can carry a stamped page number) and pictures that fill it. Only those are read with OCR,
+    scan can carry a stamped page number) and pictures that fill it. Lines that stand on more than
+    one page do not count: a stamp or a fax header can be long. Only those pages are read with OCR,
     under the limits of a PDF that is a scan as a whole. The PDF is opened again only when it has
     a page with so little text. Without OCR the scanned pages are counted (``ocr_missing``), so
     that the file is read again once OCR is available.
@@ -1435,10 +1455,13 @@ def _with_scanned_pages(
     if ocr_cfg is None:
         return sorted(blocks.items())
     few = ocr_cfg.min_chars
-    sparse = [n for n in range(1, page_count + 1) if _letters(page_texts.get(n, "")) < few]
+    stamps = _stamps(page_texts)
+    sparse = [
+        n for n in range(1, page_count + 1) if _own_letters(page_texts.get(n, ""), stamps) < few
+    ]
     if not sparse:
         return sorted(blocks.items())
-    decoded, scans = _missed_pages(path, page_texts, sparse, few)
+    decoded, scans = _missed_pages(path, page_texts, sparse, few, stamps)
     texts = page_texts | decoded
     blocks |= {n: f"[page {n}]\n{text}" for n, text in decoded.items()}
     if scans and _ocr_engine_or_none(ocr_cfg) is None:

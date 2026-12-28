@@ -463,6 +463,7 @@ def test_ocr_reads_at_most_max_pages(tmp_path, parsers, monkeypatch):
 # --- scanned pages between pages with text ------------------------------------------------------
 
 PROSE = "The contract with Example Company runs until the end of the year."
+SEARCHABLE = "The annex with the prices of Example Company, read by the scanner."
 
 
 def _picture(c, x: float, y: float, width: float, height: float) -> None:
@@ -482,6 +483,14 @@ def _scan(c) -> None:
 def _stamped_scan(c) -> None:
     _scan(c)
     c.drawString(280, 20, "P. 7")
+
+
+def _confidential_scan(c) -> None:
+    _scan(c)
+    c.drawString(50, 780, "CONFIDENTIAL - internal use only")
+    c.drawString(
+        50, 760, f"24/12/2026 10:3{c.getPageNumber()} Example Company P. {c.getPageNumber()}"
+    )
 
 
 def _scan_in_strips(c) -> None:
@@ -516,7 +525,7 @@ def _logo_in_a_form(c) -> None:
 
 def _text_over_a_picture(c) -> None:
     _scan(c)
-    _text(c)
+    c.drawString(50, 700, SEARCHABLE)
 
 
 def _drawing(c) -> None:
@@ -544,7 +553,7 @@ def _pdf(path: Path, *pages, bookmark: int | None = None) -> Path:
         (_scan_in_strips, "[page 2 (OCR)]\nREAD"),
         (_scan_in_a_form, "[page 2 (OCR)]\nREAD"),
         (_stamped_scan, "[page 2 (OCR)]\nP. 7\nREAD"),
-        (_text_over_a_picture, f"[page 2]\n{PROSE}"),
+        (_text_over_a_picture, f"[page 2]\n{SEARCHABLE}"),
         (_logo, None),
         (_logo_in_a_form, None),
         (_drawing, None),
@@ -588,7 +597,7 @@ def test_a_stamp_that_ocr_reads_too_is_written_once(tmp_path, parsers, monkeypat
 
 @pytest.mark.usefixtures("no_fitz")
 def test_a_pdf_with_text_on_every_page_is_not_opened_again(tmp_path, parsers, monkeypatch):
-    f = _pdf(tmp_path / "text.pdf", _text, _text)
+    f = _pdf(tmp_path / "text.pdf", _text, _text_over_a_picture)
     monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: FakeOcr())
     monkeypatch.setattr(parser_registry, "_open_pdfium", lambda path: pytest.fail("opened"))
 
@@ -609,8 +618,29 @@ def test_a_page_only_pdfium_can_decode_is_no_scan(tmp_path, parsers, monkeypatch
 
     text = extract_text(str(f), "pdf", parsers)
 
-    assert text == f"[page 1]\n{PROSE}\n\n[page 2]\n{PROSE}"
+    assert text == f"[page 1]\n{PROSE}\n\n[page 2]\n{SEARCHABLE}"
     assert fake.calls == 0
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("first", [_text, _confidential_scan], ids=["mixed", "all scans"])
+@pytest.mark.usefixtures("no_fitz")
+def test_a_stamp_on_several_pages_does_not_hide_a_scan(
+    tmp_path, parsers, monkeypatch, first, enabled
+):
+    """The stamp has more letters than ``min_chars``."""
+    parsers.ocr = OcrConfig(enabled=enabled)
+    f = _pdf(tmp_path / "stamped.pdf", first, _confidential_scan, _confidential_scan)
+    fake = FakeOcr("A letter about the billing system")
+    if enabled:
+        monkeypatch.setattr(parser_registry, "get_ocr_engine", lambda cfg: fake)
+
+    parsed = parser_registry.extract_document(str(f), "pdf", parsers)
+
+    scans = 2 if first is _text else 3
+    assert parsed.text.count("CONFIDENTIAL - internal use only") == scans
+    assert parsed.text.count(fake.text) == fake.calls == (scans if enabled else 0)
+    assert parsed.media_stats.ocr_missing == (0 if enabled else scans)
 
 
 @pytest.mark.usefixtures("no_fitz")

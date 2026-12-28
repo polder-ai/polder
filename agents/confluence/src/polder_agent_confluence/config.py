@@ -99,6 +99,10 @@ class ApiConfig:
     max_retries: int = 3
     request_delay_seconds: float = 0.5
     incremental: bool = True
+    # A sync that would remove more of the pages it stored in a space than this share, and more than
+    # this number, removes none and reports the space as failed.
+    max_removed_share: float = 0.25
+    max_removed_pages: int = 10
 
 
 @dataclass

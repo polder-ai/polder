@@ -809,6 +809,54 @@ def test_short_values_that_are_no_password_are_not_redacted(text, cfg):
     assert redact_text(text, cfg) == (text, 0)
 
 
+@pytest.mark.parametrize(
+    ("text", "secrets"),
+    [
+        (
+            "Gebruikersnaam | Wachtwoord | Opmerking\njansen | Welkom12\npieters | Welkom13\n"
+            "bakker | welkom\nvisser | (geen)\nsmit | Welkom14 | tijdelijk",
+            ["Welkom12", "Welkom13", "| welkom", "Welkom14"],
+        ),
+        (
+            "Server | Password | Owner | Location\nsrv1 | Welkom12\nsrv2 | Welkom13\n"
+            "srv3 | Welkom14 | jansen\nsrv4 | Welkom15 | jansen | hal",
+            ["Welkom12", "Welkom13", "Welkom14", "Welkom15"],
+        ),
+        ("Naam | Pincode | Opmerking\nkelder | 8812\nzolder1 | 8813", ["8812", "8813"]),
+    ],
+)
+def test_user_names_stay_in_rows_without_their_last_cells(text, secrets, cfg):
+    out, hits = redact_text(text, cfg)
+
+    expected = text
+    for secret in secrets:
+        expected = expected.replace(secret, "| ******" if secret.startswith("|") else "******")
+    assert (out, hits) == (expected, len(secrets))
+    assert redact_text(out, cfg) == (out, 0)
+
+
+@pytest.mark.parametrize(
+    ("text", "secrets"),
+    [
+        # A password of several lines, where the next cell reads like a password too.
+        ("Host | Wachtwoord | Notitie\na | Welkom12\nWelkom13 | tijdelijk", ["Welkom13"]),
+        (
+            "Host | Wachtwoord | Notitie\na | Welkom12\nWelkom13\nWelkom14 | ticket22",
+            ["Welkom13", "Welkom14"],
+        ),
+        # The rest of a row whose second cell has two lines.
+        (
+            "Naam | Rol | Wachtwoord | Notitie\na | lezer\nen schrijver | welkomwelkom | tijdelijk",
+            ["welkomwelkom"],
+        ),
+    ],
+)
+def test_in_doubt_the_rest_of_a_row_is_hidden(text, secrets, cfg):
+    out, _ = redact_text(text, cfg)
+
+    assert not [secret for secret in secrets if secret in out]
+
+
 def test_KNOWN_LIMIT_a_word_or_words_without_a_figure(cfg):
     """DELIBERATE. "medium" under "Password" says how strong it is unless the table is a list of
     logins, and "correct horse battery staple" reads like "staat in de kluis"."""
@@ -919,6 +967,42 @@ def test_a_large_table_or_a_long_run_does_not_make_redaction_slow(text, cfg):
     started = time.perf_counter()
     redact_text(text, cfg)
     assert time.perf_counter() - started < 5
+
+
+KEY_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+KEY_END = "-----END " + "PRIVATE KEY-----"
+KEY_BODY = "MIIBsyntheticSYNTHETIC0123456789+/abcdefgh==\n" * 3
+
+
+@pytest.mark.parametrize(
+    "part",
+    [f"{KEY_BEGIN}\n", f"{KEY_BEGIN}\n{KEY_BODY}x.", "-----END A ", "eyJabcdefghijkl-", "-eyJ"],
+    ids=["key begin", "key without end", "key end", "token without dot", "short token"],
+)
+def test_many_unfinished_keys_or_tokens_do_not_make_redaction_slow(part, cfg):
+    text = KEY_BEGIN + part * (600_000 // len(part))
+    started = time.perf_counter()
+
+    assert redact_text(text, cfg) == (text, 0)
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"a {KEY_BEGIN}\n{KEY_BODY}{KEY_END} b", "a ****** b"),
+        # A key that is cut off by the next one, and a mention of the first line of a key.
+        (f"{KEY_BEGIN}\n{KEY_BODY}{KEY_BEGIN}\n{KEY_BODY}{KEY_END} b", "************ b"),
+        (
+            f"It starts with {KEY_BEGIN}. Here is one: {KEY_BEGIN}\n{KEY_BODY}{KEY_END}",
+            f"It starts with {KEY_BEGIN}. Here is one: ******",
+        ),
+        ("session-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0-.c3ludGhldGlj-c2ln", "session-******"),
+        ("eyJ-eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0x.c3ludGhldGljc2ln.", "******."),
+    ],
+)
+def test_keys_and_tokens_are_replaced_as_a_whole(text, expected, cfg):
+    assert redact_text(text, cfg)[0] == expected
 
 
 @pytest.mark.parametrize(

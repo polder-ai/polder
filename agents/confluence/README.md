@@ -20,7 +20,8 @@ over HTTP on loopback (`127.0.0.1:8888` by default).
 - **Document context:** page labels and the ancestor chain. Labels go into every chunk header,
   and a small, capped ranking bonus rewards pages whose labels or ancestors the question names.
 - **Optional REST sync:** sync through the Confluence Cloud REST API (v2), off by default. It lists
-  the pages of a space, fetches only those that are new or changed, and removes those that are gone.
+  the pages of a space, fetches only those that are new or changed, and removes synced pages that are
+  gone.
 
 Each page goes through: export parsing → text and image extraction → SQLite (with a text hash
 per page) → per-space shard rebuild in a subprocess. Ordinary rebuilds reuse the stored vectors of
@@ -181,10 +182,14 @@ and no page title is returned.
   so links are always built from `deeplink.base_url`, and hits carry no date yet.
 - The REST sync harvests no images, and re-syncing a page that a ZIP export enriched drops its
   image markers.
-- The REST sync removes every page of a space that Confluence no longer lists for the account in
-  `api.username`: deleted, archived, or not visible to that account, also when the page came from an
-  export. Use an account that may see all pages you want to find. After a list that failed, or an
-  empty one, nothing is removed. Pages from an HTML export stay until the next export.
+- The REST sync removes the pages it stored itself that Confluence no longer lists for the account in
+  `api.username`: deleted, archived, or not visible to that account. Use an account that may see all
+  pages you want to find. After a list that failed, is incomplete, or is empty, nothing is removed.
+  Neither is it when more than `api.max_removed_share` (0.25) of the synced pages of a space, and more
+  than `api.max_removed_pages` (10), would go at once: the run then reports the space as failed. After
+  a real cleanup of that size, set `max_removed_share: 1.0` for one sync.
+- A page whose stored copy came from an export stays until a newer export of its space, also when it
+  was deleted in Confluence: the sync cannot tell that from a page its account may not see.
 - Answers report `research.qa_model_path` as the model, also when the inference server
   answered.
 

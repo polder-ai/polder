@@ -227,22 +227,26 @@ class _Table:
         self.one_row = False
         self._width = 0
         self._seen = 0  # cells of the current row on the lines above this one
+        self.in_cell = False  # the line above has no "|": it is a part of a cell
 
     def start(self, columns: dict[int, bool], values: list[str], one_row: bool, c: dict) -> None:
         self.columns, self.one_row = columns, one_row
         self.is_logins = any(_is_login(value, c) for value in values)
-        self._width, self._seen = len(values), 0
+        self._width, self._seen, self.in_cell = len(values), 0, False
 
-    def places(self, count: int) -> dict[int, bool]:
-        """Which of the ``count`` cells of the next line are in a password or PIN column.
+    def places(self, values: list[str], cfg: RedactionConfig, c: dict) -> dict[int, bool]:
+        """Which of the cells of the next line are in a password or PIN column.
 
-        A row with fewer cells than its header goes on in the next line: a cell of it has several
+        A row with fewer cells than its header can go on in the next line: a cell of it has several
         lines. The first cell of that line is the rest of the last one. A table can also leave
         out the last cells of a row, so the place without that shift counts too.
         """
+        count = len(values)
         shift = 0
-        if self._seen and self._seen + count - 1 <= self._width:
+        may_go_on = self._seen > 0 and self._seen + count - 1 <= self._width
+        if may_go_on and (self.in_cell or not self._is_new_row(values, self._seen - 1, cfg, c)):
             shift = self._seen - 1
+        self.in_cell = False
         self._seen = shift + count
         if self._seen >= self._width:
             self._seen = 0
@@ -254,6 +258,33 @@ class _Table:
             if column in self.columns:
                 found[place] = self.columns[column]
         return found
+
+    def _is_new_row(self, values: list[str], shift: int, cfg: RedactionConfig, c: dict) -> bool:
+        """Whether a line below a row with too few cells is the next row, not the rest of that one.
+
+        ("jansen | Welkom12" and "pieters | Welkom13" below "User | Password | Notes".) The
+        password columns tell: a new row has its password in the place of the header. In doubt it is
+        no new row, which hides both places.
+        """
+
+        def is_secret(value: str, is_pin: bool) -> bool:
+            return _is_secret_cell(value, is_pin, self.is_logins, cfg, c)
+
+        def is_no_word(value: str, is_pin: bool) -> bool:
+            return is_secret(value, is_pin) and _FIGURE_OR_SIGN.search(value) is not None
+
+        count = len(values)
+        own = [(values[n], is_pin) for n, is_pin in self.columns.items() if n < count]
+        if any(value == cfg.placeholder or is_no_word(value, is_pin) for value, is_pin in own):
+            return True
+        moved = [
+            (values[n - shift], is_pin)
+            for n, is_pin in self.columns.items()
+            if 0 <= n - shift < count
+        ]
+        if shift not in self.columns or any(is_no_word(*cell) for cell in moved):
+            return False
+        return any(is_secret(*cell) or _says_none(cell[0], c) for cell in own)
 
     @property
     def open_cell(self) -> int:
@@ -281,6 +312,7 @@ def _redact_columns(text: str, cfg: RedactionConfig, c: dict) -> tuple[str, int]
             continue
         if "|" not in line:
             value = line.strip()
+            table.in_cell = True
             is_pin = table.columns.get(table.open_cell)
             if is_pin is not None and _is_secret_cell(value, is_pin, table.is_logins, cfg, c):
                 lines[at] = line.replace(value, cfg.placeholder)
@@ -299,7 +331,8 @@ def _redact_columns(text: str, cfg: RedactionConfig, c: dict) -> tuple[str, int]
             if found:
                 in_form = False
                 continue
-        places = {n: (is_pin, table.is_logins) for n, is_pin in table.places(len(cells)).items()}
+        in_columns = table.places(values, cfg, c)
+        places = {n: (is_pin, table.is_logins) for n, is_pin in in_columns.items()}
         for n, is_word in _labelled(values, in_form, c).items():
             places.setdefault(n, (False, is_word))
         for n, (is_pin, is_login) in places.items():
@@ -316,6 +349,18 @@ def _redact_columns(text: str, cfg: RedactionConfig, c: dict) -> tuple[str, int]
         if table.one_row:
             table = _Table()
     return "\n".join(lines), hits
+
+
+def _says_none(value: str, c: dict) -> bool:
+    """Whether a cell under a password heading says that there is none: "-", "(geen)", "n.v.t."."""
+    if not value:
+        return False
+    return (
+        value.startswith("(")
+        or not any(map(str.isalnum, value))
+        or c["no_secret"].fullmatch(value) is not None
+        or c["remark"].match(value) is not None
+    )
 
 
 def _is_secret_cell(

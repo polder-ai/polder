@@ -86,7 +86,8 @@ goes when the file itself changes.
 
 **Scanned pages in a PDF.** A PDF without any text is read with OCR as a whole. In a PDF that has text,
 OCR reads the pages that have fewer letters than `parsers.ocr.min_chars` and whose pictures cover at
-least half of the page; their text stands under `[page N (OCR)]`. `parsers.ocr.max_pages` is the most
+least half of the page; their text stands under `[page N (OCR)]`. Lines that stand on more than one
+page, such as a stamp or a fax header, do not count as letters of a page. `parsers.ocr.max_pages` is the most
 pages OCR reads of one PDF, in both cases.
 
 Runtime services, all local: an OpenAI-compatible inference server, which serves `/v1/ask` and, by
@@ -971,7 +972,9 @@ projects token and answer 503 (`projects_unavailable`) whenever the `/projects` 
 - A diagram drawn in a PDF or an image gives no text (or only loose labels), so questions about it
   find nothing. A Mermaid diagram in the Markdown file the PDF was made from does work.
 - OCR needs Tesseract; without it scans are skipped with a warning. A picture on a page that has text,
-  or one that covers less than half of its page, is not read as text of the page.
+  or one that covers less than half of its page, is not read as text of the page. Neither is a scanned
+  page with a stamp of `parsers.ocr.min_chars` letters or more that stands on no other page, such as
+  a fax of one page.
 - An HTML file that has headings, paragraphs, lists or tables gives the text in those; words that
   stand outside them, for example straight in a `<div>`, are left out.
 - A PDF table that continues on the next page without its header, and one with values that line up in
