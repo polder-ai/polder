@@ -348,6 +348,8 @@ def test_deleted_text_is_not_in_the_backup(
     installation: Installation, running: list[sqlite3.Connection], tmp_path: Path
 ) -> None:
     text = "deleted words " * 1000
+    for connection in running:  # some builds of SQLite wipe deleted text by default
+        connection.execute("PRAGMA secure_delete = OFF")
     running[0].execute("INSERT INTO threads VALUES ('t-9', ?)", (text,))
     running[0].commit()
     running[0].execute("DELETE FROM threads WHERE id = 't-9'")
