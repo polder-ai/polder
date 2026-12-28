@@ -60,8 +60,8 @@
 2. The gateway calls `POST /v1/search` on every enabled agent the role allows, in parallel, with a
    timeout per agent (`agents.<id>.timeoutMs`, `topK` per agent). Once one agent has returned
    hits, the others get at most `api.sources.extraWaitMs` more, and an agent that keeps timing
-   out is skipped for a while; the answer names the sources that did not respond (see
-   [Troubleshooting](../troubleshooting.md#no-response-from-this-answer-may-be-incomplete)).
+   out is skipped for a while; the answer names the sources it could not use (see
+   [Troubleshooting](../troubleshooting.md#could-not-use-this-answer-may-be-incomplete)).
    Each agent searches its FAISS shards; the filesystem agent also searches a keyword (BM25,
    SQLite FTS5) index next to each shard and merges both lists with reciprocal rank fusion
    (hybrid search, `search.hybrid` in its configuration), and narrows both to a period or file

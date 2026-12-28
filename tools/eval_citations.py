@@ -477,12 +477,14 @@ def score_response(
         )
     )
     cited = [by_id[i] for i in valid_ids]
+    # The gateway adds a note to an answer that lacks a source (#537), also to one that abstains.
+    said = answer.partition("\n\n")[0] if body.get("missingSources") else answer
     answer_code = body.get("answerCode") if isinstance(body.get("answerCode"), str) else None
 
     if (
         answer_code == NO_RESULTS
         or body.get("declined") is True
-        or any(_fold(answer) == _fold(p) for p in abstain_phrases)
+        or any(_fold(said) == _fold(p) for p in abstain_phrases)
     ):
         outcome = "abstained"
     elif body.get("uncited") is True or not cited:

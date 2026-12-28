@@ -550,3 +550,10 @@ def test_an_empty_list_does_not_empty_a_space(
 
     assert len(_stored(three_pages, "HANDBOOK")) == 3
     assert fetcher.failed_sources == ["HANDBOOK (REST API)"]
+
+
+def test_a_list_of_spaces_that_repeats_its_cursor_stops(monkeypatch):
+    fetcher = object.__new__(ApiFetcher)
+    monkeypatch.setattr(fetcher, "_get_spaces_page", lambda cursor: ([], "same"), raising=False)
+    with pytest.raises(RuntimeError, match="does not end"):
+        fetcher._get_all_spaces()

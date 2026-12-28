@@ -100,9 +100,10 @@ such as `[conf-99]` can never match. Two switches under `expected` count what th
 
 The hits are in `forbidden_hits`, next to those of `forbidden_substrings`. The number check reads
 digits only, ignores citation markers and the numbers of a list, and reads "5.000" and "5,000" as
-the same number. It does not see a number in words ("drie"), and it counts a number that the model
-worked out itself, so use it only where a good answer has no reason to count. Reports from before
-these switches have another item set and cannot be a baseline.
+the same number. A date or time in another form ("2026-07-01" for "1 juli 2026"), "artikel 7, lid 2"
+for 7.2, and a count of the sources are not counted either. It does not see a number in words
+("drie"), and it counts a number that the model worked out itself, so use it only where a good
+answer has no reason to count. Reports from before these switches have another item set and cannot be a baseline.
 
 ## Answer form
 

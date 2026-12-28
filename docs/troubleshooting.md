@@ -706,16 +706,16 @@ tiers](deployment.md#5-inference-tiers):
   group of the file and sign in again; on Windows, run `deploy\windows\install-as-task.ps1` again
   with `-ConsumerUser <account>`. Then restart Polder.
 
-### No response from …; this answer may be incomplete
+### Could not use …; this answer may be incomplete
 
 A line under an answer. The source it names did not answer in time, or failed, and the answer was
-made from the other sources. A count or a total can be too low. In a question that searches every
+made from the other sources. "The files of this chat" are the files you added to the chat. A count or a total can be too low. In a question that searches every
 source:
 
 - Once one source has returned hits, the others get `api.sources.extraWaitMs` more (30 seconds by
   default). The first search after a start may take longer, because it loads the embedding model.
-- After `api.sources.pauseAfterTimeouts` timeouts in a row (3), the source is skipped at once for
-  `api.sources.pauseMs` (5 minutes). Then one question tries it again. An answer from the source
+- When `api.sources.pauseAfterTimeouts` different questions in a row (3) time out, the source is
+  skipped at once for `api.sources.pauseMs` (5 minutes), as long as another source works. Then one question tries it again. An answer from the source
   ends the pause.
 
 What to do:

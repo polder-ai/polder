@@ -261,12 +261,16 @@ class ApiFetcher(BaseFetcher):
     def _get_all_spaces(self) -> list[dict]:
         """Fetch all spaces from Confluence API, following the pages of the list."""
         spaces: list[dict] = []
+        followed: set[str] = set()
         cursor: str | None = None
         while True:
             batch, cursor = self._get_spaces_page(cursor)
             spaces += batch
             if not cursor:
                 return spaces
+            if cursor in followed:
+                raise RuntimeError("the list of spaces does not end: its next page is the same")
+            followed.add(cursor)
 
     def _get_spaces_page(self, cursor: str | None) -> tuple[list[dict], str | None]:
         """Fetch one page of the list of spaces. Returns (spaces, next_cursor_or_None)."""

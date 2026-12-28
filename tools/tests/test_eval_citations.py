@@ -243,6 +243,13 @@ def test_a_diagram_question_says_what_the_code_block_holds(answer, cited, diagra
     assert (r.diagram, r.citation_in_code) == (None, None)
 
 
+def test_an_abstain_answer_with_the_note_of_a_missing_source_still_abstains():
+    note = "Could not use Jira; this answer may be incomplete."
+    body = {"answer": f"{ec.ABSTAIN_PHRASES[0]}\n\n{note}", "missingSources": ["jira"]}
+    r = ec.score_response(_q(expect_abstain=True), body, run=1, latency_ms=5)
+    assert r.outcome == "abstained"
+
+
 def test_an_extra_abstain_phrase_counts():
     body = _answer("Nothing relevant.", [], [])
     r = ec.score_response(_q(), body, run=1, latency_ms=5, abstain_phrases=["Nothing relevant"])

@@ -368,8 +368,9 @@ export interface AskResponse {
    */
   questionFilters?: QuestionFilter[];
   /**
-   * The agents whose hits this answer lacks (#537): they did not answer in
-   * time, or failed. A count or a total may then be too low. The answer text
+   * The sources whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. Agents, and `conversation` or `incognito` for the files
+   * of the chat. A count or a total may then be too low. The answer text
    * ends with a note that names them, also a `no_results` one, for which the
    * web app shows its own text and so its own line. An agent that never ran
    * since the gateway started is left out, unless the user picked it.
@@ -920,8 +921,9 @@ export interface DoneEvent {
    */
   questionFilters?: QuestionFilter[];
   /**
-   * The agents whose hits this answer lacks (#537): they did not answer in
-   * time, or failed. A count or a total may then be too low. The answer text
+   * The sources whose hits this answer lacks (#537): they did not answer in
+   * time, or failed. Agents, and `conversation` or `incognito` for the files
+   * of the chat. A count or a total may then be too low. The answer text
    * ends with a note that names them, also a `no_results` one, for which the
    * web app shows its own text and so its own line. An agent that never ran
    * since the gateway started is left out, unless the user picked it.
