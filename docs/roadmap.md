@@ -492,10 +492,12 @@ checks of the CPU profiles, and listening to the upload labels with a Windows sc
 
 ## 0.1.1: fixes
 
-Bugs found while finishing 0.1.0, and the checks that did not block it.
-[Milestone](https://github.com/polder-ai/polder/milestone/9).
+Released on 2026-12-28. [Milestone](https://github.com/polder-ai/polder/milestone/9).
 
-- [ ] Indexing and search:
+Bugs found while finishing 0.1.0, and the checks that did not block it. What is still open below
+needs another computer or a third party, and did not block 0.1.1 either.
+
+- [x] Indexing and search:
     - [x] Vectors of another embedding model are never reused
           ([#506](https://github.com/polder-ai/polder/issues/506))
     - [x] Confluence and Jira: a question during a rebuild gets matching vectors and texts
@@ -529,9 +531,9 @@ Bugs found while finishing 0.1.0, and the checks that did not block it.
     - [ ] A Microsoft Defender scan of the published Windows bundle, on a computer where Defender is the
           active antivirus; it waits for such a test computer
           ([#278](https://github.com/polder-ai/polder/issues/278))
-    - [ ] Chat upload labels checked with NVDA or Narrator
+    - [x] Chat upload labels checked with NVDA or Narrator
           ([#516](https://github.com/polder-ai/polder/issues/516))
-    - [ ] Doctor accepts or repairs a data folder that a first start as administrator made
+    - [x] Doctor accepts or repairs a data folder that a first start as administrator made
           ([#517](https://github.com/polder-ai/polder/issues/517))
     - [x] The doctor test no longer depends on the access lists of the test machine
           ([#475](https://github.com/polder-ai/polder/issues/475))
